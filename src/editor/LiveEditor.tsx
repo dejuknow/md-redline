@@ -114,6 +114,7 @@ import {
   type EditorHandoff,
 } from './handoff';
 import { scrollerFor } from './scroller';
+import { pageCoverFor } from '../lib/pageCover';
 
 interface Props {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -904,6 +905,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
         doc: rawMarkdown,
         handoff,
         extensions: [
+          // Scrolls (the caret kept in view, jumps) land below the page notice.
+          EditorView.scrollMargins.of((view) => ({ top: pageCoverFor(view.dom) })),
           history(),
           drawSelection(),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),

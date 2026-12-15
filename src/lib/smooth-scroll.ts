@@ -40,10 +40,13 @@ export function smoothScrollIntoView(
 ): void {
   const r = el.getBoundingClientRect();
   const sc = scroller.getBoundingClientRect();
+  // The browser keeps clear of the scroller's scroll padding (the page
+  // notice's cover), so the landing does too.
+  const pad = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
   const offset =
     block === 'start'
-      ? parseFloat(getComputedStyle(el).scrollMarginTop) || 0
-      : sc.height / 2 - r.height / 2;
+      ? pad + (parseFloat(getComputedStyle(el).scrollMarginTop) || 0)
+      : pad + (sc.height - pad) / 2 - r.height / 2;
   announce(scroller, scroller.scrollTop + r.top - sc.top - offset);
   el.scrollIntoView({ behavior: 'smooth', block });
 }

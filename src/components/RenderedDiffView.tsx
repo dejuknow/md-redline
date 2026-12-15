@@ -13,6 +13,7 @@ import { renderMarkdown } from '../markdown/pipeline';
 import { getFrontmatterRange } from '../lib/comment-parser';
 import { DEFAULT_HIDDEN_COMMENT_PREFIXES } from '../lib/settings';
 import { handleLocalLinkClick, type LocalLinkHandlers } from '../lib/source-jump';
+import { pageCoverFor } from '../lib/pageCover';
 
 export type DiffSegmentType = 'same' | 'added' | 'removed';
 
@@ -423,7 +424,11 @@ export const RenderedDiffView = forwardRef<RenderedDiffViewHandle, Props>(functi
       const targetRect = target.getBoundingClientRect();
       const parentRect = scrollParent.getBoundingClientRect();
       scrollParent.scrollTo({
-        top: scrollParent.scrollTop + targetRect.top - parentRect.top - 40,
+        top:
+          scrollParent.scrollTop +
+          targetRect.top -
+          parentRect.top -
+          Math.max(40, pageCoverFor(scrollParent)),
         behavior: 'smooth',
       });
     },

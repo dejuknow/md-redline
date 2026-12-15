@@ -1,4 +1,5 @@
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { documentTop, scrollTopFor } from '../lib/pageCover';
 import {
   captureViewportAnchor,
   viewportAnchorScrollTop,
@@ -118,7 +119,12 @@ function restorePosition(
   // `behavior: 'instant'` overrides the `scroll-behavior: smooth` the viewer
   // has (index.css, `.overflow-y-auto`). A restore is not navigation the
   // reader asked for; animating it reads as the document scrolling itself.
-  scroller.scrollTo({ top: anchored ?? position.top, behavior: 'instant' });
+  scroller.scrollTo({
+    // The top of the document is the top of the scroller, room and all: a
+    // document arriving under a page notice shows its first lines below it.
+    top: anchored ?? scrollTopFor(scroller, position.top),
+    behavior: 'instant',
+  });
 }
 
 /** Saves the position of the document being left, in the view it was shown in. */
@@ -209,7 +215,8 @@ export function useScrollMemory({
       if (!el) return;
       const blocks = leftView === 'rendered' ? getBlocks() : null;
       savePosition(leftView, path, {
-        top: el.scrollTop,
+        // In the document's own offsets: the page notice's room is left out.
+        top: documentTop(el),
         anchor: blocks ? captureViewportAnchor(el, blocks) : undefined,
       });
     },

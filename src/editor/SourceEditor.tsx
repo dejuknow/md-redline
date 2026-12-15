@@ -26,6 +26,7 @@ import { extractRawHeadings, markerSummary, type RawHeading } from '../component
 import type { RawPlace } from '../components/RawSheet';
 import type { TocHeading } from '../components/MarkdownViewer';
 import { smoothScrollTo } from '../lib/smooth-scroll';
+import { pageCoverFor } from '../lib/pageCover';
 import {
   captureHandoff,
   handoffFits,
@@ -286,6 +287,8 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
         doc: rawMarkdown,
         handoff,
         extensions: [
+          // Scrolls (the caret kept in view, jumps) land below the page notice.
+          EditorView.scrollMargins.of((view) => ({ top: pageCoverFor(view.dom) })),
           history(),
           drawSelection(),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
@@ -544,7 +547,10 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
       const h = headingsFor(doc).find((x) => x.id === id);
       if (!h || h.lineIndex + 1 > doc.lines) return;
       const y = lineTop(view, doc.line(h.lineIndex + 1).from);
-      smoothScrollTo(scrollEl, scrollEl.scrollTop + y - scrollEl.getBoundingClientRect().top);
+      smoothScrollTo(
+        scrollEl,
+        scrollEl.scrollTop + y - scrollEl.getBoundingClientRect().top - pageCoverFor(scrollEl),
+      );
     },
     // Raw places are kept by scroll offset (rawPlace), not by clean text.
     viewportAnchor: () => null,

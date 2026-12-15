@@ -482,7 +482,7 @@ test.describe('Review band and window chrome', () => {
       });
 
       // A second file whose reload fails with a long message. It keeps its
-      // document, so the page reports the error on the notice line.
+      // document, so the page reports the error on the page notice.
       const broken = OVERFLOW_FIXTURES[1];
       await page.locator('button[title="Open file"]').click();
       await page.getByPlaceholder('File path or name...').fill(broken);

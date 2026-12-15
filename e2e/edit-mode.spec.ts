@@ -746,7 +746,7 @@ test('a failed save shows in the corner, folds into the toolbar when dismissed, 
   const notice = page.locator('[data-save-failed-notice]');
   await expect(notice).toContainText("Couldn't save edit-mode-doc.md");
   await expect(notice).toContainText('Disk full. Your edits are kept here.');
-  // In the corner, not in the line above the page, so the document stays put.
+  // In the corner, not in the page notice: a failed save is no page's alone.
   await expect(page.locator('[data-page-notices]')).toHaveCount(0);
   const failedIcon = page.getByRole('button', { name: "Couldn't save. Show details" });
   await expect(failedIcon).toBeVisible();

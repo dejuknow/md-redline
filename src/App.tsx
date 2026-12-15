@@ -82,7 +82,13 @@ import { CommentForm, type EditTools, type MarginSlotPosition } from './componen
 import { EMPTY_FORMAT_STATE, type BlockKind, type FormatCommand } from './editor/blockCommands';
 import { BlockPickerFrame, BlockPickerMenu, menuOrder } from './components/BlockPickerMenu';
 import { ReviewBand } from './components/ReviewBand';
-import { PageNotice } from './components/PageNotice';
+import { pageCoverFor } from './lib/pageCover';
+import {
+  PageLoadingLine,
+  PageNotice,
+  hasPageNotice,
+  type EditConflictKind,
+} from './components/PageNotice';
 import { SaveFailedNotice, type SaveFailure } from './components/SaveFailedNotice';
 import { CommentsButton } from './components/CommentsButton';
 import { TabBar } from './components/TabBar';
@@ -563,6 +569,7 @@ export default function App() {
     flushSaves,
     getTabSnapshot,
     reloadFile,
+    retryReload,
     takeDisk,
     readVersion,
     observeDisk,
@@ -1669,8 +1676,8 @@ export default function App() {
   // The active file is deleted on disk: held beside edits, or with nothing
   // unsaved, which the notice reports as well (Restore file / Close tab).
   const activeGoneOnDisk = activeFilePath ? fileSync.isGoneOnDisk(activeFilePath) : false;
-  // Writes that failed go in the corner notice, not the page's notice line:
-  // a line appearing above the document would push it down mid-sentence.
+  // Writes that failed go in the corner notice, not the page notice: a failed
+  // save can span several files, and the page notice is about the one on screen.
   // A refusal that moved nothing on would only be refused again, and a file
   // that also changed on disk sends nothing until the reader chooses on its
   // page: neither gets Retry. The first gets Reload (only a new page gets
@@ -4678,7 +4685,8 @@ export default function App() {
         container.scrollTop;
       // The breadcrumb only floats over a rail-capable view; elsewhere only
       // the headings' own 16px margin applies.
-      const offset = railCapable ? HEADING_JUMP_OFFSET : 16;
+      // Below the page notice too, while one covers the page's top.
+      const offset = Math.max(railCapable ? HEADING_JUMP_OFFSET : 16, pageCoverFor(container));
       if (behavior === 'smooth') smoothScrollTo(container, top - offset);
       else container.scrollTo({ top: Math.max(0, top - offset), behavior });
     },
@@ -5114,7 +5122,9 @@ export default function App() {
         rawMarkdown: nextContent,
         ...(mtime != null ? { mtime } : {}),
         dirty: false,
-        error: null,
+        // A load error with a time is cleared only by a read begun after it
+        // (useTabs.observeDisk): this version may come from an older read.
+        ...(snapshot.errorAt === undefined ? { error: null } : {}),
         lastSaved: snapshot.lastSaved ?? new Date(),
       });
 
@@ -5257,11 +5267,15 @@ export default function App() {
   // reader comes back to the window. Ordered by the server's stamps, so a
   // read answering late never lands over newer text.
   const readIntoSync = useCallback(
-    (path: string, signal?: AbortSignal) =>
-      readVersion(path, signal).then((version) => {
-        if (version && !signal?.aborted) observeDisk(path, version);
+    (path: string, signal?: AbortSignal) => {
+      // Its start goes with the answer: a read that began after a load error
+      // and got the file clears that error (see useTabs.observeDisk).
+      const startedAt = performance.now();
+      return readVersion(path, signal).then((version) => {
+        if (version && !signal?.aborted) observeDisk(path, version, startedAt);
         return version;
-      }),
+      });
+    },
     [observeDisk, readVersion],
   );
   // The watcher found the file missing: a sighting of the deletion.
@@ -7653,9 +7667,76 @@ export default function App() {
   // Every other load failure on a tab that never loaded takes the page too (a
   // red line over a blank sheet named no file and offered no way out). Gated on
   // the tab never having loaded, not on empty content: an empty file that
-  // loaded, or a failed save, keeps its document and reports on the notice line.
+  // loaded, or a failed save, keeps its document and reports on the page notice.
   const showLoadError =
     errorKind === 'generic' && !!error && !!activeFilePath && !activeTab?.lastSaved;
+
+  // A held version from disk the reader has to choose about, for the page
+  // notice: typing (`edit`), comment work only (`read`), or a deleted file.
+  const pageConflict: EditConflictKind | null = !activeHeld
+    ? activeGoneOnDisk
+      ? 'deleted'
+      : null
+    : isGone(activeHeld)
+      ? 'gone'
+      : activeFilePath && heldCommentWork(activeFilePath)
+        ? 'read'
+        : 'edit';
+  const pageNoticeShown = hasPageNotice({
+    editConflict: pageConflict,
+    error,
+    errorKind,
+    accessRequestShown: showAccessRequest,
+    loadErrorShown: showLoadError,
+  });
+  // The Critique deck on a narrow window hides the document pane; the page
+  // notice then floats over the deck instead, so its choices stay in reach.
+  // Retries of a failed reload still out, per file, with the error each was
+  // for. Here, not in the notice, so the state follows the file across tab
+  // switches and the notice moving to or from the Critique deck; and keyed on
+  // the error, so a newer failure offers Retry again at once.
+  const [reloadRetries, setReloadRetries] = useState<ReadonlyMap<string, number | undefined>>(
+    () => new Map(),
+  );
+  const activeErrorAt = activeTab?.errorAt;
+  const reloadRetrying =
+    !!activeFilePath &&
+    reloadRetries.has(activeFilePath) &&
+    reloadRetries.get(activeFilePath) === activeErrorAt;
+  const handleRetryReload = useCallback(() => {
+    const path = activeFilePath;
+    if (!path) return;
+    const at = activeErrorAt;
+    setReloadRetries((m) => new Map(m).set(path, at));
+    void retryReload().finally(() =>
+      setReloadRetries((m) => {
+        if (!m.has(path) || m.get(path) !== at) return m;
+        const next = new Map(m);
+        next.delete(path);
+        return next;
+      }),
+    );
+  }, [activeFilePath, activeErrorAt, retryReload]);
+  const deckCoversDoc = focusDeckOpen && narrowWindow && !fullDocument;
+  const renderPageNotice = (getScroller: () => HTMLElement | null, overDeck: boolean) => (
+    <PageNotice
+      editConflict={pageConflict}
+      onKeepEdits={keepEditsOverDisk}
+      onTakeDisk={takeDiskOverEdits}
+      onDiscard={discardDeletedFile}
+      error={error}
+      errorKind={errorKind}
+      accessRequestShown={showAccessRequest}
+      loadErrorShown={showLoadError}
+      onTrustFolder={() => handleTrustFolder(accessDeniedDir)}
+      onRetry={handleRetryReload}
+      retrying={reloadRetrying}
+      // The find bar is in the document pane, which the deck covers.
+      belowFind={showSearch && !overDeck}
+      unsavedEdits={activeFilePath ? fileSync.isDirty(activeFilePath) : false}
+      getScroller={getScroller}
+    />
+  );
 
   // If the card is still up after a completed grant, the folder the user picked
   // does not contain the file. See `sawGrant` above.
@@ -8253,26 +8334,7 @@ export default function App() {
                       review row's menus can hang past the card's edges. The
                       radius follows the card's (squared when a tab is flush). */}
                   <div className="flex-1 min-h-0 flex flex-col overflow-clip rounded-[inherit]">
-                    <PageNotice
-                      editConflict={
-                        !activeHeld
-                          ? activeGoneOnDisk
-                            ? 'deleted'
-                            : null
-                          : isGone(activeHeld)
-                            ? 'gone'
-                            : activeFilePath && heldCommentWork(activeFilePath)
-                              ? 'read'
-                              : 'edit'
-                      }
-                      onKeepEdits={keepEditsOverDisk}
-                      onTakeDisk={takeDiskOverEdits}
-                      onDiscard={discardDeletedFile}
-                      error={error}
-                      errorKind={errorKind}
-                      accessRequestShown={showAccessRequest}
-                      loadErrorShown={showLoadError}
-                      onTrustFolder={() => handleTrustFolder(accessDeniedDir)}
+                    <PageLoadingLine
                       // A first load only: a reload keeps the document on
                       // screen, and a row appearing above it would shove it down.
                       // The load-error card says a retry is running itself.
@@ -8327,6 +8389,18 @@ export default function App() {
                         className="relative flex-1 min-h-0 flex flex-row overflow-clip"
                         ref={focusLayoutRef}
                       >
+                        {/* The deck covers the document pane (narrow window): the
+                            page notice floats over the deck instead, so its
+                            choices stay in reach. On the layout, not in the deck's
+                            column, so it shows while the deck is still coming. */}
+                        {deckCoversDoc &&
+                          renderPageNotice(
+                            () =>
+                              focusLayoutRef.current?.querySelector<HTMLElement>(
+                                '[data-focus-deck-scroll]',
+                              ) ?? null,
+                            true,
+                          )}
                         {/* One mounted deck for every layout, so the cursor, the
                             skip list and the note drafts survive Full document and
                             a window that crosses the narrow threshold. */}
@@ -8422,6 +8496,10 @@ export default function App() {
                               onToggleSpotlight={() => setSpotlight((v) => !v)}
                             />
                           )}
+                          {/* First in the pane after its header, so the keyboard
+                              reaches its buttons before the document's. It floats,
+                              so it moves nothing. */}
+                          {!deckCoversDoc && renderPageNotice(() => containerRef.current, false)}
                           {!activeFilePath && startupTargetKnown && (
                             <NoFileOpen
                               recentFiles={recentFiles}
@@ -8518,7 +8596,7 @@ export default function App() {
                                       : undefined
                                   }
                                   absentMeansScrolled={editMode}
-                                  className="absolute top-2 -translate-x-1/2 z-20"
+                                  className={`absolute top-2 -translate-x-1/2 z-20${pageNoticeShown ? ' invisible' : ''}`}
                                   // Centered over the prose column, not the body: the
                                   // page is centered and the column sits PAD_L into it,
                                   // so a body-centered pill would ride over the rail.

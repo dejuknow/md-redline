@@ -142,7 +142,8 @@ Admins are exempt, so the release script can push its version commit.
 - `src/components/RawView.tsx`: raw markdown view with syntax highlighting and diff overlay
 - `src/components/RenderedDiffView.tsx`: rendered prose view of the diff overlay
 - `src/components/ReviewBand.tsx`: the review row as a band across the top of the document panel, mounted only while a review is shown
-- `src/components/PageNotice.tsx`: the thin line at the top of the page card for a load error, lost access with its Allow button, or a slow load; renders nothing otherwise
+- `src/components/PageNotice.tsx`: `PageNotice`, a bar floating at the top of the page for a failed reload (with Retry), a clash with the file on disk, or lost access with its Allow button; `PageLoadingLine`, the thin line at the top of the page card for a slow first load. Each renders nothing otherwise
+- `src/lib/pageCover.ts`: how much of the page's top the page notice covers, for jumps that land a target at the top
 - `src/components/CommentsButton.tsx`: the comments split button in the tab strip: the rail toggle plus a menu with Anchored/List, prev/next and the bulk actions
 - `src/components/ReviewBanner.tsx`: review session rows (send batch, finish, cancel, end review); `layout="header"` is the review band's one-row form
 - `src/components/ReviewRow.tsx`: the shared review row shape (`SessionRow`), the agent row and the pending-question chip
@@ -1443,24 +1444,104 @@ layout) counts as wide.
 ### Page notices
 
 There is no status bar. What the page cannot say for itself goes in
-`PageNotice.tsx` (`[data-page-notices]`), a 32px line at the top of the page
-card, above the diff bar, rendered only when it has something to say:
+`PageNotice.tsx`'s `PageNotice` (`[data-page-notices]`), a bar (raised
+surface, border, shadow) floating centered at the top of the page's scroller,
+rendered only when it has something to say. It has no dismiss: it stays until
+its cause clears. Headline and detail read as sentences ("Failed to reload
+file. Showing the last version loaded.").
 
-- load errors on a tab that kept its content through a failed reload, in
-  `text-danger`, truncating with the full text in `title`. A tab with nothing
+- **Nothing moves.** The bar floats over the document, and `usePageRoom` gives
+  the scroller room for the strip it covers without moving anything on screen:
+  a spacer above everything the scroller holds (`data-page-room`, a `::before`
+  in index.css sized by `--page-room`, so a `min-height: 100%` sheet keeps its
+  height and the room is real scroll range) grows by the covered height, and
+  the scroller moves down by as much in the same frame (`behavior: 'instant'`,
+  since the page scrolls smoothly). The reader can scroll up to see what the
+  bar covered. When the document is shorter than the scroller can move, a
+  matching spacer below it (`::after`, `--page-room-tail`, measured with a
+  probe then trimmed to what is missing) makes that scroll range exist, so a
+  short page or Critique card stays put too; it grows and shrinks with the
+  scroller (the scroller is watched too), so a taller window keeps the card
+  where it was. The room goes the same way when
+  the bar clears, unmounts or moves to another scroller; a reader who had
+  scrolled up into the room sees the page move by what is left of it (there is
+  nothing left to show there). A view switch attaches the new scroller after the
+  notice's layout effect, so it measures again in a microtask, before paint.
+  With nothing showing it reads no layout (App renders on every keystroke).
+- **Jumps and saved places.** The covered height is the scroller's
+  `scroll-padding-top` and its `pageCoverFor(el)` (`src/lib/pageCover.ts`,
+  tied to that scroller, so the deck's room never skews the document's). Every
+  jump that lands a target at the top adds it to its offset: rendered headings
+  and link jumps (`scrollRenderedToBlock`), raw-view headings and diff chunks,
+  rendered-diff chunks, and both editors through CodeMirror's `scrollMargins`
+  (jumps and the caret kept in view). `smoothScrollIntoView` reads the
+  scroller's `scroll-padding-top` itself. Saved reading positions
+  (`useScrollMemory`) and Back/Forward places (`useNavHistory`) store offsets
+  without the room and add the current room back when they land, one rule for
+  both (`documentTop` and `scrollTopFor` in pageCover.ts; smooth glides and
+  the "goes nowhere" check included): the very top is 0 and lands at the very
+  top, so a document left at its start comes back with its first lines below
+  the bar, and a place partway into the room is negative and lands there.
+- **Where it sits.** At the scroller's top, measured, so with a Critique deck
+  open it sits under the document pane's header and its buttons stay usable.
+  When the deck hides the document pane (narrow window, not Full document,
+  `deckCoversDoc`), App mounts it on the Critique layout instead, over the
+  deck, with the deck's own scroller (`[data-focus-deck-scroll]`) getting the
+  room. On the layout rather than in the deck's column, so it shows while the
+  deck is still coming. In the document pane it is the first child after the
+  header, so the keyboard reaches its buttons before the document's.
+- **Narrow pages wrap.** One line when it fits; narrower, the text wraps and
+  the buttons go below it, so what a choice does is never cut off (clamped at
+  three lines, the whole text in `title`).
+- **Find and the breadcrumb.** The section breadcrumb floats in the same spot,
+  so App hides it (`invisible`) while `hasPageNotice` is true. While the find
+  bar is open (`belowFind`, document pane only: the deck hides the find bar),
+  the notice centers in the room to its left (26rem kept for it), and drops
+  below it when the page is narrower than 56rem (a container query on the
+  page's width, not the window's).
+
+A failed save is not here: it goes to the corner (see Corner notices), since
+it can span several files.
+
+- load errors on a tab that kept its content through a failed reload: the
+  error, "Showing the last version loaded." (or "Your unsaved edits are still
+  here." when the tab holds edits not on disk) and a **Retry** button
+  (`retryReload` in useTabs). Unlike Reload file, Retry never replaces the
+  tab's text: the read goes to FileSync like a watcher sighting, so a newer
+  version is taken in when nothing is unsaved and held beside unsaved edits
+  (the conflict choices) when something is. (A tab FileSync does not track,
+  which is rare, keeps its text: the read only clears the error. Only a tab
+  that never loaded is read in as a first load.) The bar stays up, the button
+  reading Retrying... (`aria-disabled`, so it keeps the focus), until the read
+  answers or `RETRY_READ_TIMEOUT_MS` (15s) passes. App keeps the Retries out
+  per file and per error (`reloadRetries`, keyed on the tab's `errorAt`), so a
+  newer failure offers Retry again at once. A read answering after its tab was
+  closed and opened again (a new `instanceId`), or after an explicit Reload
+  file started (`reloadGenRef`, per tab instance), is dropped. The rare
+  untracked read races the same 15s timeout. Load errors on a tab that kept its
+  document carry `errorAt`, and only a read that started after it clears one
+  (`observeDisk`'s `readStartedAt`: Retry's read and App's background reads,
+  `readIntoSync`; a watcher frame carries none), so an older read answering
+  late never hides a newer failure, and the bar never outlives a server that
+  came back. A sync install (App's `installFromDisk`, useTabs' `installed`
+  hook) keeps an error that carries `errorAt` for the same reason, and so does
+  a save landing (useTabs' `saved` hook: a write says nothing about reads).
+  Use the file on disk (`takeDisk`) clears one when its own read, begun after
+  the error on the same tab instance, got the file. Reload file
+  clears `errorKind` and `errorAt` with the error. A tab with nothing
   loaded gets the load-error card instead (`loadErrorShown`), see below;
-- the lost-access notice with its compact Allow button
-  (`toolbar-allow-access`), shown exactly when
-  `errorKind === 'access-denied' && !accessRequestShown`;
-- "Loading...", only for a file's first load (`firstLoadInProgress`; a reload
-  keeps the document up, and a row appearing above it would shove it down) and
-  only once it has run `PAGE_LOADING_DELAY_MS` (300ms), so a normal load never
-  flashes it.
+- a held version from disk (`edit-conflict`), with **Keep my edits**, **Use the
+  file on disk**, **Discard and close** or **Restore file** per kind, see below;
+- the lost-access notice with its Allow button (`toolbar-allow-access`), shown
+  exactly when `errorKind === 'access-denied' && !accessRequestShown`.
 
-The `role="status"` wrapper stays mounted, empty, so screen readers announce a
-notice when it appears. A failed save is not here: it goes to the corner (see
-Corner notices), because a row appearing above the page shoved the document
-down while the reader was typing.
+"Loading..." stays a 32px line at the top of the page card (`PageLoadingLine`,
+`[data-page-loading]`), only for a file's first load (`firstLoadInProgress`;
+there is no document under it to shove down) and only once it has run
+`PAGE_LOADING_DELAY_MS` (300ms), so a normal load never flashes it.
+
+Each `role="status"` wrapper stays mounted, empty, so screen readers announce a
+notice when it appears.
 
 The bar's other jobs moved: the file path to the tab's tooltip (and the folder
 label on same-named tabs, see Tab strip), Exit focus to the tab strip's right
@@ -2316,7 +2397,7 @@ its text, as before.
   card hides its editors there), or, for an edit, whose comment or reply text
   is no longer the text it opened on (saving would overwrite someone else's
   change). The editor does not show, and `CardDraftNotice`, a line at the top
-  of the page under `PageNotice`, says why and offers **Copy** and **Discard**
+  of the page, says why and offers **Copy** and **Discard**
   for the first such draft (and counts the rest). Nothing is dropped: if the
   comment comes back (an undo, a Reopen, the text changing back), the draft
   and its editor go back in by themselves, and its card is selected (a compact
@@ -6146,7 +6227,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 
 | Keys                                          | Action                                                                                                        |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `Cmd+Shift+E`                                 | Toggle edit mode (Editing (beta) on; works in the rendered and raw views and from inside the editor)            |
+| `Cmd+Shift+E`                                 | Toggle edit mode (Editing (beta) on; works in the rendered and raw views and from inside the editor)          |
 | `Cmd+Shift+1`..`6` / `Cmd+Shift+0`            | Edit mode: heading level / paragraph for the selected lines                                                   |
 | `Cmd+Shift+7` / `Cmd+Shift+8` / `Cmd+Shift+9` | Edit mode: toggle numbered / bulleted / task list                                                             |
 | `Cmd+Shift+'` / `Cmd+Alt+C`                   | Edit mode: toggle quote / code block                                                                          |
