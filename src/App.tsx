@@ -5248,6 +5248,11 @@ export default function App() {
   // replays it (resyncAfterFileAction): the file may really have gone, by
   // some other hand, while the action was out.
   const suppressedGoneRef = useRef(new Map<string, GoneVersion>());
+  // A frame carries no read start, so it cannot clear a failed reload: it may
+  // predate the failure. It does say the server reads the file again, so it
+  // starts one read of our own (one at a time per file), which can.
+  const verifyingRef = useRef(new Set<string>());
+  const readIntoSyncRef = useRef<(path: string) => Promise<unknown>>(async () => {});
   // A watcher frame: a version of the file for the store to place.
   const onWatchedChange = useCallback(
     (event: WatchedChange) => {
@@ -5258,9 +5263,22 @@ export default function App() {
         return;
       }
       const version = versionOf(event);
-      if (version) observeDisk(event.path, version);
+      if (!version) return;
+      observeDisk(event.path, version);
+      const tab = getTabSnapshot(event.path);
+      if (
+        tab?.errorKind === 'generic' &&
+        tab.errorAt !== undefined &&
+        !verifyingRef.current.has(event.path)
+      ) {
+        verifyingRef.current.add(event.path);
+        readIntoSyncRef
+          .current(event.path)
+          .catch(() => {})
+          .finally(() => verifyingRef.current.delete(event.path));
+      }
     },
-    [observeDisk],
+    [getTabSnapshot, observeDisk],
   );
   // A read of the file for the store to place: after a watcher (re)connects,
   // since a change made before it was listening is never sent, and when the
@@ -5278,6 +5296,7 @@ export default function App() {
     },
     [observeDisk, readVersion],
   );
+  readIntoSyncRef.current = readIntoSync;
   // The watcher found the file missing: a sighting of the deletion.
   const onWatchedGone = useCallback(
     (event: WatchedGone) => {

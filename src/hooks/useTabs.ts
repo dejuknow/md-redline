@@ -410,6 +410,10 @@ export function useTabs(options?: {
   // Bumped per tab instance by each explicit Reload, so a Retry still out
   // for that tab knows to stand down (and one for another tab does not).
   const reloadGenRef = useRef(new Map<number, number>());
+  // Per tab instance, when the latest read that got the file began. A read
+  // that fails says the server cannot read the file only if no read begun
+  // after it has got it since (two Reloads, the older answering last).
+  const goodReadRef = useRef(new Map<number, number>());
   const abortControllersRef = useRef(new Map<string, AbortController>());
   // Re-renders readers of the save state (Saving…/Saved, the conflict
   // notice) when the sync store reports a visible change.
@@ -1228,6 +1232,10 @@ export function useTabs(options?: {
       // one answering late says nothing about a newer failure, and a watcher
       // frame carries no start.
       const tab = tabDataRef.current.get(key);
+      if (readStartedAt !== undefined && tab && !('gone' in version)) {
+        const good = goodReadRef.current.get(tab.instanceId) ?? -Infinity;
+        goodReadRef.current.set(tab.instanceId, Math.max(good, readStartedAt));
+      }
       if (
         readStartedAt !== undefined &&
         // errorKind, not error: taking in a new version clears only the text.
@@ -1313,10 +1321,11 @@ export function useTabs(options?: {
       const key = findTabKey(tabDataRef.current, path) ?? path;
       const instanceId = tabDataRef.current.get(key)?.instanceId;
       let readAt: number | undefined;
+      let startedAt = performance.now();
       const result = await sync.takeDisk(
         key,
         () => {
-          readAt = performance.now();
+          readAt = startedAt = performance.now();
           return readVersion(key)
             .catch(() => null)
             .then((v) => {
@@ -1329,17 +1338,18 @@ export function useTabs(options?: {
       // The read got the file: an earlier failed reload on this tab is over
       // (the install keeps it, not knowing when its read began).
       const tab = tabDataRef.current.get(key);
-      if (
-        readAt !== undefined &&
-        result !== 'stale-choice' &&
-        tab &&
-        tab.instanceId === instanceId &&
-        tab.errorKind === 'generic' &&
-        readAt > (tab.errorAt ?? -Infinity)
-      ) {
-        updateTab(key, { error: null, errorKind: null, errorAt: undefined });
+      const sameTab = tab !== undefined && tab.instanceId === instanceId;
+      if (readAt !== undefined && result !== 'stale-choice' && sameTab) {
+        const good = goodReadRef.current.get(tab.instanceId) ?? -Infinity;
+        goodReadRef.current.set(tab.instanceId, Math.max(good, readAt));
+        if (tab.errorKind === 'generic' && readAt > (tab.errorAt ?? -Infinity)) {
+          updateTab(key, { error: null, errorKind: null, errorAt: undefined });
+        }
       }
-      if (result === 'read-failed') {
+      // A read begun after this one has got the file since: this failure is
+      // old news.
+      const outrun = sameTab && (goodReadRef.current.get(tab.instanceId) ?? -Infinity) > startedAt;
+      if (result === 'read-failed' && !outrun) {
         updateTab(key, {
           error: 'Failed to reload file',
           errorKind: 'generic',

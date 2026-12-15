@@ -1598,6 +1598,41 @@ describe('useTabs: saves and the file on disk', () => {
     expect(tab.errorKind).toBe('generic');
   });
 
+  it('an older Reload failing after a newer one got the file leaves no error', async () => {
+    stubDisk('');
+    const { result } = await openBoth();
+    const stubbed = globalThis.fetch;
+    let failFirst: () => void = () => {};
+    const firstHeld = new Promise<void>((resolve) => {
+      failFirst = resolve;
+    });
+    let held = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (!init?.method && !held && String(url).includes('/api/file')) {
+          held = true;
+          await firstHeld;
+          throw new TypeError('network down');
+        }
+        return stubbed(url, init);
+      }),
+    );
+    let first: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.reloadFile();
+    });
+    await act(() => result.current.reloadFile());
+    await act(async () => {
+      failFirst();
+      await first;
+    });
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.error).toBeNull();
+    expect(tab.errorKind).toBeNull();
+  });
+
   it('a Retry answering after a newer failure leaves that failure up', async () => {
     const { holdGet, releaseGet } = stubDisk('');
     const { result } = await openBoth();

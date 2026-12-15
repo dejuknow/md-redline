@@ -1460,9 +1460,12 @@ file. Showing the last version loaded.").
   bar covered. When the document is shorter than the scroller can move, a
   matching spacer below it (`::after`, `--page-room-tail`, measured with a
   probe then trimmed to what is missing) makes that scroll range exist, so a
-  short page or Critique card stays put too; it grows and shrinks with the
-  scroller (the scroller is watched too), so a taller window keeps the card
-  where it was. The room goes the same way when
+  short page or Critique card stays put too. The scroller is watched too: when
+  its height changes the spacer is measured again (a card that filled the deck
+  may fit a taller window and need one only now), so the card stays where it
+  was. The raw view's and the deck's scrollers reserve their scrollbar gutter,
+  as the rendered page's does, so range made for the room never brings in a
+  classic scrollbar that would rewrap the text. The room goes the same way when
   the bar clears, unmounts or moves to another scroller; a reader who had
   scrolled up into the room sees the page move by what is left of it (there is
   nothing left to show there). A view switch attaches the new scroller after the
@@ -1527,7 +1530,12 @@ it can span several files.
   hook) keeps an error that carries `errorAt` for the same reason, and so does
   a save landing (useTabs' `saved` hook: a write says nothing about reads).
   Use the file on disk (`takeDisk`) clears one when its own read, begun after
-  the error on the same tab instance, got the file. Reload file
+  the error on the same tab instance, got the file. A read failing raises the
+  error only if no read begun after it has got the file since
+  (`goodReadRef`, per tab instance), so of two Reloads the older failing last
+  does not undo the newer. A watcher frame carries no read start, so it does
+  not clear the error itself; on a tab showing one it starts one read of
+  App's own (`readIntoSync`, one at a time per file), which can. Reload file
   clears `errorKind` and `errorAt` with the error. A tab with nothing
   loaded gets the load-error card instead (`loadErrorShown`), see below;
 - a held version from disk (`edit-conflict`), with **Keep my edits**, **Use the

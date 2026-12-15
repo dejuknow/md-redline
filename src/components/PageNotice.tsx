@@ -126,11 +126,9 @@ function usePageRoom(
     el: HTMLElement;
     cover: number;
     scrollPad: string;
-    // The bottom spacer, the scroller's height it was sized for, and the
-    // furthest it let the scroller move.
+    // The bottom spacer, and the scroller's height it was sized for.
     tail: number;
     height: number;
-    max: number;
   }>(null);
   const applyRef = useRef<() => void>(() => {});
   // Watches the bars and the scroller with the room: a taller scroller
@@ -198,7 +196,6 @@ function usePageRoom(
         scrollPad: scroller.style.scrollPaddingTop,
         tail: 0,
         height: scroller.clientHeight,
-        max: 0,
       };
       observerRef.current?.observe(scroller);
     }
@@ -226,16 +223,25 @@ function usePageRoom(
       scroller.scrollTo({ top: target, behavior: 'instant' });
       a.cover = cover;
       a.height = scroller.clientHeight;
-      a.max = scroller.scrollHeight - scroller.clientHeight;
-    } else if (a.tail > 0 && scroller.clientHeight !== a.height) {
-      // The scroller grew or shrank under a short page: the spacer follows,
-      // so the range stays what it was. A taller scroller has already pulled
-      // a page at the bottom of it up (the range shrank first): put it back.
+    } else if (scroller.clientHeight !== a.height) {
+      // The scroller grew or shrank. A page it now fits, room and all, needs
+      // the spacer to keep a range as deep as the room, so the page can stay
+      // where it was without the bar; a taller scroller has already pulled
+      // such a page up (its range shrank first): put it back. Measured past
+      // an oversized spacer, which only adds range, so nothing moves meanwhile.
       const clamped = scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1;
-      a.tail = Math.max(0, a.tail + scroller.clientHeight - a.height);
+      const probe = scroller.clientHeight + cover;
+      scroller.style.setProperty('--page-room-tail', `${probe}px`);
+      const natural = scroller.scrollHeight - probe;
+      a.tail = Math.max(0, scroller.clientHeight + cover - natural);
       a.height = scroller.clientHeight;
       scroller.style.setProperty('--page-room-tail', `${a.tail}px`);
-      if (clamped) scroller.scrollTo({ top: a.max, behavior: 'instant' });
+      if (clamped && a.tail > 0) {
+        scroller.scrollTo({
+          top: scroller.scrollHeight - scroller.clientHeight,
+          behavior: 'instant',
+        });
+      }
     }
     setPageCover(scroller, cover);
   };

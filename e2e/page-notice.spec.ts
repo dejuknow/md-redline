@@ -105,6 +105,25 @@ test.describe('Page notice', () => {
     expect(readingAt).toBe(before);
   });
 
+  test('a change on disk seen by the watcher clears a failed reload once the server reads again', async ({
+    page,
+  }) => {
+    writeFileSync(FIXTURE, TEST_DOC_BASELINE);
+    await resetTestAppState(page);
+    await page.goto(`/?file=${encodeURIComponent(FIXTURE)}`);
+    await expect(page.locator('h1').first()).toBeVisible({ timeout: 10_000 });
+    const succeed = await failReloads(page);
+    const notice = page.locator('[data-page-notices]');
+    await expect(notice).toContainText('Failed to reload file');
+
+    // The server reads again, and an agent writes the file: the watcher's
+    // frame starts a read of the app's own, which clears the bar.
+    succeed();
+    writeFileSync(FIXTURE, TEST_DOC_BASELINE.replace('# Test Document', '# Test Document v2'));
+    await expect(page.locator('h1').first()).toHaveText('Test Document v2', { timeout: 10_000 });
+    await expect(notice).toHaveCount(0);
+  });
+
   test('a file deleted under a short card floats its notice over the deck without moving it', async ({
     page,
     request,
@@ -135,8 +154,9 @@ test.describe('Page notice', () => {
         ],
       },
     });
-    // Narrow, so the deck covers the document pane, and taller than the card.
-    await page.setViewportSize({ width: 860, height: 1600 });
+    // Narrow, so the deck covers the document pane, and shorter than the
+    // card: no spacer needed under it yet.
+    await page.setViewportSize({ width: 860, height: 700 });
     await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
     const question = page.getByRole('heading', { name: 'Cap at 3?' });
     await expect(question).toBeVisible({ timeout: 15_000 });
@@ -148,7 +168,10 @@ test.describe('Page notice', () => {
     await expect(notice.getByRole('button', { name: 'Restore file' })).toBeVisible();
     expect(await yOf(question)).toBe(before);
 
-    // Taller only: the room under the short card grows with the scroller.
+    // Taller only: the card now fits, and the room it needs comes from a
+    // spacer under it; taller again, the spacer grows with the scroller.
+    await page.setViewportSize({ width: 860, height: 1600 });
+    await expect.poll(() => yOf(question)).toBe(before);
     await page.setViewportSize({ width: 860, height: 1800 });
     await expect.poll(() => yOf(question)).toBe(before);
 
