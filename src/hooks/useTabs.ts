@@ -88,6 +88,15 @@ let lastInstanceId = 0;
 /** How long a failed reload's Retry waits on its read before giving up. */
 export const RETRY_READ_TIMEOUT_MS = 15_000;
 
+/**
+ * A read of a file from disk: its version, or null when the read failed, with
+ * the server's message when it refused the file's folder.
+ */
+interface DiskRead {
+  version: DiskVersion | null;
+  accessDenied?: string;
+}
+
 /** A fresh TabState.instanceId. */
 function nextInstanceId(): number {
   return ++lastInstanceId;
@@ -1210,15 +1219,30 @@ export function useTabs(options?: {
 
   /**
    * Reads `path` from disk as a version of the file, or null when the read
+   * failed. A refusal of the file's folder (403 "Access denied") comes with
+   * the server's message: a reload then asks for the folder, since reading
+   * again cannot help.
+   */
+  const readDisk = useCallback(async (path: string, signal?: AbortSignal): Promise<DiskRead> => {
+    const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
+    const data = await readJsonResponse<FileResponse & ApiErrorPayload>(res);
+    if (!res.ok) {
+      const refusal = new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
+      return isAccessDeniedError(refusal)
+        ? { version: null, accessDenied: refusal.message }
+        : { version: null };
+    }
+    return { version: versionOf(data) };
+  }, []);
+
+  /**
+   * Reads `path` from disk as a version of the file, or null when the read
    * failed. What to do with it is the store's call (`observeDisk`).
    */
   const readVersion = useCallback(
-    async (path: string, signal?: AbortSignal): Promise<DiskVersion | null> => {
-      const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
-      if (!res.ok) return null;
-      return versionOf(await readJsonResponse<FileResponse>(res));
-    },
-    [],
+    async (path: string, signal?: AbortSignal): Promise<DiskVersion | null> =>
+      (await readDisk(path, signal)).version,
+    [readDisk],
   );
 
   /** Hands a sighting of the file on disk to the store; see FileSync.observe. */
@@ -1322,15 +1346,17 @@ export function useTabs(options?: {
       const instanceId = tabDataRef.current.get(key)?.instanceId;
       let readAt: number | undefined;
       let startedAt = performance.now();
+      let accessDenied: string | undefined;
       const result = await sync.takeDisk(
         key,
         () => {
           readAt = startedAt = performance.now();
-          return readVersion(key)
-            .catch(() => null)
-            .then((v) => {
-              if (!v) readAt = undefined;
-              return v;
+          return readDisk(key)
+            .catch((): DiskRead => ({ version: null }))
+            .then(({ version, accessDenied: denied }) => {
+              if (!version) readAt = undefined;
+              accessDenied = denied;
+              return version;
             });
         },
         shownKey,
@@ -1351,14 +1377,17 @@ export function useTabs(options?: {
       const outrun = sameTab && (goodReadRef.current.get(tab.instanceId) ?? -Infinity) > startedAt;
       if (result === 'read-failed' && !outrun) {
         updateTab(key, {
-          error: 'Failed to reload file',
-          errorKind: 'generic',
+          // A refused folder shows the ask for it (Allow), not a Retry that
+          // would be refused again.
+          ...(accessDenied
+            ? { error: accessDenied, errorKind: 'access-denied' as const }
+            : { error: 'Failed to reload file', errorKind: 'generic' as const }),
           errorAt: performance.now(),
         });
       }
       return result;
     },
-    [sync, readVersion, updateTab],
+    [sync, readDisk, updateTab],
   );
 
   const reloadFile = useCallback(async () => {
@@ -1415,18 +1444,36 @@ export function useTabs(options?: {
     // A read that hangs would leave Retry spinning: give up like a failure.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), RETRY_READ_TIMEOUT_MS);
-    const version = await readVersion(key, controller.signal)
-      .catch(() => null)
+    const { version, accessDenied } = await readDisk(key, controller.signal)
+      .catch((): DiskRead => ({ version: null }))
       .finally(() => clearTimeout(timer));
     // A failed read leaves the error up. A tab closed meanwhile, or closed
     // and opened again (a new instance, with its own load), is not this one;
     // a Reload run meanwhile has the say. A newer error stays: observeDisk
     // clears only one raised before this read started.
-    if (!version) return;
-    if (tabDataRef.current.get(key)?.instanceId !== instanceId) return;
+    const tab = tabDataRef.current.get(key);
+    if (!tab || tab.instanceId !== instanceId) return;
     if (genOf() !== gen) return;
+    if (!version) {
+      // A refused folder: the failed reload becomes the ask for it, unless a
+      // newer failure is up or a read begun since got the file.
+      const outrun = (goodReadRef.current.get(tab.instanceId) ?? -Infinity) > startedAt;
+      if (
+        accessDenied &&
+        !outrun &&
+        tab.errorKind === 'generic' &&
+        (tab.errorAt ?? -Infinity) < startedAt
+      ) {
+        updateTab(key, {
+          error: accessDenied,
+          errorKind: 'access-denied',
+          errorAt: performance.now(),
+        });
+      }
+      return;
+    }
     observeDisk(key, version, startedAt);
-  }, [activeFilePath, refetchTab, readVersion, observeDisk]);
+  }, [activeFilePath, refetchTab, readDisk, observeDisk, updateTab]);
 
   const retryAllAccessDenied = useCallback(async () => {
     // Clear the error so each tab re-enters the loading state. Not through
