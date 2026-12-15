@@ -183,6 +183,19 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       tabCtxMenu.close();
       sidebarCtxMenu.close();
 
+      // Every menu over a code block can copy the block, the same text its
+      // hover button copies: the one way to it without hovering.
+      const codeText = info.codeText;
+      const codeItems: ContextMenuEntry[] =
+        codeText !== undefined ? [{ label: 'Copy Code Block', onClick: () => copy(codeText) }] : [];
+
+      if (info.type === 'code') {
+        if (codeText === undefined) return false;
+        setCtxMenuItems(codeItems);
+        viewerCtxMenu.open(info.x, info.y);
+        return true;
+      }
+
       if (info.type === 'highlight' && info.commentIds?.length) {
         const commentId = info.commentIds[0];
         const comment = comments.find((c) => c.id === commentId);
@@ -253,6 +266,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
             label: 'Copy Comment Text',
             onClick: () => navigator.clipboard.writeText(comment.text),
           },
+          ...codeItems,
           {
             label: 'Jump to Sidebar',
             onClick: () => {
@@ -334,6 +348,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
                 },
               ]
             : []),
+          ...codeItems,
         ];
 
         setCtxMenuItems(items);
@@ -344,6 +359,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     },
     [
       comments,
+      copy,
       enableResolve,
       handleResolve,
       handleUnresolve,

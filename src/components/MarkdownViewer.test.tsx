@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
 import { createRef } from 'react';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, createEvent, fireEvent, render, waitFor } from '@testing-library/react';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   COMMENT_MARK_SELECTOR,
   MarkdownViewer,
   type MarkdownViewerHandle,
+  type ViewerContextMenuInfo,
   isInsideSvgTextContent,
   computeTableOverflow,
   matchTableScroll,
@@ -2348,5 +2349,88 @@ describe('MarkdownViewer pending selection with the Custom Highlight API', () =>
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('the right-click menu over a code block', () => {
+  const markdown = 'Intro text.\n\n```bash\nnpm install\nnpm run dev\n```\n';
+
+  // jsdom has no layout, and no Range rects at all: resolving the live
+  // selection reads one.
+  const rangeProto = Range.prototype as unknown as Record<string, unknown>;
+  const hadRect = typeof rangeProto.getBoundingClientRect === 'function';
+  beforeAll(() => {
+    if (!hadRect) rangeProto.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+  });
+  afterAll(() => {
+    if (!hadRect) delete rangeProto.getBoundingClientRect;
+  });
+
+  function renderWithMenu(onContextMenu: (info: ViewerContextMenuInfo) => boolean) {
+    const html = renderMarkdown(markdown);
+    return render(
+      <MarkdownViewer
+        html={html}
+        cleanMarkdown={markdown}
+        comments={[]}
+        activeCommentId={null}
+        selectionText={null}
+        selectionOffset={null}
+        onHighlightClick={vi.fn()}
+        onContextMenu={onContextMenu}
+      />,
+    );
+  }
+
+  function selectInCode(container: HTMLElement): HTMLElement {
+    const code = container.querySelector('pre > code') as HTMLElement;
+    const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+    const text = walker.nextNode() as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 3);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return code;
+  }
+
+  it('passes the block text along with the selection menu', () => {
+    const onContextMenu = vi.fn<(info: ViewerContextMenuInfo) => boolean>(() => true);
+    const { container } = renderWithMenu(onContextMenu);
+    const code = selectInCode(container);
+    fireEvent.contextMenu(code);
+    expect(onContextMenu).toHaveBeenCalledTimes(1);
+    expect(onContextMenu.mock.calls[0][0]).toMatchObject({
+      type: 'selection',
+      codeText: 'npm install\nnpm run dev',
+    });
+    window.getSelection()?.removeAllRanges();
+  });
+
+  it('falls back to a menu of the block when the selection menu is refused', () => {
+    const onContextMenu = vi.fn((info: ViewerContextMenuInfo) => info.type === 'code');
+    const { container } = renderWithMenu(onContextMenu);
+    const code = selectInCode(container);
+    const event = createEvent.contextMenu(code);
+    fireEvent(code, event);
+    expect(onContextMenu.mock.calls.map(([info]) => info.type)).toEqual(['selection', 'code']);
+    expect(onContextMenu.mock.calls[1][0].codeText).toBe('npm install\nnpm run dev');
+    expect(event.defaultPrevented).toBe(true);
+    window.getSelection()?.removeAllRanges();
+  });
+
+  it('adds no block text outside a code block', () => {
+    const onContextMenu = vi.fn<(info: ViewerContextMenuInfo) => boolean>(() => true);
+    const { container } = renderWithMenu(onContextMenu);
+    const p = container.querySelector('p') as HTMLElement;
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.contextMenu(p);
+    expect(onContextMenu).toHaveBeenCalledTimes(1);
+    expect(onContextMenu.mock.calls[0][0].codeText).toBeUndefined();
+    window.getSelection()?.removeAllRanges();
   });
 });

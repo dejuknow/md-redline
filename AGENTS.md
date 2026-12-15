@@ -3633,8 +3633,16 @@ the length of a drag: a mouse down in the prose hides it and a hover with a
 button held is ignored, since a selection released over it would end outside
 the document and open no composer. It carries `data-preserve-selection` and
 prevents default on mouse down, so a click keeps the reader's selection and its
-comment pill. It says "Copied" (or "Copy failed") for `FEEDBACK_MS`. Hover
-only: keyboard users have no way to reach it yet.
+comment pill. It says "Copied" (or "Copy failed") for `FEEDBACK_MS`.
+
+The viewer's right-click menu is the way to the same copy without hovering
+(touch, pen, a reader who never sees the button). `MarkdownViewer`'s
+`handleContextMenu` finds the block under the click with the button's own
+`codeBlockOf` and passes its `codeBlockText` as `codeText` with whatever menu it
+asks for: the selection and comment menus end with **Copy Code Block**, and a
+click on blank space in a block (an indent, an empty line) asks for a `code`
+menu of that item alone. Keyboard users still have no way in, since a code
+block takes no focus and the viewer's menu has no keyboard opener.
 
 ### Back and Forward
 

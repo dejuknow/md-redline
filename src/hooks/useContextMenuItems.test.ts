@@ -185,6 +185,77 @@ describe('Copy as Markdown in the selection menu (#101)', () => {
   });
 });
 
+describe('Copy Code Block in the viewer menu', () => {
+  const committed = {
+    text: 'npm install',
+    offset: 0,
+    contextBefore: '',
+    contextAfter: '',
+  } as unknown as SelectionInfo;
+  const labels = (result: { current: ReturnType<typeof useContextMenuItems> }) =>
+    result.current.ctxMenuItems.map((item) => (item as { label?: string }).label ?? '-');
+
+  it('opens a menu of just Copy Code Block on a code block with nothing else under the click', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const { result, viewerCtxMenu } = setup(committed);
+    let opened = false;
+    act(() => {
+      opened = result.current.handleViewerContextMenu({
+        type: 'code',
+        codeText: 'npm install\nnpm run dev',
+        x: 0,
+        y: 0,
+      });
+    });
+    expect(opened).toBe(true);
+    expect(viewerCtxMenu.open).toHaveBeenCalled();
+    expect(labels(result)).toEqual(['Copy Code Block']);
+    (result.current.ctxMenuItems[0] as { onClick: () => void }).onClick();
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledWith('npm install\nnpm run dev');
+  });
+
+  it('ends the selection menu with Copy Code Block inside a code block, and only there', () => {
+    const { result } = setup(committed);
+    act(() => {
+      result.current.handleViewerContextMenu({ type: 'selection', codeText: 'x', x: 0, y: 0 });
+    });
+    expect(labels(result).at(-1)).toBe('Copy Code Block');
+    act(() => {
+      result.current.handleViewerContextMenu({ type: 'selection', x: 0, y: 0 });
+    });
+    expect(labels(result)).not.toContain('Copy Code Block');
+  });
+
+  it('offers it on a comment highlight inside a code block', () => {
+    const comment = {
+      id: 'c1',
+      anchor: 'npm install',
+      text: 'Pin it?',
+      author: 'Reader',
+      timestamp: '2026-01-01T00:00:00Z',
+    } as unknown as MdComment;
+    const { result } = setup(committed, undefined, [comment]);
+    act(() => {
+      result.current.handleViewerContextMenu({
+        type: 'highlight',
+        commentIds: ['c1'],
+        codeText: 'npm install',
+        x: 0,
+        y: 0,
+      });
+    });
+    expect(labels(result)).toContain('Copy Code Block');
+  });
+
+  it('refuses a code menu with no code to copy', () => {
+    const { result, viewerCtxMenu } = setup(committed);
+    expect(result.current.handleViewerContextMenu({ type: 'code', x: 0, y: 0 })).toBe(false);
+    expect(viewerCtxMenu.open).not.toHaveBeenCalled();
+  });
+});
+
 describe('the highlight menu on a comment the agent wrote (#174)', () => {
   const comment = (agentInitiated: boolean): MdComment => ({
     id: 'c1',
