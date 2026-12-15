@@ -277,6 +277,64 @@ describe('FileSync.observe', () => {
     expect(calls[1]).toMatchObject({ content: 'A stamped + typing', expectedRev: 'rev:A stamped' });
   });
 
+  it('reports no failure for a write seen landing before its answer was lost', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    // The watcher sees the write on disk, then the answer never arrives.
+    expect(sync.observe(P, v('B'))).toBe('ignore');
+    await calls[0].answer({ ok: false, error: 'Failed to fetch' });
+    expect(failures).toEqual([]);
+    expect(sync.failureOf(P)).toBeNull();
+    expect(sync.saveState(P)).toBe('saved');
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('clears an earlier failure when its retry is seen landing and that answer is lost too', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    await calls[0].answer({ ok: false, error: 'disk full' });
+    expect(sync.failureOf(P)).toBe('disk full');
+    sync.retry(P);
+    await tick();
+    expect(sync.observe(P, v('B'))).toBe('ignore');
+    await calls[1].answer({ ok: false, error: 'Failed to fetch' });
+    expect(failures).toEqual(['disk full']);
+    expect(sync.failureOf(P)).toBeNull();
+    expect(sync.saveState(P)).toBe('saved');
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('clears the failure when a lost answer is followed by a sighting of the same text', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    await calls[0].answer({ ok: false, error: 'Failed to fetch' });
+    expect(failures).toEqual(['Failed to fetch']);
+    expect(sync.observe(P, v('B'))).toBe('adopt');
+    expect(sync.failureOf(P)).toBeNull();
+    expect(sync.saveState(P)).toBe('saved');
+  });
+
+  it('sends the typing made during a write seen landing, after its answer was lost', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true });
+    await tick();
+    sync.edit(P, 'BC', { user: true, delay: 300 });
+    expect(sync.observe(P, v('B'))).toBe('ignore');
+    await calls[0].answer({ ok: false, error: 'Failed to fetch' });
+    // The landed text was this write's, so it is not a failure; the typing
+    // after it goes on its own.
+    expect(failures).toEqual([]);
+    await tick(300);
+    expect(calls[1]).toMatchObject({ content: 'BC', expectedRev: 'rev:B' });
+  });
+
   it('never holds over a derived edit (reply timestamps): the disk change installs', async () => {
     const { sync, calls, installs, holds } = setup();
     sync.load(P, v('A'));

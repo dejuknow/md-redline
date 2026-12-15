@@ -581,10 +581,18 @@ export class FileSync {
           if (r.open) this.hooks.failed?.(path, r.failed);
         }
       }
-    } else {
+    } else if (r.savedGen < flight.gen) {
       r.failed = result.error;
       r.failures++;
       if (live && r.open) this.hooks.failed?.(path, result.error);
+    } else {
+      // The write failed only in its answer: a sighting already showed its
+      // text on disk (taken as our own write landing, or adopted as text the
+      // tab holds), so the edit it carried is saved, like a write that
+      // answered. An earlier failure (this was its retry) no longer describes
+      // anything, and a new one would leave "Couldn't save" up over nothing
+      // unsaved.
+      r.failed = null;
     }
     if (!live) {
       this.settle(r);

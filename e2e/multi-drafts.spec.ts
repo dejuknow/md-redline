@@ -659,6 +659,10 @@ test.describe('Multiple comment drafts', () => {
     await expect
       .poll(() => post.evaluateAll((els) => (els.length === 0 ? 'adopted' : els[0].title)))
       .toMatch(/^(adopted|Waiting for the file to save)$/);
+    // The write did land, so once the watcher has seen it nothing reads as a
+    // failed save, whichever came first (#384).
+    await expect(page.locator('[data-save-failed-notice]')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: "Couldn't save. Show details" })).toHaveCount(0);
 
     await page.unroute('**/api/file');
     await page.reload();
