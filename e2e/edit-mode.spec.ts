@@ -30,6 +30,7 @@ import {
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
 import { withMod } from './helpers/shortcuts';
 import { grantClipboard } from './helpers/clipboard';
+import { waitForOverlayToSettle } from './helpers/overlay';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/edit-mode-doc.md');
@@ -107,7 +108,10 @@ test('edit mode is off until its beta setting is turned on', async ({ page }) =>
   await expect(page.locator('.fixed.inset-0').getByText('Edit document')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.locator('button[title*="Settings"]').click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await waitForOverlayToSettle(settings);
   await page.getByRole('switch', { name: 'Editing (beta)' }).click();
+  await waitForOverlayToSettle(settings);
   await page.keyboard.press('Escape');
   await pencil(page).click();
   await expect(editor(page)).toBeVisible();
