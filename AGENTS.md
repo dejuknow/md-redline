@@ -1547,7 +1547,11 @@ it can span several files.
   place of "Failed to reload file": reading again cannot help. A Retry refused
   the same way turns the failed reload into it, under the same rules as a
   Retry that gets the file (a newer failure, or a read begun since that got
-  the file, wins). useTabs' `readDisk` carries the refusal out of the read;
+  the file, wins). It clears the way a failed reload does (`isReloadError`):
+  a read begun after it that gets the file means the folder is readable
+  again, whatever gave it back, and a watcher frame on such a tab starts one.
+  Only 403 with "Access denied" counts as a refusal of the folder.
+  useTabs' `readDisk` carries the refusal out of the read;
   `readVersion` (the watcher's and background reads) still answers just
   null. A 404 stays a failed reload: a deleted file reaches the tab as the
   watcher's "gone" sighting. Allow retries every such tab

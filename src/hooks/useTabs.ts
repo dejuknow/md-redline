@@ -150,6 +150,15 @@ export function isAccessDeniedError(err: unknown): boolean {
   return err instanceof Error && err.message.startsWith('Access denied');
 }
 
+/**
+ * A load error on a tab that kept its document which a read that got the
+ * file shows to be over, the server reading it again: a failed reload, or
+ * one refused for its folder (access since given back by any route).
+ */
+export function isReloadError(kind: TabState['errorKind']): boolean {
+  return kind === 'generic' || kind === 'access-denied';
+}
+
 export function findAccessDeniedTabs(tabData: Map<string, TabState>): string[] {
   const out: string[] = [];
   for (const [, tab] of tabData) {
@@ -1228,7 +1237,7 @@ export function useTabs(options?: {
     const data = await readJsonResponse<FileResponse & ApiErrorPayload>(res);
     if (!res.ok) {
       const refusal = new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
-      return isAccessDeniedError(refusal)
+      return res.status === 403 && isAccessDeniedError(refusal)
         ? { version: null, accessDenied: refusal.message }
         : { version: null };
     }
@@ -1263,7 +1272,8 @@ export function useTabs(options?: {
       if (
         readStartedAt !== undefined &&
         // errorKind, not error: taking in a new version clears only the text.
-        tab?.errorKind === 'generic' &&
+        tab &&
+        isReloadError(tab.errorKind) &&
         tab.lastSaved &&
         !('gone' in version) &&
         readStartedAt > (tab.errorAt ?? -Infinity)
@@ -1368,7 +1378,7 @@ export function useTabs(options?: {
       if (readAt !== undefined && result !== 'stale-choice' && sameTab) {
         const good = goodReadRef.current.get(tab.instanceId) ?? -Infinity;
         goodReadRef.current.set(tab.instanceId, Math.max(good, readAt));
-        if (tab.errorKind === 'generic' && readAt > (tab.errorAt ?? -Infinity)) {
+        if (isReloadError(tab.errorKind) && readAt > (tab.errorAt ?? -Infinity)) {
           updateTab(key, { error: null, errorKind: null, errorAt: undefined });
         }
       }

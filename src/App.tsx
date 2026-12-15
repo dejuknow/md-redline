@@ -7,7 +7,7 @@ import {
   useLayoutEffect,
   type RefObject,
 } from 'react';
-import { DestinationTabDirtyError, useTabs, versionOf } from './hooks/useTabs';
+import { DestinationTabDirtyError, isReloadError, useTabs, versionOf } from './hooks/useTabs';
 import {
   heldKey,
   isGone,
@@ -5267,7 +5267,8 @@ export default function App() {
       observeDisk(event.path, version);
       const tab = getTabSnapshot(event.path);
       if (
-        tab?.errorKind === 'generic' &&
+        tab &&
+        isReloadError(tab.errorKind) &&
         tab.errorAt !== undefined &&
         !verifyingRef.current.has(event.path)
       ) {
