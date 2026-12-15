@@ -732,7 +732,7 @@ export function FileExplorer({
       )}
       {error && !data && !showAccessRequest && (
         <div className="flex-1 flex items-center justify-center text-xs text-danger px-3 text-center">
-          <span className="break-all">{error}</span>
+          <span className="wrap-anywhere">{error}</span>
         </div>
       )}
 

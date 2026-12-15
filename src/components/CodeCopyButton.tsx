@@ -23,11 +23,14 @@ interface Position {
 }
 
 /**
- * The code block a pointer event landed in, if it is one that can be copied:
+ * The code block an event landed in, if it is one that can be copied:
  * a fenced or indented block in the rendered document. Not one in the rendered
  * diff, whose text mixes the removed and added sides.
  */
-function codeBlockOf(target: EventTarget | null, container: HTMLElement): HTMLElement | null {
+export function codeBlockOf(
+  target: EventTarget | null,
+  container: HTMLElement,
+): HTMLElement | null {
   if (!(target instanceof Element)) return null;
   const pre = target.closest<HTMLElement>('pre');
   if (!pre || !container.contains(pre)) return null;

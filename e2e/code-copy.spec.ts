@@ -115,3 +115,21 @@ test('a drag through code that ends where the button was still opens the compose
 
   await expect(page.locator('[data-comment-form]')).toBeVisible({ timeout: 5000 });
 });
+
+test('the right-click menu copies the whole code block, with or without the button', async ({
+  page,
+}) => {
+  // A word inside the block: the selection menu, ending in Copy Code Block.
+  await page.locator('.prose pre').first().getByText('npm install').click({ button: 'right' });
+  const menu = page.locator('.context-menu-enter');
+  await expect(menu.getByText('Copy Code Block', { exact: true })).toBeVisible();
+  await menu.getByText('Copy Code Block', { exact: true }).click();
+  await expect.poll(() => clipboard(page)).toBe('npm install\nnpm run dev -- --port 4000');
+
+  // Blank space inside the block: a menu of just that item.
+  const box = (await page.locator('.prose pre').nth(1).boundingBox())!;
+  await page.mouse.click(box.x + box.width - 8, box.y + box.height - 4, { button: 'right' });
+  await expect(menu.locator('button')).toHaveText(['Copy Code Block']);
+  await menu.getByText('Copy Code Block', { exact: true }).click();
+  await expect.poll(() => clipboard(page)).toBe('CREATE TABLE notes (id INTEGER PRIMARY KEY);');
+});

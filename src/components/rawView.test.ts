@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildHighlightedHtml,
+  diffChunksOf,
+  type DisplayRow,
   escapeHtml,
   extractRawHeadings,
   rawRegions,
@@ -352,5 +354,43 @@ describe('buildHighlightedHtml output is unchanged', () => {
       const x = &quot;&lt;&amp;&gt;&quot;;
       \`\`\`</span>"
     `);
+  });
+});
+
+describe('diffChunksOf', () => {
+  const row = (type: DisplayRow['type'], marker?: true): DisplayRow => ({
+    type,
+    html: '',
+    lineNo: 1,
+    ...(marker ? { marker } : {}),
+  });
+
+  it('keeps one change across a comment-marker row inside it', () => {
+    const rows = [
+      row('same'),
+      row('removed'),
+      row('added'),
+      row('same', true),
+      row('removed'),
+      row('added'),
+      row('same'),
+    ];
+    expect(diffChunksOf(rows)).toEqual([{ startRow: 1, endRow: 5 }]);
+  });
+
+  it('ends a change at its last changed row, not at a marker row after it', () => {
+    const rows = [row('added'), row('same', true), row('same'), row('added')];
+    expect(diffChunksOf(rows)).toEqual([
+      { startRow: 0, endRow: 0 },
+      { startRow: 3, endRow: 3 },
+    ]);
+  });
+
+  it('splits changes at an unchanged content row', () => {
+    const rows = [row('added'), row('same'), row('removed'), row('same', true)];
+    expect(diffChunksOf(rows)).toEqual([
+      { startRow: 0, endRow: 0 },
+      { startRow: 2, endRow: 2 },
+    ]);
   });
 });

@@ -135,11 +135,40 @@ interface Props {
   onToggleMarker: (id: string) => void;
 }
 
-interface DisplayRow {
+export interface DisplayRow {
   type: 'same' | 'added' | 'removed';
   html: string;
   lineNo: number | undefined;
   sourceLineIndex?: number;
+  /**
+   * A comment-marker line of the new file, put back between the diff's rows.
+   * The diff compares the files without markers, so such a row says nothing
+   * about where one change ends.
+   */
+  marker?: true;
+}
+
+/**
+ * The diff's changes as row ranges: runs of changed rows, which a marker row
+ * between two changed rows does not split. The rendered view and the change
+ * count both see one change there, since neither has the marker in its diff.
+ */
+export function diffChunksOf(rows: DisplayRow[]): { startRow: number; endRow: number }[] {
+  const chunks: { startRow: number; endRow: number }[] = [];
+  let start = -1;
+  let lastChanged = -1;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.type !== 'same') {
+      if (start < 0) start = i;
+      lastChanged = i;
+    } else if (!row.marker && start >= 0) {
+      chunks.push({ startRow: start, endRow: lastChanged });
+      start = -1;
+    }
+  }
+  if (start >= 0) chunks.push({ startRow: start, endRow: lastChanged });
+  return chunks;
 }
 
 export interface RawRegion {
@@ -517,6 +546,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
             html: lineHtmls[nextRawIdx] ?? '',
             lineNo: nextRawIdx + 1,
             sourceLineIndex: nextRawIdx,
+            marker: true,
           });
         }
         nextRawIdx++;
@@ -561,23 +591,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
   // marker rows into the display, so the row indices used by prev/next
   // navigation and scroll-to-chunk must reflect the rendered row positions,
   // not the position of changes within the original diff line list.
-  const diffChunks = useMemo(() => {
-    const chunks: { startRow: number; endRow: number }[] = [];
-    let inChunk = false;
-    let start = 0;
-    for (let i = 0; i < displayRows.length; i++) {
-      const changed = displayRows[i].type !== 'same';
-      if (changed && !inChunk) {
-        inChunk = true;
-        start = i;
-      } else if (!changed && inChunk) {
-        inChunk = false;
-        chunks.push({ startRow: start, endRow: i - 1 });
-      }
-    }
-    if (inChunk) chunks.push({ startRow: start, endRow: displayRows.length - 1 });
-    return chunks;
-  }, [displayRows]);
+  const diffChunks = useMemo(() => diffChunksOf(displayRows), [displayRows]);
   // Each changed row's chunk, for the diff strip to measure.
   const chunkIndexByRow = useMemo(() => {
     const byRow = new Map<number, number>();

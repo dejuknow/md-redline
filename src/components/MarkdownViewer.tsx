@@ -41,12 +41,16 @@ import {
 } from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
 import { selectWordAtPoint } from '../lib/word-at-point';
+import { codeBlockOf, codeBlockText } from './CodeCopyButton';
 import { PROSE_CLASS } from '../editor/proseClass';
 import { captureViewportAnchor, viewportAnchorScrollTop } from '../lib/viewport-anchor';
 
 export interface ViewerContextMenuInfo {
-  /** 'selection' when user right-clicks on selected text; 'highlight' when on a comment mark */
-  type: 'selection' | 'highlight';
+  /**
+   * 'selection' when user right-clicks on selected text; 'highlight' when on a
+   * comment mark; 'code' when on a code block with neither.
+   */
+  type: 'selection' | 'highlight' | 'code';
   /** Comment IDs (only for 'highlight' type) */
   commentIds?: string[];
   /**
@@ -64,6 +68,13 @@ export interface ViewerContextMenuInfo {
    * occurrence hold the same string.
    */
   liveOffset?: number;
+  /**
+   * The text of the code block the menu was asked for over, as its copy
+   * button would copy it. Set alongside any type, so a selection or comment
+   * inside a block still offers the whole block: the hover button is the only
+   * other way to copy it, and a touch, a pen or a keyboard can't hover.
+   */
+  codeText?: string;
   /** Screen coordinates for the menu */
   x: number;
   y: number;
@@ -1257,6 +1268,18 @@ export const MarkdownViewer = memo(
       // would lock keyboard users out of this menu entirely.
       if (e.shiftKey && isSecondaryClick(e)) return;
 
+      const codeBlock = containerRef.current ? codeBlockOf(e.target, containerRef.current) : null;
+      const codeText = codeBlock ? codeBlockText(codeBlock) : undefined;
+      // Asks for a menu, and over a code block falls back to one that copies
+      // the block when the consumer refuses the menu asked for (a comment
+      // that is gone, a selection it cannot resolve): Copy Code Block stays
+      // one right-click away there.
+      const askMenu = (info: Omit<ViewerContextMenuInfo, 'codeText'>): boolean =>
+        onCtxMenu({ ...info, codeText }) ||
+        (codeText !== undefined &&
+          info.type !== 'code' &&
+          onCtxMenu({ type: 'code', codeText, x: info.x, y: info.y }));
+
       // A selection the reader just made wins over a comment it overlaps
       // (#88): selecting is the more deliberate act, and the comment menu
       // offered no Copy or Comment, so neither was reachable on text that
@@ -1271,7 +1294,7 @@ export const MarkdownViewer = memo(
       // IS the selection, so recognize a press on it directly.
       const target = e.target as HTMLElement;
       if (isOnPendingSelection(e)) {
-        if (onCtxMenu({ type: 'selection', x: e.clientX, y: e.clientY })) {
+        if (askMenu({ type: 'selection', x: e.clientX, y: e.clientY })) {
           e.preventDefault();
         }
         return;
@@ -1293,7 +1316,15 @@ export const MarkdownViewer = memo(
         const liveOffset = containerRef.current
           ? resolveSelection(containerRef.current)?.offset
           : undefined;
-        if (onCtxMenu({ type: 'selection', liveText, liveOffset, x: e.clientX, y: e.clientY })) {
+        if (
+          askMenu({
+            type: 'selection',
+            liveText,
+            liveOffset,
+            x: e.clientX,
+            y: e.clientY,
+          })
+        ) {
           e.preventDefault();
         }
         return;
@@ -1306,7 +1337,7 @@ export const MarkdownViewer = memo(
         // preventDefault only if a menu actually opened: the consumer refuses a
         // mark whose comment is gone, and eating the native menu for a menu
         // that never appears leaves the reader with no menu at all.
-        if (onCtxMenu({ type: 'highlight', commentIds: ids, x: e.clientX, y: e.clientY })) {
+        if (askMenu({ type: 'highlight', commentIds: ids, x: e.clientX, y: e.clientY })) {
           e.preventDefault();
         }
         return;
@@ -1318,7 +1349,15 @@ export const MarkdownViewer = memo(
       const liveText = sel?.toString().trim() ?? '';
       if (sel && liveText.length > 0 && containerRef.current?.contains(sel.anchorNode)) {
         const liveOffset = resolveSelection(containerRef.current)?.offset;
-        if (onCtxMenu({ type: 'selection', liveText, liveOffset, x: e.clientX, y: e.clientY })) {
+        if (
+          askMenu({
+            type: 'selection',
+            liveText,
+            liveOffset,
+            x: e.clientX,
+            y: e.clientY,
+          })
+        ) {
           e.preventDefault();
         }
         return;
@@ -1330,10 +1369,17 @@ export const MarkdownViewer = memo(
         ? selectWordAtPoint(e.clientX, e.clientY, containerRef.current)
         : null;
       if (word) {
-        if (onCtxMenu({ type: 'selection', liveText: word, x: e.clientX, y: e.clientY })) {
+        if (askMenu({ type: 'selection', liveText: word, x: e.clientX, y: e.clientY })) {
           e.preventDefault();
         }
         return;
+      }
+      // Blank space inside a code block (an indent, an empty line): the block
+      // itself is still something to copy.
+      if (codeText !== undefined) {
+        if (onCtxMenu({ type: 'code', codeText, x: e.clientX, y: e.clientY })) {
+          e.preventDefault();
+        }
       }
     };
 
