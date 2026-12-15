@@ -155,8 +155,8 @@ export function isAccessDeniedError(err: unknown): boolean {
  * file shows to be over, the server reading it again: a failed reload, or
  * one refused for its folder (access since given back by any route).
  */
-export function isReloadError(kind: TabState['errorKind']): boolean {
-  return kind === 'generic' || kind === 'access-denied';
+export function isReloadError(tab: Pick<TabState, 'errorKind' | 'lastSaved'>): boolean {
+  return !!tab.lastSaved && (tab.errorKind === 'generic' || tab.errorKind === 'access-denied');
 }
 
 export function findAccessDeniedTabs(tabData: Map<string, TabState>): string[] {
@@ -1273,8 +1273,7 @@ export function useTabs(options?: {
         readStartedAt !== undefined &&
         // errorKind, not error: taking in a new version clears only the text.
         tab &&
-        isReloadError(tab.errorKind) &&
-        tab.lastSaved &&
+        isReloadError(tab) &&
         !('gone' in version) &&
         readStartedAt > (tab.errorAt ?? -Infinity)
       ) {
@@ -1378,7 +1377,7 @@ export function useTabs(options?: {
       if (readAt !== undefined && result !== 'stale-choice' && sameTab) {
         const good = goodReadRef.current.get(tab.instanceId) ?? -Infinity;
         goodReadRef.current.set(tab.instanceId, Math.max(good, readAt));
-        if (isReloadError(tab.errorKind) && readAt > (tab.errorAt ?? -Infinity)) {
+        if (isReloadError(tab) && readAt > (tab.errorAt ?? -Infinity)) {
           updateTab(key, { error: null, errorKind: null, errorAt: undefined });
         }
       }

@@ -5268,7 +5268,7 @@ export default function App() {
       const tab = getTabSnapshot(event.path);
       if (
         tab &&
-        isReloadError(tab.errorKind) &&
+        isReloadError(tab) &&
         tab.errorAt !== undefined &&
         !verifyingRef.current.has(event.path)
       ) {
