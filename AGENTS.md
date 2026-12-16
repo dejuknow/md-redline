@@ -5519,7 +5519,7 @@ parent.
 **Where the panel was left.** `FileExplorer` unmounts whenever it is hidden
 (the Outline tab, a closed panel, focus mode), so it reports each folder it
 lists through `onRemember` as an `ExplorerMemory` (`dir`, plus the
-`initialDir` and `revealNonce` that last placed it), which `App` keeps in a
+`placement` and `revealNonce` that last placed it), which `App` keeps in a
 ref. On remount it browses the remembered `dir` only when both still match its
 props: a reveal, or a file opened from outside in another folder than the one
 the panel was placed in, moved the panel since and wins (an outside open into
@@ -5540,8 +5540,8 @@ says "Double-click to open <name>" and the row is `select-none` so the
 double-click selects no text. An open folder shows its subfolders, its markdown
 files and its own `N other files` line (closed by default, scrolls its first
 row into view when opened by click), or "Empty folder", "No access to this
-folder" (403) or the server's message; "Loading…" only once a first listing
-has taken 300ms. Rows indent 12px per level (`INDENT_PX`); folder rows carry a
+folder" (403) or the server's message; "Loading…" only once that folder's own
+first listing has taken 300ms (each loading listing carries `since`). Rows indent 12px per level (`INDENT_PX`); folder rows carry a
 16px chevron column (`CHEVRON_PX`), and files at a level that has folders leave
 that column blank so their icons line up (a root with no folders keeps the
 plain 12px). Any number of folders can be open, nested to any depth. The root
@@ -5618,8 +5618,11 @@ until each folder on the way has a listing tagged with it. A folder on the way
 that is not listed (a dot folder, gone, refused) falls back to listing the
 file's own folder, as before. The reveal is spent (its rename or flash request
 dropped) when the reader closes a folder on the way, goes to another folder, or
-the listing for it fails. A panel that unmounts mid-reveal resumes the folder it
-was served in and carries on in place from there (`adopt`). Only the effect run
+the listing for it fails, or a later placement (a file opened from outside, an
+opened folder) moves the panel on (`revealPlacementRef`). A panel that unmounts
+after the reveal's listing of the folder on screen landed resumes that folder
+and carries on in place from there (`adopt`); one that unmounts before goes to
+the file's folder, as a hidden panel's reveal does. Only the effect run
 for a new reveal nonce serves it in place (`handledRevealRef`), so a later
 placement goes where the app points it. A reveal of a folder alone (Open in Explorer, Open folder…, New
 File…), a reveal outside the folder on screen, and any reveal while the panel
@@ -5679,8 +5682,9 @@ file's row is on screen, else when its reveal is served (and drops it when the
 reveal is retired or fails, or a newer reveal replaces it; a request with no
 reveal of a file waits for the next listing). The field sits at its row's
 indent, and goes when its folder leaves the screen (another folder listed, or
-its folder closed). The request is then dropped, so hiding and showing the panel
-afterwards does not reopen it. Duplicate from the palette or tab menu does the
+its folder closed). `App` drops the request as soon as a mounted panel has seen
+it, so hiding and showing the panel afterwards does not reopen it; a request
+still waiting for its reveal when the panel hides is lost with it. Duplicate from the palette or tab menu does the
 same reveal and flashes the copy's row (`dupFlashPath`); it never opens the copy.
 New file opens the new file in a new active tab with edit mode on.
 

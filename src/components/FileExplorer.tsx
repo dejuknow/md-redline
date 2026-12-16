@@ -27,7 +27,7 @@ type BrowseResponse = BrowseResult & ApiErrorPayload;
  * its refresh lands.
  */
 type ChildListing =
-  | { status: 'loading'; gen: number; tag: number | null }
+  | { status: 'loading'; gen: number; tag: number | null; since: number }
   | { status: 'ok'; data: BrowseResult; gen: number; tag: number | null }
   | { status: 'error'; message: string; gen: number; tag: number | null };
 
@@ -540,7 +540,9 @@ export function FileExplorer({
     const seq = ++childSeqRef.current;
     childRequestRef.current.set(dir, { seq, gen });
     setChildListings((prev) =>
-      prev[dir] ? prev : { ...prev, [dir]: { status: 'loading', gen: -1, tag: null } },
+      prev[dir]
+        ? prev
+        : { ...prev, [dir]: { status: 'loading', gen: -1, tag: null, since: Date.now() } },
     );
     let next: ChildListing;
     try {
@@ -593,21 +595,25 @@ export function FileExplorer({
     });
   }, [forEachShownExpanded, childListings, loadChild]);
 
-  // "Loading…" under an expanded folder only once some first listing on
-  // screen is slow.
-  let childLoading = false;
+  // "Loading…" under an expanded folder only once its own first listing has
+  // taken LOADING_INDICATOR_DELAY_MS; a re-render is asked for at the next
+  // such moment.
+  const [, setLoadingTick] = useState(0);
+  let nextSlowAt = Infinity;
   forEachShownExpanded((dir) => {
-    if (!childListings[dir] || childListings[dir].status === 'loading') childLoading = true;
+    const entry = childListings[dir];
+    if (entry?.status !== 'loading') return;
+    const at = entry.since + LOADING_INDICATOR_DELAY_MS;
+    if (at > Date.now()) nextSlowAt = Math.min(nextSlowAt, at);
   });
-  const [childLoadingIsSlow, setChildLoadingIsSlow] = useState(false);
   useEffect(() => {
-    if (!childLoading) {
-      setChildLoadingIsSlow(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setChildLoadingIsSlow(true), LOADING_INDICATOR_DELAY_MS);
+    if (nextSlowAt === Infinity) return;
+    const timer = window.setTimeout(
+      () => setLoadingTick((n) => n + 1),
+      Math.max(0, nextSlowAt - Date.now()),
+    );
     return () => window.clearTimeout(timer);
-  }, [childLoading]);
+  }, [nextSlowAt]);
 
   // Opening an expanded folder's other files by click brings the first into view.
   useEffect(() => {
@@ -674,6 +680,9 @@ export function FileExplorer({
   // The reveal the effect below last acted on, so a later placement does not
   // serve an older pending reveal in place again.
   const handledRevealRef = useRef<number | null>(null);
+  // The placement a pending reveal came with: a later one (a file opened from
+  // outside, an opened folder) moves the panel on and spends it.
+  const revealPlacementRef = useRef<number | null>(null);
   // The reveal that fell back to listing the file's own folder.
   const revealFallbackRef = useRef<number | null>(null);
 
@@ -685,6 +694,7 @@ export function FileExplorer({
     const target = revealPathRef.current;
     const newReveal = revealNonce !== handledRevealRef.current;
     handledRevealRef.current = revealNonce;
+    if (newReveal) revealPlacementRef.current = placement;
     if (shown && target && newReveal && revealNonce !== consumedRevealRef.current) {
       const chain = foldersBelow(shown.dir, getParentDir(target));
       if (chain) {
@@ -783,6 +793,7 @@ export function FileExplorer({
       | { kind: 'abandon' }
       | { kind: 'adopt'; chain: string[] } => {
       if (!data) return { kind: 'wait' };
+      if (revealPlacementRef.current !== placedRef.current.placement) return { kind: 'abandon' };
       const rootFresh = dataRevealNonceRef.current === nonce;
       if (data.dir === fileDir)
         return rootFresh ? { kind: 'ready', listing: data } : { kind: 'wait' };
@@ -1442,9 +1453,10 @@ export function FileExplorer({
         {text}
       </div>
     );
-    if (!listing || listing.status === 'loading') {
+    if (!listing) return null;
+    if (listing.status === 'loading') {
       // Said only once it is slow, as the folder on screen does.
-      return childLoadingIsSlow ? note('Loading…') : null;
+      return Date.now() - listing.since >= LOADING_INDICATOR_DELAY_MS ? note('Loading…') : null;
     }
     if (listing.status === 'error') return note(listing.message, 'danger');
     const { directories, files, otherFiles = [] } = listing.data;

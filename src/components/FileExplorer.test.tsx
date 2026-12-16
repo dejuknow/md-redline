@@ -1857,6 +1857,32 @@ describe('FileExplorer: folders expanded in place', () => {
       await waitFor(() => expect(props.onRevealConsumed).toHaveBeenCalledWith(1));
     });
 
+    it('is spent by a later placement, which never falls back to the revealed folder', async () => {
+      const elsewhere = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/a': () => elsewhere.promise,
+        '/c': browseResult({
+          dir: '/c',
+          parent: '/',
+          files: [{ name: 'c.md', path: '/c/c.md' }],
+        }),
+      });
+      const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
+      const onRevealConsumed = vi.fn();
+      const { update } = setup({ onRevealConsumed, placement: 0 });
+      await screen.findByText('a.md');
+      // A reveal outside the folder on screen, then a file opened from
+      // outside before its folder has listed.
+      update({ initialDir: '/a', placement: 1, revealNonce: 1, revealPath: '/a/spec.md' });
+      update({ initialDir: '/c', placement: 2 });
+      expect(await screen.findByText('c.md')).toBeTruthy();
+      await waitFor(() => expect(onRevealConsumed).toHaveBeenCalledWith(1));
+      await settle();
+      expect(calls(fetchMock, '/a')).toBe(1);
+      expect(screen.getByText('c.md')).toBeTruthy();
+    });
+
     it('lists the file folder itself when a folder on the way is not listed', async () => {
       routeFetch({
         '/docs': docs,
