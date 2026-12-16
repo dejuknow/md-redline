@@ -1701,6 +1701,19 @@ describe('FileExplorer: folders expanded in place', () => {
     await waitFor(() => expect(scroll.mock.contexts).toContain(x));
   });
 
+  it('opening a closed folder that holds the active file does not scroll to it', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub });
+    setup({ activeFilePath: '/docs/sub/x.md' });
+    await screen.findByText('a.md');
+    const scroll = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
+    await settle();
+    scroll.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'sub' }), { detail: 1 });
+    expect(await screen.findByTitle('/docs/sub/x.md')).toBeTruthy();
+    await settle();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
   it('two quick clicks on the chevron open and close the folder, never go in', async () => {
     routeFetch({ '/docs': docs, '/docs/sub': sub });
     setup();

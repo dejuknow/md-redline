@@ -835,8 +835,8 @@ export function FileExplorer({
 
   // The last listing and active file the panel scrolled for: opening a folder
   // or a folder's listing landing must not pull the list back to the active
-  // file. Until the active file's row is on screen (it may sit in an open
-  // folder whose listing has not landed) the scroll stays owed.
+  // file. While the active file's row waits on an open folder's listing,
+  // the scroll stays owed.
   const scrolledForRef = useRef<{
     data: BrowseResult | null;
     active: string | null;
@@ -898,11 +898,20 @@ export function FileExplorer({
     const last = scrolledForRef.current;
     if (last.data === data && last.active === activeFilePath && last.found) return;
     const row = activeFileRef.current;
-    scrolledForRef.current = { data, active: activeFilePath, found: row !== null };
+    // Owed only while the file sits in open folders whose listing is on its
+    // way; opening a closed folder that holds it is the reader's own move.
+    const chain =
+      !row && activeFilePath && data ? foldersBelow(data.dir, getParentDir(activeFilePath)) : null;
+    const owed =
+      !!chain &&
+      chain.every((d) => expanded.has(d)) &&
+      chain.some((d) => childListings[d]?.status !== 'ok');
+    scrolledForRef.current = { data, active: activeFilePath, found: !owed };
     row?.scrollIntoView({ block: 'nearest' });
   }, [
     data,
     childListings,
+    expanded,
     activeFilePath,
     revealPath,
     revealNonce,
