@@ -2469,6 +2469,9 @@ describe('FileExplorer: folders expanded in place', () => {
       await renaming('/docs/sub/x.md', true);
       // /docs/sub/deep is open but x.md is not inside it.
       expect(fireEvent.mouseDown(folder('/docs/sub/deep'), { button: 0 })).toBe(true);
+      click(folder('/docs/sub/deep'));
+      expect(folder('/docs/sub/deep').getAttribute('aria-expanded')).toBe('false');
+      expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('half typed.md');
     });
   });
 

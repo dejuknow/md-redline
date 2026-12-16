@@ -5774,8 +5774,9 @@ meanwhile, or the setting is turned off; a folder whose row is not on screen is
 gone into as before. An empty folder drops its "Empty folder" note while the
 field is in it. Escape returns focus to the folder row, and closing the folder
 (or one above it) backs out too (`holdsField`). The same goes for a rename field
-whose file sits in that folder or below it: the rename is cancelled and the file
-keeps its old name (#449). The row's press keeps focus in the field so no blur
+whose file sits in that folder or below it: a rename not yet submitted is
+cancelled and the file keeps its old name (#449). One already submitted with
+Enter still completes; its field goes with the folder. The row's press keeps focus in the field so no blur
 commits it, and the click drops the field (`flushSync`) before focusing the row.
 A press with no click (dragged off, Ctrl-click) leaves the field as it was. The
 field sits at its row's indent, and goes when its folder leaves the screen (another folder listed, or
