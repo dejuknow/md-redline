@@ -156,8 +156,8 @@ Admins are exempt, so the release script can push its version commit.
 - `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
-- `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, a Pinned section with every pinned file (newest pin first, no time, a filled pin that unpins on hover or focus), then the five most recent unpinned files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a pin button and a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
-- `src/components/FileOpener.tsx`: the `Cmd+O` opener: an `Open file…` row (the system file picker), an `Open folder…` row (asks `POST /api/pick-folder?purpose=open` through `requestFolderPick` in `src/lib/pick-folder.ts` and shows the pick in the explorer; a failure toasts `Could not open folder` (only a 409, the trusted list being full, shows the server's message), a cancel is silent), then a Pinned group and a Recent group, both filtered by name or path (`fileRows`: pinned newest pin first, then recent most recent first); `RECENT_OFFSET` (2) is the one place that accounts for the two rows above the file rows. A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter after `classifyTypedPath` asks `GET /api/browse?dir=` with the raw string: 200 is a folder (shown in the explorer), 400 is a file (opened as a tab), 403/404/other falls back to the extension (`.md`/`.markdown` is a file), so a folder named `notes.md` opens as a folder. The fallback splits the path the way the server's OS does (App passes `/api/platform` as `hostPlatform`): on macOS and Linux only `/`, so `report\.md` is a markdown file; on Windows, or before the platform is known, `\` separates too. The same fallback applies when the server cannot be asked at all; a classification still pending when the opener closes, the query is edited, a newer Enter fires or another action (Open file, Open folder, a recent file) takes over is aborted and does nothing. Otherwise every edit to the query re-selects: the first matching file when there is one (a pinned match first, else the most recent), so Enter opens it, or the Open file row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each file row has a pin button (filled on a pinned row, which unpins), and each recent row a remove ×, both shown on the selected or hovered row and keeping focus in the input; `Cmd+D` (Apple platforms, where Ctrl+D stays the field's delete forward) or `Ctrl+D` (elsewhere) pins or unpins the selected row, once per press; selection follows the file into its new group, and back if the server refuses, until the reader moves it; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
+- `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, a Favorites section with every favorite (newest favorite first, no time, a filled star that removes it on hover or focus), then the five most recent non-favorite files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a star button and a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
+- `src/components/FileOpener.tsx`: the `Cmd+O` opener: an `Open file…` row (the system file picker), an `Open folder…` row (asks `POST /api/pick-folder?purpose=open` through `requestFolderPick` in `src/lib/pick-folder.ts` and shows the pick in the explorer; a failure toasts `Could not open folder` (only a 409, the trusted list being full, shows the server's message), a cancel is silent), then a Favorites group and a Recent group, both filtered by name or path (`fileRows`: favorites newest first, then recent most recent first); `RECENT_OFFSET` (2) is the one place that accounts for the two rows above the file rows. A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter after `classifyTypedPath` asks `GET /api/browse?dir=` with the raw string: 200 is a folder (shown in the explorer), 400 is a file (opened as a tab), 403/404/other falls back to the extension (`.md`/`.markdown` is a file), so a folder named `notes.md` opens as a folder. The fallback splits the path the way the server's OS does (App passes `/api/platform` as `hostPlatform`): on macOS and Linux only `/`, so `report\.md` is a markdown file; on Windows, or before the platform is known, `\` separates too. The same fallback applies when the server cannot be asked at all; a classification still pending when the opener closes, the query is edited, a newer Enter fires or another action (Open file, Open folder, a recent file) takes over is aborted and does nothing. Otherwise every edit to the query re-selects: the first matching file when there is one (a favorite match first, else the most recent), so Enter opens it, or the Open file row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each file row has a favorite button (filled on a favorite row, which removes it), and each recent row a remove ×, both shown on the selected or hovered row and keeping focus in the input; `Cmd+D` (Apple platforms, where Ctrl+D stays the field's delete forward) or `Ctrl+D` (elsewhere) adds or removes the selected row, once per press; selection follows the file into its new group, and back if the server refuses, until the reader moves it; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
 - `src/hooks/useComments.ts`: comment actions, handoff prompt generation, workflow logic
 - `src/hooks/useDraftSession.ts`: any number of unsent comment drafts per file: set aside on a new selection, Escape or a tab or view switch, resumed, posted, discarded and retargeted (see Unsent comment drafts); `src/hooks/useDraftStore.ts` keeps them on disk through `/api/comment-drafts`, `src/components/DraftCard.tsx` is the draft card, and `src/hooks/useCommentDrafts.ts` records which document the committed selection was made on
 - `src/hooks/useCardDrafts.ts`: unsent reply and edit drafts on comment cards, and each file's open card editor, kept per file across tab and view switches; `src/contexts/CardDraftsContext.tsx` hands them to the cards and their surfaces, and `src/components/CardDraftNotice.tsx` offers a draft whose card cannot take it back
@@ -318,7 +318,7 @@ insertion knows about and detection does not, is what silently loses comments.
 - `POST /api/files/rename` — `{ path, name }`. Renames inside the same folder, never over an existing name. Answers `{ path, warnings? }`
 - `POST /api/files/trash` — `{ path }`. Moves the file to the system Trash (`server/trash.ts`), never deleting it for good. Answers `{ ok: true, warnings? }`
   - All four are POST with a JSON body, so the Host, Sec-Fetch-Site, CORS and content-type guards cover them with no exception. Every one is refused with 403 unless the `enableEditMode` preference is on (`Editing is off. Turn on "Editing (beta)" in md-redline settings.`), and 403 outside the trusted folders (`resolveAndValidate`; a missing folder is 404). Only Markdown files: 400 `NOT_MARKDOWN`. A name that is empty, `.`, `..`, over 255 bytes, holds a separator, a control character or any of `< > : " | ? *` (refused on every platform, since on NTFS `spec.md:x` would write into an existing file), or that the filesystem refuses (Windows device names), is 400 `BAD_NAME`. Rename, duplicate and trash `lstat` the path as given and refuse a link: 400 `SYMLINK` (`<name> is a link. Rename or delete it in your file manager.`). Anything else that is not a regular file, such as a folder named `notes.md`, is the same 400 `SYMLINK` code with `<name> is not a file.`
-  - Codes: 403 `EDITING_OFF` (the setting is off), 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (the file was replaced while it moved, or, for rename, duplicate and trash, the path no longer resolves to the file validated before the lock), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is any of `'drafts'`, `'baseline'` and `'pins'` when the file moved but the comment drafts, the agent baseline or its pin did not follow it or go with it (rename moves a pin to the new path in place, trash unpins); the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
+  - Codes: 403 `EDITING_OFF` (the setting is off), 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (the file was replaced while it moved, or, for rename, duplicate and trash, the path no longer resolves to the file validated before the lock), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is any of `'drafts'`, `'baseline'` and `'favorites'` when the file moved but the comment drafts, the agent baseline or its favorite did not follow it or go with it (rename moves a favorite to the new path in place, trash removes it from Favorites); the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
   - Duplicate and trash run under the source's file lock; rename holds the locks of both the source and the destination (taken in sorted lock-key order, so two renames in opposite directions never wait on each other), so a save to the new name waits until the rename has committed or rolled back. Every per-file lock (`withFileLock` and the `PUT /api/file` queue) and the `FileActionTracker`'s busy marks and generations are keyed by `fileLockKey` (`server/file-lock-key.ts`): on `darwin` and `win32` the full path is NFC-normalized and lowercased, since the default volumes there treat `B.md`, `b.md` and a decomposed spelling as one file and a request for a name that does not exist yet keeps the spelling it was given; elsewhere the key is the exact path. Folding only ever joins keys, so at worst two files on a case-sensitive volume wait for each other. Paths that share a key take one lock (a case-only rename locks once). The `IN_REVIEW` check compares by the same key. Under the lock each route resolves the requested path and its folder again (`resolveAndValidate`) and refuses when the real path changed (409 `CHANGED`) or now lies outside the trusted folders (403).
   - Rename and trash mark their paths (rename: both names) busy in a `FileActionTracker` for the action's length, and the tracker also stamps the path with a generation each time an action starts on it. `resolveReviewPaths` notes the tracker's clock before resolving each path, and the session write rechecks, with no await before it, that no path is busy and none had an action start since it was checked, so a review cannot be admitted onto a file mid-action, or onto one an action started and finished on while a later path was being validated (400 `<path> is being renamed or moved to the Trash.`).
 - `GET /api/files?dir=` — list markdown files in a directory
@@ -633,7 +633,7 @@ checkedAt }`) is the server-owned npm registry cache, written only by the
   update checker, and `PUT /api/preferences` strips it from any client body;
   `updateDismissedVersion` is the viewer's per-version dismissal of the
   update notice and is written by the client like any other setting.
-- `GET /api/pinned-files` / `POST /api/pinned-files` — the reader's pinned files (`server/pinned-files.ts`, routes in `server/routes/pinned-files.ts`), kept in `~/.md-redline/pinned-files.json` as `{ version: 1, paths }`, newest pin first, at most 100. Not in `~/.md-redline.json`: an older server sharing the home rewrites preferences without keys it does not know and would drop them. GET answers `{ paths }`. POST takes one operation and answers `{ paths, path }`, the list after it and the canonical path, applied under the file lock so windows and processes never write a whole list over each other: `{ op: 'pin', path }` resolves the path as a read does (`~` expanded, relative to the server's folder, symlinks followed) and needs an existing file inside the allowed roots whose resolved path is markdown (else 400, 403 or 404), stored under that canonical path and moved to the front (the file is checked again under the lock, so a pin racing a rename or trash in another window is refused rather than left on a dead path; a new pin on a full list is 409, never dropping the oldest); `{ op: 'unpin', path }` drops, in one write, the path as given if it is pinned, else its canonical form when it still resolves (never both, so a path that now leads to another pinned file leaves that pin alone), with no access check, so a pin to a gone or untrusted file can always be removed. Paths are non-empty, at most 4096 characters, no NUL. Pinning reads and grants nothing. Renames and trashes in the app update the list themselves (see `POST /api/files/rename`)
+- `GET /api/favorite-files` / `POST /api/favorite-files` — the reader's favorites (`server/favorite-files.ts`, routes in `server/routes/favorite-files.ts`), kept in `~/.md-redline/favorite-files.json` as `{ version: 1, paths }`, newest favorite first, at most 100. Not in `~/.md-redline.json`: an older server sharing the home rewrites preferences without keys it does not know and would drop them. GET answers `{ paths }`. POST takes one operation and answers `{ paths, path }`, the list after it and the canonical path, applied under the file lock so windows and processes never write a whole list over each other: `{ op: 'add', path }` resolves the path as a read does (`~` expanded, relative to the server's folder, symlinks followed) and needs an existing file inside the allowed roots whose resolved path is markdown (else 400, 403 or 404), stored under that canonical path and moved to the front (the file is checked again under the lock, so a favorite racing a rename or trash in another window is refused rather than left on a dead path; a new favorite on a full list is 409, never dropping the oldest); `{ op: 'remove', path }` drops, in one write, the path as given if it is a favorite, else its canonical form when it still resolves (never both, so a path that now leads to another favorite leaves that favorite alone), with no access check, so a favorite for a gone or untrusted file can always be removed. Paths are non-empty, at most 4096 characters, no NUL. Adding a favorite reads nothing and grants nothing. Renames and trashes in the app update the list themselves (see `POST /api/files/rename`)
 - `POST /api/grant-access` — grant filesystem access to a new path
 - `POST /api/reveal` — show a file or folder in the OS file manager. Reveal only: nothing is ever opened or executed. A path that does not exist answers 404 `{ error: 'Not found' }` before any OS command runs. Linux asks `dbus-send` for `org.freedesktop.FileManager1.ShowItems` and, if that fails, falls back to `xdg-open` on a directory only (the folder itself, or a file's parent, passed as `<dir>/.` so a swapped-in file cannot be opened). Any D-Bus failure, including no reply within 5s (exec timeout 7s), takes that fallback. Windows accepts only explorer exit code 1 as success
 - `POST /api/shutdown` — graceful server shutdown
@@ -5828,7 +5828,7 @@ endings, unread replies, link-jump bookkeeping, client comment drafts and card
 drafts, recent files (same position), Back and Forward history, reading and
 scroll positions, the diff reference, and, on the server, the stored comment
 drafts (`moveDrafts`), the agent baseline (`BaselineStore.move`) and the file's
-pin (`renamePinnedFile`, same position; the page reads the list back). The old
+favorite (`renameFavoriteFile`, same position; the page reads the list back). The old
 path's watcher frames are ignored while the request is out, so the tab never
 flashes "file gone". A rename or trash that ends without moving the file (it
 failed, was refused after the flush, or an unclear answer was read as not done)
@@ -5871,8 +5871,8 @@ draft or a set-aside draft, never by an empty one or none. When the drafts did
 move, `release(from, to)` drops any draft load still out for either name, clears
 both loaded marks and reads the new name afresh (`loading` in `useDraftStore`);
 that read merges by rev like any load, so text typed while the rename was out
-and local deletes win over it. A `'pins'` warning toasts that the pin stayed
-with the old name (on a trash: that the file is still pinned). A `'baseline'`
+and local deletes win over it. A `'favorites'` warning toasts that the favorite stayed
+with the old name (on a trash: that the file is still a favorite). A `'baseline'`
 warning, and the drafts or baseline warning on a trash, shows nothing (the
 diff starts over, or a stale entry is left for a path that is gone).
 
@@ -5880,7 +5880,7 @@ diff starts over, or a stale entry is left for a path that is gone).
 (`closeTab(..., { forget: true })`), and the file leaves recent files, Back and
 Forward (`forgetPath`, so history skips it), reading positions, the diff
 reference, `FileSync`, unread replies and both kinds of comment drafts; the
-server drops its stored drafts and baseline and unpins it. The server never reports a move it
+server drops its stored drafts and baseline and removes it from Favorites. The server never reports a move it
 made as a failure: a failed follow-up comes back as `warnings`. A rename or
 trash whose answer is lost or unreadable (`uncertain`) is reconciled by listing
 the folder (`renameShownByListing`, `trashShownByListing` in
@@ -6447,7 +6447,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 | `Cmd+Shift+O`                                 | Toggle document outline                                                                                       |
 | `Cmd+.`                                       | Toggle focus mode                                                                                             |
 | `Cmd+O`                                       | Open file                                                                                                     |
-| `Cmd+D` _(file opener)_                       | Pin or unpin the selected file                                                                                |
+| `Cmd+D` _(file opener)_                       | Add or remove the selected file from Favorites                                                                |
 | `↑` / `↓` _(explorer row)_                    | Previous / next row showing                                                                                   |
 | `→` / `←` _(explorer row)_                    | Open a folder, or step to its first row / close it, or step to the folder above                               |
 | `Home` / `End` _(explorer row)_               | First / last row                                                                                              |
@@ -6675,7 +6675,7 @@ share a 140ms fade/scale enter motion via the `.overlay-backdrop-enter` and
 tabs (prev/next, new tab, close tab while one is open, reopen closed tab while one is left; their
 desktop keys show only inside the desktop app), view toggles (comments rail, file explorer, outline, raw/rendered, diff,
 edit document / stop editing),
-file ops (reload, open, open folder, mark reviewed, clear recent files while there are some, and Show in Finder and Pin this file / Unpin this file for the active tab, the first labeled per platform as
+file ops (reload, open, open folder, mark reviewed, clear recent files while there are some, and Show in Finder and Add this file to Favorites / Remove this file from Favorites for the active tab, the first labeled per platform as
 in the tab menu), settings, keyboard help, About md-redline (Settings on its About tab), undo (Undo delete /
 Undo diff reset, while the open file has one), all themes,
 comment bulk ops (resolve all, clear resolved, delete all, hand off to agent),
@@ -6692,14 +6692,14 @@ for a file whose comments are all resolved. Delete-all opens the same
 `ConfirmDialog` the rail kebab and list footer use (owned by `App`) instead of
 firing immediately.
 
-Pinned files (`usePinnedFiles`, `GET`/`POST /api/pinned-files`) sit above Recent
-in the opener and on the empty page, newest pin first; a pinned file is never
-listed under Recent. Pin or unpin from a row's pin button, `Cmd/Ctrl+D` in the
-opener, the palette's Pin this file / Unpin this file (active file), or Pin
-File / Unpin File in an explorer markdown row's menu and in a tab's menu (each
+Favorites (`useFavoriteFiles`, `GET`/`POST /api/favorite-files`) sit above Recent
+in the opener and on the empty page, newest favorite first; a favorite is never
+listed under Recent. Add or remove from a row's star button, `Cmd/Ctrl+D` in the
+opener, the palette's Add this file to Favorites / Remove this file from Favorites (active file), or Add to
+Favorites / Remove from Favorites in an explorer markdown row's menu and in a tab's menu (each
 in its own group, after Open in Background Tab and after Reopen Closed Tab;
-"Pin File", not "Pin", so the tab menu does not read as pinning the tab; left
-out of both menus until pins have loaded, as the palette command is; a click
+(named for Favorites so the tab menu does not read as adding the tab); left
+out of both menus until favorites have loaded, as the palette command is; a click
 does what its label said and nothing if the list already changed that way while
 the menu was open). Changes
 show at once and go to the server one at a time, in order; the list shown is
@@ -6708,29 +6708,29 @@ and an answer is applied only when nothing sent after it has been (so a read
 that started before a change cannot undo it). The list is read again when the
 window comes to the front and after a rename or a trash in the app. Requests
 time out after 10s, so one that never comes back cannot hold the rest. A failed
-pin or unpin closes the opener (it covers the toast layer), toasts and
-re-reads. When a pin lands under a canonical path other than the one sent, the
+add or remove closes the opener (it covers the toast layer), toasts and
+re-reads. When an add lands under a canonical path other than the one sent, the
 Recent entry switches to it (`onCanonicalPath`), and a tab that loads under
 another path than it asked for renames its Recent entry too (`onPathResolved`),
-so a file has one spelling across both lists; App remembers which spelling a pin
-was sent under (`canonicalPinPath`) so the opener's selection and the empty
-page's focus stay on the file. Until the first read has succeeded no pin or
-unpin is sent (which way a toggle goes is unknown): the palette leaves the
-command out, and a pin button re-reads and toasts. An unpinned file goes back to the
+so a file has one spelling across both lists; App remembers which spelling a favorite
+was sent under (`canonicalFavoritePath`) so the opener's selection and the empty
+page's focus stay on the file. Until the first read has succeeded no add or
+remove is sent (which way a toggle goes is unknown): the palette leaves the
+command out, and a star button re-reads and toasts. A file removed from Favorites goes back to the
 top of Recent (`bringRecentToFront`, keeping its opened time). On the empty
-page, pinning or unpinning from the keyboard moves focus to the same file's pin
-button in its new place. A pin to a file moved or deleted outside the app stays
-until unpinned; opening it shows the usual load error.
+page, adding or removing from the keyboard moves focus to the same file's favorite
+button in its new place. A favorite for a file moved or deleted outside the app stays
+until it is removed; opening it shows the usual load error.
 
-Recent files (`useRecentFiles`, saved in preferences) keep the newest unpinned
+Recent files (`useRecentFiles`, saved in preferences) keep the newest non-favorite
 files, 10 shown (`MAX_RECENT`) plus 5 spare (`RECENT_SPARE`, so a file opened
-under another spelling of a pinned file's path cannot push one out before it
-resolves), plus any pinned ones, so opening pinned files never pushes unpinned
-ones out; until the pinned list has loaded a trim keeps up to
-`MAX_RECENT + RECENT_SPARE + MAX_PINNED` rather than drop entries that may be
-pinned. Clear keeps pinned files' entries. App lists only the unpinned ones
-(`unpinnedRecentFiles`), and none until the first read of the pins has finished
-(`settled`), so a pinned file never flashes under Recent and Clear cannot run
+under another spelling of a favorite's path cannot push one out before it
+resolves), plus any favorites, so opening favorites never pushes non-favorite
+ones out; until the favorites list has loaded a trim keeps up to
+`MAX_RECENT + RECENT_SPARE + MAX_FAVORITES` rather than drop entries that may be
+a favorite. Clear keeps the entries of favorites. App lists only the non-favorite ones
+(`nonFavoriteRecentFiles`), and none until the first read of the favorites has finished
+(`settled`), so a favorite never flashes under Recent and Clear cannot run
 before it knows what to keep. They can be removed
 one at a time (the × on a row in the empty page or the opener) or cleared (the
 empty page's Clear, the opener's Clear, or the palette). Every clear goes through

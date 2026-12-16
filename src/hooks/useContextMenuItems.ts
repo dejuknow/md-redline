@@ -26,9 +26,9 @@ export interface MenuFileActions {
   canTrash: boolean;
 }
 
-/** Pin File / Unpin File, once the pinned list has been read. */
-export interface MenuPinActions {
-  isPinned: (path: string) => boolean;
+/** Add to Favorites / Remove from Favorites, once the favorites list has been read. */
+export interface MenuFavoriteActions {
+  isFavorite: (path: string) => boolean;
   toggle: (path: string) => void;
 }
 
@@ -97,8 +97,8 @@ export interface UseContextMenuItemsParams {
   sidebarCtxMenu: ContextMenuInstance;
   /** Null while the setting is off: the menus offer none of the file actions. */
   fileActions?: MenuFileActions | null;
-  /** Null until the pinned list has loaded: which way a toggle goes is unknown before. */
-  pinActions?: MenuPinActions | null;
+  /** Null until the favorites list has loaded: which way a toggle goes is unknown before. */
+  favoriteActions?: MenuFavoriteActions | null;
 }
 
 /**
@@ -164,7 +164,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     tabCtxMenu,
     sidebarCtxMenu,
     fileActions = null,
-    pinActions = null,
+    favoriteActions = null,
   } = params;
 
   const [ctxMenuItems, setCtxMenuItems] = useState<ContextMenuEntry[]>([]);
@@ -404,24 +404,24 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     [pageIsLocal, revealLabel, revealInFinder, copy],
   );
 
-  /** Pin File / Unpin File with the divider after it, or nothing before pins load. */
-  const pinItems = useCallback(
+  /** Add to Favorites / Remove from Favorites with the divider after it, or nothing before favorites load. */
+  const favoriteItems = useCallback(
     (path: string): ContextMenuEntry[] => {
-      if (!pinActions) return [];
-      const wasPinned = pinActions.isPinned(path);
+      if (!favoriteActions) return [];
+      const wasFavorite = favoriteActions.isFavorite(path);
       return [
         {
-          label: wasPinned ? 'Unpin File' : 'Pin File',
+          label: wasFavorite ? 'Remove from Favorites' : 'Add to Favorites',
           // Do what the label said: if the list changed while the menu was
           // open (another window, a focus refresh), the file is already there.
           onClick: () => {
-            if (pinActions.isPinned(path) === wasPinned) pinActions.toggle(path);
+            if (favoriteActions.isFavorite(path) === wasFavorite) favoriteActions.toggle(path);
           },
         },
         { type: 'divider' as const },
       ];
     },
-    [pinActions],
+    [favoriteActions],
   );
 
   const handleExplorerContextMenu = useCallback(
@@ -457,7 +457,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
             },
           },
           { type: 'divider' as const },
-          ...pinItems(info.path),
+          ...favoriteItems(info.path),
           ...(fileActions
             ? [
                 { label: 'Rename…', onClick: () => fileActions.rename(info.path) },
@@ -514,7 +514,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       revealDirInExplorer,
       otherFileMenuItems,
       fileActions,
-      pinItems,
+      favoriteItems,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,
@@ -582,7 +582,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           disabled: !canReopenClosedTab,
         },
         { type: 'divider' as const },
-        ...pinItems(info.filePath),
+        ...favoriteItems(info.filePath),
         {
           label: 'Reveal in Explorer Sidebar',
           disabled: parentDir === null,
@@ -628,7 +628,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       copy,
       revealDirInExplorer,
       fileActions,
-      pinItems,
+      favoriteItems,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,

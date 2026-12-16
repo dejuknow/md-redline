@@ -2,16 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getPathBasename } from '../lib/path-utils';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 
-export interface PinnedFile {
+export interface FavoriteFile {
   path: string;
   name: string;
 }
 
-type PinOp = { op: 'pin' | 'unpin'; path: string };
-type PinsResponse = { paths?: unknown; path?: unknown } & ApiErrorPayload;
+type FavoriteOp = { op: 'add' | 'remove'; path: string };
+type FavoritesResponse = { paths?: unknown; path?: unknown } & ApiErrorPayload;
 
-/** The server keeps at most this many (MAX_PINNED_FILES in server/pinned-files.ts). */
-export const MAX_PINNED = 100;
+/** The server keeps at most this many (MAX_FAVORITE_FILES in server/favorite-files.ts). */
+export const MAX_FAVORITES = 100;
 
 /**
  * Ceiling on one request. The server answers from a small local file, so a
@@ -24,49 +24,49 @@ function sameList(a: string[] | null, b: string[]): boolean {
   return a !== null && a.length === b.length && a.every((p, i) => p === b[i]);
 }
 
-function pathsOf(data: PinsResponse | null): string[] | null {
+function pathsOf(data: FavoritesResponse | null): string[] | null {
   return data && Array.isArray(data.paths)
     ? data.paths.filter((p): p is string => typeof p === 'string')
     : null;
 }
 
 /** What the list will be once `ops` land, in order, on `paths`. */
-export function applyPinOps(paths: string[], ops: PinOp[]): string[] {
+export function applyFavoriteOps(paths: string[], ops: FavoriteOp[]): string[] {
   let out = paths;
   for (const { op, path } of ops) {
     out = out.filter((p) => p !== path);
-    if (op === 'pin') out = [path, ...out];
+    if (op === 'add') out = [path, ...out];
   }
   return out;
 }
 
 interface Options {
-  /** A pin or unpin the server refused or never answered. */
+  /** An add or remove the server refused or never answered. */
   onError?: (message: string) => void;
   /**
-   * A pin landed under another spelling of its path (the server keeps the
+   * An add landed under another spelling of its path (the server keeps the
    * canonical one: symlinks followed, `~` expanded), so other lists holding
-   * the spelling it was pinned by can switch to the stored one.
+   * the spelling it was added by can switch to the stored one.
    */
   onCanonicalPath?: (given: string, canonical: string) => void;
 }
 
 /**
- * The reader's pinned files, newest pin first, kept on disk by the server
- * (`/api/pinned-files`). Each change is one pin or unpin, sent one at a time
+ * The reader's favorites, newest first, kept on disk by the server
+ * (`/api/favorite-files`). Each change is one add or remove, sent one at a time
  * so they reach the server in the order they were made; the list shown is the
  * last list the server answered with the changes still on their way applied
  * over it. The list is read again when the window comes back to the front,
- * which picks up pins made in another window, and (through `refresh`) after a
+ * which picks up favorites made in another window, and (through `refresh`) after a
  * rename or a trash, which the server applies to the list itself.
  */
-export function usePinnedFiles({ onError, onCanonicalPath }: Options = {}) {
+export function useFavoriteFiles({ onError, onCanonicalPath }: Options = {}) {
   // The server's list, null until the first read lands.
   const [confirmed, setConfirmed] = useState<string[] | null>(null);
   // True once the first read has finished, whether or not it succeeded.
   const [settled, setSettled] = useState(false);
-  const [pending, setPending] = useState<PinOp[]>([]);
-  const pendingRef = useRef<PinOp[]>([]);
+  const [pending, setPending] = useState<FavoriteOp[]>([]);
+  const pendingRef = useRef<FavoriteOp[]>([]);
   const sendingRef = useRef(false);
   // Every request takes the next number when it is sent; an answer is applied
   // only when no later-sent request has been applied already, so a read that
@@ -97,10 +97,10 @@ export function usePinnedFiles({ onError, onCanonicalPath }: Options = {}) {
   const read = useCallback(async () => {
     const seq = ++seqRef.current;
     try {
-      const res = await fetch('/api/pinned-files', {
+      const res = await fetch('/api/favorite-files', {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-      const paths = pathsOf(await readJsonResponse<PinsResponse>(res));
+      const paths = pathsOf(await readJsonResponse<FavoritesResponse>(res));
       if (res.ok && paths) accept(seq, paths);
     } catch {
       // Unreachable server: keep what is shown; the next focus reads again.
@@ -123,25 +123,25 @@ export function usePinnedFiles({ onError, onCanonicalPath }: Options = {}) {
         const seq = ++seqRef.current;
         let failed: string | null = null;
         try {
-          const res = await fetch('/api/pinned-files', {
+          const res = await fetch('/api/favorite-files', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(next),
             signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           });
-          const data = await readJsonResponse<PinsResponse>(res);
+          const data = await readJsonResponse<FavoritesResponse>(res);
           const paths = pathsOf(data);
           if (res.ok && paths) {
             accept(seq, paths);
             const canonical = typeof data?.path === 'string' ? data.path : null;
-            if (next.op === 'pin' && canonical && canonical !== next.path && mountedRef.current) {
+            if (next.op === 'add' && canonical && canonical !== next.path && mountedRef.current) {
               onCanonicalPathRef.current?.(next.path, canonical);
             }
           } else {
-            failed = getApiErrorMessage(res, data, 'Could not save pinned files');
+            failed = getApiErrorMessage(res, data, 'Could not save favorites');
           }
         } catch {
-          failed = 'Could not reach md-redline to save pinned files';
+          failed = 'Could not reach md-redline to save favorites';
         }
         pendingRef.current = pendingRef.current.slice(1);
         if (mountedRef.current) setPending(pendingRef.current);
@@ -149,7 +149,7 @@ export function usePinnedFiles({ onError, onCanonicalPath }: Options = {}) {
           refreshWantedRef.current = true;
           const name = getPathBasename(next.path) || next.path;
           onErrorRef.current?.(
-            `${next.op === 'pin' ? 'Could not pin' : 'Could not unpin'} ${name}: ${failed}`,
+            `${next.op === 'add' ? `Could not add ${name} to Favorites` : `Could not remove ${name} from Favorites`}: ${failed}`,
           );
         }
       }
@@ -163,7 +163,7 @@ export function usePinnedFiles({ onError, onCanonicalPath }: Options = {}) {
   }, [accept, read]);
 
   const enqueue = useCallback(
-    (op: PinOp) => {
+    (op: FavoriteOp) => {
       pendingRef.current = [...pendingRef.current, op];
       setPending(pendingRef.current);
       void drain();
@@ -184,21 +184,21 @@ export function usePinnedFiles({ onError, onCanonicalPath }: Options = {}) {
     };
   }, [read, refresh]);
 
-  const paths = useMemo(() => applyPinOps(confirmed ?? [], pending), [confirmed, pending]);
-  const pinnedSet = useMemo(() => new Set(paths), [paths]);
-  const pinnedFiles = useMemo<PinnedFile[]>(
+  const paths = useMemo(() => applyFavoriteOps(confirmed ?? [], pending), [confirmed, pending]);
+  const favoriteSet = useMemo(() => new Set(paths), [paths]);
+  const favoriteFiles = useMemo<FavoriteFile[]>(
     () => paths.map((path) => ({ path, name: getPathBasename(path) || path })),
     [paths],
   );
-  const isPinned = useCallback((path: string) => pinnedSet.has(path), [pinnedSet]);
+  const isFavorite = useCallback((path: string) => favoriteSet.has(path), [favoriteSet]);
 
-  const togglePin = useCallback(
-    (path: string) => enqueue({ op: pinnedSet.has(path) ? 'unpin' : 'pin', path }),
-    [enqueue, pinnedSet],
+  const toggleFavorite = useCallback(
+    (path: string) => enqueue({ op: favoriteSet.has(path) ? 'remove' : 'add', path }),
+    [enqueue, favoriteSet],
   );
 
   /** Whether the list has been read from the server yet. */
   const loaded = confirmed !== null;
 
-  return { pinnedFiles, isPinned, togglePin, refresh, loaded, settled };
+  return { favoriteFiles, isFavorite, toggleFavorite, refresh, loaded, settled };
 }

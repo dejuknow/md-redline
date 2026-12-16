@@ -1,15 +1,15 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { getPathBasename } from '../lib/path-utils';
 import { fetchPreferences, savePreferencesToDisk } from '../lib/preferences-client';
-import { MAX_PINNED } from './usePinnedFiles';
+import { MAX_FAVORITES } from './useFavoriteFiles';
 
-/** How many unpinned files Recent shows. Pinned files are kept on top of these. */
+/** How many non-favorite files Recent shows. Favorites are kept on top of these. */
 export const MAX_RECENT = 10;
 /**
- * Unpinned entries kept beyond what Recent shows. A file opened under another
+ * Non-favorite entries kept beyond what Recent shows. A file opened under another
  * spelling of its path (a symlink, `~/`) is added under that spelling and only
  * renamed to the path it loads under once it loads; if that turns out to be a
- * pinned file, the entry it pushed past the tenth is still here to show.
+ * favorite, the entry it pushed past the tenth is still here to show.
  */
 const RECENT_SPARE = 5;
 
@@ -20,40 +20,41 @@ export interface RecentFile {
 }
 
 /**
- * Keeps the newest MAX_RECENT (+ RECENT_SPARE) unpinned files, and every pinned one: pinned
+ * Keeps the newest MAX_RECENT (+ RECENT_SPARE) non-favorite files, and every favorite. Favorite
  * files are not shown under Recent, so they must not push out the files that
  * are.
  */
 function trimRecent(
   list: RecentFile[],
-  isPinned: (path: string) => boolean,
+  isFavorite: (path: string) => boolean,
   keep: number,
 ): RecentFile[] {
-  let unpinned = 0;
-  return list.filter((f) => isPinned(f.path) || ++unpinned <= keep);
+  let nonFavorites = 0;
+  return list.filter((f) => isFavorite(f.path) || ++nonFavorites <= keep);
 }
 
 interface Options {
-  /** Whether a file is pinned, for trimming (see trimRecent) and Clear. */
-  isPinned?: (path: string) => boolean;
+  /** Whether a file is a favorite, for trimming (see trimRecent) and Clear. */
+  isFavorite?: (path: string) => boolean;
   /**
-   * False until the pinned list has been read. Until then no file is known to
-   * be pinned, so a trim keeps room for every pin rather than drop entries
-   * that may turn out to be pinned.
+   * False until the favorites list has been read. Until then no file is known to
+   * be a favorite, so a trim keeps room for every favorite rather than drop entries
+   * that may turn out to be favorites.
    */
-  pinsLoaded?: boolean;
+  favoritesLoaded?: boolean;
 }
 
-export function useRecentFiles({ isPinned, pinsLoaded = true }: Options = {}) {
-  const isPinnedRef = useRef(isPinned);
-  isPinnedRef.current = isPinned;
-  const pinsLoadedRef = useRef(pinsLoaded);
-  pinsLoadedRef.current = pinsLoaded;
+export function useRecentFiles({ isFavorite, favoritesLoaded = true }: Options = {}) {
+  const isFavoriteRef = useRef(isFavorite);
+  isFavoriteRef.current = isFavorite;
+  const favoritesLoadedRef = useRef(favoritesLoaded);
+  favoritesLoadedRef.current = favoritesLoaded;
   const trim = useCallback((list: RecentFile[]) => {
-    const pinned = isPinnedRef.current;
-    if (!pinned) return trimRecent(list, () => false, MAX_RECENT);
-    if (!pinsLoadedRef.current) return list.slice(0, MAX_RECENT + RECENT_SPARE + MAX_PINNED);
-    return trimRecent(list, pinned, MAX_RECENT + RECENT_SPARE);
+    const isFavoriteNow = isFavoriteRef.current;
+    if (!isFavoriteNow) return trimRecent(list, () => false, MAX_RECENT);
+    if (!favoritesLoadedRef.current)
+      return list.slice(0, MAX_RECENT + RECENT_SPARE + MAX_FAVORITES);
+    return trimRecent(list, isFavoriteNow, MAX_RECENT + RECENT_SPARE);
   }, []);
   const [recentFiles, setRecentFiles] = useState<RecentFile[]>([]);
   // The live list. Every change is computed from it and writes it at once,
@@ -166,13 +167,13 @@ export function useRecentFiles({ isPinned, pinsLoaded = true }: Options = {}) {
   );
 
   /**
-   * Empties the list and returns what it held, for an Undo. Pinned files keep
-   * their entries: they are not shown under Recent, and an unpin brings them
+   * Empties the list and returns what it held, for an Undo. Favorites keep
+   * their entries: they are not shown under Recent, and removing a favorite brings them
    * back there.
    */
   const clearRecentFiles = useCallback((): RecentFile[] => {
-    const pinned = pinsLoadedRef.current ? isPinnedRef.current : undefined;
-    const keep = (f: RecentFile) => (pinned ? pinned(f.path) : false);
+    const isFavoriteNow = favoritesLoadedRef.current ? isFavoriteRef.current : undefined;
+    const keep = (f: RecentFile) => (isFavoriteNow ? isFavoriteNow(f.path) : false);
     const removed = listRef.current.filter((f) => !keep(f));
     commit((prev) => {
       const kept = prev.filter(keep);
@@ -182,7 +183,7 @@ export function useRecentFiles({ isPinned, pinsLoaded = true }: Options = {}) {
   }, [commit]);
 
   /**
-   * An unpinned file goes back to the top of Recent, keeping when it was last
+   * A non-favorite file goes back to the top of Recent, keeping when it was last
    * opened, so it lands where the reader just saw it go.
    */
   const bringRecentToFront = useCallback(

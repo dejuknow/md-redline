@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyPinOps, usePinnedFiles } from './usePinnedFiles';
+import { applyFavoriteOps, useFavoriteFiles } from './useFavoriteFiles';
 
 interface Pending {
   method: string;
@@ -57,89 +57,89 @@ async function mount(
   onCanonicalPath?: (given: string, canonical: string) => void,
 ) {
   autoGet = initial;
-  const hook = renderHook(() => usePinnedFiles({ onError, onCanonicalPath }));
+  const hook = renderHook(() => useFavoriteFiles({ onError, onCanonicalPath }));
   await act(async () => {
     gets()[0].resolve(autoGet);
   });
   return hook;
 }
 
-const paths = (r: { current: ReturnType<typeof usePinnedFiles> }) =>
-  r.current.pinnedFiles.map((f) => f.path);
+const paths = (r: { current: ReturnType<typeof useFavoriteFiles> }) =>
+  r.current.favoriteFiles.map((f) => f.path);
 
-describe('applyPinOps', () => {
-  it('pins to the front and moves an existing pin to the front', () => {
-    expect(applyPinOps(['/a', '/b'], [{ op: 'pin', path: '/c' }])).toEqual(['/c', '/a', '/b']);
-    expect(applyPinOps(['/a', '/b'], [{ op: 'pin', path: '/b' }])).toEqual(['/b', '/a']);
+describe('applyFavoriteOps', () => {
+  it('adds to the front and moves an existing favorite to the front', () => {
+    expect(applyFavoriteOps(['/a', '/b'], [{ op: 'add', path: '/c' }])).toEqual(['/c', '/a', '/b']);
+    expect(applyFavoriteOps(['/a', '/b'], [{ op: 'add', path: '/b' }])).toEqual(['/b', '/a']);
   });
 
-  it('unpins, and ignores an unpin of an absent path', () => {
-    expect(applyPinOps(['/a', '/b'], [{ op: 'unpin', path: '/a' }])).toEqual(['/b']);
-    expect(applyPinOps(['/a'], [{ op: 'unpin', path: '/z' }])).toEqual(['/a']);
+  it('removes, and ignores a remove of an absent path', () => {
+    expect(applyFavoriteOps(['/a', '/b'], [{ op: 'remove', path: '/a' }])).toEqual(['/b']);
+    expect(applyFavoriteOps(['/a'], [{ op: 'remove', path: '/z' }])).toEqual(['/a']);
   });
 
   it('applies ops in order and does not mutate the input', () => {
     const input = ['/a'];
-    const out = applyPinOps(input, [
-      { op: 'pin', path: '/b' },
-      { op: 'unpin', path: '/b' },
-      { op: 'pin', path: '/c' },
+    const out = applyFavoriteOps(input, [
+      { op: 'add', path: '/b' },
+      { op: 'remove', path: '/b' },
+      { op: 'add', path: '/c' },
     ]);
     expect(out).toEqual(['/c', '/a']);
     expect(input).toEqual(['/a']);
   });
 
   it('returns the same content for no ops', () => {
-    expect(applyPinOps(['/a'], [])).toEqual(['/a']);
+    expect(applyFavoriteOps(['/a'], [])).toEqual(['/a']);
   });
 });
 
-describe('usePinnedFiles', () => {
+describe('useFavoriteFiles', () => {
   it('hydrates from GET with names derived from paths', async () => {
     const { result } = await mount(['/docs/a.md', '/docs/b.md']);
-    expect(result.current.pinnedFiles).toEqual([
+    expect(result.current.favoriteFiles).toEqual([
       { path: '/docs/a.md', name: 'a.md' },
       { path: '/docs/b.md', name: 'b.md' },
     ]);
-    expect(result.current.isPinned('/docs/a.md')).toBe(true);
-    expect(result.current.isPinned('/docs/zzz.md')).toBe(false);
+    expect(result.current.isFavorite('/docs/a.md')).toBe(true);
+    expect(result.current.isFavorite('/docs/zzz.md')).toBe(false);
   });
 
-  it('togglePin shows the change at once and sends POST {op,path}', async () => {
+  it('toggleFavorite shows the change at once and sends POST {op,path}', async () => {
     const { result } = await mount(['/docs/a.md']);
-    act(() => result.current.togglePin('/docs/b.md'));
+    act(() => result.current.toggleFavorite('/docs/b.md'));
     expect(paths(result)).toEqual(['/docs/b.md', '/docs/a.md']);
     expect(posts()).toHaveLength(1);
-    expect(posts()[0].body).toEqual({ op: 'pin', path: '/docs/b.md' });
+    expect(posts()[0].body).toEqual({ op: 'add', path: '/docs/b.md' });
     await act(async () => posts()[0].resolve(['/docs/b.md', '/docs/a.md']));
     expect(paths(result)).toEqual(['/docs/b.md', '/docs/a.md']);
   });
 
-  it('sends an unpin for an already pinned path', async () => {
+  it('sends a remove for an path that is already a favorite', async () => {
     const { result } = await mount(['/docs/a.md']);
-    act(() => result.current.togglePin('/docs/a.md'));
+    act(() => result.current.toggleFavorite('/docs/a.md'));
     expect(paths(result)).toEqual([]);
-    expect(posts()[0].body).toEqual({ op: 'unpin', path: '/docs/a.md' });
+    expect(posts()[0].body).toEqual({ op: 'remove', path: '/docs/a.md' });
   });
 
-  it('sends two quick toggles one after another and ends unpinned', async () => {
+  it('sends two quick toggles one after another and ends removed', async () => {
     const { result } = await mount([]);
     act(() => {
-      result.current.togglePin('/docs/a.md');
+      result.current.toggleFavorite('/docs/a.md');
     });
     await flush();
     act(() => {
-      result.current.togglePin('/docs/a.md');
+      result.current.toggleFavorite('/docs/a.md');
     });
     expect(paths(result)).toEqual([]);
     expect(posts()).toHaveLength(1);
-    expect(posts()[0].body).toEqual({ op: 'pin', path: '/docs/a.md' });
+    expect(posts()[0].body).toEqual({ op: 'add', path: '/docs/a.md' });
 
     await act(async () => posts()[0].resolve(['/docs/a.md']));
-    // Optimistic state still shows unpinned while the unpin is on its way.
+    // Optimistic state still shows the file removed while the remove is on its way.
     expect(paths(result)).toEqual([]);
     expect(posts()).toHaveLength(2);
-    expect(posts()[1].body).toEqual({ op: 'unpin', path: '/docs/a.md' });
+    expect(posts()[1].body).toEqual({ op: 'remove', path: '/docs/a.md' });
 
     await act(async () => posts()[1].resolve([]));
     expect(paths(result)).toEqual([]);
@@ -152,7 +152,7 @@ describe('usePinnedFiles', () => {
       window.dispatchEvent(new Event('focus'));
     });
     expect(gets()).toHaveLength(2);
-    act(() => result.current.togglePin('/docs/a.md'));
+    act(() => result.current.toggleFavorite('/docs/a.md'));
     expect(posts()).toHaveLength(1);
     await act(async () => posts()[0].resolve(['/docs/a.md']));
     expect(paths(result)).toEqual(['/docs/a.md']);
@@ -163,10 +163,10 @@ describe('usePinnedFiles', () => {
   it('a failed POST calls onError and refetches', async () => {
     const onError = vi.fn();
     const { result } = await mount([], onError);
-    act(() => result.current.togglePin('/docs/a.md'));
+    act(() => result.current.toggleFavorite('/docs/a.md'));
     await act(async () => posts()[0].resolve([], 403));
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0][0]).toContain('Could not pin a.md');
+    expect(onError.mock.calls[0][0]).toContain('Could not add a.md to Favorites');
     expect(onError.mock.calls[0][0]).toContain('nope');
     expect(gets()).toHaveLength(2);
     await act(async () => gets()[1].resolve([]));
@@ -179,14 +179,14 @@ describe('usePinnedFiles', () => {
     (globalThis.fetch as ReturnType<typeof vi.fn>).mockImplementationOnce(() =>
       Promise.reject(new Error('down')),
     );
-    act(() => result.current.togglePin('/docs/a.md'));
+    act(() => result.current.toggleFavorite('/docs/a.md'));
     await flush();
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0][0]).toContain('Could not unpin a.md');
+    expect(onError.mock.calls[0][0]).toContain('Could not remove a.md from Favorites');
     expect(gets()).toHaveLength(2);
   });
 
-  it('window focus triggers a refetch that picks up other windows pins', async () => {
+  it('window focus triggers a refetch that picks up favorites from other windows', async () => {
     const { result } = await mount(['/docs/a.md']);
     act(() => {
       window.dispatchEvent(new Event('focus'));
@@ -198,7 +198,7 @@ describe('usePinnedFiles', () => {
 
   it('a focus during a send refetches only after it lands', async () => {
     const { result } = await mount([]);
-    act(() => result.current.togglePin('/docs/a.md'));
+    act(() => result.current.toggleFavorite('/docs/a.md'));
     act(() => {
       window.dispatchEvent(new Event('focus'));
     });
@@ -217,7 +217,7 @@ describe('usePinnedFiles', () => {
 
   it('refresh waits for a POST in flight, then reads', async () => {
     const { result } = await mount([]);
-    act(() => result.current.togglePin('/docs/a.md'));
+    act(() => result.current.toggleFavorite('/docs/a.md'));
     act(() => result.current.refresh());
     expect(gets()).toHaveLength(1);
     await act(async () => posts()[0].resolve(['/docs/a.md']));
@@ -227,14 +227,14 @@ describe('usePinnedFiles', () => {
   });
 
   it('loaded is false until the first GET lands', async () => {
-    const hook = renderHook(() => usePinnedFiles());
+    const hook = renderHook(() => useFavoriteFiles());
     expect(hook.result.current.loaded).toBe(false);
     await act(async () => gets()[0].resolve(['/docs/a.md']));
     expect(hook.result.current.loaded).toBe(true);
   });
 
   it('settled turns true after a first GET that fails, while loaded stays false', async () => {
-    const hook = renderHook(() => usePinnedFiles());
+    const hook = renderHook(() => useFavoriteFiles());
     expect(hook.result.current.settled).toBe(false);
     await act(async () => gets()[0].resolve([], 500));
     expect(hook.result.current.settled).toBe(true);
@@ -243,7 +243,7 @@ describe('usePinnedFiles', () => {
 
   it('every fetch carries an AbortSignal', async () => {
     const { result } = await mount([]);
-    act(() => result.current.togglePin('/docs/a.md'));
+    act(() => result.current.toggleFavorite('/docs/a.md'));
     expect(gets()[0].signal).toBeInstanceOf(AbortSignal);
     expect(posts()[0].signal).toBeInstanceOf(AbortSignal);
   });
@@ -252,7 +252,7 @@ describe('usePinnedFiles', () => {
     it('is called with (sent, canonical) when the POST answers another path', async () => {
       const onCanonical = vi.fn();
       const { result } = await mount([], undefined, onCanonical);
-      act(() => result.current.togglePin('~/link.md'));
+      act(() => result.current.toggleFavorite('~/link.md'));
       await act(async () => posts()[0].resolve(['/real/a.md'], 200, '/real/a.md'));
       expect(onCanonical).toHaveBeenCalledTimes(1);
       expect(onCanonical).toHaveBeenCalledWith('~/link.md', '/real/a.md');
@@ -261,23 +261,23 @@ describe('usePinnedFiles', () => {
     it('is not called when the answered path equals the sent one', async () => {
       const onCanonical = vi.fn();
       const { result } = await mount([], undefined, onCanonical);
-      act(() => result.current.togglePin('/docs/a.md'));
+      act(() => result.current.toggleFavorite('/docs/a.md'));
       await act(async () => posts()[0].resolve(['/docs/a.md'], 200, '/docs/a.md'));
       expect(onCanonical).not.toHaveBeenCalled();
     });
 
-    it('is not called for an unpin, even when the answered path differs', async () => {
+    it('is not called for a remove, even when the answered path differs', async () => {
       const onCanonical = vi.fn();
       const { result } = await mount(['/real/a.md'], undefined, onCanonical);
-      act(() => result.current.togglePin('/real/a.md'));
+      act(() => result.current.toggleFavorite('/real/a.md'));
       await act(async () => posts()[0].resolve([], 200, '/other/a.md'));
       expect(onCanonical).not.toHaveBeenCalled();
     });
 
-    it('is not called for a failed pin', async () => {
+    it('is not called for a failed add', async () => {
       const onCanonical = vi.fn();
       const { result } = await mount([], undefined, onCanonical);
-      act(() => result.current.togglePin('/docs/a.md'));
+      act(() => result.current.toggleFavorite('/docs/a.md'));
       await act(async () => posts()[0].resolve([], 403));
       expect(onCanonical).not.toHaveBeenCalled();
     });

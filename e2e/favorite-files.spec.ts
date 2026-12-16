@@ -5,23 +5,23 @@ import { fileURLToPath } from 'url';
 import { withMod } from './helpers/shortcuts';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
 
-// Pinned files: kept by the server in <home>/.md-redline/pinned-files.json,
+// Favorites: kept by the server in <home>/.md-redline/favorite-files.json,
 // shown above Recent in the opener and on the empty page. Each test works on
-// files of its own under the e2e home, and starts from an empty pin list.
+// files of its own under the e2e home, and starts from an empty Favorites list.
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const SCRATCH_ROOT = resolve(__dirname, '..', '.playwright-home', 'pinned-files');
+const SCRATCH_ROOT = resolve(__dirname, '..', '.playwright-home', 'favorite-files');
 
 let dir = '';
 let counter = 0;
 
-async function clearPins(page: Page) {
-  const res = await page.request.get('/api/pinned-files');
+async function clearFavorites(page: Page) {
+  const res = await page.request.get('/api/favorite-files');
   const { paths } = (await res.json()) as { paths: string[] };
   for (const path of paths) {
-    await page.request.post('/api/pinned-files', { data: { op: 'unpin', path } });
+    await page.request.post('/api/favorite-files', { data: { op: 'remove', path } });
   }
-  const after = await page.request.get('/api/pinned-files');
+  const after = await page.request.get('/api/favorite-files');
   expect(((await after.json()) as { paths: string[] }).paths).toEqual([]);
 }
 
@@ -31,7 +31,7 @@ test.beforeEach(async ({ page }, testInfo) => {
   mkdirSync(dir, { recursive: true });
   await page.setViewportSize({ width: 1500, height: 950 });
   await resetTestAppState(page);
-  await clearPins(page);
+  await clearFavorites(page);
 });
 
 test.afterAll(() => {
@@ -61,8 +61,8 @@ async function openOpener(page: Page) {
   await expect(page.getByPlaceholder('File path or name...')).toBeVisible();
 }
 
-async function pinnedPaths(page: Page): Promise<string[]> {
-  const res = await page.request.get('/api/pinned-files');
+async function favoritePaths(page: Page): Promise<string[]> {
+  const res = await page.request.get('/api/favorite-files');
   return ((await res.json()) as { paths: string[] }).paths;
 }
 
@@ -91,7 +91,7 @@ async function reloadWithNoTabs(page: Page) {
   await page.reload();
 }
 
-test('pinning a recent file from the opener moves it to Pinned and the pin survives a reload', async ({
+test('adding a recent file to Favorites from the opener moves it up and the favorite survives a reload', async ({
   page,
 }) => {
   const a = seed('alpha-notes.md', 'Alpha Notes');
@@ -99,18 +99,22 @@ test('pinning a recent file from the opener moves it to Pinned and the pin survi
 
   await openOpener(page);
   await expect(openerRow(page, 'alpha-notes.md')).toBeVisible();
-  await expect(opener(page).getByText('Pinned', { exact: true })).toHaveCount(0);
+  await expect(opener(page).getByText('Favorites', { exact: true })).toHaveCount(0);
   await expect(opener(page).getByText('Recent', { exact: true })).toBeVisible();
 
-  await opener(page).getByRole('button', { name: 'Pin alpha-notes.md', exact: true }).click();
-  await expect(opener(page).getByText('Pinned', { exact: true })).toBeVisible();
-  await expect(opener(page).getByRole('button', { name: 'Unpin alpha-notes.md' })).toBeVisible();
-  // The only file is pinned, so nothing is left under Recent.
+  await opener(page)
+    .getByRole('button', { name: 'Add alpha-notes.md to Favorites', exact: true })
+    .click();
+  await expect(opener(page).getByText('Favorites', { exact: true })).toBeVisible();
   await expect(
-    opener(page).getByRole('button', { name: 'Pin alpha-notes.md', exact: true }),
+    opener(page).getByRole('button', { name: 'Remove alpha-notes.md from Favorites' }),
+  ).toBeVisible();
+  // The only file is a favorite, so nothing is left under Recent.
+  await expect(
+    opener(page).getByRole('button', { name: 'Add alpha-notes.md to Favorites', exact: true }),
   ).toHaveCount(0);
   await expect(opener(page).getByText('Recent', { exact: true })).toHaveCount(0);
-  await expect.poll(() => pinnedPaths(page)).toHaveLength(1);
+  await expect.poll(() => favoritePaths(page)).toHaveLength(1);
 
   await page.keyboard.press('Escape');
   await closeTab(page, 'alpha-notes.md');
@@ -118,12 +122,14 @@ test('pinning a recent file from the opener moves it to Pinned and the pin survi
   await reloadWithNoTabs(page);
 
   await expect(empty(page)).toBeVisible({ timeout: 10_000 });
-  await expect(empty(page).getByText('Pinned', { exact: true })).toBeVisible();
-  await expect(empty(page).getByRole('button', { name: 'Unpin alpha-notes.md' })).toBeAttached();
+  await expect(empty(page).getByText('Favorites', { exact: true })).toBeVisible();
   await expect(
-    empty(page).getByRole('button', { name: 'Pin alpha-notes.md', exact: true }),
+    empty(page).getByRole('button', { name: 'Remove alpha-notes.md from Favorites' }),
+  ).toBeAttached();
+  await expect(
+    empty(page).getByRole('button', { name: 'Add alpha-notes.md to Favorites', exact: true }),
   ).toHaveCount(0);
-  // A pinned file is not listed under Recent as well.
+  // A favorite is not listed under Recent as well.
   await expect(empty(page).getByRole('button', { name: /^alpha-notes\.md/ })).toHaveCount(1);
   await expect(
     empty(page).getByRole('button', { name: 'Remove alpha-notes.md from Recent' }),
@@ -131,11 +137,13 @@ test('pinning a recent file from the opener moves it to Pinned and the pin survi
 
   // The opener agrees after the reload.
   await openOpener(page);
-  await expect(opener(page).getByText('Pinned', { exact: true })).toBeVisible();
-  await expect(opener(page).getByRole('button', { name: 'Unpin alpha-notes.md' })).toBeVisible();
+  await expect(opener(page).getByText('Favorites', { exact: true })).toBeVisible();
+  await expect(
+    opener(page).getByRole('button', { name: 'Remove alpha-notes.md from Favorites' }),
+  ).toBeVisible();
 });
 
-test('Ctrl/Cmd+D in the opener pins the selected row and keeps it selected, and again unpins', async ({
+test('Ctrl/Cmd+D in the opener adds the selected row to Favorites and keeps it selected, and again removes it', async ({
   page,
 }) => {
   const a = seed('first-doc.md', 'First Doc');
@@ -156,82 +164,90 @@ test('Ctrl/Cmd+D in the opener pins the selected row and keeps it selected, and 
   await expect(openerRow(page, 'first-doc.md')).toHaveAttribute('data-selected', 'true');
 
   await input.press(withMod('d'));
-  await expect(opener(page).getByRole('button', { name: 'Unpin first-doc.md' })).toBeVisible();
-  await expect(opener(page).getByText('Pinned', { exact: true })).toBeVisible();
+  await expect(
+    opener(page).getByRole('button', { name: 'Remove first-doc.md from Favorites' }),
+  ).toBeVisible();
+  await expect(opener(page).getByText('Favorites', { exact: true })).toBeVisible();
   await expect(openerRow(page, 'first-doc.md')).toHaveAttribute('data-selected', 'true');
   await expect(openerRow(page, 'second-doc.md')).toHaveAttribute('data-selected', 'false');
-  await expect.poll(() => pinnedPaths(page)).toEqual([expect.stringMatching(/first-doc\.md$/)]);
+  await expect.poll(() => favoritePaths(page)).toEqual([expect.stringMatching(/first-doc\.md$/)]);
 
   await input.press(withMod('d'));
   await expect(
-    opener(page).getByRole('button', { name: 'Pin first-doc.md', exact: true }),
+    opener(page).getByRole('button', { name: 'Add first-doc.md to Favorites', exact: true }),
   ).toBeVisible();
-  await expect(opener(page).getByText('Pinned', { exact: true })).toHaveCount(0);
+  await expect(opener(page).getByText('Favorites', { exact: true })).toHaveCount(0);
   await expect(openerRow(page, 'first-doc.md')).toHaveAttribute('data-selected', 'true');
-  await expect.poll(() => pinnedPaths(page)).toEqual([]);
+  await expect.poll(() => favoritePaths(page)).toEqual([]);
 });
 
-test('the empty page unpins a file with its Unpin button', async ({ page }) => {
+test('the empty page removes a file from Favorites with its star button', async ({ page }) => {
   const a = seed('kept-doc.md', 'Kept Doc');
   await open(page, a, 'Kept Doc');
-  const res = await page.request.post('/api/pinned-files', { data: { op: 'pin', path: a } });
+  const res = await page.request.post('/api/favorite-files', { data: { op: 'add', path: a } });
   expect(res.ok()).toBe(true);
   await closeTab(page, 'kept-doc.md');
   await expect(empty(page)).toBeVisible({ timeout: 10_000 });
   await reloadWithNoTabs(page);
   await expect(empty(page)).toBeVisible({ timeout: 10_000 });
 
-  await expect(empty(page).getByText('Pinned', { exact: true })).toBeVisible();
-  const pinnedRow = empty(page).getByRole('button', { name: /^kept-doc\.md/ });
-  await pinnedRow.hover();
-  await empty(page).getByRole('button', { name: 'Unpin kept-doc.md' }).click();
+  await expect(empty(page).getByText('Favorites', { exact: true })).toBeVisible();
+  const favoriteRow = empty(page).getByRole('button', { name: /^kept-doc\.md/ });
+  await favoriteRow.hover();
+  await empty(page).getByRole('button', { name: 'Remove kept-doc.md from Favorites' }).click();
 
-  await expect(empty(page).getByText('Pinned', { exact: true })).toHaveCount(0);
-  await expect(empty(page).getByRole('button', { name: 'Unpin kept-doc.md' })).toHaveCount(0);
-  await expect.poll(() => pinnedPaths(page)).toEqual([]);
+  await expect(empty(page).getByText('Favorites', { exact: true })).toHaveCount(0);
+  await expect(
+    empty(page).getByRole('button', { name: 'Remove kept-doc.md from Favorites' }),
+  ).toHaveCount(0);
+  await expect.poll(() => favoritePaths(page)).toEqual([]);
   // The file is an ordinary recent again.
   await expect(
-    empty(page).getByRole('button', { name: 'Pin kept-doc.md', exact: true }),
+    empty(page).getByRole('button', { name: 'Add kept-doc.md to Favorites', exact: true }),
   ).toBeAttached();
 
   // From the keyboard, focus follows the file to its new place each way.
-  await empty(page).getByRole('button', { name: 'Pin kept-doc.md', exact: true }).focus();
-  await page.keyboard.press('Enter');
-  await expect(empty(page).getByRole('button', { name: 'Unpin kept-doc.md' })).toBeFocused();
+  await empty(page)
+    .getByRole('button', { name: 'Add kept-doc.md to Favorites', exact: true })
+    .focus();
   await page.keyboard.press('Enter');
   await expect(
-    empty(page).getByRole('button', { name: 'Pin kept-doc.md', exact: true }),
+    empty(page).getByRole('button', { name: 'Remove kept-doc.md from Favorites' }),
   ).toBeFocused();
-  await expect.poll(() => pinnedPaths(page)).toEqual([]);
+  await page.keyboard.press('Enter');
+  await expect(
+    empty(page).getByRole('button', { name: 'Add kept-doc.md to Favorites', exact: true }),
+  ).toBeFocused();
+  await expect.poll(() => favoritePaths(page)).toEqual([]);
 });
 
-test('the command palette pins and unpins the open file', async ({ page }) => {
+test('the command palette adds and removes the open file', async ({ page }) => {
   const a = seed('palette-doc.md', 'Palette Doc');
   await open(page, a, 'Palette Doc');
 
   await page.keyboard.press(withMod('k'));
   const input = page.getByPlaceholder('Type a command...');
-  await input.fill('pin this');
-  await expect(page.getByText('Unpin this file')).toHaveCount(0);
-  await page.getByText('Pin this file', { exact: true }).click();
-  await expect.poll(() => pinnedPaths(page)).toEqual([expect.stringMatching(/palette-doc\.md$/)]);
+  await input.fill('favorites');
+  await expect(page.getByText('Remove this file from Favorites')).toHaveCount(0);
+  await page.getByText('Add this file to Favorites', { exact: true }).click();
+  await expect.poll(() => favoritePaths(page)).toEqual([expect.stringMatching(/palette-doc\.md$/)]);
 
   await page.keyboard.press(withMod('k'));
-  await page.getByPlaceholder('Type a command...').fill('pin this');
-  await expect(page.getByText('Unpin this file', { exact: true })).toBeVisible();
-  await expect(page.getByText('Pin this file', { exact: true })).toHaveCount(0);
-  await page.getByText('Unpin this file', { exact: true }).click();
-  await expect.poll(() => pinnedPaths(page)).toEqual([]);
+  await page.getByPlaceholder('Type a command...').fill('favorites');
+  await expect(page.getByText('Remove this file from Favorites', { exact: true })).toBeVisible();
+  await expect(page.getByText('Add this file to Favorites', { exact: true })).toHaveCount(0);
+  await page.getByText('Remove this file from Favorites', { exact: true }).click();
+  await expect.poll(() => favoritePaths(page)).toEqual([]);
 });
 
-test('renaming a pinned file in the app carries its pin to the new name', async ({ page }) => {
+test('renaming a favorite in the app carries it to the new name', async ({ page }) => {
   await resetTestAppState(page, { enableEditMode: true });
   const a = seed('draft-name.md', 'Draft Name');
   await open(page, a, 'Draft Name');
   await page.keyboard.press(withMod('k'));
-  await page.getByPlaceholder('Type a command...').fill('pin this');
-  await page.getByText('Pin this file', { exact: true }).click();
-  await expect.poll(() => pinnedPaths(page)).toEqual([expect.stringMatching(/draft-name\.md$/)]);
+  await page.getByPlaceholder('Type a command...').fill('favorites');
+  await page.getByText('Add this file to Favorites', { exact: true }).click();
+  await expect.poll(() => favoritePaths(page)).toEqual([expect.stringMatching(/draft-name\.md$/)]);
 
   // Rename from the explorer row's menu, as the file-actions specs do.
   const panel = page.locator('[data-sidebar-panel]');
@@ -249,14 +265,16 @@ test('renaming a pinned file in the app carries its pin to the new name', async 
     timeout: 10_000,
   });
 
-  await expect.poll(() => pinnedPaths(page)).toEqual([expect.stringMatching(/final-name\.md$/)]);
+  await expect.poll(() => favoritePaths(page)).toEqual([expect.stringMatching(/final-name\.md$/)]);
   await openOpener(page);
-  await expect(opener(page).getByText('Pinned', { exact: true })).toBeVisible();
-  await expect(opener(page).getByRole('button', { name: 'Unpin final-name.md' })).toBeVisible();
+  await expect(opener(page).getByText('Favorites', { exact: true })).toBeVisible();
+  await expect(
+    opener(page).getByRole('button', { name: 'Remove final-name.md from Favorites' }),
+  ).toBeVisible();
   await expect(opener(page).getByText('draft-name.md', { exact: true })).toHaveCount(0);
 });
 
-test('Pin File in the explorer row menu pins, and Unpin File in the tab menu unpins', async ({
+test('Add to Favorites in the explorer row menu adds, and Remove from Favorites in the tab menu removes', async ({
   page,
 }) => {
   const a = seed('menu-doc.md', 'Menu Doc');
@@ -269,12 +287,12 @@ test('Pin File in the explorer row menu pins, and Unpin File in the tab menu unp
   await expect(panel).toBeVisible();
   await panel.locator(`[data-file-path="${a}"]`).click({ button: 'right' });
   const menu = page.locator('.context-menu-enter');
-  await expect(menu.getByText('Unpin File', { exact: true })).toHaveCount(0);
-  await menu.getByText('Pin File', { exact: true }).click();
-  await expect.poll(() => pinnedPaths(page)).toEqual([expect.stringMatching(/menu-doc\.md$/)]);
+  await expect(menu.getByText('Remove from Favorites', { exact: true })).toHaveCount(0);
+  await menu.getByText('Add to Favorites', { exact: true }).click();
+  await expect.poll(() => favoritePaths(page)).toEqual([expect.stringMatching(/menu-doc\.md$/)]);
 
   await page.locator(`[data-doc-strip] button[title^="${a}"]`).first().click({ button: 'right' });
-  await expect(menu.getByText('Pin File', { exact: true })).toHaveCount(0);
-  await menu.getByText('Unpin File', { exact: true }).click();
-  await expect.poll(() => pinnedPaths(page)).toEqual([]);
+  await expect(menu.getByText('Add to Favorites', { exact: true })).toHaveCount(0);
+  await menu.getByText('Remove from Favorites', { exact: true }).click();
+  await expect.poll(() => favoritePaths(page)).toEqual([]);
 });

@@ -35,7 +35,7 @@ import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
 import { MAX_RECENT, useRecentFiles } from './hooks/useRecentFiles';
-import { usePinnedFiles } from './hooks/usePinnedFiles';
+import { useFavoriteFiles } from './hooks/useFavoriteFiles';
 import { useFileWatcher, type WatchedChange, type WatchedGone } from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
 import { usePageVisible } from './hooks/usePageVisible';
@@ -517,12 +517,12 @@ export default function App() {
   // set up further down; handlers defined before it call through this.
   const recordNavJumpRef = useRef<(step?: NavStepKind) => void>(() => {});
   const navEndRunRef = useRef<() => void>(() => {});
-  // A path a pin was sent under -> the canonical path the server stored, so
+  // A path a favorite was sent under -> the canonical path the server stored, so
   // the opener and the empty page keep their place on a file whose Recent
-  // entry switched spelling when it was pinned.
-  const pinPathAliasesRef = useRef(new Map<string, string>());
-  const canonicalPinPath = useCallback(
-    (path: string) => pinPathAliasesRef.current.get(path) ?? path,
+  // entry switched spelling when it was added to Favorites.
+  const favoritePathAliasesRef = useRef(new Map<string, string>());
+  const canonicalFavoritePath = useCallback(
+    (path: string) => favoritePathAliasesRef.current.get(path) ?? path,
     [],
   );
   // Set once useRecentFiles has run, further down.
@@ -550,7 +550,7 @@ export default function App() {
     }
     migrateUnreadPathRef.current?.(requestedPath, loadedPath);
     // Recent keeps the path the file loads under, so a file reached through a
-    // symlink or a `~/` path is one entry, and matches its pin.
+    // symlink or a `~/` path is one entry, and matches its favorite.
     if (requestedPath !== loadedPath) renameRecentFileRef.current?.(requestedPath, loadedPath);
   }, []);
   const {
@@ -816,20 +816,20 @@ export default function App() {
   const explorerRevealConsumedRef = useRef<number | null>(null);
   const [homeDir, setHomeDir] = useState<string>('');
   const {
-    pinnedFiles,
-    togglePin: togglePinnedFile,
-    isPinned,
-    refresh: refreshPins,
-    loaded: pinsLoaded,
-    settled: pinsSettled,
-  } = usePinnedFiles({
+    favoriteFiles,
+    toggleFavorite: toggleFavoriteFile,
+    isFavorite,
+    refresh: refreshFavorites,
+    loaded: favoritesLoaded,
+    settled: favoritesSettled,
+  } = useFavoriteFiles({
     onError: (message) => {
       // The opener sits above the toast layer and would cover the error.
       closeFileOpenerRef.current?.();
       showToastRef.current?.(message, 'error');
     },
     onCanonicalPath: (given, canonical) => {
-      pinPathAliasesRef.current.set(given, canonical);
+      favoritePathAliasesRef.current.set(given, canonical);
       renameRecentFileRef.current?.(given, canonical);
     },
   });
@@ -842,29 +842,30 @@ export default function App() {
     clearRecentFiles,
     restoreRecentFiles,
     bringRecentToFront,
-  } = useRecentFiles({ isPinned, pinsLoaded });
+  } = useRecentFiles({ isFavorite, favoritesLoaded });
   renameRecentFileRef.current = renameRecentFile;
-  /** Pin or unpin; an unpinned file goes back to the top of Recent. */
-  const togglePin = useCallback(
+  /** Add or remove a favorite; a removed file goes back to the top of Recent. */
+  const toggleFavorite = useCallback(
     (path: string) => {
       // Until the list has been read, which way a toggle goes is unknown.
-      if (!pinsLoaded) {
-        refreshPins();
+      if (!favoritesLoaded) {
+        refreshFavorites();
         closeFileOpenerRef.current?.();
-        showToastRef.current?.('Pinned files have not loaded yet. Try again in a moment.', 'error');
+        showToastRef.current?.('Favorites have not loaded yet. Try again in a moment.', 'error');
         return;
       }
-      if (isPinned(path)) bringRecentToFront(path);
-      togglePinnedFile(path);
+      if (isFavorite(path)) bringRecentToFront(path);
+      toggleFavoriteFile(path);
     },
-    [pinsLoaded, refreshPins, isPinned, bringRecentToFront, togglePinnedFile],
+    [favoritesLoaded, refreshFavorites, isFavorite, bringRecentToFront, toggleFavoriteFile],
   );
-  // What Recent shows: a pinned file is listed under Pinned only. Nothing
-  // until the pins have been read, so a pinned file never flashes under
+  // What Recent shows: a favorite is listed under Favorites only. Nothing
+  // until the favorites have been read, so a favorite never flashes under
   // Recent and Clear cannot run before it knows which entries to keep.
-  const unpinnedRecentFiles = useMemo(
-    () => (pinsSettled ? recentFiles.filter((f) => !isPinned(f.path)).slice(0, MAX_RECENT) : []),
-    [recentFiles, isPinned, pinsSettled],
+  const nonFavoriteRecentFiles = useMemo(
+    () =>
+      favoritesSettled ? recentFiles.filter((f) => !isFavorite(f.path)).slice(0, MAX_RECENT) : [],
+    [recentFiles, isFavorite, favoritesSettled],
   );
   const { author, setAuthor } = useAuthor();
   const {
@@ -6393,10 +6394,10 @@ export default function App() {
           // The server could not move the stored drafts: they, and the
           // writes queued for them, stay with the old name.
           const draftsStayed = result.warnings?.includes('drafts') ?? false;
-          // The server moves the pin with the file; read the list back. When
-          // it could not, the pin stays on the old name.
-          const pinStayed = result.warnings?.includes('pins') ?? false;
-          refreshPins();
+          // The server moves the favorite with the file; read the list back. When
+          // it could not, the favorite stays on the old name.
+          const favoriteStayed = result.warnings?.includes('favorites') ?? false;
+          refreshFavorites();
           let outcome: 'moved' | 'closed' | 'kept' | null = null;
           for (let attempt = 0; attempt < 2 && outcome === null; attempt++) {
             await fileSync.whenIdle(syncKey);
@@ -6424,8 +6425,8 @@ export default function App() {
               `Renamed to ${newLabel}. Unsent comment drafts stayed with the old name.`,
               'info',
             );
-          } else if (pinStayed) {
-            showToast(`Renamed to ${newLabel}. Its pin stayed with the old name.`, 'info');
+          } else if (favoriteStayed) {
+            showToast(`Renamed to ${newLabel}. It stayed in Favorites under the old name.`, 'info');
           } else if (outcome === 'closed') {
             showToast(`Renamed to ${newLabel}.`, 'info');
           }
@@ -6457,7 +6458,7 @@ export default function App() {
       showToast,
       refreshExplorerListing,
       hostPlatform,
-      refreshPins,
+      refreshFavorites,
     ],
   );
 
@@ -6622,12 +6623,12 @@ export default function App() {
       if (trashed) {
         forgetFilePath(path);
         refreshExplorerListing();
-        // The server unpins a trashed file; read the list back.
-        refreshPins();
-        const pinStayed = result.ok && (result.warnings?.includes('pins') ?? false);
+        // The server removes a trashed file from Favorites; read the list back.
+        refreshFavorites();
+        const favoriteStayed = result.ok && (result.warnings?.includes('favorites') ?? false);
         showToast(
-          pinStayed
-            ? `Moved ${fileLabel(path)} to the Trash. It is still pinned.`
+          favoriteStayed
+            ? `Moved ${fileLabel(path)} to the Trash. It is still in Favorites.`
             : `Moved ${fileLabel(path)} to the Trash`,
           'success',
         );
@@ -6651,7 +6652,7 @@ export default function App() {
     releaseFile,
     draftStore,
     resyncAfterFileAction,
-    refreshPins,
+    refreshFavorites,
   ]);
 
   // What the explorer and the menus are handed: nothing while the setting is off.
@@ -6680,23 +6681,50 @@ export default function App() {
     [fileActionsOn, requestNewFile, requestRename, requestDuplicate, requestTrash, canTrash],
   );
 
-  // Pin File / Unpin File in the explorer and tab menus, once pins have loaded.
+  // Add to Favorites / Remove from Favorites in the explorer and tab menus, once favorites have loaded.
   // Read through refs: a menu item asks about the list when it is clicked, not
-  // when the menu was built, and a pin change does not rebuild the explorer
+  // when the menu was built, and a favorites change does not rebuild the explorer
   // and tab strip handlers.
-  const menuIsPinnedRef = useRef(isPinned);
-  menuIsPinnedRef.current = isPinned;
-  const menuTogglePinRef = useRef(togglePin);
-  menuTogglePinRef.current = togglePin;
-  const menuPinActions = useMemo(
+  const menuIsFavoriteRef = useRef(isFavorite);
+  menuIsFavoriteRef.current = isFavorite;
+  const menuToggleFavoriteRef = useRef(toggleFavorite);
+  menuToggleFavoriteRef.current = toggleFavorite;
+  // Changing Favorites from a menu or the palette changes nothing on screen, so it says
+  // so in a toast with Undo. The opener and the empty page show the move.
+  const toggleFavoriteWithNotice = useCallback(
+    (path: string) => {
+      if (!favoritesLoaded) {
+        toggleFavorite(path);
+        return;
+      }
+      const name = getPathBasename(path) || path;
+      const wasFavorite = isFavorite(path);
+      toggleFavorite(path);
+      showToast(
+        wasFavorite ? `Removed ${name} from Favorites.` : `Added ${name} to Favorites.`,
+        'success',
+        {
+          label: 'Undo',
+          onClick: () => {
+            if (menuIsFavoriteRef.current(path) !== wasFavorite)
+              menuToggleFavoriteRef.current(path);
+          },
+        },
+      );
+    },
+    [favoritesLoaded, isFavorite, toggleFavorite, showToast],
+  );
+  const menuToggleFavoriteWithNoticeRef = useRef(toggleFavoriteWithNotice);
+  menuToggleFavoriteWithNoticeRef.current = toggleFavoriteWithNotice;
+  const menuFavoriteActions = useMemo(
     () =>
-      pinsLoaded
+      favoritesLoaded
         ? {
-            isPinned: (path: string) => menuIsPinnedRef.current(path),
-            toggle: (path: string) => menuTogglePinRef.current(path),
+            isFavorite: (path: string) => menuIsFavoriteRef.current(path),
+            toggle: (path: string) => menuToggleFavoriteWithNoticeRef.current(path),
           }
         : null,
-    [pinsLoaded],
+    [favoritesLoaded],
   );
 
   // Context menu handlers
@@ -6749,7 +6777,7 @@ export default function App() {
     tabCtxMenu,
     sidebarCtxMenu,
     fileActions: menuFileActions,
-    pinActions: menuPinActions,
+    favoriteActions: menuFavoriteActions,
   });
 
   const handleLocalOtherLink = useCallback(
@@ -7495,12 +7523,14 @@ export default function App() {
         section: 'File',
         onExecute: () => revealInFinder(activeFilePath),
       });
-      if (pinsLoaded) {
+      if (favoritesLoaded) {
         cmds.push({
-          id: 'toggle-pin',
-          label: isPinned(activeFilePath) ? 'Unpin this file' : 'Pin this file',
+          id: 'toggle-favorite',
+          label: isFavorite(activeFilePath)
+            ? 'Remove this file from Favorites'
+            : 'Add this file to Favorites',
           section: 'File',
-          onExecute: () => togglePin(activeFilePath),
+          onExecute: () => toggleFavoriteWithNotice(activeFilePath),
         });
       }
     }
@@ -7544,7 +7574,7 @@ export default function App() {
         }
       }
     }
-    if (unpinnedRecentFiles.length > 0) {
+    if (nonFavoriteRecentFiles.length > 0) {
       cmds.push({
         id: 'clear-recent-files',
         label: 'Clear recent files',
@@ -7569,7 +7599,7 @@ export default function App() {
     activeFilePath,
     revealLabel,
     revealInFinder,
-    unpinnedRecentFiles.length,
+    nonFavoriteRecentFiles.length,
     clearRecentWithUndo,
     fileActionsOn,
     explorerDir,
@@ -7580,9 +7610,9 @@ export default function App() {
     requestDuplicate,
     requestTrash,
     canTrash,
-    isPinned,
-    togglePin,
-    pinsLoaded,
+    isFavorite,
+    toggleFavoriteWithNotice,
+    favoritesLoaded,
   ]);
 
   const generalCommands = useMemo(
@@ -8222,6 +8252,7 @@ export default function App() {
                           onOpenFileInBackground={handleExplorerOpenFileInBackground}
                           onClose={() => setExplorerVisible(false)}
                           onContextMenu={handleExplorerContextMenu}
+                          isFavorite={favoritesLoaded ? isFavorite : undefined}
                           onActivateOtherFile={handleOtherFileActivate}
                           otherFileHint={PAGE_IS_LOCAL ? revealLabel : undefined}
                           onTrustFolder={handleTrustFolder}
@@ -8663,10 +8694,10 @@ export default function App() {
                           {!deckCoversDoc && renderPageNotice(() => containerRef.current, false)}
                           {!activeFilePath && startupTargetKnown && (
                             <NoFileOpen
-                              pinnedFiles={pinnedFiles}
-                              canonicalPinPath={canonicalPinPath}
-                              recentFiles={unpinnedRecentFiles}
-                              onTogglePin={togglePin}
+                              favoriteFiles={favoriteFiles}
+                              canonicalFavoritePath={canonicalFavoritePath}
+                              recentFiles={nonFavoriteRecentFiles}
+                              onToggleFavorite={toggleFavorite}
                               homeDir={homeDir}
                               explorerShown={explorerVisible}
                               onOpenPicker={openFilePicker}
@@ -9277,10 +9308,10 @@ export default function App() {
               setActiveModal(null);
               revealDirInExplorer(path);
             }}
-            pinnedFiles={pinnedFiles}
-            canonicalPinPath={canonicalPinPath}
-            recentFiles={unpinnedRecentFiles}
-            onTogglePin={togglePin}
+            favoriteFiles={favoriteFiles}
+            canonicalFavoritePath={canonicalFavoritePath}
+            recentFiles={nonFavoriteRecentFiles}
+            onToggleFavorite={toggleFavorite}
             activeFilePath={activeFilePath}
             hostPlatform={hostPlatform}
             onRemoveRecent={removeRecentFile}

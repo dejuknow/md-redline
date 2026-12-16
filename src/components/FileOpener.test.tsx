@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { FileOpener } from './FileOpener';
 import type { RecentFile } from '../hooks/useRecentFiles';
-import type { PinnedFile } from '../hooks/usePinnedFiles';
+import type { FavoriteFile } from '../hooks/useFavoriteFiles';
 import { classifyTypedPath } from '../lib/pick-folder';
 
 vi.mock('../lib/pick-folder', () => ({ classifyTypedPath: vi.fn() }));
@@ -20,9 +20,9 @@ const RECENT: RecentFile[] = [
 function setup(
   respond?: () => Promise<Response>,
   hostPlatform?: string | null,
-  pinned: PinnedFile[] = [],
+  favorites: FavoriteFile[] = [],
 ) {
-  const onTogglePin = vi.fn();
+  const onToggleFavorite = vi.fn();
   const onOpenFile = vi.fn();
   const onOpenFolder = vi.fn();
   const onOpenFolderPath = vi.fn();
@@ -40,10 +40,10 @@ function setup(
       onOpenFile={onOpenFile}
       onOpenFolder={onOpenFolder}
       onOpenFolderPath={onOpenFolderPath}
-      pinnedFiles={pinned}
+      favoriteFiles={favorites}
       recentFiles={RECENT}
       activeFilePath={null}
-      onTogglePin={onTogglePin}
+      onToggleFavorite={onToggleFavorite}
       onRemoveRecent={onRemoveRecent}
       onClearRecent={() => {}}
       onError={onError}
@@ -64,7 +64,7 @@ function setup(
     onClose,
     onError,
     onRemoveRecent,
-    onTogglePin,
+    onToggleFavorite,
     utils,
     input,
     type,
@@ -176,10 +176,10 @@ describe('FileOpener Enter', () => {
         onOpenFile={onOpenFile}
         onOpenFolder={() => {}}
         onOpenFolderPath={onOpenFolderPath}
-        pinnedFiles={[]}
+        favoriteFiles={[]}
         recentFiles={RECENT}
         activeFilePath={null}
-        onTogglePin={vi.fn()}
+        onToggleFavorite={vi.fn()}
         onRemoveRecent={() => {}}
         onClearRecent={() => {}}
       />,
@@ -380,10 +380,10 @@ describe('FileOpener remove', () => {
         onOpenFile={() => {}}
         onOpenFolder={() => {}}
         onOpenFolderPath={() => {}}
-        pinnedFiles={[]}
+        favoriteFiles={[]}
         recentFiles={RECENT.filter((f) => f.path !== '/docs/alpha-plan.md')}
         activeFilePath={null}
-        onTogglePin={vi.fn()}
+        onToggleFavorite={vi.fn()}
         onRemoveRecent={onRemoveRecent}
         onClearRecent={() => {}}
       />,
@@ -399,101 +399,101 @@ describe('FileOpener remove', () => {
   });
 });
 
-describe('FileOpener pinned files', () => {
-  const PINNED: PinnedFile[] = [
+describe('FileOpener favorites', () => {
+  const FAVORITES: FavoriteFile[] = [
     { path: '/docs/gamma-spec.md', name: 'gamma-spec.md' },
-    { path: '/docs/alpha-pinned.md', name: 'alpha-pinned.md' },
+    { path: '/docs/alpha-favorite.md', name: 'alpha-favorite.md' },
   ];
 
-  it('renders the Pinned header and rows above Recent', () => {
-    const { utils } = setup(undefined, undefined, PINNED);
+  it('renders the Favorites header and rows above Recent', () => {
+    const { utils } = setup(undefined, undefined, FAVORITES);
     const text = utils.container.textContent ?? '';
-    const pinnedAt = text.indexOf('Pinned');
+    const favoritesAt = text.indexOf('Favorites');
     const recentAt = text.indexOf('Recent');
-    expect(pinnedAt).toBeGreaterThanOrEqual(0);
-    expect(recentAt).toBeGreaterThan(pinnedAt);
-    expect(text.indexOf('gamma-spec.md')).toBeGreaterThan(pinnedAt);
+    expect(favoritesAt).toBeGreaterThanOrEqual(0);
+    expect(recentAt).toBeGreaterThan(favoritesAt);
+    expect(text.indexOf('gamma-spec.md')).toBeGreaterThan(favoritesAt);
     expect(text.indexOf('gamma-spec.md')).toBeLessThan(recentAt);
-    expect(text.indexOf('gamma-spec.md')).toBeLessThan(text.indexOf('alpha-pinned.md'));
+    expect(text.indexOf('gamma-spec.md')).toBeLessThan(text.indexOf('alpha-favorite.md'));
     expect(text.indexOf('alpha-plan.md')).toBeGreaterThan(recentAt);
   });
 
-  it('shows no Pinned header when nothing is pinned', () => {
+  it('shows no Favorites header when nothing is favorited', () => {
     const { utils } = setup();
-    expect(utils.queryByText('Pinned')).toBeNull();
+    expect(utils.queryByText('Favorites')).toBeNull();
   });
 
   it('filters both groups by the query', () => {
-    const { utils, type } = setup(undefined, undefined, PINNED);
+    const { utils, type } = setup(undefined, undefined, FAVORITES);
     type('alpha');
-    expect(utils.queryByText('alpha-pinned.md')).not.toBeNull();
+    expect(utils.queryByText('alpha-favorite.md')).not.toBeNull();
     expect(utils.queryByText('alpha-plan.md')).not.toBeNull();
     expect(utils.queryByText('alpha-review.md')).not.toBeNull();
     expect(utils.queryByText('gamma-spec.md')).toBeNull();
     expect(utils.queryByText('beta-notes.md')).toBeNull();
-    expect(utils.queryByText('Pinned')).not.toBeNull();
+    expect(utils.queryByText('Favorites')).not.toBeNull();
   });
 
-  it('Cmd+D toggles the pin of the selected recent row', () => {
-    const { input, onTogglePin, press } = setup();
+  it('Cmd+D adds or removes the favorite for the selected recent row', () => {
+    const { input, onToggleFavorite, press } = setup();
     press('ArrowDown');
     press('ArrowDown');
     fireEvent.keyDown(input, { key: 'd', metaKey: true });
-    expect(onTogglePin).toHaveBeenCalledTimes(1);
-    expect(onTogglePin).toHaveBeenCalledWith('/docs/alpha-plan.md');
+    expect(onToggleFavorite).toHaveBeenCalledTimes(1);
+    expect(onToggleFavorite).toHaveBeenCalledWith('/docs/alpha-plan.md');
   });
 
   it('on Apple platforms Ctrl+D does not toggle and is not cancelled', () => {
-    const { input, onTogglePin, press } = setup();
+    const { input, onToggleFavorite, press } = setup();
     press('ArrowDown');
     press('ArrowDown');
     const notCancelled = fireEvent.keyDown(input, { key: 'd', ctrlKey: true });
-    expect(onTogglePin).not.toHaveBeenCalled();
+    expect(onToggleFavorite).not.toHaveBeenCalled();
     expect(notCancelled).toBe(true);
   });
 
   it('on other platforms Ctrl+D toggles the selected recent row', () => {
     platform.apple = false;
-    const { input, onTogglePin, press } = setup();
+    const { input, onToggleFavorite, press } = setup();
     press('ArrowDown');
     press('ArrowDown');
     fireEvent.keyDown(input, { key: 'd', ctrlKey: true });
-    expect(onTogglePin).toHaveBeenCalledTimes(1);
-    expect(onTogglePin).toHaveBeenCalledWith('/docs/alpha-plan.md');
+    expect(onToggleFavorite).toHaveBeenCalledTimes(1);
+    expect(onToggleFavorite).toHaveBeenCalledWith('/docs/alpha-plan.md');
   });
 
   it('on other platforms Cmd+D does not toggle and is not cancelled', () => {
     platform.apple = false;
-    const { input, onTogglePin, press } = setup();
+    const { input, onToggleFavorite, press } = setup();
     press('ArrowDown');
     press('ArrowDown');
     const notCancelled = fireEvent.keyDown(input, { key: 'd', metaKey: true });
-    expect(onTogglePin).not.toHaveBeenCalled();
+    expect(onToggleFavorite).not.toHaveBeenCalled();
     expect(notCancelled).toBe(true);
   });
 
   it('matches the D key by code too', () => {
-    const { input, onTogglePin, press } = setup();
+    const { input, onToggleFavorite, press } = setup();
     press('ArrowDown');
     press('ArrowDown');
     fireEvent.keyDown(input, { key: 'Unidentified', code: 'KeyD', metaKey: true });
-    expect(onTogglePin).toHaveBeenCalledWith('/docs/alpha-plan.md');
+    expect(onToggleFavorite).toHaveBeenCalledWith('/docs/alpha-plan.md');
   });
 
   it('does not take another letter whose physical key is D (Dvorak Cmd+E)', () => {
-    const { input, onTogglePin, press } = setup();
+    const { input, onToggleFavorite, press } = setup();
     press('ArrowDown');
     press('ArrowDown');
     fireEvent.keyDown(input, { key: 'e', code: 'KeyD', metaKey: true });
-    expect(onTogglePin).not.toHaveBeenCalled();
+    expect(onToggleFavorite).not.toHaveBeenCalled();
   });
 
-  it('a held pin key (repeat) toggles nothing', () => {
-    const { input, onTogglePin, press } = setup();
+  it('a held Cmd+D (repeat) toggles nothing', () => {
+    const { input, onToggleFavorite, press } = setup();
     press('ArrowDown');
     press('ArrowDown');
     fireEvent.keyDown(input, { key: 'd', metaKey: true, repeat: true });
-    expect(onTogglePin).not.toHaveBeenCalled();
+    expect(onToggleFavorite).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -501,26 +501,26 @@ describe('FileOpener pinned files', () => {
     ['Alt+Cmd+D', { altKey: true, metaKey: true }],
     ['Ctrl+Cmd+D', { ctrlKey: true, metaKey: true }],
   ])('%s does not toggle on Apple platforms', (_n, mods) => {
-    const { input, onTogglePin, press } = setup();
+    const { input, onToggleFavorite, press } = setup();
     press('ArrowDown');
     press('ArrowDown');
     fireEvent.keyDown(input, { key: 'd', ...mods });
-    expect(onTogglePin).not.toHaveBeenCalled();
+    expect(onToggleFavorite).not.toHaveBeenCalled();
   });
 
   it('Shift+Ctrl+D does not toggle on other platforms', () => {
     platform.apple = false;
-    const { input, onTogglePin, press } = setup();
+    const { input, onToggleFavorite, press } = setup();
     press('ArrowDown');
     press('ArrowDown');
     fireEvent.keyDown(input, { key: 'd', ctrlKey: true, shiftKey: true });
-    expect(onTogglePin).not.toHaveBeenCalled();
+    expect(onToggleFavorite).not.toHaveBeenCalled();
   });
 
-  it('a name query selects the pinned match before a recent one', () => {
-    const { type, selectedText } = setup(undefined, undefined, PINNED);
+  it('a name query selects the favorite match before a recent one', () => {
+    const { type, selectedText } = setup(undefined, undefined, FAVORITES);
     type('alpha');
-    expect(selectedText()).toContain('alpha-pinned.md');
+    expect(selectedText()).toContain('alpha-favorite.md');
   });
 
   it('reopening the opener starts on Open file, not the last toggled row', () => {
@@ -531,10 +531,10 @@ describe('FileOpener pinned files', () => {
         onOpenFile={() => {}}
         onOpenFolder={() => {}}
         onOpenFolderPath={() => {}}
-        pinnedFiles={[]}
+        favoriteFiles={[]}
         recentFiles={RECENT}
         activeFilePath={null}
-        onTogglePin={() => {}}
+        onToggleFavorite={() => {}}
         onRemoveRecent={() => {}}
         onClearRecent={() => {}}
       />
@@ -551,40 +551,41 @@ describe('FileOpener pinned files', () => {
   });
 
   describe('selection follows a toggled file', () => {
-    const pinnedBeta: PinnedFile[] = [{ path: '/docs/beta-notes.md', name: 'beta-notes.md' }];
+    const favoriteBeta: FavoriteFile[] = [{ path: '/docs/beta-notes.md', name: 'beta-notes.md' }];
     const recentWithoutBeta = RECENT.filter((f) => f.path !== '/docs/beta-notes.md');
 
     function renderOpener(
-      pinned: PinnedFile[],
+      favorites: FavoriteFile[],
       recent: RecentFile[],
-      canonicalPinPath?: (path: string) => string,
+      canonicalFavoritePath?: (path: string) => string,
     ) {
-      const onTogglePin = vi.fn();
-      const element = (pf: PinnedFile[], rf: RecentFile[]) => (
+      const onToggleFavorite = vi.fn();
+      const element = (pf: FavoriteFile[], rf: RecentFile[]) => (
         <FileOpener
           open
-          canonicalPinPath={canonicalPinPath}
+          canonicalFavoritePath={canonicalFavoritePath}
           onClose={() => {}}
           onOpenFile={() => {}}
           onOpenFolder={() => {}}
           onOpenFolderPath={() => {}}
-          pinnedFiles={pf}
+          favoriteFiles={pf}
           recentFiles={rf}
           activeFilePath={null}
-          onTogglePin={onTogglePin}
+          onToggleFavorite={onToggleFavorite}
           onRemoveRecent={() => {}}
           onClearRecent={() => {}}
         />
       );
-      const utils = render(element(pinned, recent));
+      const utils = render(element(favorites, recent));
       const input = utils.getByPlaceholderText('File path or name...');
       const selectedText = () =>
         utils.container.querySelector('[data-selected="true"]')?.textContent ?? '';
-      const rerenderWith = (pf: PinnedFile[], rf: RecentFile[]) => utils.rerender(element(pf, rf));
-      return { input, selectedText, rerenderWith, onTogglePin };
+      const rerenderWith = (pf: FavoriteFile[], rf: RecentFile[]) =>
+        utils.rerender(element(pf, rf));
+      return { input, selectedText, rerenderWith, onToggleFavorite };
     }
 
-    it('stays on a file the server pinned under another spelling of its path', () => {
+    it('stays on a file the server stored under another spelling of its path', () => {
       const canonical = (p: string) => (p === '/docs/beta-notes.md' ? '/real/beta-notes.md' : p);
       const { input, selectedText, rerenderWith } = renderOpener([], RECENT, canonical);
       fireEvent.keyDown(input, { key: 'ArrowDown' });
@@ -596,7 +597,7 @@ describe('FileOpener pinned files', () => {
       expect(selectedText()).toContain('/real/beta-notes.md');
     });
 
-    it('stays on the file through a pin and a refused pin that puts it back in Recent', () => {
+    it('stays on the file through an add and a refused add that puts it back in Recent', () => {
       const { input, selectedText, rerenderWith } = renderOpener([], RECENT);
       // beta-notes.md is the second file row.
       fireEvent.keyDown(input, { key: 'ArrowDown' });
@@ -605,7 +606,7 @@ describe('FileOpener pinned files', () => {
       expect(selectedText()).toContain('beta-notes.md');
       fireEvent.keyDown(input, { key: 'd', metaKey: true });
 
-      rerenderWith(pinnedBeta, recentWithoutBeta);
+      rerenderWith(favoriteBeta, recentWithoutBeta);
       expect(selectedText()).toContain('beta-notes.md');
       expect(selectedText()).toContain('/docs/beta-notes.md');
 
@@ -629,7 +630,7 @@ describe('FileOpener pinned files', () => {
       fireEvent.keyDown(input, { key: 'ArrowDown' });
       fireEvent.keyDown(input, { key: 'ArrowDown' });
       fireEvent.keyDown(input, { key: 'd', metaKey: true });
-      rerenderWith(pinnedBeta, recentWithoutBeta);
+      rerenderWith(favoriteBeta, recentWithoutBeta);
       fireEvent.keyDown(input, { key: 'ArrowUp' });
       expect(selectedText()).toContain('Open folder');
       rerenderWith([], RECENT);
@@ -638,44 +639,46 @@ describe('FileOpener pinned files', () => {
   });
 
   it('Cmd+D on an action row does nothing', () => {
-    const { input, onTogglePin } = setup();
+    const { input, onToggleFavorite } = setup();
     fireEvent.keyDown(input, { key: 'd', metaKey: true });
-    expect(onTogglePin).not.toHaveBeenCalled();
+    expect(onToggleFavorite).not.toHaveBeenCalled();
   });
 
-  it('Cmd+D on a selected pinned row toggles that path', () => {
-    const { input, onTogglePin, press } = setup(undefined, undefined, PINNED);
+  it('Cmd+D on a selected favorite row toggles that path', () => {
+    const { input, onToggleFavorite, press } = setup(undefined, undefined, FAVORITES);
     press('ArrowDown');
     press('ArrowDown');
     fireEvent.keyDown(input, { key: 'd', metaKey: true });
-    expect(onTogglePin).toHaveBeenCalledWith('/docs/gamma-spec.md');
+    expect(onToggleFavorite).toHaveBeenCalledWith('/docs/gamma-spec.md');
   });
 
-  it('the pin button toggles the pin and does not open the file', () => {
-    const { utils, onTogglePin, onOpenFile } = setup();
-    fireEvent.click(utils.getByRole('button', { name: 'Pin beta-notes.md' }));
-    expect(onTogglePin).toHaveBeenCalledWith('/docs/beta-notes.md');
+  it('the star button toggles the favorite and does not open the file', () => {
+    const { utils, onToggleFavorite, onOpenFile } = setup();
+    fireEvent.click(utils.getByRole('button', { name: 'Add beta-notes.md to Favorites' }));
+    expect(onToggleFavorite).toHaveBeenCalledWith('/docs/beta-notes.md');
     expect(onOpenFile).not.toHaveBeenCalled();
   });
 
-  it('the pinned row button offers Unpin and does not open the file', () => {
-    const { utils, onTogglePin, onOpenFile } = setup(undefined, undefined, PINNED);
-    fireEvent.click(utils.getByRole('button', { name: 'Unpin gamma-spec.md' }));
-    expect(onTogglePin).toHaveBeenCalledWith('/docs/gamma-spec.md');
+  it('the favorite row button offers Remove from Favorites and does not open the file', () => {
+    const { utils, onToggleFavorite, onOpenFile } = setup(undefined, undefined, FAVORITES);
+    fireEvent.click(utils.getByRole('button', { name: 'Remove gamma-spec.md from Favorites' }));
+    expect(onToggleFavorite).toHaveBeenCalledWith('/docs/gamma-spec.md');
     expect(onOpenFile).not.toHaveBeenCalled();
   });
 
-  it('pinned rows have no Remove from Recent button, recent rows do', () => {
-    const { utils } = setup(undefined, undefined, PINNED);
+  it('favorite rows have no Remove from Recent button, recent rows do', () => {
+    const { utils } = setup(undefined, undefined, FAVORITES);
     expect(utils.queryByRole('button', { name: /Remove gamma-spec.md from Recent/ })).toBeNull();
-    expect(utils.queryByRole('button', { name: /Remove alpha-pinned.md from Recent/ })).toBeNull();
+    expect(
+      utils.queryByRole('button', { name: /Remove alpha-favorite.md from Recent/ }),
+    ).toBeNull();
     expect(
       utils.queryByRole('button', { name: 'Remove alpha-plan.md from Recent' }),
     ).not.toBeNull();
   });
 
-  it('Enter on a selected pinned row opens it', () => {
-    const { onOpenFile, press } = setup(undefined, undefined, PINNED);
+  it('Enter on a selected favorite row opens it', () => {
+    const { onOpenFile, press } = setup(undefined, undefined, FAVORITES);
     press('ArrowDown');
     press('ArrowDown');
     press('Enter');

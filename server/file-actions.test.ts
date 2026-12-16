@@ -28,7 +28,7 @@ import {
 import { registerReviewSessionRoutes } from './routes/review-sessions';
 import { ReviewSessionStore } from './review-sessions';
 import { listDrafts, upsertDraft, type StoredDraft } from './comment-drafts';
-import { listPinnedFiles, pinFile } from './pinned-files';
+import { listFavoriteFiles, addFavorite } from './favorite-files';
 import { TrashError, TrashUnavailableError } from './trash';
 
 // Volume probes for the spelling-alias cases: the default macOS volume
@@ -370,27 +370,27 @@ describe('POST /api/files/rename', () => {
     expect(baselines.get(dst)?.content).toBe('before');
   });
 
-  it('moves the pin to the new path in the same position', async () => {
+  it('moves the favorite to the new path in the same position', async () => {
     const src = join(root, 'a.md');
     const dst = join(root, 'b.md');
     const other = join(root, 'other.md');
     await writeFile(src, 'A');
-    await pinFile(home, src);
-    await pinFile(home, other);
+    await addFavorite(home, src);
+    await addFavorite(home, other);
     const { app } = makeApp();
     const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
     expect(res).toEqual({ status: 200, body: { path: dst } });
-    expect(await listPinnedFiles(home)).toEqual([other, dst]);
+    expect(await listFavoriteFiles(home)).toEqual([other, dst]);
   });
 
-  it('leaves the pins alone when an unpinned file is renamed', async () => {
+  it('leaves the favorites alone when a non-favorite file is renamed', async () => {
     const src = join(root, 'a.md');
     const other = join(root, 'other.md');
     await writeFile(src, 'A');
-    await pinFile(home, other);
+    await addFavorite(home, other);
     const { app } = makeApp();
     await post(app, '/api/files/rename', { path: src, name: 'b' });
-    expect(await listPinnedFiles(home)).toEqual([other]);
+    expect(await listFavoriteFiles(home)).toEqual([other]);
   });
 
   it.skipIf(!caseInsensitive)(
@@ -811,16 +811,16 @@ describe('POST /api/files/trash', () => {
     expect(baselines.has(src)).toBe(false);
   });
 
-  it('unpins a trashed file and keeps the other pins', async () => {
+  it('removes a trashed file from Favorites and keeps the other favorites', async () => {
     const src = join(root, 'a.md');
     const other = join(root, 'other.md');
     await writeFile(src, 'A');
-    await pinFile(home, src);
-    await pinFile(home, other);
+    await addFavorite(home, src);
+    await addFavorite(home, other);
     const { app } = makeApp();
     const res = await post(app, '/api/files/trash', { path: src });
     expect(res).toEqual({ status: 200, body: { ok: true } });
-    expect(await listPinnedFiles(home)).toEqual([other]);
+    expect(await listFavoriteFiles(home)).toEqual([other]);
   });
 
   it('keeps the file and its drafts when the trash fails', async () => {

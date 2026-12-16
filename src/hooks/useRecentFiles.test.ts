@@ -211,40 +211,40 @@ describe('useRecentFiles', () => {
         openedAt: '2026-11-01T00:00:00.000Z',
       }));
 
-    it('without isPinned keeps the newest 10', async () => {
+    it('without isFavorite keeps the newest 10', async () => {
       const { result } = await mount();
       act(() => result.current.addRecentFiles(entries(15, 'f').map((f) => f.path)));
       expect(result.current.recentFiles).toHaveLength(10);
       expect(result.current.recentFiles[0].path).toBe('/docs/f0.md');
     });
 
-    it('adding many pinned files never evicts the 10 newest unpinned entries', async () => {
-      const pinnedPaths = entries(15, 'pin').map((f) => f.path);
-      const pinned = new Set(pinnedPaths);
-      const unpinnedPaths = entries(10, 'u').map((f) => f.path);
-      const { result } = renderHook(() => useRecentFiles({ isPinned: (p) => pinned.has(p) }));
+    it('adding many favorites never evicts the 10 newest non-favorite entries', async () => {
+      const favoritePaths = entries(15, 'fav').map((f) => f.path);
+      const favorited = new Set(favoritePaths);
+      const nonFavoritePaths = entries(10, 'u').map((f) => f.path);
+      const { result } = renderHook(() => useRecentFiles({ isFavorite: (p) => favorited.has(p) }));
       await settle();
-      act(() => result.current.addRecentFiles(unpinnedPaths));
-      for (const p of pinnedPaths) act(() => result.current.addRecentFile(p));
+      act(() => result.current.addRecentFiles(nonFavoritePaths));
+      for (const p of favoritePaths) act(() => result.current.addRecentFile(p));
       const paths = result.current.recentFiles.map((f) => f.path);
-      for (const p of unpinnedPaths) expect(paths).toContain(p);
-      for (const p of pinnedPaths) expect(paths).toContain(p);
+      for (const p of nonFavoritePaths) expect(paths).toContain(p);
+      for (const p of favoritePaths) expect(paths).toContain(p);
       expect(paths).toHaveLength(25);
     });
 
-    it('caps the unpinned entries at 10 shown plus 5 spare when some are pinned', async () => {
-      const pinned = new Set(['/docs/f3.md']);
-      const { result } = renderHook(() => useRecentFiles({ isPinned: (p) => pinned.has(p) }));
+    it('caps the non-favorite entries at 10 shown plus 5 spare when some are favorited', async () => {
+      const favorited = new Set(['/docs/f3.md']);
+      const { result } = renderHook(() => useRecentFiles({ isFavorite: (p) => favorited.has(p) }));
       await settle();
       act(() => result.current.addRecentFiles(entries(25, 'f').map((f) => f.path)));
       const paths = result.current.recentFiles.map((f) => f.path);
-      expect(paths.filter((p) => !pinned.has(p))).toHaveLength(15);
+      expect(paths.filter((p) => !favorited.has(p))).toHaveLength(15);
       expect(paths).toContain('/docs/f3.md');
     });
 
-    it('pinsLoaded=false keeps up to 115 entries and drops none below that', async () => {
+    it('favoritesLoaded=false keeps up to 115 entries and drops none below that', async () => {
       const { result } = renderHook(() =>
-        useRecentFiles({ isPinned: () => false, pinsLoaded: false }),
+        useRecentFiles({ isFavorite: () => false, favoritesLoaded: false }),
       );
       await settle();
       act(() => result.current.addRecentFiles(entries(30, 'f').map((f) => f.path)));
@@ -254,10 +254,10 @@ describe('useRecentFiles', () => {
       expect(result.current.recentFiles[0].path).toBe('/docs/g0.md');
     });
 
-    it('once pins are loaded the same list trims to the unpinned cap', async () => {
+    it('once favorites are loaded the same list trims to the non-favorite cap', async () => {
       let loaded = false;
       const { result, rerender } = renderHook(() =>
-        useRecentFiles({ isPinned: () => false, pinsLoaded: loaded }),
+        useRecentFiles({ isFavorite: () => false, favoritesLoaded: loaded }),
       );
       await settle();
       act(() => result.current.addRecentFiles(entries(30, 'f').map((f) => f.path)));
@@ -269,10 +269,10 @@ describe('useRecentFiles', () => {
     });
   });
 
-  describe('clear with pins', () => {
-    it('keeps pinned entries and returns only the unpinned ones', async () => {
-      const pinned = new Set(['/docs/b.md']);
-      const { result } = renderHook(() => useRecentFiles({ isPinned: (p) => pinned.has(p) }));
+  describe('clear with favorites', () => {
+    it('keeps favorite entries and returns only the non-favorite ones', async () => {
+      const favorited = new Set(['/docs/b.md']);
+      const { result } = renderHook(() => useRecentFiles({ isFavorite: (p) => favorited.has(p) }));
       await settle();
       act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md', '/docs/c.md']));
       let removed: { path: string }[] = [];
@@ -283,9 +283,9 @@ describe('useRecentFiles', () => {
       expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/b.md']);
     });
 
-    it('clears everything while pins are not loaded', async () => {
+    it('clears everything while favorites are not loaded', async () => {
       const { result } = renderHook(() =>
-        useRecentFiles({ isPinned: () => true, pinsLoaded: false }),
+        useRecentFiles({ isFavorite: () => true, favoritesLoaded: false }),
       );
       await settle();
       act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md']));
