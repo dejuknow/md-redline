@@ -38,7 +38,14 @@ function renderCard(
   return {
     ...utils,
     onToggleFavorite,
-    rerenderWith: (pf: FavoriteFile[], rf: RecentFile[]) => utils.rerender(element(pf, rf)),
+    rerenderWith: (
+      pf: FavoriteFile[],
+      rf: RecentFile[],
+      canonical: ((path: string) => string) | undefined = canonicalFavoritePath,
+    ) => {
+      canonicalFavoritePath = canonical;
+      utils.rerender(element(pf, rf));
+    },
   };
 }
 
@@ -89,6 +96,20 @@ describe('NoFileOpen favorites', () => {
     const removeButton = getByRole('button', { name: 'Remove gamma.md from Favorites' });
     removeButton.focus();
     fireEvent.click(removeButton, { detail: 0 });
+    rerenderWith([], [{ path: '/docs/gamma.md', name: 'gamma.md', openedAt: '' }, ...RECENT]);
+    expect(document.activeElement).toBe(getByRole('button', { name: 'Add gamma.md to Favorites' }));
+  });
+
+  // React runs an effect it still owes for the render before a click after the
+  // click handler, with the lists from before the change. Here a new
+  // canonicalFavoritePath (one of the effect's deps) makes the effect run
+  // with those same lists.
+  it('waits for the change to land before moving focus after a keyboard remove', () => {
+    const { getByRole, rerenderWith } = renderCard(FAVORITES, RECENT, (p) => p);
+    const removeButton = getByRole('button', { name: 'Remove gamma.md from Favorites' });
+    removeButton.focus();
+    fireEvent.click(removeButton, { detail: 0 });
+    rerenderWith(FAVORITES, RECENT, (p) => p);
     rerenderWith([], [{ path: '/docs/gamma.md', name: 'gamma.md', openedAt: '' }, ...RECENT]);
     expect(document.activeElement).toBe(getByRole('button', { name: 'Add gamma.md to Favorites' }));
   });

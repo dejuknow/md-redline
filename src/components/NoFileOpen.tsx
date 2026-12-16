@@ -78,14 +78,21 @@ export function NoFileOpen({
   const recent = recentFiles.slice(0, MAX_SHOWN);
   const listRef = useRef<HTMLUListElement>(null);
   const openButtonRef = useRef<HTMLButtonElement>(null);
+  // Each refocus below waits for a render whose lists differ from the ones the
+  // click saw. An effect React still owes for the render before the click
+  // (say, the answer to an earlier favorite change) runs after the click
+  // handler, with the old lists; taking the refocus then would aim at the
+  // button that is about to go and leave focus on nothing.
+  //
   // Removing a row unmounts the focused remove button. Focus goes to the row
   // that takes its place (or the one above, or Open file) so the keyboard
   // keeps its place.
-  const refocusRowRef = useRef<number | null>(null);
+  const refocusRowRef = useRef<{ index: number; seen: RecentFile[] } | null>(null);
   useEffect(() => {
-    const index = refocusRowRef.current;
-    if (index === null) return;
+    const pending = refocusRowRef.current;
+    if (pending === null || pending.seen === recentFiles) return;
     refocusRowRef.current = null;
+    const { index } = pending;
     const rows = listRef.current?.querySelectorAll<HTMLButtonElement>('[data-recent-row]');
     const target = rows?.[Math.min(index, rows.length - 1)];
     (
@@ -95,11 +102,16 @@ export function NoFileOpen({
   // Adding or removing a favorite moves the row to the other list, which unmounts the
   // focused button. From the keyboard, focus goes to the same file's favorite
   // button in its new place, so Enter again undoes it.
-  const refocusFavoriteRef = useRef<string | null>(null);
+  const refocusFavoriteRef = useRef<{
+    path: string;
+    seen: [FavoriteFile[], RecentFile[]];
+  } | null>(null);
   useEffect(() => {
-    const path = refocusFavoriteRef.current;
-    if (path === null) return;
+    const pending = refocusFavoriteRef.current;
+    if (pending === null) return;
+    if (pending.seen[0] === favoriteFiles && pending.seen[1] === recentFiles) return;
     refocusFavoriteRef.current = null;
+    const { path } = pending;
     const button = Array.from(
       document.querySelectorAll<HTMLButtonElement>('[data-no-file-open-favorite]'),
     ).find((b) => {
@@ -110,7 +122,7 @@ export function NoFileOpen({
   }, [favoriteFiles, recentFiles, canonicalFavoritePath]);
   const toggleFavoriteFrom = (e: React.MouseEvent, path: string) => {
     // Only from the keyboard (no click count): a mouse click leaves focus alone.
-    if (e.detail === 0) refocusFavoriteRef.current = path;
+    if (e.detail === 0) refocusFavoriteRef.current = { path, seen: [favoriteFiles, recentFiles] };
     onToggleFavorite(path);
   };
 
@@ -273,7 +285,7 @@ export function NoFileOpen({
                           // Only from the keyboard (no click count): a mouse
                           // click on a row's × leaves focus alone.
                           if (e.detail === 0) {
-                            refocusRowRef.current = index;
+                            refocusRowRef.current = { index, seen: recentFiles };
                           }
                           onRemoveRecent(file.path);
                         }}
