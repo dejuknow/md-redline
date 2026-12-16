@@ -1999,6 +1999,277 @@ describe('FileExplorer: folders expanded in place', () => {
     expect(await screen.findByTitle('Go up to docs')).toBeTruthy();
     expect(screen.queryByText('a.md')).toBeNull();
   });
+  describe('New File… on a folder row (inPlace)', () => {
+    const fileActions = () => ({
+      create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/sub/new.md' }),
+      rename: vi.fn(),
+    });
+    const inPlace = (dir: string, nonce = 1) => ({
+      createRequest: { dir, nonce, inPlace: true },
+    });
+    const field = () => screen.findByLabelText('File name') as Promise<HTMLInputElement>;
+
+    it('opens the folder in place and puts the field among its rows, the root unchanged', async () => {
+      const fetchMock = routeFetch({
+        '/docs': docs,
+        '/docs/sub': {
+          ...sub,
+          files: [...sub.files, { name: 'Untitled.md', path: '/docs/sub/Untitled.md' }],
+        },
+      });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      const input = await field();
+      // Named against that folder's own files.
+      expect(input.value).toBe('Untitled 2.md');
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+      // Still the same folder on screen; nothing went into /docs/sub.
+      expect(screen.getByText('a.md')).toBeTruthy();
+      expect(screen.queryByTitle('Go up to docs')).toBeNull();
+      expect(calls(fetchMock, '/docs')).toBe(1);
+      // After the subfolders, before the files, at the files' indent.
+      const x = screen.getByTitle('/docs/sub/x.md');
+      const row = input.closest('div[style]') as HTMLElement;
+      expect(folder('/docs/sub/deep').compareDocumentPosition(input)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      expect(input.compareDocumentPosition(x)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(row.style.paddingLeft).toBe(x.style.paddingLeft);
+    });
+
+    it('creates the file in that folder and keeps it open', async () => {
+      const fetchMock = routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const actions = fileActions();
+      const { update } = setup({ fileActions: actions });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      const input = await field();
+      fireEvent.change(input, { target: { value: 'new.md' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(actions.create).toHaveBeenCalledWith('/docs/sub', 'new.md');
+      await waitFor(() => expect(screen.queryByLabelText('File name')).toBeNull());
+      // The folder on screen and the open folder are listed again.
+      await waitFor(() => expect(calls(fetchMock, '/docs')).toBe(2));
+      await waitFor(() => expect(calls(fetchMock, '/docs/sub')).toBe(2));
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('a.md')).toBeTruthy();
+    });
+
+    it('waits for the folder listing before opening the field', async () => {
+      const pending = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': () => pending.promise.then(() => ok(sub)),
+      });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      await settle();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      pending.resolve(undefined);
+      expect((await field()).value).toBe('Untitled.md');
+    });
+
+    it('opens the field at once in a folder already open', async () => {
+      const fetchMock = routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      await screen.findByText('x.md');
+      update(inPlace('/docs/sub'));
+      expect((await field()).value).toBe('Untitled.md');
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+      expect(calls(fetchMock, '/docs/sub')).toBe(1);
+    });
+
+    it('opens a nested open folder in place too', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub, '/docs/sub/deep': deep });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      await screen.findByText('deep');
+      update(inPlace('/docs/sub/deep'));
+      const input = await field();
+      const y = screen.getByTitle('/docs/sub/deep/y.md');
+      expect((input.closest('div[style]') as HTMLElement).style.paddingLeft).toBe(
+        y.style.paddingLeft,
+      );
+      expect(screen.getByText('a.md')).toBeTruthy();
+    });
+
+    it('opens nothing when the folder cannot be listed, and a later open does not revive it', async () => {
+      const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': { status: 500 } };
+      routeFetch(routes);
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      expect(await screen.findByText('Access denied')).toBeTruthy();
+      await settle();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      routes['/docs/sub'] = sub;
+      click(folder('/docs/sub'));
+      click(folder('/docs/sub'));
+      await screen.findByText('x.md');
+      await settle();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+    });
+
+    it('is not dropped by an error left from an earlier opening of the folder', async () => {
+      const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': { status: 500 } };
+      routeFetch(routes);
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      expect(await screen.findByText('Access denied')).toBeTruthy();
+      click(folder('/docs/sub'));
+      routes['/docs/sub'] = sub;
+      update(inPlace('/docs/sub'));
+      expect((await field()).value).toBe('Untitled.md');
+    });
+
+    it('is dropped when the reader closes the folder before it lists', async () => {
+      const pending = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': () => pending.promise.then(() => ok(sub)),
+      });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      await settle();
+      click(folder('/docs/sub'));
+      pending.resolve(undefined);
+      await settle();
+      click(folder('/docs/sub'));
+      await screen.findByText('x.md');
+      await settle();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+    });
+
+    it('asks again for an open folder whose listing failed, then opens the field', async () => {
+      const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': { status: 500 } };
+      const fetchMock = routeFetch(routes);
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      expect(await screen.findByText('Access denied')).toBeTruthy();
+      routes['/docs/sub'] = sub;
+      update(inPlace('/docs/sub'));
+      expect((await field()).value).toBe('Untitled.md');
+      expect(calls(fetchMock, '/docs/sub')).toBe(2);
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('leaves a field the reader opened while the folder was loading', async () => {
+      const pending = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': () => pending.promise.then(() => ok(sub)),
+      });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      await settle();
+      fireEvent.keyDown(screen.getByTitle('/docs/c.md'), { key: 'F2' });
+      expect((await field()).value).toBe('c.md');
+      pending.resolve(undefined);
+      await screen.findByText('x.md');
+      await settle();
+      expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('c.md');
+    });
+
+    it('does not call a folder empty while its new-file field is open', async () => {
+      routeFetch({ '/docs': docs, '/docs/empty': empty });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/empty'));
+      expect((await field()).value).toBe('Untitled.md');
+      expect(screen.queryByText('Empty folder')).toBeNull();
+      fireEvent.keyDown(screen.getByLabelText('File name'), { key: 'Escape' });
+      expect(await screen.findByText('Empty folder')).toBeTruthy();
+    });
+
+    it('closing the folder backs out of the field without creating a file', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const actions = fileActions();
+      const { update } = setup({ fileActions: actions });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      await field();
+      // The press keeps focus in the field (no blur to commit it).
+      expect(fireEvent.mouseDown(folder('/docs/sub'), { button: 0 })).toBe(false);
+      click(folder('/docs/sub'));
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(folder('/docs/sub'));
+      await settle();
+      expect(actions.create).not.toHaveBeenCalled();
+    });
+
+    it('keeps the field when a press on its folder ends without a click', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      const input = await field();
+      fireEvent.change(input, { target: { value: 'half' } });
+      fireEvent.mouseDown(folder('/docs/sub'), { button: 0 });
+      // Dragged off: no click follows.
+      expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('half');
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('is dropped when Editing is turned off while the folder loads', async () => {
+      const pending = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': () => pending.promise.then(() => ok(sub)),
+      });
+      const actions = fileActions();
+      const { update } = setup({ fileActions: actions });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      await settle();
+      update({ fileActions: undefined });
+      pending.resolve(undefined);
+      await screen.findByText('x.md');
+      await settle();
+      update({ fileActions: actions });
+      await settle();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+    });
+
+    it('returns focus to the folder row on Escape', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      fireEvent.keyDown(await field(), { key: 'Escape' });
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      expect(document.activeElement).toBe(folder('/docs/sub'));
+    });
+
+    it('goes into a folder whose row is not on screen, as before', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub, '/docs/sub/deep': deep });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub/deep'));
+      expect((await field()).value).toBe('Untitled.md');
+      expect(await screen.findByTitle('Go up to sub')).toBeTruthy();
+      expect(screen.queryByText('a.md')).toBeNull();
+    });
+
+    it('without inPlace, goes into the folder as before', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update({ createRequest: { dir: '/docs/sub', nonce: 1 } });
+      expect((await field()).value).toBe('Untitled.md');
+      expect(await screen.findByTitle('Go up to docs')).toBeTruthy();
+      expect(screen.queryByText('a.md')).toBeNull();
+    });
+  });
 
   describe('tree keys', () => {
     const item = (name: string) => screen.getByRole('treeitem', { name });

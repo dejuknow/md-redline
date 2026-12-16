@@ -5649,7 +5649,7 @@ and carries on in place from there (`adopt`); one that unmounts before goes to
 the file's folder, as a hidden panel's reveal does. Only the effect run
 for a new reveal nonce serves it in place (`handledRevealRef`), so a later
 placement goes where the app points it. A reveal of a folder alone (Open in Explorer, Open folder…, New
-File…), a reveal outside the folder on screen, and any reveal while the panel
+File… from the palette), a reveal outside the folder on screen, and any reveal while the panel
 is hidden (it has no listing yet) go to the folder as before.
 
 The revealed row scrolls into view and, when it is not the active file, flashes
@@ -5704,8 +5704,22 @@ reveals the file's folder in the explorer (opening the panel) and sets
 `renameRequest { path, nonce }`; the explorer opens the field at once when the
 file's row is on screen, else when its reveal is served (and drops it when the
 reveal is retired or fails, or a newer reveal replaces it; a request with no
-reveal of a file waits for the next listing). The field sits at its row's
-indent, and goes when its folder leaves the screen (another folder listed, or
+reveal of a file waits for the next listing). New File… on a folder row asks with
+`inPlace` and no reveal (`requestNewFile(dir, { inPlace: true })`, only while the
+panel is mounted), so the folder on screen stays: the folder opens in place, and
+the field opens inside it, after its subfolders and named against its files,
+once a listing of it asked for since the open lands (at once when it is already
+open and listed for the current root listing; an open folder whose listing failed
+is listed again). The request is dropped when that listing fails, the reader
+closes the folder first, its row leaves the screen, another field opens
+meanwhile, or the setting is turned off; a folder whose row is not on screen is
+gone into as before. An empty folder drops its "Empty folder" note while the
+field is in it. Escape returns focus to the folder row, and closing the folder
+(or one above it) backs out too (`holdsNewField`): the row's press keeps focus
+in the field so no blur commits it, and the click drops the field (`flushSync`)
+before focusing the row. A press with no click (dragged off, Ctrl-click) leaves
+the field as it was. The
+field sits at its row's indent, and goes when its folder leaves the screen (another folder listed, or
 its folder closed). `App` drops the request as soon as a mounted panel has seen
 it, so hiding and showing the panel afterwards does not reopen it; a request
 still waiting for its reveal when the panel hides is lost with it. Duplicate from the palette or tab menu does the

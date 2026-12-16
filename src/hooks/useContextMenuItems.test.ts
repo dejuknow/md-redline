@@ -644,7 +644,8 @@ describe('file actions in the explorer and tab menus', () => {
     expect(fa.trash).toHaveBeenCalledWith('/docs/a.md');
     act(() => result.current.handleExplorerContextMenu(dirInfo));
     click(result.current.explorerCtxMenuItems, 'New File…');
-    expect(fa.newFile).toHaveBeenCalledWith('/docs/sub');
+    // A folder row's New File… opens the folder in place; blank space is the folder on screen.
+    expect(fa.newFile).toHaveBeenCalledWith('/docs/sub', { inPlace: true });
     act(() => result.current.handleExplorerContextMenu(blankInfo));
     click(result.current.explorerCtxMenuItems, 'New File…');
     expect(fa.newFile).toHaveBeenLastCalledWith('/docs');

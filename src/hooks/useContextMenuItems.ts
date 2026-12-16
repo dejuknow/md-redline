@@ -17,7 +17,8 @@ type ContextMenuInstance = {
 
 /** New file, rename, duplicate and Move to Trash, while "Editing (beta)" is on. */
 export interface MenuFileActions {
-  newFile: (dir: string) => void;
+  /** `inPlace`: asked from a folder row, so the folder opens in place. */
+  newFile: (dir: string, opts?: { inPlace?: boolean }) => void;
   rename: (path: string) => void;
   duplicate: (path: string) => void;
   trash: (path: string) => void;
@@ -403,7 +404,15 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       const reveal = { label: revealLabel, onClick: () => revealInFinder(info.path) };
       const copyPath = { label: 'Copy Path', onClick: () => copy(info.path) };
       const newFile: ContextMenuEntry[] = fileActions
-        ? [{ label: 'New File…', onClick: () => fileActions.newFile(info.path) }]
+        ? [
+            {
+              label: 'New File…',
+              onClick: () =>
+                info.type === 'directory'
+                  ? fileActions.newFile(info.path, { inPlace: true })
+                  : fileActions.newFile(info.path),
+            },
+          ]
         : [];
       let items: ContextMenuEntry[];
       if (info.type === 'other') {
