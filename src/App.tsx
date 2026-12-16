@@ -97,6 +97,7 @@ import {
   FileExplorer,
   type ExplorerFileActions,
   type ExplorerMemory,
+  type ExplorerPendingRequests,
   type ExplorerTreeMemory,
 } from './components/FileExplorer';
 import { FileOpener } from './components/FileOpener';
@@ -1050,6 +1051,13 @@ export default function App() {
   const getExplorerTree = useCallback(() => explorerTreeRef.current, []);
   const rememberExplorerTree = useCallback((tree: ExplorerTreeMemory) => {
     explorerTreeRef.current = tree;
+  }, []);
+  // A rename or flash the explorer took and was still holding for its
+  // reveal when it was hidden, for the same reason.
+  const explorerPendingRef = useRef<ExplorerPendingRequests | null>(null);
+  const getExplorerPending = useCallback(() => explorerPendingRef.current, []);
+  const rememberExplorerPending = useCallback((pending: ExplorerPendingRequests | null) => {
+    explorerPendingRef.current = pending;
   }, []);
 
   const handleExplorerRevealConsumed = useCallback((nonce: number) => {
@@ -8014,10 +8022,11 @@ export default function App() {
   // A request the mounted explorer has seen is dropped: its effects ran
   // before this one in the same commit, and it keeps what it took from the
   // request itself. Left in place, the request would replay at the next
-  // mount (the panel unmounts whenever it is hidden). Turning the setting
-  // off drops them all.
+  // mount (the panel unmounts whenever it is hidden); what it still holds
+  // when hidden it hands back itself. Turning the setting off drops them all.
   useEffect(() => {
     if (!explorerMounted && fileActionsOn) return;
+    if (!fileActionsOn) explorerPendingRef.current = null;
     if (explorerCreateRequest) setExplorerCreateRequest(null);
     if (explorerRenameRequest) setExplorerRenameRequest(null);
     if (explorerFlashRequest) setExplorerFlashRequest(null);
@@ -8203,6 +8212,8 @@ export default function App() {
                           onRemember={rememberExplorer}
                           treeMemory={getExplorerTree}
                           onTreeChange={rememberExplorerTree}
+                          pendingRequests={getExplorerPending}
+                          onPendingRequests={rememberExplorerPending}
                           hideHeader
                           fileActions={explorerFileActions}
                           listingNonce={explorerListingNonce}

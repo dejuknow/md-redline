@@ -2,7 +2,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, act, waitFor, fireEvent } from '@testing-library/react';
 import { Profiler } from 'react';
-import { FileExplorer, type ExplorerContextMenuInfo } from './FileExplorer';
+import {
+  FileExplorer,
+  type ExplorerContextMenuInfo,
+  type ExplorerPendingRequests,
+} from './FileExplorer';
 
 interface BrowseResult {
   dir: string;
@@ -1884,6 +1888,141 @@ describe('FileExplorer: folders expanded in place', () => {
       expect(await screen.findByText('y.md')).toBeTruthy();
       expect(screen.getByText('a.md')).toBeTruthy();
       await waitFor(() => expect(props.onRevealConsumed).toHaveBeenCalledWith(1));
+    });
+
+    describe('a rename or flash waiting on a reveal when the panel hides', () => {
+      // The app drops a request once the panel has taken it, so what was
+      // still waiting is kept above the panel, as `memory` is.
+      function hideMidReveal(request: Props) {
+        const deepAnswer = deferred();
+        routeFetch({
+          '/docs': docs,
+          '/docs/sub': sub,
+          '/docs/sub/deep': () => deepAnswer.promise,
+        });
+        let pending: ExplorerPendingRequests | null = null;
+        const props: Props = {
+          fileActions: { create: vi.fn(), rename: vi.fn() },
+          pendingRequests: () => pending,
+          onPendingRequests: (p) => (pending = p),
+        };
+        const first = setup(props);
+        return {
+          deepAnswer,
+          props,
+          async hide() {
+            await screen.findByText('a.md');
+            first.update({
+              initialDir: '/docs/sub/deep',
+              revealNonce: 1,
+              revealPath: '/docs/sub/deep/y.md',
+              ...request,
+            });
+            await screen.findByText('deep');
+            first.unmount();
+          },
+        };
+      }
+
+      it('still opens the rename field when the panel comes back', async () => {
+        const run = hideMidReveal({ renameRequest: { path: '/docs/sub/deep/y.md', nonce: 1 } });
+        await run.hide();
+        run.deepAnswer.resolve(ok(deep));
+        setup({
+          ...run.props,
+          initialDir: '/docs/sub/deep',
+          revealNonce: 1,
+          revealPath: '/docs/sub/deep/y.md',
+        });
+        const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+        expect(input.value).toBe('y.md');
+      });
+
+      it('still flashes the row when the panel comes back', async () => {
+        const run = hideMidReveal({ flashRequest: { path: '/docs/sub/deep/y.md', nonce: 1 } });
+        await run.hide();
+        run.deepAnswer.resolve(ok(deep));
+        setup({
+          ...run.props,
+          initialDir: '/docs/sub/deep',
+          revealNonce: 1,
+          revealPath: '/docs/sub/deep/y.md',
+        });
+        const y = await screen.findByTitle('/docs/sub/deep/y.md');
+        await waitFor(() => expect(hasClass(y, 'explorer-row-flash')).toBe(true));
+      });
+
+      it('is dropped when a later reveal came while the panel was hidden', async () => {
+        const run = hideMidReveal({ renameRequest: { path: '/docs/sub/deep/y.md', nonce: 1 } });
+        await run.hide();
+        run.deepAnswer.resolve(ok(deep));
+        setup({
+          ...run.props,
+          initialDir: '/docs/sub/deep',
+          revealNonce: 2,
+          revealPath: '/docs/sub/deep/y.md',
+        });
+        await screen.findByText('y.md');
+        await settle();
+        expect(screen.queryByLabelText('File name')).toBeNull();
+      });
+
+      it('is dropped when the setting is turned off while it waits', async () => {
+        const deepAnswer = deferred();
+        routeFetch({
+          '/docs': docs,
+          '/docs/sub': sub,
+          '/docs/sub/deep': () => deepAnswer.promise,
+        });
+        let pending: ExplorerPendingRequests | null = null;
+        const actions = { create: vi.fn(), rename: vi.fn() };
+        const view = setup({
+          fileActions: actions,
+          pendingRequests: () => pending,
+          onPendingRequests: (p) => (pending = p),
+        });
+        await screen.findByText('a.md');
+        view.update({
+          initialDir: '/docs/sub/deep',
+          revealNonce: 1,
+          revealPath: '/docs/sub/deep/y.md',
+          renameRequest: { path: '/docs/sub/deep/y.md', nonce: 1 },
+        });
+        await screen.findByText('deep');
+        view.update({ fileActions: undefined });
+        view.update({ fileActions: actions });
+        view.unmount();
+        expect(pending).toBeNull();
+        deepAnswer.resolve(ok(deep));
+        setup({
+          fileActions: actions,
+          initialDir: '/docs/sub/deep',
+          revealNonce: 1,
+          revealPath: '/docs/sub/deep/y.md',
+          pendingRequests: () => pending,
+        });
+        await screen.findByText('y.md');
+        await settle();
+        expect(screen.queryByLabelText('File name')).toBeNull();
+      });
+
+      it('is served once: hiding again after it opened does not bring it back', async () => {
+        const run = hideMidReveal({ renameRequest: { path: '/docs/sub/deep/y.md', nonce: 1 } });
+        await run.hide();
+        run.deepAnswer.resolve(ok(deep));
+        const reveal = {
+          initialDir: '/docs/sub/deep',
+          revealNonce: 1,
+          revealPath: '/docs/sub/deep/y.md',
+        };
+        const second = setup({ ...run.props, ...reveal });
+        await screen.findByLabelText('File name');
+        second.unmount();
+        setup({ ...run.props, ...reveal, revealConsumedNonce: 1 });
+        await screen.findByText('y.md');
+        await settle();
+        expect(screen.queryByLabelText('File name')).toBeNull();
+      });
     });
 
     it('is spent by a later placement, which never falls back to the revealed folder', async () => {

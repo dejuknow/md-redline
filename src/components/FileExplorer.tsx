@@ -167,6 +167,15 @@ export interface ExplorerMemory {
   revealNonce: number;
 }
 
+/**
+ * A rename or flash the panel took from the app and was still holding for
+ * its reveal when it unmounted. `nonce` is that reveal; a later one drops it.
+ */
+export interface ExplorerPendingRequests {
+  rename: { path: string; nonce: number } | null;
+  flash: { path: string; nonce: number } | null;
+}
+
 export interface ExplorerContextMenuInfo {
   type: 'file' | 'directory' | 'blank' | 'other';
   path: string;
@@ -374,6 +383,10 @@ interface Props {
   treeMemory?: () => ExplorerTreeMemory | null;
   /** Reports each change to the expanded folders. */
   onTreeChange?: (tree: ExplorerTreeMemory) => void;
+  /** A rename or flash still waiting when the panel last unmounted. */
+  pendingRequests?: () => ExplorerPendingRequests | null;
+  /** Reports what is still waiting at unmount, and null once taken back. */
+  onPendingRequests?: (pending: ExplorerPendingRequests | null) => void;
   /** New file and rename from the explorer, plus the Delete key. Absent: the feature is off. */
   fileActions?: ExplorerFileActions;
   /** Bumped by the app after an action made elsewhere: re-lists the folder on screen. */
@@ -411,6 +424,8 @@ export function FileExplorer({
   onRemember,
   treeMemory,
   onTreeChange,
+  pendingRequests,
+  onPendingRequests,
   fileActions,
   listingNonce = 0,
   renameRequest = null,
@@ -1289,6 +1304,36 @@ export function FileExplorer({
   };
   const pendingRenameRef = useRef<PendingRequest | null>(null);
   const pendingFlashRef = useRef<PendingRequest | null>(null);
+  // The app drops a request once this panel has taken it, and the panel
+  // unmounts whenever it is hidden, so a request still waiting for its
+  // reveal is handed up at unmount and taken back at the next mount. The counts it was
+  // measured against start again with this mount. Declared before the
+  // effects that read these refs, so they see it at mount.
+  const pendingRequestsRef = useRef(pendingRequests);
+  pendingRequestsRef.current = pendingRequests;
+  const onPendingRequestsRef = useRef(onPendingRequests);
+  onPendingRequestsRef.current = onPendingRequests;
+  useEffect(() => {
+    const kept = pendingRequestsRef.current?.();
+    if (kept) {
+      const resume = (r: { path: string; nonce: number } | null): PendingRequest | null =>
+        r && { ...r, failsAfter: failedListingsRef.current, afterGen: genOf(dataRef.current) };
+      pendingRenameRef.current = resume(kept.rename);
+      pendingFlashRef.current = resume(kept.flash);
+      onPendingRequestsRef.current?.(null);
+    }
+    const renameRef = pendingRenameRef;
+    const flashRef = pendingFlashRef;
+    return () => {
+      // Only one whose reveal is still on its way: one waiting for the next
+      // listing goes with the panel, as before.
+      const keep = (r: PendingRequest | null) =>
+        r && r.nonce !== consumedRevealRef.current ? { path: r.path, nonce: r.nonce } : null;
+      const rename = keep(renameRef.current);
+      const flash = keep(flashRef.current);
+      onPendingRequestsRef.current?.(rename || flash ? { rename, flash } : null);
+    };
+  }, []);
 
   /** A reveal ended: serve or drop the requests that waited for it. */
   const settleRequests = useCallback((nonce: number, found: BrowseResult | null) => {
@@ -1477,6 +1522,8 @@ export function FileExplorer({
     setField(null);
     pendingCreateInPlaceRef.current = null;
     pendingCreateDirRef.current = null;
+    pendingRenameRef.current = null;
+    pendingFlashRef.current = null;
   }, [fileActions]);
 
   // A field belongs to the folder it was opened in; once that folder is no
