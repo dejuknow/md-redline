@@ -5553,7 +5553,10 @@ seeded from and reported to `App` as an `ExplorerTreeMemory` (`treeMemory` /
 a reload. Paths stay open when the panel moves: going into a folder and back up
 finds its open folders as they were. Opening a folder, or a folder's listing
 landing, never scrolls the list: the active file is scrolled into view only
-when the root listing or the active file changes (`scrolledForRef`).
+when the root listing or the active file changes (`scrolledForRef`). The one
+exception is a scroll still owed: when the active file sits in folders that were
+already open but whose listing had not landed, the scroll happens when its row
+appears. Opening a closed folder that holds it does not scroll.
 
 Each open folder has its own listing in `childListings`, fetched by one
 scheduler effect: every open folder whose row is on screen is listed once per
