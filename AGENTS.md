@@ -322,7 +322,7 @@ insertion knows about and detection does not, is what silently loses comments.
   - Duplicate and trash run under the source's file lock; rename holds the locks of both the source and the destination (taken in sorted lock-key order, so two renames in opposite directions never wait on each other), so a save to the new name waits until the rename has committed or rolled back. Every per-file lock (`withFileLock` and the `PUT /api/file` queue) and the `FileActionTracker`'s busy marks and generations are keyed by `fileLockKey` (`server/file-lock-key.ts`): on `darwin` and `win32` the full path is NFC-normalized and lowercased, since the default volumes there treat `B.md`, `b.md` and a decomposed spelling as one file and a request for a name that does not exist yet keeps the spelling it was given; elsewhere the key is the exact path. Folding only ever joins keys, so at worst two files on a case-sensitive volume wait for each other. Paths that share a key take one lock (a case-only rename locks once). The `IN_REVIEW` check compares by the same key. Under the lock each route resolves the requested path and its folder again (`resolveAndValidate`) and refuses when the real path changed (409 `CHANGED`) or now lies outside the trusted folders (403).
   - Rename and trash mark their paths (rename: both names) busy in a `FileActionTracker` for the action's length, and the tracker also stamps the path with a generation each time an action starts on it. `resolveReviewPaths` notes the tracker's clock before resolving each path, and the session write rechecks, with no await before it, that no path is busy and none had an action start since it was checked, so a review cannot be admitted onto a file mid-action, or onto one an action started and finished on while a later path was being validated (400 `<path> is being renamed or moved to the Trash.`).
 - `GET /api/files?dir=` — list markdown files in a directory
-- `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out)
+- `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out). A missing folder is a 404 that logs nothing, since the explorer asks again every few seconds (#440)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
 - `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET, PUT or refused PUT has handed a tab a version since, its text or that it is gone (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped). A file that cannot be watched when the stream opens (missing, or its folder missing under an allowed root, a `PathMissingError`) gets the same frame. The stream stays open after either: it looks for the file every second (`REWATCH_POLL_MS`) and, once it is back and still passes the same path check a read does (it may now lead outside the allowed roots, or to another file, through a symlink; until it passes, the looking goes on), watches it again and sends `connected`, which has the tab read it. A cancelled response body ends the looking as an aborted request does. One stream can watch several files (`?path=a&path=b`): losing one of them leaves the stream open for the rest. Each page opens one stream for all its tabs, active and background (`useFileWatcher`, #363), and none while the browser tab is hidden (unless agent notifications keep the desktop window's open): the server speaks HTTP/1.1, where a browser allows six connections per origin across all its tabs, and an open stream holds one for good
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
@@ -5604,15 +5604,21 @@ never bumps `rootGenRef` or a child's `gen` and `tag`, so it cannot serve or
 spend a reveal, a create, rename or flash request (they wait on the root
 listing count, `afterGen`), nor scroll to the active file (`scrolledForRef`
 holds the count too). A folder whose own listing is on its way is skipped, an
-answer is dropped when the root listing or that folder's entry changed, or the
-folder is no longer shown, and no sweep runs while a name field is open or a
-row focus is pending. A failed quiet listing keeps the rows (a deleted folder
-goes when its parent's listing drops it); an open folder whose listing failed
-recovers when it lists again. Rows added or removed above the view do not move
-the rows in view: the first fully visible row is kept where it was
-(`anchorRef`, an instant `scrollTo`, since the list scrolls smoothly and WebKit
-has no CSS scroll anchoring), except at the very top, where a new first row
-shows.
+answer is dropped when the root listing or that folder's entry changed, a real
+listing started or failed since, or the folder is no longer shown, and no
+sweep runs while a name field is open. A failed quiet listing keeps the rows,
+and that folder is asked again after 1, 3, 7… sweeps (at most about a minute)
+until it lists; an open folder whose listing failed recovers when it lists
+again. `/api/browse` answers a deleted folder with a 404 and logs nothing (a
+folder whose parent is still there fails at the `stat` with ENOENT, not as a
+`PathMissingError`). A folder a quiet listing drops loses its listing, and
+those under it, so if it comes back it is listed afresh rather than with its
+old rows. Rows added or removed above the view do not move the rows in view:
+the first fully visible row is kept where it was (`anchorRef`, an instant
+`scrollTo`, since the list scrolls smoothly and WebKit has no CSS scroll
+anchoring), except at the very top, where a new first row shows, and except
+when the list scrolled between the answer and its render (the reader is
+moving it).
 
 **Other files.** `/api/browse` returns `otherFiles`, and the listing ends with
 a quiet `N other files` disclosure line (a chevron, `aria-expanded`; the label

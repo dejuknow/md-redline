@@ -690,14 +690,20 @@ export function FileExplorer({
   // so reveals, pending requests and the scroll to the active file do not see
   // it. It stays out of the way of real listings (a folder whose own listing
   // is on its way is skipped, and an answer that lands after the panel moved
-  // is dropped) and of the name field and a pending row focus (no sweep then).
+  // is dropped) and of the name field (no sweep while it is open). A folder
+  // whose quiet listing fails is asked again less and less often.
   const pageVisible = usePageVisible();
   const quietRef = useRef({ field, forEachShownExpanded, childListings });
   quietRef.current = { field, forEachShownExpanded, childListings };
   const wasHiddenRef = useRef(false);
   // The first fully visible row before a quiet swap, kept where it was after
   // it (WebKit has no CSS scroll anchoring), for the listing that swap set.
-  const anchorRef = useRef<{ key: string; offset: number; listing: BrowseResult } | null>(null);
+  const anchorRef = useRef<{
+    key: string;
+    offset: number;
+    scrollTop: number;
+    listing: BrowseResult;
+  } | null>(null);
   const captureAnchor = useCallback((listing: BrowseResult) => {
     anchorRef.current = null;
     const list = listRef.current;
@@ -711,6 +717,7 @@ export function FileExplorer({
     anchorRef.current = {
       key: row.dataset.treeKey!,
       offset: row.getBoundingClientRect().top - top,
+      scrollTop: list.scrollTop,
       listing,
     };
   }, []);
@@ -723,7 +730,9 @@ export function FileExplorer({
     if (!landed) return;
     anchorRef.current = null;
     const list = listRef.current;
-    if (!list) return;
+    // Scrolled since it was measured (a wheel, a key, a smooth scroll still
+    // running): the reader is moving the list, so it is left alone.
+    if (!list || list.scrollTop !== anchor.scrollTop) return;
     const row = Array.from(
       list.querySelectorAll<HTMLElement>('[role="treeitem"][data-tree-key]'),
     ).find((r) => r.dataset.treeKey === anchor.key);
@@ -744,10 +753,20 @@ export function FileExplorer({
     wasHiddenRef.current = false;
     const sweep = new AbortController();
     let timer: number | undefined;
-    const busy = () =>
-      sweep.signal.aborted ||
-      quietRef.current.field !== null ||
-      pendingFocusPathRef.current !== null;
+    const busy = () => sweep.signal.aborted || quietRef.current.field !== null;
+    // A folder whose quiet listing failed (deleted, refused, too slow) waits
+    // 1, 3, 7… sweeps before it is asked again, at most about a minute.
+    let sweepNo = 0;
+    const failing = new Map<string, { fails: number; nextSweep: number }>();
+    const waiting = (dir: string) => (failing.get(dir)?.nextSweep ?? 0) > sweepNo;
+    const outcome = (dir: string, ok: boolean) => {
+      if (ok) {
+        failing.delete(dir);
+        return;
+      }
+      const fails = (failing.get(dir)?.fails ?? 0) + 1;
+      failing.set(dir, { fails, nextSweep: sweepNo + Math.min(2 ** fails, 30) });
+    };
     const shown = (): string[] => {
       const root = dataRef.current;
       if (!root) return [];
@@ -785,38 +804,74 @@ export function FileExplorer({
         sweep.signal.removeEventListener('abort', stop);
       }
     };
+    /**
+     * Forgets the listings of folders `next` no longer has (and of everything
+     * under them), so one deleted and made again is listed afresh, not shown
+     * with its old rows.
+     */
+    const dropGone = (
+      prev: Record<string, ChildListing>,
+      before: BrowseResult,
+      next: BrowseResult,
+    ) => {
+      const kept = new Set(next.directories.map((d) => d.path));
+      const gone = before.directories.map((d) => d.path).filter((p) => !kept.has(p));
+      if (gone.length === 0) return prev;
+      const under = (p: string) =>
+        gone.some((g) => p === g || p.startsWith(`${g}/`) || p.startsWith(`${g}\\`));
+      const out: Record<string, ChildListing> = {};
+      let changed = false;
+      for (const [p, e] of Object.entries(prev)) {
+        if (under(p)) changed = true;
+        else out[p] = e;
+      }
+      return changed ? out : prev;
+    };
     const relist = async () => {
+      sweepNo++;
       for (const dir of shown()) {
         if (busy()) return;
         const root = dataRef.current;
         if (!root) return;
+        if (waiting(dir)) continue;
         const gen = rootGenRef.current;
+        const fails = failedListingsRef.current;
         if (dir === root.dir) {
           if (inflightRef.current) continue;
           const result = await fetchQuiet(dir);
           if (busy()) return;
+          outcome(dir, result !== null);
           const now = dataRef.current;
           if (!result || !now || now.dir !== dir || rootGenRef.current !== gen) continue;
-          if (inflightRef.current || sameListing(now, result)) continue;
+          // A real listing started, or failed, since: it owns the panel.
+          if (inflightRef.current || failedListingsRef.current !== fails) continue;
+          if (sameListing(now, result)) continue;
           captureAnchor(result);
-          setData(result);
+          // Functional: a failed browse may have queued a cleared listing
+          // that has not rendered yet, and must win.
+          setData((prev) => (prev === now ? result : prev));
+          setChildListings((prev) => dropGone(prev, now, result));
           continue;
         }
         const entry = quietRef.current.childListings[dir];
         if (!entry || entry.status === 'loading' || childRequestRef.current.has(dir)) continue;
         const result = await fetchQuiet(dir);
         if (busy()) return;
+        outcome(dir, result !== null);
         if (!result || rootGenRef.current !== gen || childRequestRef.current.has(dir)) continue;
         // Still the same listing, and the folder still shown (not closed, nor
         // under a folder that closed or dropped it).
         if (quietRef.current.childListings[dir] !== entry || !shown().includes(dir)) continue;
         if (entry.status === 'ok' && sameListing(entry.data, result)) continue;
         captureAnchor(result);
-        setChildListings((prev) =>
-          prev[dir] === entry
-            ? { ...prev, [dir]: { status: 'ok', data: result, gen: entry.gen, tag: entry.tag } }
-            : prev,
-        );
+        setChildListings((prev) => {
+          if (prev[dir] !== entry) return prev;
+          const next = {
+            ...prev,
+            [dir]: { status: 'ok' as const, data: result, gen: entry.gen, tag: entry.tag },
+          };
+          return entry.status === 'ok' ? dropGone(next, entry.data, result) : next;
+        });
       }
     };
     const loop = async () => {

@@ -2609,6 +2609,71 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
     expect(screen.queryByText('Broken')).toBeNull();
   });
 
+  it('keeps re-listing after a rename whose row never shows', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs };
+    routeFetch(routes);
+    setup({
+      fileActions: {
+        create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
+        // Renamed, then moved away by someone else before the refresh.
+        rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/gone.md' }),
+        trash: vi.fn(),
+      },
+    });
+    await advance(0);
+    const b = screen.getByRole('treeitem', { name: 'b.md' });
+    b.focus();
+    fireEvent.keyDown(b, { key: 'F2' });
+    await advance(0);
+    const input = screen.getByLabelText('File name');
+    fireEvent.change(input, { target: { value: 'gone.md' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await advance(0);
+    expect(screen.queryByLabelText('File name')).toBeNull();
+    routes['/docs'] = withFile(docs, 'later.md');
+    await advance(2000);
+    expect(screen.getByText('later.md')).toBeTruthy();
+  });
+
+  it('asks a folder that fails less and less often, and as before once it lists', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs };
+    const fetchMock = routeFetch(routes);
+    setup();
+    await advance(0);
+    routes['/docs'] = { status: 500 };
+    const before = calls(fetchMock, '/docs');
+    // Ten sweeps: asked on the 1st, 3rd and 7th.
+    await advance(20000);
+    expect(calls(fetchMock, '/docs') - before).toBe(3);
+    routes['/docs'] = withFile(docs, 'back.md');
+    await advance(20000);
+    expect(screen.getByText('back.md')).toBeTruthy();
+    const after = calls(fetchMock, '/docs');
+    await advance(4000);
+    expect(calls(fetchMock, '/docs') - after).toBe(2);
+  });
+
+  it('lists a folder deleted and made again afresh, not with its old rows', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': sub };
+    routeFetch(routes);
+    setup();
+    await advance(0);
+    click(folder('/docs/sub'));
+    await advance(0);
+    expect(screen.getByText('x.md')).toBeTruthy();
+    routes['/docs'] = { ...docs, directories: [] };
+    routes['/docs/sub'] = { status: 404 };
+    await advance(2000);
+    expect(folder('/docs/sub')).toBeNull();
+    routes['/docs'] = docs;
+    routes['/docs/sub'] = { ...sub, files: [{ name: 'new.md', path: '/docs/sub/new.md' }] };
+    await advance(2000);
+    await advance(0);
+    expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByText('x.md')).toBeNull();
+    expect(screen.getByText('new.md')).toBeTruthy();
+  });
+
   it('asks the browser not to answer from its cache', async () => {
     const fetchMock = routeFetch({ '/docs': docs });
     setup();

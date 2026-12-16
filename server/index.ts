@@ -1610,8 +1610,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
         );
       }
       // A missing folder is an ordinary 404 (a tab left on a deleted
-      // folder reloads on every focus), not a failure worth a stack trace.
-      if (!(err instanceof PathMissingError)) console.error('GET /api/browse failed:', err);
+      // folder reloads on every focus, and the explorer lists the folders on
+      // screen every few seconds), not a failure worth a stack trace. A
+      // folder whose parent is still there resolves and fails at the stat.
+      const missing =
+        err instanceof PathMissingError || (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+      if (!missing) console.error('GET /api/browse failed:', err);
       return c.json({ error: 'Directory not found or not accessible' }, 404);
     }
   });
