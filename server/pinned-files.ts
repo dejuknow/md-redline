@@ -151,6 +151,14 @@ function update(
   });
 }
 
+/** Thrown by `pinFile` when the list is full and the path is not in it. */
+export class PinsFullError extends Error {
+  constructor() {
+    super(`You can pin up to ${MAX_PINNED_FILES} files. Unpin one first.`);
+    this.name = 'PinsFullError';
+  }
+}
+
 /** Thrown by `pinFile` when its `stillThere` check fails under the lock. */
 export class PinTargetGoneError extends Error {
   constructor() {
@@ -170,15 +178,20 @@ export async function pinFile(
   path: string,
   stillThere?: () => Promise<boolean>,
 ): Promise<string[]> {
-  let gone = false;
+  let refused: Error | null = null;
   const paths = await update(homeDir, async (paths) => {
+    // Full: refused rather than drop the oldest pin without a word.
+    if (!paths.includes(path) && paths.length >= MAX_PINNED_FILES) {
+      refused = new PinsFullError();
+      return paths;
+    }
     if (stillThere && !(await stillThere())) {
-      gone = true;
+      refused = new PinTargetGoneError();
       return paths;
     }
     return [path, ...paths.filter((p) => p !== path)];
   });
-  if (gone) throw new PinTargetGoneError();
+  if (refused) throw refused;
   return paths;
 }
 

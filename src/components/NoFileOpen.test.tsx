@@ -13,11 +13,16 @@ const RECENT: RecentFile[] = [
 ];
 const PINNED: PinnedFile[] = [{ path: '/docs/gamma.md', name: 'gamma.md' }];
 
-function renderCard(pinned: PinnedFile[], recent: RecentFile[]) {
+function renderCard(
+  pinned: PinnedFile[],
+  recent: RecentFile[],
+  canonicalPinPath?: (path: string) => string,
+) {
   const onTogglePin = vi.fn();
   const element = (pf: PinnedFile[], rf: RecentFile[]) => (
     <NoFileOpen
       pinnedFiles={pf}
+      canonicalPinPath={canonicalPinPath}
       recentFiles={rf}
       explorerShown={false}
       onOpenPicker={() => {}}
@@ -53,6 +58,16 @@ describe('NoFileOpen pinned files', () => {
   it('has no Pinned section when nothing is pinned', () => {
     const { queryByText } = renderCard([], RECENT);
     expect(queryByText('Pinned')).toBeNull();
+  });
+
+  it('keeps focus on a file pinned under another spelling of its path', () => {
+    const canonical = (p: string) => (p === '/docs/alpha.md' ? '/real/alpha.md' : p);
+    const { getByRole, rerenderWith } = renderCard([], RECENT, canonical);
+    const pin = getByRole('button', { name: 'Pin alpha.md' });
+    pin.focus();
+    fireEvent.click(pin, { detail: 0 });
+    rerenderWith([{ path: '/real/alpha.md', name: 'alpha.md' }], RECENT.slice(1));
+    expect(document.activeElement).toBe(getByRole('button', { name: 'Unpin alpha.md' }));
   });
 
   it('moves focus to the same file Unpin button after a keyboard pin', () => {

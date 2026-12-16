@@ -515,6 +515,14 @@ export default function App() {
   // set up further down; handlers defined before it call through this.
   const recordNavJumpRef = useRef<(step?: NavStepKind) => void>(() => {});
   const navEndRunRef = useRef<() => void>(() => {});
+  // A path a pin was sent under -> the canonical path the server stored, so
+  // the opener and the empty page keep their place on a file whose Recent
+  // entry switched spelling when it was pinned.
+  const pinPathAliasesRef = useRef(new Map<string, string>());
+  const canonicalPinPath = useCallback(
+    (path: string) => pinPathAliasesRef.current.get(path) ?? path,
+    [],
+  );
   // Set once useRecentFiles has run, further down.
   const renameRecentFileRef = useRef<((from: string, to: string) => void) | null>(null);
   // Set once useModalState has run, further down.
@@ -818,7 +826,10 @@ export default function App() {
       closeFileOpenerRef.current?.();
       showToastRef.current?.(message, 'error');
     },
-    onCanonicalPath: (given, canonical) => renameRecentFileRef.current?.(given, canonical),
+    onCanonicalPath: (given, canonical) => {
+      pinPathAliasesRef.current.set(given, canonical);
+      renameRecentFileRef.current?.(given, canonical);
+    },
   });
   const {
     recentFiles,
@@ -834,10 +845,17 @@ export default function App() {
   /** Pin or unpin; an unpinned file goes back to the top of Recent. */
   const togglePin = useCallback(
     (path: string) => {
+      // Until the list has been read, which way a toggle goes is unknown.
+      if (!pinsLoaded) {
+        refreshPins();
+        closeFileOpenerRef.current?.();
+        showToastRef.current?.('Pinned files have not loaded yet. Try again in a moment.', 'error');
+        return;
+      }
       if (isPinned(path)) bringRecentToFront(path);
       togglePinnedFile(path);
     },
-    [isPinned, bringRecentToFront, togglePinnedFile],
+    [pinsLoaded, refreshPins, isPinned, bringRecentToFront, togglePinnedFile],
   );
   // What Recent shows: a pinned file is listed under Pinned only. Nothing
   // until the pins have been read, so a pinned file never flashes under
@@ -7429,12 +7447,14 @@ export default function App() {
         section: 'File',
         onExecute: () => revealInFinder(activeFilePath),
       });
-      cmds.push({
-        id: 'toggle-pin',
-        label: isPinned(activeFilePath) ? 'Unpin this file' : 'Pin this file',
-        section: 'File',
-        onExecute: () => togglePin(activeFilePath),
-      });
+      if (pinsLoaded) {
+        cmds.push({
+          id: 'toggle-pin',
+          label: isPinned(activeFilePath) ? 'Unpin this file' : 'Pin this file',
+          section: 'File',
+          onExecute: () => togglePin(activeFilePath),
+        });
+      }
     }
     if (fileActionsOn) {
       cmds.push({
@@ -7514,6 +7534,7 @@ export default function App() {
     canTrash,
     isPinned,
     togglePin,
+    pinsLoaded,
   ]);
 
   const generalCommands = useMemo(
@@ -8589,6 +8610,7 @@ export default function App() {
                           {!activeFilePath && startupTargetKnown && (
                             <NoFileOpen
                               pinnedFiles={pinnedFiles}
+                              canonicalPinPath={canonicalPinPath}
                               recentFiles={unpinnedRecentFiles}
                               onTogglePin={togglePin}
                               homeDir={homeDir}
@@ -9202,6 +9224,7 @@ export default function App() {
               revealDirInExplorer(path);
             }}
             pinnedFiles={pinnedFiles}
+            canonicalPinPath={canonicalPinPath}
             recentFiles={unpinnedRecentFiles}
             onTogglePin={togglePin}
             activeFilePath={activeFilePath}

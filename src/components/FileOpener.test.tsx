@@ -480,6 +480,14 @@ describe('FileOpener pinned files', () => {
     expect(onTogglePin).toHaveBeenCalledWith('/docs/alpha-plan.md');
   });
 
+  it('does not take another letter whose physical key is D (Dvorak Cmd+E)', () => {
+    const { input, onTogglePin, press } = setup();
+    press('ArrowDown');
+    press('ArrowDown');
+    fireEvent.keyDown(input, { key: 'e', code: 'KeyD', metaKey: true });
+    expect(onTogglePin).not.toHaveBeenCalled();
+  });
+
   it('a held pin key (repeat) toggles nothing', () => {
     const { input, onTogglePin, press } = setup();
     press('ArrowDown');
@@ -546,11 +554,16 @@ describe('FileOpener pinned files', () => {
     const pinnedBeta: PinnedFile[] = [{ path: '/docs/beta-notes.md', name: 'beta-notes.md' }];
     const recentWithoutBeta = RECENT.filter((f) => f.path !== '/docs/beta-notes.md');
 
-    function renderOpener(pinned: PinnedFile[], recent: RecentFile[]) {
+    function renderOpener(
+      pinned: PinnedFile[],
+      recent: RecentFile[],
+      canonicalPinPath?: (path: string) => string,
+    ) {
       const onTogglePin = vi.fn();
       const element = (pf: PinnedFile[], rf: RecentFile[]) => (
         <FileOpener
           open
+          canonicalPinPath={canonicalPinPath}
           onClose={() => {}}
           onOpenFile={() => {}}
           onOpenFolder={() => {}}
@@ -570,6 +583,18 @@ describe('FileOpener pinned files', () => {
       const rerenderWith = (pf: PinnedFile[], rf: RecentFile[]) => utils.rerender(element(pf, rf));
       return { input, selectedText, rerenderWith, onTogglePin };
     }
+
+    it('stays on a file the server pinned under another spelling of its path', () => {
+      const canonical = (p: string) => (p === '/docs/beta-notes.md' ? '/real/beta-notes.md' : p);
+      const { input, selectedText, rerenderWith } = renderOpener([], RECENT, canonical);
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      expect(selectedText()).toContain('beta-notes.md');
+      fireEvent.keyDown(input, { key: 'd', metaKey: true });
+      rerenderWith([{ path: '/real/beta-notes.md', name: 'beta-notes.md' }], recentWithoutBeta);
+      expect(selectedText()).toContain('/real/beta-notes.md');
+    });
 
     it('stays on the file through a pin and a refused pin that puts it back in Recent', () => {
       const { input, selectedText, rerenderWith } = renderOpener([], RECENT);

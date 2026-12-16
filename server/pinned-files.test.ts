@@ -5,6 +5,7 @@ import { join } from 'path';
 import {
   MAX_PINNED_FILES,
   PinTargetGoneError,
+  PinsFullError,
   isStorablePinPath,
   listPinnedFiles,
   pinFile,
@@ -75,16 +76,17 @@ describe('pinned files store', () => {
     });
   });
 
-  it('caps the list at MAX_PINNED_FILES, dropping the oldest', async () => {
+  it('refuses a new pin when the list is full, and keeps every pin', async () => {
     const file = pinnedFilesPath(home);
     await mkdir(join(home, '.md-redline'), { recursive: true });
     const seeded = Array.from({ length: MAX_PINNED_FILES }, (_, i) => `/d/${i}.md`);
     await writeFile(file, JSON.stringify({ version: 1, paths: seeded }));
-    const out = await pinFile(home, '/d/new.md');
+    await expect(pinFile(home, '/d/new.md')).rejects.toBeInstanceOf(PinsFullError);
+    expect(await listPinnedFiles(home)).toEqual(seeded);
+    // Re-pinning one already in the full list still moves it to the front.
+    const out = await pinFile(home, '/d/5.md');
+    expect(out[0]).toBe('/d/5.md');
     expect(out).toHaveLength(MAX_PINNED_FILES);
-    expect(out[0]).toBe('/d/new.md');
-    expect(out).not.toContain(`/d/${MAX_PINNED_FILES - 1}.md`);
-    expect(await listPinnedFiles(home)).toEqual(out);
   });
 
   it('reads empty for a malformed file and leaves it in place', async () => {

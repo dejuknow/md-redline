@@ -19,6 +19,11 @@ interface Props {
   pinnedFiles: PinnedFile[];
   /** Recent files, without the pinned ones. */
   recentFiles: RecentFile[];
+  /**
+   * The path a pin sent under `path` was stored as, when the server stored
+   * another spelling (a symlink followed). Lets selection follow the file.
+   */
+  canonicalPinPath?: (path: string) => string;
   activeFilePath: string | null;
   onTogglePin: (path: string) => void;
   onRemoveRecent: (path: string) => void;
@@ -97,6 +102,7 @@ export function FileOpener({
   onOpenFolderPath,
   pinnedFiles,
   recentFiles,
+  canonicalPinPath,
   activeFilePath,
   onTogglePin,
   onRemoveRecent,
@@ -125,7 +131,8 @@ export function FileOpener({
   useEffect(() => {
     const path = followPathRef.current;
     if (path === null) return;
-    const index = filtered.findIndex((r) => r.path === path);
+    const stored = canonicalPinPath?.(path) ?? path;
+    const index = filtered.findIndex((r) => r.path === path || r.path === stored);
     if (index < 0) {
       // Gone from the list: land on a row that opens nothing by itself.
       followPathRef.current = null;
@@ -134,7 +141,7 @@ export function FileOpener({
     }
     const next = index + RECENT_OFFSET;
     setSelectedIndex((i) => (i === next ? i : next));
-  }, [filtered]);
+  }, [filtered, canonicalPinPath]);
   const togglePin = useCallback(
     (path: string) => {
       followPathRef.current = path;
@@ -281,7 +288,9 @@ export function FileOpener({
       e.preventDefault();
       onClose();
     } else if (
-      (e.key.toLowerCase() === 'd' || e.code === 'KeyD') &&
+      // The letter typed; the physical key only when the layout types no
+      // Latin letter there (Cyrillic, Greek), so Dvorak's Cmd+E is not taken.
+      (e.key.toLowerCase() === 'd' || (!/^[a-z]$/i.test(e.key) && e.code === 'KeyD')) &&
       (isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
       !e.altKey &&
       !e.shiftKey

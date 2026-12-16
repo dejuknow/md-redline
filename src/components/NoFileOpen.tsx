@@ -12,6 +12,8 @@ interface Props {
   pinnedFiles: PinnedFile[];
   /** Recent files, without the pinned ones. */
   recentFiles: RecentFile[];
+  /** The path a pin sent under `path` was stored as (see FileOpener). */
+  canonicalPinPath?: (path: string) => string;
   homeDir?: string;
   /** True when the left panel is open, so the card can point at the Explorer. */
   explorerShown: boolean;
@@ -59,6 +61,7 @@ const kbdClass =
 export function NoFileOpen({
   pinnedFiles,
   recentFiles,
+  canonicalPinPath,
   homeDir = '',
   explorerShown,
   onOpenPicker,
@@ -99,9 +102,12 @@ export function NoFileOpen({
     refocusPinRef.current = null;
     const button = Array.from(
       document.querySelectorAll<HTMLButtonElement>('[data-no-file-open-pin]'),
-    ).find((b) => b.dataset.noFileOpenPin === path);
+    ).find((b) => {
+      const at = b.dataset.noFileOpenPin;
+      return at === path || at === canonicalPinPath?.(path);
+    });
     (button ?? openButtonRef.current)?.focus();
-  }, [pinnedFiles, recentFiles]);
+  }, [pinnedFiles, recentFiles, canonicalPinPath]);
   const togglePinFrom = (e: React.MouseEvent, path: string) => {
     // Only from the keyboard (no click count): a mouse click leaves focus alone.
     if (e.detail === 0) refocusPinRef.current = path;

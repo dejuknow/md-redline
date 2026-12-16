@@ -135,6 +135,20 @@ describe('/api/pinned-files', () => {
     await post({ op: 'unpin', path: b });
   });
 
+  it('409 for a new pin when the list is full, leaving the list as it was', async () => {
+    const file = join(home, '.md-redline', 'pinned-files.json');
+    await mkdir(join(home, '.md-redline'), { recursive: true });
+    const seeded = Array.from({ length: 100 }, (_, i) => `/elsewhere/${i}.md`);
+    await writeFile(file, JSON.stringify({ version: 1, paths: seeded }));
+    try {
+      const res = await post({ op: 'pin', path: rootFile });
+      expect(res.status).toBe(409);
+      expect(JSON.parse(await readFile(file, 'utf-8')).paths).toEqual(seeded);
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
   it('unpin answers the path as given when it no longer resolves', async () => {
     const gone = join(cwdRoot, 'gone.md');
     expect((await post({ op: 'unpin', path: gone })).body).toEqual({ paths: [], path: gone });

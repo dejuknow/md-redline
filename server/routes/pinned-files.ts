@@ -4,6 +4,7 @@ import { extname } from 'path';
 import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import {
   PinTargetGoneError,
+  PinsFullError,
   isStorablePinPath,
   listPinnedFiles,
   pinFile,
@@ -92,6 +93,7 @@ export function registerPinnedFileRoutes(app: Hono, deps: PinnedFileRoutesDeps):
         return c.json({ paths: await pinFile(homeDir, canonical, isFile), path: canonical });
       } catch (err) {
         if (err instanceof PinTargetGoneError) return c.json({ error: err.message }, 404);
+        if (err instanceof PinsFullError) return c.json({ error: err.message }, 409);
         throw err;
       }
     } catch (err) {
