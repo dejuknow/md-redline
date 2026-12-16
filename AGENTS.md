@@ -5599,26 +5599,50 @@ stalled folder does not hold up the rest), and right away when the page
 shows again. There is no server folder watch: the page keeps one watch stream
 (#363), and on Windows a watched folder blocks renaming the folder above it. A
 listing is swapped in only when it differs (`sameListing`), so an idle folder
-costs a request and no render. A quiet listing is not a listing landing: it
-never bumps `rootGenRef` or a child's `gen` and `tag`, so it cannot serve or
-spend a reveal, a create, rename or flash request (they wait on the root
-listing count, `afterGen`), nor scroll to the active file (`scrolledForRef`
-holds the count too). A folder whose own listing is on its way is skipped, an
-answer is dropped when the root listing or that folder's entry changed, a real
-listing started or failed since, or the folder is no longer shown, and no
-sweep runs while a name field is open. A failed quiet listing keeps the rows,
-and that folder is asked again after 1, 3, 7… sweeps (at most about a minute)
-until it lists; an open folder whose listing failed recovers when it lists
-again. `/api/browse` answers a deleted folder with a 404 and logs nothing (a
-folder whose parent is still there fails at the `stat` with ENOENT, not as a
-`PathMissingError`). A folder a quiet listing drops loses its listing, and
-those under it, so if it comes back it is listed afresh rather than with its
-old rows. Rows added or removed above the view do not move the rows in view:
-the first fully visible row is kept where it was (`anchorRef`, an instant
-`scrollTo`, since the list scrolls smoothly and WebKit has no CSS scroll
-anchoring), except at the very top, where a new first row shows, and except
-when the list scrolled between the answer and its render (the reader is
-moving it).
+costs a request and no render; an error in a sweep is logged and the next one
+still runs.
+
+A quiet listing is not a listing landing: it never bumps `rootGenRef` or a
+child's `gen` and `tag`, so it cannot serve or spend a reveal, a create, rename
+or flash request, nor scroll to the active file. Those compare the count of the
+root listing on screen, `genOf(data)` (a module `WeakMap` from each root
+listing to its count; a quiet listing keeps the count of the one it replaced),
+not `rootGenRef`, which `browse` bumps before its listing renders. A scroll
+still owed to an open folder whose listing failed is called off when that
+folder lists quietly, rather than jumping the list whenever it recovers; an
+open file whose folder was listed without it (opened a moment after an agent
+wrote it) is scrolled to once when a quiet listing brings its row in. A
+folder whose own listing is on its way is skipped, an answer is dropped when
+the root listing or that folder's entry changed, a real listing started or
+failed since, or the folder is no longer shown (the root swap is a functional
+update, so a cleared listing queued by a failed browse wins), and no sweep
+runs while a name field is open. A rename field whose file is no longer listed
+closes (it would otherwise stay open with nothing on screen to close it), and
+a pending row focus (`pendingFocusRef`, after a rename, create or cancelled
+field) is forgotten once the listing it waited for lands without the row, so a
+file of that name made later does not take the focus.
+
+A failed quiet listing keeps the rows, and that folder is asked again after 1,
+3, 7… sweeps (at most about a minute) until it lists, or at once after a real
+listing of it lands; an open folder whose
+listing failed recovers when it lists again. `/api/browse` answers a deleted
+folder with a 404 and logs nothing (a folder whose parent is still there fails
+at the `stat` with ENOENT on that folder's own path, not as a
+`PathMissingError`; an entry vanishing mid-read is still logged). A folder a
+quiet listing drops loses its listing, every listing under it (found through
+the listings' own paths, never by separator) and any listing of them still on
+its way, so if it comes back it is listed afresh rather than with its old rows.
+
+Rows added or removed above the view do not move the rows in view: before a
+swap the panel measures up to eight rows in view (`anchorRef`), and after it
+scrolls (instantly, since the list scrolls smoothly) so the first of them
+still there is where it was. WebKit has no CSS scroll anchoring; Chromium's is
+switched off on the list (`overflow-anchor: none`) only while a measurement
+waits, so the two do not fight and real listings keep it. The measurement
+serves every quiet listing set before the next render and is dropped at the
+first render of the tree without any of them. Not at the very top, where a new
+first row shows, and not when the list scrolled between the measure and the
+render (the reader is moving it).
 
 **Other files.** `/api/browse` returns `otherFiles`, and the listing ends with
 a quiet `N other files` disclosure line (a chevron, `aria-expanded`; the label

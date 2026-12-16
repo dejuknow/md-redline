@@ -132,4 +132,51 @@ test('a row added above the ones in view does not move them', async ({ page }) =
     [resolve(DIR, 'a-first.md'), resolve(DIR, 'f-30.md')],
   );
   expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
+  // The browser's own scroll anchoring is back for real listings.
+  await expect
+    .poll(() => tree.evaluate((el) => el.style.getPropertyValue('overflow-anchor')))
+    .toBe('');
+});
+
+test('rows in view stay put when the first of them is deleted as files are added above', async ({
+  page,
+}) => {
+  for (let i = 0; i < 60; i++) {
+    writeFileSync(resolve(DIR, `f-${String(i).padStart(2, '0')}.md`), `# ${i}\n`);
+  }
+  await openSpecWithExplorer(page);
+  const tree = page.getByRole('tree', { name: 'Files in relist-440' });
+  await row(page, resolve(DIR, 'f-30.md')).evaluate((el) =>
+    el.scrollIntoView({ block: 'center', behavior: 'instant' }),
+  );
+  await tree.evaluate((el) =>
+    el.scrollTo({ top: el.scrollTop + 40, behavior: 'instant' as ScrollBehavior }),
+  );
+  await settled(tree);
+  // The first row fully in view, and the one after it.
+  const [first, second] = await tree.evaluate((el) => {
+    const top = el.getBoundingClientRect().top;
+    const rows = Array.from(el.querySelectorAll<HTMLElement>('[role="treeitem"][title]')).filter(
+      (r) => r.getBoundingClientRect().top >= top,
+    );
+    return [rows[0].title, rows[1].title];
+  });
+  const before = (await row(page, second).boundingBox())!.y;
+
+  rmSync(first);
+  writeFileSync(resolve(DIR, 'a-first.md'), '# First\n');
+  writeFileSync(resolve(DIR, 'a-second.md'), '# Second\n');
+  const after = await page.evaluate(
+    ([added, gone, kept]) =>
+      new Promise<number>((done) => {
+        const check = () => {
+          const has = (t: string) => document.querySelector(`[role="treeitem"][title="${t}"]`);
+          if (has(added) && !has(gone)) done(has(kept)!.getBoundingClientRect().y);
+          else requestAnimationFrame(check);
+        };
+        requestAnimationFrame(check);
+      }),
+    [resolve(DIR, 'a-second.md'), first, second],
+  );
+  expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
 });
