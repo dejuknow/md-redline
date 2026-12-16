@@ -6691,7 +6691,11 @@ firing immediately.
 Pinned files (`usePinnedFiles`, `GET`/`POST /api/pinned-files`) sit above Recent
 in the opener and on the empty page, newest pin first; a pinned file is never
 listed under Recent. Pin or unpin from a row's pin button, `Cmd/Ctrl+D` in the
-opener, or the palette's Pin this file / Unpin this file (active file). Changes
+opener, the palette's Pin this file / Unpin this file (active file), or Pin
+File / Unpin File in an explorer markdown row's menu and in a tab's menu (each
+in its own group, after Open in Background Tab and after Reopen Closed Tab;
+"Pin File", not "Pin", so the tab menu does not read as pinning the tab; left
+out of both menus until pins have loaded, as the palette command is). Changes
 show at once and go to the server one at a time, in order; the list shown is
 the server's last answer with the changes still on their way applied over it,
 and an answer is applied only when nothing sent after it has been (so a read

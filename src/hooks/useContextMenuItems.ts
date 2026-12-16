@@ -26,6 +26,12 @@ export interface MenuFileActions {
   canTrash: boolean;
 }
 
+/** Pin File / Unpin File, once the pinned list has been read. */
+export interface MenuPinActions {
+  isPinned: (path: string) => boolean;
+  toggle: (path: string) => void;
+}
+
 export interface UseContextMenuItemsParams {
   comments: MdComment[];
   enableResolve: boolean;
@@ -91,6 +97,8 @@ export interface UseContextMenuItemsParams {
   sidebarCtxMenu: ContextMenuInstance;
   /** Null while the setting is off: the menus offer none of the file actions. */
   fileActions?: MenuFileActions | null;
+  /** Null until the pinned list has loaded: which way a toggle goes is unknown before. */
+  pinActions?: MenuPinActions | null;
 }
 
 /**
@@ -156,6 +164,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     tabCtxMenu,
     sidebarCtxMenu,
     fileActions = null,
+    pinActions = null,
   } = params;
 
   const [ctxMenuItems, setCtxMenuItems] = useState<ContextMenuEntry[]>([]);
@@ -395,6 +404,21 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
     [pageIsLocal, revealLabel, revealInFinder, copy],
   );
 
+  /** Pin File / Unpin File with the divider after it, or nothing before pins load. */
+  const pinItems = useCallback(
+    (path: string): ContextMenuEntry[] =>
+      pinActions
+        ? [
+            {
+              label: pinActions.isPinned(path) ? 'Unpin File' : 'Pin File',
+              onClick: () => pinActions.toggle(path),
+            },
+            { type: 'divider' as const },
+          ]
+        : [],
+    [pinActions],
+  );
+
   const handleExplorerContextMenu = useCallback(
     (info: ExplorerContextMenuInfo) => {
       viewerCtxMenu.close();
@@ -428,6 +452,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
             },
           },
           { type: 'divider' as const },
+          ...pinItems(info.path),
           ...(fileActions
             ? [
                 { label: 'Rename…', onClick: () => fileActions.rename(info.path) },
@@ -484,6 +509,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       revealDirInExplorer,
       otherFileMenuItems,
       fileActions,
+      pinItems,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,
@@ -551,6 +577,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           disabled: !canReopenClosedTab,
         },
         { type: 'divider' as const },
+        ...pinItems(info.filePath),
         {
           label: 'Reveal in Explorer Sidebar',
           disabled: parentDir === null,
@@ -596,6 +623,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
       copy,
       revealDirInExplorer,
       fileActions,
+      pinItems,
       viewerCtxMenu,
       explorerCtxMenu,
       tabCtxMenu,

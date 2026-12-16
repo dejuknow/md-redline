@@ -255,3 +255,26 @@ test('renaming a pinned file in the app carries its pin to the new name', async 
   await expect(opener(page).getByRole('button', { name: 'Unpin final-name.md' })).toBeVisible();
   await expect(opener(page).getByText('draft-name.md', { exact: true })).toHaveCount(0);
 });
+
+test('Pin File in the explorer row menu pins, and Unpin File in the tab menu unpins', async ({
+  page,
+}) => {
+  const a = seed('menu-doc.md', 'Menu Doc');
+  await open(page, a, 'Menu Doc');
+
+  const panel = page.locator('[data-sidebar-panel]');
+  if ((await panel.count()) === 0) {
+    await page.locator('[data-sidebar-rail] button[title^="Show Explorer"]').click();
+  }
+  await expect(panel).toBeVisible();
+  await panel.locator(`[data-file-path="${a}"]`).click({ button: 'right' });
+  const menu = page.locator('.context-menu-enter');
+  await expect(menu.getByText('Unpin File', { exact: true })).toHaveCount(0);
+  await menu.getByText('Pin File', { exact: true }).click();
+  await expect.poll(() => pinnedPaths(page)).toEqual([expect.stringMatching(/menu-doc\.md$/)]);
+
+  await page.locator(`[data-doc-strip] button[title^="${a}"]`).first().click({ button: 'right' });
+  await expect(menu.getByText('Pin File', { exact: true })).toHaveCount(0);
+  await menu.getByText('Unpin File', { exact: true }).click();
+  await expect.poll(() => pinnedPaths(page)).toEqual([]);
+});

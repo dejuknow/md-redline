@@ -6672,6 +6672,12 @@ export default function App() {
     [fileActionsOn, requestNewFile, requestRename, requestDuplicate, requestTrash, canTrash],
   );
 
+  // Pin File / Unpin File in the explorer and tab menus, once pins have loaded.
+  const menuPinActions = useMemo(
+    () => (pinsLoaded ? { isPinned, toggle: togglePin } : null),
+    [pinsLoaded, isPinned, togglePin],
+  );
+
   // Context menu handlers
   const {
     ctxMenuItems,
@@ -6722,6 +6728,7 @@ export default function App() {
     tabCtxMenu,
     sidebarCtxMenu,
     fileActions: menuFileActions,
+    pinActions: menuPinActions,
   });
 
   const handleLocalOtherLink = useCallback(
