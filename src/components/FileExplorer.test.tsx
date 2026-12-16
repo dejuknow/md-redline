@@ -2147,6 +2147,49 @@ describe('FileExplorer: folders expanded in place', () => {
       expect(screen.queryByLabelText('File name')).toBeNull();
     });
 
+    it('asks again for an open folder whose listing failed, then opens the field', async () => {
+      const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': { status: 500 } };
+      const fetchMock = routeFetch(routes);
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      expect(await screen.findByText('Access denied')).toBeTruthy();
+      routes['/docs/sub'] = sub;
+      update(inPlace('/docs/sub'));
+      expect((await field()).value).toBe('Untitled.md');
+      expect(calls(fetchMock, '/docs/sub')).toBe(2);
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('leaves a field the reader opened while the folder was loading', async () => {
+      const pending = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': () => pending.promise.then(() => ok(sub)),
+      });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      await settle();
+      fireEvent.keyDown(screen.getByTitle('/docs/c.md'), { key: 'F2' });
+      expect((await field()).value).toBe('c.md');
+      pending.resolve(undefined);
+      await screen.findByText('x.md');
+      await settle();
+      expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('c.md');
+    });
+
+    it('does not call a folder empty while its new-file field is open', async () => {
+      routeFetch({ '/docs': docs, '/docs/empty': empty });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/empty'));
+      expect((await field()).value).toBe('Untitled.md');
+      expect(screen.queryByText('Empty folder')).toBeNull();
+      fireEvent.keyDown(screen.getByLabelText('File name'), { key: 'Escape' });
+      expect(await screen.findByText('Empty folder')).toBeTruthy();
+    });
+
     it('returns focus to the folder row on Escape', async () => {
       routeFetch({ '/docs': docs, '/docs/sub': sub });
       const { update } = setup({ fileActions: fileActions() });

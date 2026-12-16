@@ -393,9 +393,14 @@ export function FileExplorer({
   } | null>(null);
   // A create asked from a folder row: the folder opens in place and the field
   // opens in it once its listing lands, dropped if it fails, the row goes, or
-  // the reader closes the folder (`opened`: the open has rendered, since the
-  // effect that waits runs once before it has).
-  const pendingCreateInPlaceRef = useRef<{ dir: string; opened: boolean } | null>(null);
+  // the reader closes the folder. The effect that waits runs once before the
+  // open or re-list has rendered: `opened` says the folder has been seen open,
+  // and `seen` is the listing entry from before, which never counts.
+  const pendingCreateInPlaceRef = useRef<{
+    dir: string;
+    opened: boolean;
+    seen: ChildListing | undefined;
+  } | null>(null);
   const failedListingsRef = useRef(0);
   const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingFocusPathRef = useRef<string | null>(null);
@@ -633,15 +638,10 @@ export function FileExplorer({
     row?.scrollIntoView({ block: 'nearest' });
   }, [childOtherOpen]);
 
-  const toggleExpanded = useCallback((dir: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(dir)) next.delete(dir);
-      else next.add(dir);
-      return next;
-    });
-    // Opening always lists the folder afresh. A first listing still on its
-    // way is forgotten, answer and all, so it cannot sit as "loading".
+  /** Has the scheduler list `dir` afresh, keeping its old rows until then. */
+  const relistChild = useCallback((dir: string) => {
+    // A first listing still on its way is forgotten, answer and all, so it
+    // cannot sit as "loading".
     setChildListings((prev) => {
       const entry = prev[dir];
       if (!entry) return prev;
@@ -654,6 +654,20 @@ export function FileExplorer({
     });
     childRequestRef.current.delete(dir);
   }, []);
+
+  const toggleExpanded = useCallback(
+    (dir: string) => {
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        if (next.has(dir)) next.delete(dir);
+        else next.add(dir);
+        return next;
+      });
+      // Opening always lists the folder afresh.
+      relistChild(dir);
+    },
+    [relistChild],
+  );
 
   /** The listing of `dir` as on screen: the folder on screen, or an expanded folder shown. */
   const listingFor = useCallback(
@@ -976,12 +990,16 @@ export function FileExplorer({
     }
     if (createRequest.inPlace && folderRowShownRef.current(createRequest.dir)) {
       const { dir } = createRequest;
-      if (expandedRef.current.has(dir) && childListingsRef.current[dir]?.status === 'ok') {
+      const open = expandedRef.current.has(dir);
+      const entry = childListingsRef.current[dir];
+      if (open && entry?.status === 'ok' && entry.gen === rootGenRef.current) {
         openCreateField(dir);
         return;
       }
-      if (!expandedRef.current.has(dir)) toggleExpanded(dir);
-      pendingCreateInPlaceRef.current = { dir, opened: false };
+      // A closed folder opens; an open one that failed to list is asked again.
+      if (!open) toggleExpanded(dir);
+      else if (entry?.status === 'error') relistChild(dir);
+      pendingCreateInPlaceRef.current = { dir, opened: open, seen: entry };
       return;
     }
     pendingCreateDirRef.current = {
@@ -990,7 +1008,12 @@ export function FileExplorer({
       failsAfter: failedListingsRef.current,
     };
     browse(createRequest.dir);
-  }, [createRequest, browse, toggleExpanded]);
+  }, [createRequest, browse, toggleExpanded, relistChild]);
+  // A field the reader opens meanwhile (a rename, New file elsewhere) wins
+  // over an in-place create still waiting for its folder.
+  useEffect(() => {
+    if (field) pendingCreateInPlaceRef.current = null;
+  }, [field]);
   useEffect(() => {
     if (!renameRequest || renameRequest.nonce === lastRenameNonceRef.current) return;
     lastRenameNonceRef.current = renameRequest.nonce;
@@ -1046,8 +1069,14 @@ export function FileExplorer({
       const entry = childListings[inPlace.dir];
       const open = expanded.has(inPlace.dir);
       if (open) inPlace.opened = true;
-      // Only a listing asked for since the open counts (an older one has gen -1).
-      const landed = open && entry && entry.status !== 'loading' && entry.gen !== -1;
+      // Only a listing of the current root listing, asked for since the open,
+      // counts (an older one has gen -1 or an older gen).
+      const landed =
+        open &&
+        entry &&
+        entry !== inPlace.seen &&
+        entry.status !== 'loading' &&
+        entry.gen === rootGenRef.current;
       if ((!open && inPlace.opened) || !folderRowShown(inPlace.dir)) {
         pendingCreateInPlaceRef.current = null;
       } else if (landed) {
@@ -1546,6 +1575,7 @@ export function FileExplorer({
         {directories.length === 0 &&
           files.length === 0 &&
           otherFiles.length === 0 &&
+          !(field?.kind === 'create' && field.dir === dir) &&
           note('Empty folder')}
         {otherFiles.length > 0 && (
           <>

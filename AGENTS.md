@@ -5689,9 +5689,12 @@ reveal of a file waits for the next listing). New File… on a folder row asks w
 panel is mounted), so the folder on screen stays: the folder opens in place, and
 the field opens inside it, after its subfolders and named against its files,
 once a listing of it asked for since the open lands (at once when it is already
-open and listed). The request is dropped when that listing fails, the reader
-closes the folder first, or its row leaves the screen; a folder whose row is not
-on screen is gone into as before. Escape returns focus to the folder row. The
+open and listed for the current root listing; an open folder whose listing failed
+is listed again). The request is dropped when that listing fails, the reader
+closes the folder first, its row leaves the screen, or another field opens
+meanwhile; a folder whose row is not on screen is gone into as before. An empty
+folder drops its "Empty folder" note while the field is in it. Escape returns
+focus to the folder row. The
 field sits at its row's indent, and goes when its folder leaves the screen (another folder listed, or
 its folder closed). `App` drops the request as soon as a mounted panel has seen
 it, so hiding and showing the panel afterwards does not reopen it; a request
