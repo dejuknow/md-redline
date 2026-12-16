@@ -1686,6 +1686,21 @@ describe('FileExplorer: folders expanded in place', () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
+  it('scrolls to the active file once its open folder has listed', async () => {
+    const subAnswer = deferred();
+    routeFetch({ '/docs': docs, '/docs/sub': () => subAnswer.promise });
+    setup({
+      activeFilePath: '/docs/sub/x.md',
+      treeMemory: () => ({ expanded: ['/docs/sub'], otherOpen: [] }),
+    });
+    await screen.findByText('a.md');
+    const scroll = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
+    scroll.mockClear();
+    subAnswer.resolve(ok(sub));
+    const x = await screen.findByTitle('/docs/sub/x.md');
+    await waitFor(() => expect(scroll.mock.contexts).toContain(x));
+  });
+
   it('two quick clicks on the chevron open and close the folder, never go in', async () => {
     routeFetch({ '/docs': docs, '/docs/sub': sub });
     setup();
@@ -1881,6 +1896,29 @@ describe('FileExplorer: folders expanded in place', () => {
       await settle();
       expect(calls(fetchMock, '/a')).toBe(1);
       expect(screen.getByText('c.md')).toBeTruthy();
+    });
+
+    it('a panel hidden mid-reveal follows a later placement when it comes back', async () => {
+      const aAnswer = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/a': () => aAnswer.promise,
+        '/z': browseResult({
+          dir: '/z',
+          parent: '/',
+          files: [{ name: 'z.md', path: '/z/z.md' }],
+        }),
+      });
+      const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
+      const first = setup({ placement: 0 });
+      await screen.findByText('a.md');
+      first.update({ initialDir: '/a', placement: 1, revealNonce: 1, revealPath: '/a/b/x.md' });
+      first.unmount();
+      setup({ initialDir: '/z', placement: 2, revealNonce: 1, revealPath: '/a/b/x.md' });
+      expect(await screen.findByText('z.md')).toBeTruthy();
+      await settle();
+      expect(calls(fetchMock, '/a/b')).toBe(0);
+      expect(screen.getByText('z.md')).toBeTruthy();
     });
 
     it('lists the file folder itself when a folder on the way is not listed', async () => {

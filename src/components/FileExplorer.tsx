@@ -598,7 +598,7 @@ export function FileExplorer({
   // "Loading…" under an expanded folder only once its own first listing has
   // taken LOADING_INDICATOR_DELAY_MS; a re-render is asked for at the next
   // such moment.
-  const [, setLoadingTick] = useState(0);
+  const [loadingTick, setLoadingTick] = useState(0);
   let nextSlowAt = Infinity;
   forEachShownExpanded((dir) => {
     const entry = childListings[dir];
@@ -610,10 +610,11 @@ export function FileExplorer({
     if (nextSlowAt === Infinity) return;
     const timer = window.setTimeout(
       () => setLoadingTick((n) => n + 1),
-      Math.max(0, nextSlowAt - Date.now()),
+      // A margin, so the render it asks for is past the moment, not a hair before.
+      Math.max(0, nextSlowAt - Date.now()) + 5,
     );
     return () => window.clearTimeout(timer);
-  }, [nextSlowAt]);
+  }, [nextSlowAt, loadingTick]);
 
   // Opening an expanded folder's other files by click brings the first into view.
   useEffect(() => {
@@ -800,11 +801,12 @@ export function FileExplorer({
       const inPlace = inPlaceRevealRef.current?.nonce === nonce ? inPlaceRevealRef.current : null;
       if (!inPlace) {
         // A panel that came back mid-reveal resumed the folder it was served
-        // in: carry on in place from there. Any other listing for this reveal
-        // is not the file's folder: list that.
-        if (!rootFresh) return { kind: 'wait' };
+        // in: carry on in place from there. Any other listing (a later
+        // placement, or the fallback's own listing still on its way) leaves
+        // the reveal waiting for its folder, as before.
+        if (!rootFresh || revealFallbackRef.current === nonce) return { kind: 'wait' };
         const chain = foldersBelow(data.dir, fileDir);
-        return chain ? { kind: 'adopt', chain } : { kind: 'fallback' };
+        return chain ? { kind: 'adopt', chain } : { kind: 'wait' };
       }
       // The reader went elsewhere, or the listing for it failed: spent.
       if (inPlace.root !== data.dir || failedListingsRef.current !== inPlace.failsAt) {
@@ -832,11 +834,14 @@ export function FileExplorer({
   );
 
   // The last listing and active file the panel scrolled for: opening a folder
-  // or a folder's listing landing must not pull the list back to the active file.
-  const scrolledForRef = useRef<{ data: BrowseResult | null; active: string | null }>({
-    data: null,
-    active: null,
-  });
+  // or a folder's listing landing must not pull the list back to the active
+  // file. Until the active file's row is on screen (it may sit in an open
+  // folder whose listing has not landed) the scroll stays owed.
+  const scrolledForRef = useRef<{
+    data: BrowseResult | null;
+    active: string | null;
+    found: boolean;
+  }>({ data: null, active: null, found: false });
 
   // Keep the open file visible when the listing changes or a reveal lands, so
   // it is not stranded below the fold in a long directory. A revealed file that
@@ -883,7 +888,7 @@ export function FileExplorer({
         if (row && progress.listing.files.some((f) => f.path === revealPath)) {
           row.scrollIntoView({ block: 'nearest' });
           setFlashPath(revealPath === activeFilePath ? null : revealPath);
-          scrolledForRef.current = { data, active: activeFilePath };
+          scrolledForRef.current = { data, active: activeFilePath, found: true };
           return;
         }
         // The file's folder arrived without it (deleted, filtered out): the
@@ -891,9 +896,10 @@ export function FileExplorer({
       }
     }
     const last = scrolledForRef.current;
-    if (last.data === data && last.active === activeFilePath) return;
-    scrolledForRef.current = { data, active: activeFilePath };
-    activeFileRef.current?.scrollIntoView({ block: 'nearest' });
+    if (last.data === data && last.active === activeFilePath && last.found) return;
+    const row = activeFileRef.current;
+    scrolledForRef.current = { data, active: activeFilePath, found: row !== null };
+    row?.scrollIntoView({ block: 'nearest' });
   }, [
     data,
     childListings,
