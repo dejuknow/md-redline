@@ -1476,6 +1476,24 @@ describe('/api/browse', () => {
     }
   });
 
+  it('answers a deleted folder whose parent is still there with a quiet 404', async () => {
+    // The explorer lists the folders on screen every few seconds (#440), so a
+    // folder deleted under it must not log a stack trace on every request.
+    const gone = join(docsDir, 'deleted-folder');
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { response, body } = await requestJson(
+        app,
+        `/api/browse?dir=${encodeURIComponent(gone)}`,
+      );
+      expect(response.status).toBe(404);
+      expect(body).toEqual({ error: 'Directory not found or not accessible' });
+      expect(logged).not.toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
   it('returns 400 when the path points to a file instead of a directory', async () => {
     const { response, body } = await requestJson(
       app,

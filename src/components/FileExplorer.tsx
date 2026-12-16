@@ -7,6 +7,7 @@ import { nameStemRange, nextUntitledName, normalizeNewName } from '../lib/file-a
 import type { FileActionResult } from '../lib/file-actions';
 import { AccessRequest } from './AccessRequest';
 import { ExplorerPath } from './ExplorerPath';
+import { usePageVisible } from '../hooks/usePageVisible';
 
 interface BrowseResult {
   dir: string;
@@ -105,6 +106,37 @@ function foldersBelow(root: string, dir: string): string[] | null {
 }
 
 const LOADING_INDICATOR_DELAY_MS = 300;
+
+/** How often the folders on screen are listed again, to catch changes on disk (#440). */
+const QUIET_RELIST_MS = 2000;
+/** A quiet re-list that takes longer is given up, so the next folder gets its turn. */
+const QUIET_RELIST_TIMEOUT_MS = 5000;
+
+/**
+ * The root listing count (`rootGenRef`) each root listing belongs to; a quiet
+ * re-list's listing keeps the count of the one it replaced. Requests and the
+ * scroll compare the count of the listing on screen (`genOf(data)`), not
+ * `rootGenRef`, which a listing bumps before it renders: a render that commits
+ * in between must not take the new count for the rows it shows.
+ */
+const LISTING_GEN = new WeakMap<BrowseResult, number>();
+function genOf(listing: BrowseResult | null | undefined): number {
+  return listing ? (LISTING_GEN.get(listing) ?? 0) : 0;
+}
+
+/** Whether two listings of a folder would draw the same rows. */
+function sameListing(a: BrowseResult, b: BrowseResult): boolean {
+  const key = (l: BrowseResult) =>
+    JSON.stringify([
+      l.dir,
+      l.parent,
+      l.ancestors ?? null,
+      l.directories,
+      l.files,
+      l.otherFiles ?? null,
+    ]);
+  return key(a) === key(b);
+}
 
 const OTHER_FILES_OPEN_KEY = 'md-redline-explorer-other-files-open';
 
@@ -428,12 +460,14 @@ export function FileExplorer({
   // into a folder, the folder on screen re-listed) hands the focus on.
   const focusedRowRef = useRef<HTMLElement | null>(null);
   // A create, rename or flash request waits for the first listing that lands
-  // after it (`after` is the one on screen when it arrived), then is served if
-  // that listing is its folder or has its file, and dropped either way. A
-  // create is also dropped when a listing fails (`failsAfter`).
+  // after it (`afterGen` is the count of the root listing on screen when it
+  // arrived, `genOf`), then is
+  // served if that listing is its folder or has its file, and dropped either
+  // way. A create is also dropped when a listing fails (`failsAfter`). Only a
+  // real listing counts, never a quiet re-list (#440), which keeps the count.
   const pendingCreateDirRef = useRef<{
     dir: string;
-    after: BrowseResult | null;
+    afterGen: number;
     failsAfter: number;
   } | null>(null);
   // A create asked from a folder row: the folder opens in place and the field
@@ -448,7 +482,9 @@ export function FileExplorer({
   } | null>(null);
   const failedListingsRef = useRef(0);
   const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
-  const pendingFocusPathRef = useRef<string | null>(null);
+  // A row to focus once it shows (after a rename or create, or a cancelled
+  // field), with the count of the root listing on screen when it was asked.
+  const pendingFocusRef = useRef<{ path: string; afterGen: number; failsAt: number } | null>(null);
   // The folder row last pressed while it held a new-file field.
   const fieldPressRowRef = useRef<string | null>(null);
 
@@ -519,6 +555,7 @@ export function FileExplorer({
       // A later browse owns the panel now, even if this one's body was read.
       if (abortRef.current !== controller) return;
       rootGenRef.current++;
+      LISTING_GEN.set(result, rootGenRef.current);
       setData(result);
       dataRevealNonceRef.current = forRevealNonce ?? null;
       rememberRef.current?.({ dir: result.dir, ...placed });
@@ -673,6 +710,332 @@ export function FileExplorer({
     );
     return () => window.clearTimeout(timer);
   }, [nextSlowAt, loadingTick]);
+
+  // ── Quiet re-list (#440) ───────────────────────────────────────────────
+  // Files an agent adds, removes or renames show up without a refresh: while
+  // the panel is mounted and the page visible, the folder on screen and every
+  // open folder shown are listed again every QUIET_RELIST_MS, one at a time,
+  // and a listing is swapped in only when it changed. A quiet listing is not a
+  // listing landing: it never bumps `rootGenRef` or a child's `gen` and `tag`,
+  // so reveals, pending requests and the scroll to the active file do not see
+  // it. It stays out of the way of real listings (a folder whose own listing
+  // is on its way is skipped, and an answer that lands after the panel moved
+  // is dropped) and of the name field (no sweep while it is open). A folder
+  // whose quiet listing fails is asked again less and less often.
+  const pageVisible = usePageVisible();
+  const quietRef = useRef({ field, forEachShownExpanded, childListings, activeFilePath });
+  quietRef.current = { field, forEachShownExpanded, childListings, activeFilePath };
+  const wasHiddenRef = useRef(false);
+  // The first fully visible row before a quiet swap, kept where it was after
+  // it (WebKit has no CSS scroll anchoring), for the listing that swap set.
+  // Several rows, so one the swap removes (the anchor itself deleted or
+  // renamed) still leaves another to measure by. The measurement serves every
+  // quiet listing set before the next render, and is dropped at the first
+  // render of the tree that has none of them (a swap that turned out to
+  // change nothing, or one a real listing replaced). While it waits, the
+  // browser's own scroll anchoring (Chromium's) is off on the list, so the
+  // two do not fight; real listings keep it.
+  const anchorRef = useRef<{
+    rows: { key: string; offset: number }[];
+    scrollTop: number;
+    at: number;
+    listings: Set<BrowseResult>;
+  } | null>(null);
+  const releaseAnchor = useCallback(() => {
+    anchorRef.current = null;
+    listRef.current?.style.removeProperty('overflow-anchor');
+  }, []);
+  const captureAnchor = useCallback(
+    (listing: BrowseResult) => {
+      const pending = anchorRef.current;
+      // Another quiet listing before the render: one measurement serves both.
+      if (pending && performance.now() - pending.at < 100) {
+        pending.listings.add(listing);
+        return;
+      }
+      releaseAnchor();
+      const list = listRef.current;
+      // At the top, a new first row should show, as the browser would do.
+      if (!list || list.scrollTop <= 0) return;
+      const box = list.getBoundingClientRect();
+      const rows = Array.from(
+        list.querySelectorAll<HTMLElement>('[role="treeitem"][data-tree-key]'),
+      )
+        .map((r) => ({ key: r.dataset.treeKey!, offset: r.getBoundingClientRect().top - box.top }))
+        .filter((r) => r.offset >= 0 && r.offset < box.height)
+        .slice(0, 8);
+      if (rows.length === 0) return;
+      anchorRef.current = {
+        rows,
+        scrollTop: list.scrollTop,
+        at: performance.now(),
+        listings: new Set([listing]),
+      };
+      list.style.setProperty('overflow-anchor', 'none');
+      // A swap that never renders (it changed nothing after all) must not
+      // leave the browser's own anchoring off.
+      const anchor = anchorRef.current;
+      window.setTimeout(() => {
+        if (anchorRef.current === anchor) releaseAnchor();
+      }, 1000);
+    },
+    [releaseAnchor],
+  );
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const landed =
+      (data !== null && anchor.listings.has(data)) ||
+      Object.values(childListings).some((e) => e.status === 'ok' && anchor.listings.has(e.data));
+    releaseAnchor();
+    if (!landed) return;
+    const list = listRef.current;
+    // Scrolled since it was measured (a wheel, a key, a smooth scroll still
+    // running): the reader is moving the list, so it is left alone.
+    if (!list || list.scrollTop !== anchor.scrollTop) return;
+    const byKey = new Map(
+      Array.from(list.querySelectorAll<HTMLElement>('[role="treeitem"][data-tree-key]')).map(
+        (r) => [r.dataset.treeKey!, r],
+      ),
+    );
+    const kept = anchor.rows.find((r) => byKey.has(r.key));
+    if (!kept) return;
+    const shift =
+      byKey.get(kept.key)!.getBoundingClientRect().top -
+      list.getBoundingClientRect().top -
+      kept.offset;
+    // Instant: the list scrolls smoothly by default (index.css), and an
+    // animated correction would show the rows sliding back.
+    if (shift !== 0) list.scrollTo({ top: list.scrollTop + shift, behavior: 'instant' });
+  }, [data, childListings, releaseAnchor]);
+
+  useEffect(() => {
+    if (!pageVisible) {
+      wasHiddenRef.current = true;
+      return;
+    }
+    const returning = wasHiddenRef.current;
+    wasHiddenRef.current = false;
+    const sweep = new AbortController();
+    let timer: number | undefined;
+    const busy = () => sweep.signal.aborted || quietRef.current.field !== null;
+    // A folder whose quiet listing failed (deleted, refused, too slow) waits
+    // 1, 3, 7… sweeps before it is asked again, at most about a minute.
+    // A real listing of it landing since (a new listing object on screen)
+    // ends the wait.
+    let sweepNo = 0;
+    const failing = new Map<string, { fails: number; nextSweep: number; seen: unknown }>();
+    const onScreen = (dir: string): unknown =>
+      dir === dataRef.current?.dir ? dataRef.current : quietRef.current.childListings[dir];
+    const waiting = (dir: string) => {
+      const f = failing.get(dir);
+      if (!f) return false;
+      if (onScreen(dir) !== f.seen) {
+        failing.delete(dir);
+        return false;
+      }
+      return f.nextSweep > sweepNo;
+    };
+    const outcome = (dir: string, ok: boolean) => {
+      if (ok) {
+        failing.delete(dir);
+        return;
+      }
+      const fails = (failing.get(dir)?.fails ?? 0) + 1;
+      failing.set(dir, {
+        fails,
+        nextSweep: sweepNo + Math.min(2 ** fails, 30),
+        seen: onScreen(dir),
+      });
+    };
+    const shown = (): string[] => {
+      const root = dataRef.current;
+      if (!root) return [];
+      const dirs = [root.dir];
+      quietRef.current.forEachShownExpanded((d) => dirs.push(d));
+      return dirs;
+    };
+    // Null for any failure: what is on screen stays.
+    const fetchQuiet = async (dir: string): Promise<BrowseResult | null> => {
+      const request = new AbortController();
+      const stop = () => request.abort();
+      sweep.signal.addEventListener('abort', stop);
+      const deadline = window.setTimeout(stop, QUIET_RELIST_TIMEOUT_MS);
+      // A stalled request ends at the deadline even if the fetch never does.
+      const aborted = new Promise<never>((_, reject) =>
+        request.signal.addEventListener('abort', () => reject(new Error('aborted')), {
+          once: true,
+        }),
+      );
+      aborted.catch(() => {});
+      try {
+        const res = await Promise.race([
+          fetch(`/api/browse?dir=${encodeURIComponent(dir)}`, {
+            signal: request.signal,
+            cache: 'no-store',
+          }),
+          aborted,
+        ]);
+        const result = await Promise.race([readJsonResponse<BrowseResponse>(res), aborted]);
+        return res.ok && result && result.dir === dir ? result : null;
+      } catch {
+        return null;
+      } finally {
+        window.clearTimeout(deadline);
+        sweep.signal.removeEventListener('abort', stop);
+      }
+    };
+    /** The folders `before` lists and `next` does not. */
+    const goneFolders = (before: BrowseResult, next: BrowseResult) => {
+      const kept = new Set(next.directories.map((d) => d.path));
+      return before.directories.map((d) => d.path).filter((p) => !kept.has(p));
+    };
+    /**
+     * `gone` and every folder under them, by the listings' own paths (never a
+     * separator): one a listing below lists, or one whose own listing names
+     * a folder below as its parent, so a folder whose listing failed does not
+     * hide the ones under it.
+     */
+    const subtree = (listings: Record<string, ChildListing>, gone: string[]) => {
+      const out = new Set(gone);
+      for (let grew = true; grew; ) {
+        grew = false;
+        for (const [p, e] of Object.entries(listings)) {
+          const below = out.has(p)
+            ? e.status === 'ok'
+              ? e.data.directories.map((d) => d.path).filter((d) => !out.has(d))
+              : []
+            : e.status === 'ok' && e.data.parent && out.has(e.data.parent)
+              ? [p]
+              : [];
+          for (const d of below) out.add(d);
+          if (below.length > 0) grew = true;
+        }
+      }
+      return out;
+    };
+    /**
+     * Forgets the listings of folders a quiet listing dropped (and of every
+     * folder under them), so one deleted and made again is listed afresh,
+     * not shown with its old rows. Pure; the listings still on their way for
+     * them are dropped by `forgetRequests` when the swap is decided.
+     */
+    const pruneGone = (prev: Record<string, ChildListing>, gone: string[]) => {
+      if (gone.length === 0) return prev;
+      const drop = subtree(prev, gone);
+      if (!Object.keys(prev).some((p) => drop.has(p))) return prev;
+      const out: Record<string, ChildListing> = {};
+      for (const [p, e] of Object.entries(prev)) if (!drop.has(p)) out[p] = e;
+      return out;
+    };
+    const forgetRequests = (gone: string[]) => {
+      if (gone.length === 0) return;
+      for (const p of subtree(quietRef.current.childListings, gone)) {
+        childRequestRef.current.delete(p);
+      }
+    };
+    const relist = async () => {
+      sweepNo++;
+      for (const dir of shown()) {
+        if (busy()) return;
+        const root = dataRef.current;
+        if (!root) return;
+        if (waiting(dir)) continue;
+        const gen = rootGenRef.current;
+        const fails = failedListingsRef.current;
+        if (dir === root.dir) {
+          if (inflightRef.current) continue;
+          const asked = dataRef.current;
+          const result = await fetchQuiet(dir);
+          if (busy()) return;
+          const now = dataRef.current;
+          // The panel moved on, or a real listing started, failed or landed
+          // since: it owns the panel, and this answer counts for nothing.
+          if (
+            !now ||
+            now !== asked ||
+            rootGenRef.current !== gen ||
+            inflightRef.current ||
+            failedListingsRef.current !== fails
+          ) {
+            continue;
+          }
+          outcome(dir, result !== null);
+          if (!result || sameListing(now, result)) continue;
+          captureAnchor(result);
+          LISTING_GEN.set(result, genOf(now));
+          // Functional: a failed browse may have queued a cleared listing
+          // that has not rendered yet, and must win.
+          setData((prev) => (prev === now ? result : prev));
+          // Not tied to the swap: if a real listing replaced it, the folders
+          // forgotten are listed afresh, which costs a request and no more.
+          const gone = goneFolders(now, result);
+          if (gone.length > 0) {
+            forgetRequests(gone);
+            setChildListings((prev) => pruneGone(prev, gone));
+          }
+          continue;
+        }
+        const entry = quietRef.current.childListings[dir];
+        if (!entry || entry.status === 'loading' || childRequestRef.current.has(dir)) continue;
+        const result = await fetchQuiet(dir);
+        if (busy()) return;
+        // Still the same listing, and the folder still shown (not closed, nor
+        // under a folder that closed or dropped it), with no real listing of
+        // it since: otherwise this answer counts for nothing.
+        if (
+          rootGenRef.current !== gen ||
+          childRequestRef.current.has(dir) ||
+          quietRef.current.childListings[dir] !== entry ||
+          !shown().includes(dir)
+        ) {
+          continue;
+        }
+        outcome(dir, result !== null);
+        if (!result || (entry.status === 'ok' && sameListing(entry.data, result))) continue;
+        captureAnchor(result);
+        // A folder on the way to the active file that failed to list and now
+        // lists: a scroll still owed to it is not paid by a quiet listing (it
+        // may come a minute later), so it is called off.
+        const active = quietRef.current.activeFilePath;
+        const shownRoot = dataRef.current;
+        const onTheWay =
+          !!active &&
+          !!shownRoot &&
+          !!foldersBelow(shownRoot.dir, getParentDir(active))?.includes(dir);
+        if (entry.status !== 'ok' && onTheWay && scrolledForRef.current.gen === genOf(shownRoot)) {
+          scrolledForRef.current = { ...scrolledForRef.current, found: true, missing: false };
+        }
+        const gone = entry.status === 'ok' ? goneFolders(entry.data, result) : [];
+        forgetRequests(gone);
+        setChildListings((prev) => {
+          if (prev[dir] !== entry) return prev;
+          const next = {
+            ...prev,
+            [dir]: { status: 'ok' as const, data: result, gen: entry.gen, tag: entry.tag },
+          };
+          return pruneGone(next, gone);
+        });
+      }
+    };
+    const loop = async () => {
+      try {
+        await relist();
+      } catch (err) {
+        // Never the end of re-listing: the next sweep is still scheduled.
+        console.error('[explorer] quiet re-list failed:', err);
+      } finally {
+        if (!sweep.signal.aborted) timer = window.setTimeout(loop, QUIET_RELIST_MS);
+      }
+    };
+    // Back from hidden: catch up at once. A new mount has just listed.
+    if (returning) void loop();
+    else timer = window.setTimeout(loop, QUIET_RELIST_MS);
+    return () => {
+      sweep.abort();
+      window.clearTimeout(timer);
+    };
+  }, [pageVisible, captureAnchor]);
 
   // Opening an expanded folder's other files by click brings the first into view.
   useEffect(() => {
@@ -921,7 +1284,8 @@ export function FileExplorer({
     path: string;
     nonce: number;
     failsAfter: number;
-    after: BrowseResult | null;
+    /** The root listing count when it arrived. */
+    afterGen: number;
   };
   const pendingRenameRef = useRef<PendingRequest | null>(null);
   const pendingFlashRef = useRef<PendingRequest | null>(null);
@@ -997,15 +1361,18 @@ export function FileExplorer({
     [data, expanded, childListings, error],
   );
 
-  // The last listing and active file the panel scrolled for: opening a folder
-  // or a folder's listing landing must not pull the list back to the active
-  // file. While the active file's row waits on an open folder's listing,
-  // the scroll stays owed.
+  // The last root listing (by count, `rootGenRef`) and active file the panel
+  // scrolled for: opening a folder or a folder's listing landing must not pull
+  // the list back to the active file, and neither must a quiet re-list (#440),
+  // which swaps `data` but keeps the count. While the active file's row waits
+  // on an open folder's listing, the scroll stays owed.
   const scrolledForRef = useRef<{
-    data: BrowseResult | null;
+    gen: number;
     active: string | null;
     found: boolean;
-  }>({ data: null, active: null, found: false });
+    /** The active file's folder was listed without it (written just now). */
+    missing?: boolean;
+  }>({ gen: -1, active: null, found: false });
 
   // Keep the open file visible when the listing changes or a reveal lands, so
   // it is not stranded below the fold in a long directory. A revealed file that
@@ -1052,7 +1419,11 @@ export function FileExplorer({
         if (row && progress.listing.files.some((f) => f.path === revealPath)) {
           row.scrollIntoView({ block: 'nearest' });
           setFlashPath(revealPath === activeFilePath ? null : revealPath);
-          scrolledForRef.current = { data, active: activeFilePath, found: true };
+          scrolledForRef.current = {
+            gen: genOf(data),
+            active: activeFilePath,
+            found: true,
+          };
           return;
         }
         // The file's folder arrived without it (deleted, filtered out): the
@@ -1060,8 +1431,17 @@ export function FileExplorer({
       }
     }
     const last = scrolledForRef.current;
-    if (last.data === data && last.active === activeFilePath && last.found) return;
     const row = activeFileRef.current;
+    // A file opened before its folder's listing had it (an agent wrote it a
+    // moment ago) is scrolled to once a quiet listing brings its row in.
+    const arrived = !!last.missing && !!row;
+    if (last.gen === genOf(data) && last.active === activeFilePath && last.found && !arrived) {
+      // Its folder closed: opening it again is the reader's own move.
+      if (last.missing && activeFilePath && !listingForRef.current(getParentDir(activeFilePath))) {
+        scrolledForRef.current = { ...last, missing: false };
+      }
+      return;
+    }
     // Owed only while the file sits in open folders whose listing is on its
     // way; opening a closed folder that holds it is the reader's own move.
     const chain =
@@ -1070,7 +1450,9 @@ export function FileExplorer({
       !!chain &&
       chain.every((d) => expanded.has(d)) &&
       chain.some((d) => childListings[d]?.status !== 'ok');
-    scrolledForRef.current = { data, active: activeFilePath, found: !owed };
+    const missing =
+      !row && !owed && !!activeFilePath && !!listingForRef.current(getParentDir(activeFilePath));
+    scrolledForRef.current = { gen: genOf(data), active: activeFilePath, found: !owed, missing };
     row?.scrollIntoView({ block: 'nearest' });
   }, [
     data,
@@ -1098,13 +1480,18 @@ export function FileExplorer({
   }, [fileActions]);
 
   // A field belongs to the folder it was opened in; once that folder is no
-  // longer on screen (another folder listed, or it was collapsed) it goes.
+  // longer on screen (another folder listed, or it was collapsed) it goes, and
+  // so does a rename field whose file is no longer listed (deleted or moved on
+  // disk), which would otherwise stay open with nothing on screen to close it.
   useEffect(() => {
     if (!data) return;
     setField((f) => {
       if (!f) return f;
       const home = f.kind === 'create' ? f.dir : getParentDir(f.path);
-      return listingFor(home) ? f : null;
+      const listing = listingFor(home);
+      if (!listing) return null;
+      if (f.kind === 'rename' && !listing.files.some((x) => x.path === f.path)) return null;
+      return f;
     });
   }, [data, listingFor]);
 
@@ -1140,7 +1527,7 @@ export function FileExplorer({
     }
     pendingCreateDirRef.current = {
       dir: createRequest.dir,
-      after: dataRef.current,
+      afterGen: genOf(dataRef.current),
       failsAfter: failedListingsRef.current,
     };
     browse(createRequest.dir);
@@ -1165,7 +1552,7 @@ export function FileExplorer({
       path,
       nonce,
       failsAfter: failedListingsRef.current,
-      after: dataRef.current,
+      afterGen: genOf(dataRef.current),
     };
   }, [renameRequest]);
   useEffect(() => {
@@ -1183,7 +1570,7 @@ export function FileExplorer({
       path,
       nonce,
       failsAfter: failedListingsRef.current,
-      after: dataRef.current,
+      afterGen: genOf(dataRef.current),
     };
   }, [flashRequest]);
   useEffect(() => {
@@ -1196,7 +1583,7 @@ export function FileExplorer({
     const create = pendingCreateDirRef.current;
     if (create !== null && failedListingsRef.current !== create.failsAfter) {
       pendingCreateDirRef.current = null;
-    } else if (create !== null && data && create.after !== data) {
+    } else if (create !== null && data && create.afterGen !== genOf(data)) {
       pendingCreateDirRef.current = null;
       if (create.dir === data.dir) openCreateField(create.dir);
     }
@@ -1219,7 +1606,7 @@ export function FileExplorer({
     if (!revealing) {
       for (const ref of [pendingRenameRef, pendingFlashRef]) {
         const pending = ref.current;
-        if (pending && pending.after !== data) {
+        if (pending && pending.afterGen !== genOf(data)) {
           settleRequests(pending.nonce, listingFor(getParentDir(pending.path)));
         }
       }
@@ -1622,15 +2009,33 @@ export function FileExplorer({
   }
 
   function focusPendingRow() {
-    const focus = pendingFocusPathRef.current;
+    const focus = pendingFocusRef.current;
     if (focus === null) return;
     const row = Array.from(
       listRef.current?.querySelectorAll<HTMLElement>('[data-file-path]') ?? [],
-    ).find((el) => el.dataset.filePath === focus);
+    ).find((el) => el.dataset.filePath === focus.path);
     if (row) {
-      pendingFocusPathRef.current = null;
+      pendingFocusRef.current = null;
       row.focus();
+      return;
     }
+    // Not there once the listing it waited for landed (moved away, its folder
+    // closed): forgotten, so a file of that name made later, which a quiet
+    // re-list brings in, does not take the focus.
+    // The listing it waited for failed: forgotten too.
+    if (failedListingsRef.current !== focus.failsAt) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    const root = dataRef.current;
+    if (!root || genOf(root) === focus.afterGen) return;
+    const home = getParentDir(focus.path);
+    if (home !== root.dir && listingForRef.current(home)) {
+      // An open folder re-lists after the root does: wait for its listing.
+      const entry = quietRef.current.childListings[home];
+      if (entry && entry.gen !== rootGenRef.current) return;
+    }
+    pendingFocusRef.current = null;
   }
 
   /** Runs an action; on success closes the field and re-lists the folder on screen. */
@@ -1643,7 +2048,13 @@ export function FileExplorer({
     if (result.ok) {
       // Only the field this commit came from; a newer one stays open.
       setField((f) => (f === openedWith ? null : f));
-      if (focusResult) pendingFocusPathRef.current = result.path;
+      if (focusResult) {
+        pendingFocusRef.current = {
+          path: result.path,
+          afterGen: genOf(dataRef.current),
+          failsAt: failedListingsRef.current,
+        };
+      }
       // Re-lists the folder on screen, and with it every expanded folder.
       refreshRoot();
     }
@@ -1867,7 +2278,11 @@ export function FileExplorer({
           onCommit={(name) => commitField(fileActions.rename(file.path, name), true)}
           onCancel={() => {
             setField(null);
-            pendingFocusPathRef.current = file.path;
+            pendingFocusRef.current = {
+              path: file.path,
+              afterGen: genOf(dataRef.current),
+              failsAt: failedListingsRef.current,
+            };
             requestAnimationFrame(() => focusPendingRow());
           }}
         />

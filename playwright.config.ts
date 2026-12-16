@@ -73,6 +73,9 @@ export default defineConfig({
         // The page notice: room made and taken in the scroller without
         // moving the page, measured in the engine the desktop app draws with.
         'page-notice.spec.ts',
+        // The Explorer's quiet re-list: a row added above the ones in view
+        // must not move them, and WebKit has no CSS scroll anchoring.
+        'explorer-relist.spec.ts',
       ],
     },
   ],

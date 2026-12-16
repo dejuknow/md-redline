@@ -1543,9 +1543,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
   app.get('/api/browse', async (c) => {
     const requested = c.req.query('dir');
     const dir = requested || cwd;
+    // The folder asked for, once resolved: only its own absence is quiet below.
+    let target: string | undefined;
 
     try {
       const resolved = await resolveAndValidate(dir);
+      target = resolved;
       const stats = await stat(resolved);
       if (!stats.isDirectory()) {
         return c.json({ error: 'Not a directory' }, 400);
@@ -1610,8 +1613,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
         );
       }
       // A missing folder is an ordinary 404 (a tab left on a deleted
-      // folder reloads on every focus), not a failure worth a stack trace.
-      if (!(err instanceof PathMissingError)) console.error('GET /api/browse failed:', err);
+      // folder reloads on every focus, and the explorer lists the folders on
+      // screen every few seconds), not a failure worth a stack trace. A
+      // folder whose parent is still there resolves and fails at the stat.
+      // An entry inside it vanishing mid-read is still logged.
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const missing =
+        err instanceof PathMissingError ||
+        (code === 'ENOENT' && (err as NodeJS.ErrnoException).path === target);
+      if (!missing) console.error('GET /api/browse failed:', err);
       return c.json({ error: 'Directory not found or not accessible' }, 404);
     }
   });
