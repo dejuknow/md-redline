@@ -532,3 +532,44 @@ test('Rename from the tab menu opens the field in the explorer, and hiding the p
   await showExplorer(page);
   await expect(nameField(page)).toHaveCount(0);
 });
+
+test('a rename that waits on a reveal still opens its field after the panel hides and comes back', async ({
+  page,
+}) => {
+  const path = seed('spec.md');
+  const notes = resolve(dir, 'notes');
+  mkdirSync(notes);
+  const inner = resolve(notes, 'inner.md');
+  writeFileSync(inner, '# Inner\n');
+  await open(page, path);
+  await showExplorer(page);
+  const folderRow = panel(page).locator(`[data-folder-path="${notes}"]`);
+  await folderRow.click();
+  await row(page, inner).click();
+  await expect(tabFor(page, inner)).toBeVisible();
+  await folderRow.click();
+  await expect(folderRow).toHaveAttribute('aria-expanded', 'false');
+
+  // The folder's listing is held, so the rename's reveal is still on its way
+  // when the panel hides.
+  let release!: () => void;
+  const released = new Promise<void>((r) => (release = r));
+  let held = 0;
+  await page.route('**/api/browse?*', async (route) => {
+    if (new URL(route.request().url()).searchParams.get('dir') === notes) {
+      held += 1;
+      await released;
+    }
+    await route.continue().catch(() => {});
+  });
+  await tabFor(page, inner).click({ button: 'right' });
+  await menu(page).getByText('Rename…').click();
+  await expect(folderRow).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(() => held).toBeGreaterThan(0);
+  await hideExplorer(page);
+  release();
+
+  await showExplorer(page);
+  await expect(nameField(page)).toHaveValue('inner.md', { timeout: 10_000 });
+  await expect(row(page, path)).toBeVisible();
+});

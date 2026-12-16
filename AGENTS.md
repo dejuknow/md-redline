@@ -5779,8 +5779,12 @@ before focusing the row. A press with no click (dragged off, Ctrl-click) leaves
 the field as it was. The
 field sits at its row's indent, and goes when its folder leaves the screen (another folder listed, or
 its folder closed). `App` drops the request as soon as a mounted panel has seen
-it, so hiding and showing the panel afterwards does not reopen it; a request
-still waiting for its reveal when the panel hides is lost with it. Duplicate from the palette or tab menu does the
+it, so hiding and showing the panel afterwards does not reopen it. A rename or
+flash still waiting for its reveal when the panel hides is handed up at unmount
+(`onPendingRequests`, an `ExplorerPendingRequests` of path and reveal nonce, kept
+in `App`'s `explorerPendingRef` like the explorer memory) and taken back at the
+next mount (`pendingRequests`), so it is served when that reveal lands; a newer
+reveal drops it, and turning the setting off clears it. Duplicate from the palette or tab menu does the
 same reveal and flashes the copy's row (`dupFlashPath`); it never opens the copy.
 New file opens the new file in a new active tab with edit mode on.
 
