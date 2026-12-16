@@ -752,6 +752,23 @@ describe('Pin File in the explorer and tab menus', () => {
     expect(toggle.mock.calls).toEqual([['/docs/a.md'], ['/docs/b.md']]);
   });
 
+  it('does nothing when the list already changed the way the label asked', () => {
+    const pinned: string[] = [];
+    const toggle = vi.fn();
+    const { result } = setup({ text: '' } as SelectionInfo, undefined, [], undefined, {
+      tabs: [{ filePath: '/docs/a.md' }],
+      pinActions: { isPinned: (p: string) => pinned.includes(p), toggle },
+    } as Partial<UseContextMenuItemsParams>);
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    const item = (result.current.explorerCtxMenuItems as Entry[]).find(
+      (e) => e.label === 'Pin File',
+    )!;
+    // Another window pins it while the menu is open.
+    pinned.push('/docs/a.md');
+    item.onClick!();
+    expect(toggle).not.toHaveBeenCalled();
+  });
+
   it('offers nothing before pins load', () => {
     const { result } = setupWith(null);
     act(() => result.current.handleExplorerContextMenu(fileInfo));

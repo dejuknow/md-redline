@@ -406,16 +406,21 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
 
   /** Pin File / Unpin File with the divider after it, or nothing before pins load. */
   const pinItems = useCallback(
-    (path: string): ContextMenuEntry[] =>
-      pinActions
-        ? [
-            {
-              label: pinActions.isPinned(path) ? 'Unpin File' : 'Pin File',
-              onClick: () => pinActions.toggle(path),
-            },
-            { type: 'divider' as const },
-          ]
-        : [],
+    (path: string): ContextMenuEntry[] => {
+      if (!pinActions) return [];
+      const wasPinned = pinActions.isPinned(path);
+      return [
+        {
+          label: wasPinned ? 'Unpin File' : 'Pin File',
+          // Do what the label said: if the list changed while the menu was
+          // open (another window, a focus refresh), the file is already there.
+          onClick: () => {
+            if (pinActions.isPinned(path) === wasPinned) pinActions.toggle(path);
+          },
+        },
+        { type: 'divider' as const },
+      ];
+    },
     [pinActions],
   );
 

@@ -6695,7 +6695,9 @@ opener, the palette's Pin this file / Unpin this file (active file), or Pin
 File / Unpin File in an explorer markdown row's menu and in a tab's menu (each
 in its own group, after Open in Background Tab and after Reopen Closed Tab;
 "Pin File", not "Pin", so the tab menu does not read as pinning the tab; left
-out of both menus until pins have loaded, as the palette command is). Changes
+out of both menus until pins have loaded, as the palette command is; a click
+does what its label said and nothing if the list already changed that way while
+the menu was open). Changes
 show at once and go to the server one at a time, in order; the list shown is
 the server's last answer with the changes still on their way applied over it,
 and an answer is applied only when nothing sent after it has been (so a read
