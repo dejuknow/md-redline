@@ -79,8 +79,8 @@ const RECENT_OFFSET = 2;
 
 /**
  * Where selection lands after the query changes. A name query that matches
- * recent files selects the first match (the most recent one), so Enter opens
- * it. An empty query, a query with no match, or a typed path keeps the system
+ * files selects the first match (a pinned match first, else the most recent
+ * one), so Enter opens it. An empty query, a query with no match, or a typed path keeps the system
  * picker row selected; a typed path opens directly on Enter anyway.
  */
 function initialIndexFor(rows: FileRow[], query: string): number {
@@ -104,6 +104,7 @@ export function FileOpener({
   onError,
   hostPlatform = null,
 }: Props) {
+  const isApple = isApplePlatform();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isKeyboardNav, setIsKeyboardNav] = useState(false);
@@ -114,15 +115,25 @@ export function FileOpener({
   const pinnedCount = filtered.filter((r) => r.pinned).length;
   const itemCount = filtered.length + RECENT_OFFSET;
 
-  // Pinning or unpinning moves a row to the other group. Selection follows
-  // the file there, so the keys go on acting on it.
+  // Pinning or unpinning moves a row to the other group, and again if the
+  // server refuses the change. Selection follows the file wherever it goes
+  // until the reader moves it, so Enter and the pin key go on acting on it.
   const followPathRef = useRef<string | null>(null);
+  const stopFollowing = () => {
+    followPathRef.current = null;
+  };
   useEffect(() => {
     const path = followPathRef.current;
     if (path === null) return;
-    followPathRef.current = null;
     const index = filtered.findIndex((r) => r.path === path);
-    if (index >= 0) setSelectedIndex(index + RECENT_OFFSET);
+    if (index < 0) {
+      // Gone from the list: land on a row that opens nothing by itself.
+      followPathRef.current = null;
+      setSelectedIndex(SYSTEM_INDEX);
+      return;
+    }
+    const next = index + RECENT_OFFSET;
+    setSelectedIndex((i) => (i === next ? i : next));
   }, [filtered]);
   const togglePin = useCallback(
     (path: string) => {
@@ -250,10 +261,12 @@ export function FileOpener({
     if (e.key === 'ArrowDown' || (e.key === 'j' && e.ctrlKey)) {
       e.preventDefault();
       setIsKeyboardNav(true);
+      stopFollowing();
       setSelectedIndex((i) => (i + 1) % itemCount);
     } else if (e.key === 'ArrowUp' || (e.key === 'k' && e.ctrlKey)) {
       e.preventDefault();
       setIsKeyboardNav(true);
+      stopFollowing();
       setSelectedIndex((i) => (i - 1 + itemCount) % itemCount);
     } else if (e.key === 'Enter') {
       e.preventDefault();
@@ -266,9 +279,17 @@ export function FileOpener({
     } else if (e.key === 'Escape') {
       e.preventDefault();
       onClose();
-    } else if ((e.key === 'd' || e.key === 'D') && (e.metaKey || e.ctrlKey) && !e.altKey) {
-      // Pin or unpin the selected file.
+    } else if (
+      (e.key.toLowerCase() === 'd' || e.code === 'KeyD') &&
+      (isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+      !e.altKey &&
+      !e.shiftKey
+    ) {
+      // Pin or unpin the selected file: Cmd+D on Apple platforms (Ctrl+D
+      // there stays the text field's delete forward), Ctrl+D elsewhere. A
+      // held key toggles once.
       e.preventDefault();
+      if (e.repeat) return;
       const row = filtered[selectedIndex - RECENT_OFFSET];
       if (row) togglePin(row.path);
     }
@@ -309,6 +330,7 @@ export function FileOpener({
               // Every edit re-selects the best match, even after the arrow
               // keys or the mouse moved selection somewhere else.
               cancelClassify();
+              stopFollowing();
               setQuery(e.target.value);
               setSelectedIndex(
                 initialIndexFor(fileRows(pinnedFiles, recentFiles, e.target.value), e.target.value),
@@ -332,7 +354,10 @@ export function FileOpener({
               onClick={handleSystemPicker}
               onMouseMove={() => {
                 if (isKeyboardNav) setIsKeyboardNav(false);
-                else setSelectedIndex(SYSTEM_INDEX);
+                else {
+                  stopFollowing();
+                  setSelectedIndex(SYSTEM_INDEX);
+                }
               }}
               className={`w-full text-left px-4 py-2.5 flex items-center gap-3 text-sm transition-colors ${
                 selectedIndex === SYSTEM_INDEX
@@ -361,7 +386,10 @@ export function FileOpener({
               onClick={handleOpenFolder}
               onMouseMove={() => {
                 if (isKeyboardNav) setIsKeyboardNav(false);
-                else setSelectedIndex(FOLDER_INDEX);
+                else {
+                  stopFollowing();
+                  setSelectedIndex(FOLDER_INDEX);
+                }
               }}
               className={`w-full text-left px-4 py-2.5 flex items-center gap-3 text-sm transition-colors ${
                 selectedIndex === FOLDER_INDEX
@@ -423,7 +451,10 @@ export function FileOpener({
                     onClick={() => handleOpen(file.path)}
                     onMouseMove={() => {
                       if (isKeyboardNav) setIsKeyboardNav(false);
-                      else setSelectedIndex(itemIndex);
+                      else if (followPathRef.current !== file.path) {
+                        stopFollowing();
+                        setSelectedIndex(itemIndex);
+                      }
                     }}
                     className={`w-full text-left pl-4 ${file.pinned ? 'pr-11' : 'pr-[4.5rem]'} py-2 flex items-center gap-3 transition-colors ${
                       isSelected ? 'bg-primary-bg text-primary-text' : 'text-content hover:bg-tint'
@@ -471,7 +502,7 @@ export function FileOpener({
                         togglePin(file.path);
                       }}
                       aria-label={file.pinned ? `Unpin ${file.name}` : `Pin ${file.name}`}
-                      title={`${file.pinned ? 'Unpin' : 'Pin'} (${isApplePlatform() ? '⌘D' : 'Ctrl+D'})`}
+                      title={`${file.pinned ? 'Unpin' : 'Pin'} (${isApple ? '⌘D' : 'Ctrl+D'})`}
                       className={actionClass}
                     >
                       <PinIcon className="w-3.5 h-3.5" filled={file.pinned} />
@@ -485,6 +516,7 @@ export function FileOpener({
                           e.stopPropagation();
                           // Rows below move up one, so a selection below this
                           // one follows its file rather than landing on the next.
+                          stopFollowing();
                           if (itemIndex < selectedIndex) setSelectedIndex((n) => n - 1);
                           onRemoveRecent(file.path);
                         }}

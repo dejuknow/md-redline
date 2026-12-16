@@ -515,6 +515,10 @@ export default function App() {
   // set up further down; handlers defined before it call through this.
   const recordNavJumpRef = useRef<(step?: NavStepKind) => void>(() => {});
   const navEndRunRef = useRef<() => void>(() => {});
+  // Set once useRecentFiles has run, further down.
+  const renameRecentFileRef = useRef<((from: string, to: string) => void) | null>(null);
+  // Set once useModalState has run, further down.
+  const closeFileOpenerRef = useRef<(() => void) | null>(null);
   const onPathResolved = useCallback((requestedPath: string, loadedPath: string) => {
     const jump = pendingLinkJumpRef.current;
     if (jump?.file === requestedPath) pendingLinkJumpRef.current = { ...jump, file: loadedPath };
@@ -535,6 +539,9 @@ export default function App() {
       }
     }
     migrateUnreadPathRef.current?.(requestedPath, loadedPath);
+    // Recent keeps the path the file loads under, so a file reached through a
+    // symlink or a `~/` path is one entry, and matches its pin.
+    if (requestedPath !== loadedPath) renameRecentFileRef.current?.(requestedPath, loadedPath);
   }, []);
   const {
     tabs,
@@ -798,8 +805,19 @@ export default function App() {
   // re-render (that would scroll the panel a second time).
   const explorerRevealConsumedRef = useRef<number | null>(null);
   const [homeDir, setHomeDir] = useState<string>('');
-  const { pinnedFiles, togglePin, isPinned, renamePinLocally, forgetPinLocally } = usePinnedFiles({
-    onError: (message) => showToastRef.current?.(message, 'error'),
+  const {
+    pinnedFiles,
+    togglePin: togglePinnedFile,
+    isPinned,
+    refresh: refreshPins,
+    loaded: pinsLoaded,
+  } = usePinnedFiles({
+    onError: (message) => {
+      // The opener sits above the toast layer and would cover the error.
+      closeFileOpenerRef.current?.();
+      showToastRef.current?.(message, 'error');
+    },
+    onCanonicalPath: (given, canonical) => renameRecentFileRef.current?.(given, canonical),
   });
   const {
     recentFiles,
@@ -809,7 +827,17 @@ export default function App() {
     renameRecentFile,
     clearRecentFiles,
     restoreRecentFiles,
-  } = useRecentFiles({ isPinned });
+    bringRecentToFront,
+  } = useRecentFiles({ isPinned, pinsLoaded });
+  renameRecentFileRef.current = renameRecentFile;
+  /** Pin or unpin; an unpinned file goes back to the top of Recent. */
+  const togglePin = useCallback(
+    (path: string) => {
+      if (isPinned(path)) bringRecentToFront(path);
+      togglePinnedFile(path);
+    },
+    [isPinned, bringRecentToFront, togglePinnedFile],
+  );
   // What Recent shows: a pinned file is listed under Pinned only.
   const unpinnedRecentFiles = useMemo(
     () => recentFiles.filter((f) => !isPinned(f.path)).slice(0, MAX_RECENT),
@@ -1259,6 +1287,7 @@ export default function App() {
 
   // Modal state — only one modal can be open at a time
   const { activeModal, setActiveModal, toggleModal, openFilePicker } = useModalState();
+  closeFileOpenerRef.current = () => setActiveModal((m) => (m === 'fileOpener' ? null : m));
   // The section Settings opens on: About from the palette or the desktop
   // app's menu, else whatever was shown last. Cleared once the dialog closes,
   // so Cmd+, keeps reopening the last section.
@@ -6147,7 +6176,6 @@ export default function App() {
         else renameDraftSessionFile(from, to);
         renameCardDraftsFile(from, to);
         renameRecentFile(from, to);
-        renamePinLocally(from, to);
         navHistory.renamePath(from, to);
         moveScrollPositions(from, to);
         restoreReference(getReference(from), to);
@@ -6178,7 +6206,6 @@ export default function App() {
       setAsideDraftSessionFile,
       renameCardDraftsFile,
       renameRecentFile,
-      renamePinLocally,
       navHistory,
       restoreReference,
       getReference,
@@ -6200,7 +6227,6 @@ export default function App() {
       forgetDraftSessionFile(path);
       forgetCardDraftsFile(path);
       removeRecentFile(path);
-      forgetPinLocally(path);
       navHistory.forgetPath(path);
       forgetScrollPositions(path);
       restoreReference(null, path);
@@ -6215,7 +6241,6 @@ export default function App() {
       forgetDraftSessionFile,
       forgetCardDraftsFile,
       removeRecentFile,
-      forgetPinLocally,
       navHistory,
       restoreReference,
       forgetBaselinePath,
@@ -6328,6 +6353,10 @@ export default function App() {
           // The server could not move the stored drafts: they, and the
           // writes queued for them, stay with the old name.
           const draftsStayed = result.warnings?.includes('drafts') ?? false;
+          // The server moves the pin with the file; read the list back. When
+          // it could not, the pin stays on the old name.
+          const pinStayed = result.warnings?.includes('pins') ?? false;
+          refreshPins();
           let outcome: 'moved' | 'closed' | 'kept' | null = null;
           for (let attempt = 0; attempt < 2 && outcome === null; attempt++) {
             await fileSync.whenIdle(syncKey);
@@ -6355,6 +6384,8 @@ export default function App() {
               `Renamed to ${newLabel}. Unsent comment drafts stayed with the old name.`,
               'info',
             );
+          } else if (pinStayed) {
+            showToast(`Renamed to ${newLabel}. Its pin stayed with the old name.`, 'info');
           } else if (outcome === 'closed') {
             showToast(`Renamed to ${newLabel}.`, 'info');
           }
@@ -6386,6 +6417,7 @@ export default function App() {
       showToast,
       refreshExplorerListing,
       hostPlatform,
+      refreshPins,
     ],
   );
 
@@ -6541,7 +6573,15 @@ export default function App() {
       if (trashed) {
         forgetFilePath(path);
         refreshExplorerListing();
-        showToast(`Moved ${fileLabel(path)} to the Trash`, 'success');
+        // The server unpins a trashed file; read the list back.
+        refreshPins();
+        const pinStayed = result.ok && (result.warnings?.includes('pins') ?? false);
+        showToast(
+          pinStayed
+            ? `Moved ${fileLabel(path)} to the Trash. It is still pinned.`
+            : `Moved ${fileLabel(path)} to the Trash`,
+          'success',
+        );
       } else {
         releaseFile(path);
         draftStore.release(path);
@@ -6562,6 +6602,7 @@ export default function App() {
     releaseFile,
     draftStore,
     resyncAfterFileAction,
+    refreshPins,
   ]);
 
   // What the explorer and the menus are handed: nothing while the setting is off.

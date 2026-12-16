@@ -70,6 +70,27 @@ async function closeTab(page: Page, name: string) {
   await page.getByRole('button', { name: `Close ${name}`, exact: true }).click();
 }
 
+/**
+ * Reload once the closed tab is saved: the open tabs are written a moment
+ * after they change, and a reload before that would bring the tab back.
+ */
+async function reloadWithNoTabs(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const raw = localStorage.getItem('md-redline-session');
+        if (!raw) return 0;
+        try {
+          return (JSON.parse(raw) as { openTabs?: unknown[] }).openTabs?.length ?? 0;
+        } catch {
+          return 0;
+        }
+      }),
+    )
+    .toBe(0);
+  await page.reload();
+}
+
 test('pinning a recent file from the opener moves it to Pinned and the pin survives a reload', async ({
   page,
 }) => {
@@ -94,7 +115,7 @@ test('pinning a recent file from the opener moves it to Pinned and the pin survi
   await page.keyboard.press('Escape');
   await closeTab(page, 'alpha-notes.md');
   await expect(empty(page)).toBeVisible({ timeout: 10_000 });
-  await page.reload();
+  await reloadWithNoTabs(page);
 
   await expect(empty(page)).toBeVisible({ timeout: 10_000 });
   await expect(empty(page).getByText('Pinned', { exact: true })).toBeVisible();
@@ -157,7 +178,7 @@ test('the empty page unpins a file with its Unpin button', async ({ page }) => {
   expect(res.ok()).toBe(true);
   await closeTab(page, 'kept-doc.md');
   await expect(empty(page)).toBeVisible({ timeout: 10_000 });
-  await page.reload();
+  await reloadWithNoTabs(page);
   await expect(empty(page)).toBeVisible({ timeout: 10_000 });
 
   await expect(empty(page).getByText('Pinned', { exact: true })).toBeVisible();
@@ -172,6 +193,16 @@ test('the empty page unpins a file with its Unpin button', async ({ page }) => {
   await expect(
     empty(page).getByRole('button', { name: 'Pin kept-doc.md', exact: true }),
   ).toBeAttached();
+
+  // From the keyboard, focus follows the file to its new place each way.
+  await empty(page).getByRole('button', { name: 'Pin kept-doc.md', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(empty(page).getByRole('button', { name: 'Unpin kept-doc.md' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(
+    empty(page).getByRole('button', { name: 'Pin kept-doc.md', exact: true }),
+  ).toBeFocused();
+  await expect.poll(() => pinnedPaths(page)).toEqual([]);
 });
 
 test('the command palette pins and unpins the open file', async ({ page }) => {

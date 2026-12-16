@@ -7,6 +7,8 @@ import type { PinnedFile } from '../hooks/usePinnedFiles';
 import { classifyTypedPath } from '../lib/pick-folder';
 
 vi.mock('../lib/pick-folder', () => ({ classifyTypedPath: vi.fn() }));
+const platform = vi.hoisted(() => ({ apple: true }));
+vi.mock('../lib/platform', () => ({ isApplePlatform: () => platform.apple }));
 const classify = vi.mocked(classifyTypedPath);
 
 const RECENT: RecentFile[] = [
@@ -73,6 +75,7 @@ function setup(
 }
 
 beforeEach(() => {
+  platform.apple = true;
   classify.mockReset();
   classify.mockResolvedValue('file');
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(cb, 0));
@@ -440,12 +443,146 @@ describe('FileOpener pinned files', () => {
     expect(onTogglePin).toHaveBeenCalledWith('/docs/alpha-plan.md');
   });
 
-  it('Ctrl+D toggles the pin of the selected recent row', () => {
+  it('on Apple platforms Ctrl+D does not toggle and is not cancelled', () => {
+    const { input, onTogglePin, press } = setup();
+    press('ArrowDown');
+    press('ArrowDown');
+    const notCancelled = fireEvent.keyDown(input, { key: 'd', ctrlKey: true });
+    expect(onTogglePin).not.toHaveBeenCalled();
+    expect(notCancelled).toBe(true);
+  });
+
+  it('on other platforms Ctrl+D toggles the selected recent row', () => {
+    platform.apple = false;
     const { input, onTogglePin, press } = setup();
     press('ArrowDown');
     press('ArrowDown');
     fireEvent.keyDown(input, { key: 'd', ctrlKey: true });
+    expect(onTogglePin).toHaveBeenCalledTimes(1);
     expect(onTogglePin).toHaveBeenCalledWith('/docs/alpha-plan.md');
+  });
+
+  it('on other platforms Cmd+D does not toggle and is not cancelled', () => {
+    platform.apple = false;
+    const { input, onTogglePin, press } = setup();
+    press('ArrowDown');
+    press('ArrowDown');
+    const notCancelled = fireEvent.keyDown(input, { key: 'd', metaKey: true });
+    expect(onTogglePin).not.toHaveBeenCalled();
+    expect(notCancelled).toBe(true);
+  });
+
+  it('matches the D key by code too', () => {
+    const { input, onTogglePin, press } = setup();
+    press('ArrowDown');
+    press('ArrowDown');
+    fireEvent.keyDown(input, { key: 'Unidentified', code: 'KeyD', metaKey: true });
+    expect(onTogglePin).toHaveBeenCalledWith('/docs/alpha-plan.md');
+  });
+
+  it('a held pin key (repeat) toggles nothing', () => {
+    const { input, onTogglePin, press } = setup();
+    press('ArrowDown');
+    press('ArrowDown');
+    fireEvent.keyDown(input, { key: 'd', metaKey: true, repeat: true });
+    expect(onTogglePin).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Shift+Cmd+D', { shiftKey: true, metaKey: true }],
+    ['Alt+Cmd+D', { altKey: true, metaKey: true }],
+    ['Ctrl+Cmd+D', { ctrlKey: true, metaKey: true }],
+  ])('%s does not toggle on Apple platforms', (_n, mods) => {
+    const { input, onTogglePin, press } = setup();
+    press('ArrowDown');
+    press('ArrowDown');
+    fireEvent.keyDown(input, { key: 'd', ...mods });
+    expect(onTogglePin).not.toHaveBeenCalled();
+  });
+
+  it('Shift+Ctrl+D does not toggle on other platforms', () => {
+    platform.apple = false;
+    const { input, onTogglePin, press } = setup();
+    press('ArrowDown');
+    press('ArrowDown');
+    fireEvent.keyDown(input, { key: 'd', ctrlKey: true, shiftKey: true });
+    expect(onTogglePin).not.toHaveBeenCalled();
+  });
+
+  it('a name query selects the pinned match before a recent one', () => {
+    const { type, selectedText } = setup(undefined, undefined, PINNED);
+    type('alpha');
+    expect(selectedText()).toContain('alpha-pinned.md');
+  });
+
+  describe('selection follows a toggled file', () => {
+    const pinnedBeta: PinnedFile[] = [{ path: '/docs/beta-notes.md', name: 'beta-notes.md' }];
+    const recentWithoutBeta = RECENT.filter((f) => f.path !== '/docs/beta-notes.md');
+
+    function renderOpener(pinned: PinnedFile[], recent: RecentFile[]) {
+      const onTogglePin = vi.fn();
+      const element = (pf: PinnedFile[], rf: RecentFile[]) => (
+        <FileOpener
+          open
+          onClose={() => {}}
+          onOpenFile={() => {}}
+          onOpenFolder={() => {}}
+          onOpenFolderPath={() => {}}
+          pinnedFiles={pf}
+          recentFiles={rf}
+          activeFilePath={null}
+          onTogglePin={onTogglePin}
+          onRemoveRecent={() => {}}
+          onClearRecent={() => {}}
+        />
+      );
+      const utils = render(element(pinned, recent));
+      const input = utils.getByPlaceholderText('File path or name...');
+      const selectedText = () =>
+        utils.container.querySelector('[data-selected="true"]')?.textContent ?? '';
+      const rerenderWith = (pf: PinnedFile[], rf: RecentFile[]) => utils.rerender(element(pf, rf));
+      return { input, selectedText, rerenderWith, onTogglePin };
+    }
+
+    it('stays on the file through a pin and a refused pin that puts it back in Recent', () => {
+      const { input, selectedText, rerenderWith } = renderOpener([], RECENT);
+      // beta-notes.md is the second file row.
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      expect(selectedText()).toContain('beta-notes.md');
+      fireEvent.keyDown(input, { key: 'd', metaKey: true });
+
+      rerenderWith(pinnedBeta, recentWithoutBeta);
+      expect(selectedText()).toContain('beta-notes.md');
+      expect(selectedText()).toContain('/docs/beta-notes.md');
+
+      rerenderWith([], RECENT);
+      expect(selectedText()).toContain('beta-notes.md');
+    });
+
+    it('lands on the Open file row when the file disappears from the rows', () => {
+      const { input, selectedText, rerenderWith } = renderOpener([], RECENT);
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'd', metaKey: true });
+      rerenderWith([], recentWithoutBeta);
+      expect(selectedText()).toContain('Open file');
+    });
+
+    it('stops following once the arrows move selection', () => {
+      const { input, selectedText, rerenderWith } = renderOpener([], RECENT);
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'd', metaKey: true });
+      rerenderWith(pinnedBeta, recentWithoutBeta);
+      fireEvent.keyDown(input, { key: 'ArrowUp' });
+      expect(selectedText()).toContain('Open folder');
+      rerenderWith([], RECENT);
+      expect(selectedText()).toContain('Open folder');
+    });
   });
 
   it('Cmd+D on an action row does nothing', () => {

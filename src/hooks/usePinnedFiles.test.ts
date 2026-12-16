@@ -6,7 +6,8 @@ import { applyPinOps, usePinnedFiles } from './usePinnedFiles';
 interface Pending {
   method: string;
   body: { op?: string; path?: string } | null;
-  resolve: (paths: string[], status?: number) => void;
+  signal: AbortSignal | null | undefined;
+  resolve: (paths: string[], status?: number, path?: string) => void;
 }
 
 let calls: Pending[];
@@ -28,8 +29,13 @@ beforeEach(() => {
         calls.push({
           method,
           body,
-          resolve: (paths, status = 200) =>
-            res(status === 200 ? json({ paths }) : json({ error: 'nope' }, status)),
+          signal: init?.signal,
+          resolve: (paths, status = 200, path) =>
+            res(
+              status === 200
+                ? json(path === undefined ? { paths } : { paths, path })
+                : json({ error: 'nope' }, status),
+            ),
         });
       });
     }),
@@ -45,9 +51,13 @@ const flush = () => act(async () => {});
 const posts = () => calls.filter((c) => c.method === 'POST');
 const gets = () => calls.filter((c) => c.method === 'GET');
 
-async function mount(initial: string[] = [], onError?: (m: string) => void) {
+async function mount(
+  initial: string[] = [],
+  onError?: (m: string) => void,
+  onCanonicalPath?: (given: string, canonical: string) => void,
+) {
   autoGet = initial;
-  const hook = renderHook(() => usePinnedFiles({ onError }));
+  const hook = renderHook(() => usePinnedFiles({ onError, onCanonicalPath }));
   await act(async () => {
     gets()[0].resolve(autoGet);
   });
@@ -197,12 +207,71 @@ describe('usePinnedFiles', () => {
     expect(gets()).toHaveLength(2);
   });
 
-  it('renamePinLocally and forgetPinLocally update the list and refetch', async () => {
-    const { result } = await mount(['/docs/a.md', '/docs/b.md']);
-    act(() => result.current.renamePinLocally('/docs/a.md', '/docs/c.md'));
-    expect(paths(result)).toEqual(['/docs/c.md', '/docs/b.md']);
+  it('refresh reads the list now', async () => {
+    const { result } = await mount(['/docs/a.md']);
+    act(() => result.current.refresh());
     expect(gets()).toHaveLength(2);
-    act(() => result.current.forgetPinLocally('/docs/b.md'));
+    await act(async () => gets()[1].resolve(['/docs/c.md']));
     expect(paths(result)).toEqual(['/docs/c.md']);
+  });
+
+  it('refresh waits for a POST in flight, then reads', async () => {
+    const { result } = await mount([]);
+    act(() => result.current.togglePin('/docs/a.md'));
+    act(() => result.current.refresh());
+    expect(gets()).toHaveLength(1);
+    await act(async () => posts()[0].resolve(['/docs/a.md']));
+    expect(gets()).toHaveLength(2);
+    await act(async () => gets()[1].resolve(['/docs/a.md', '/docs/x.md']));
+    expect(paths(result)).toEqual(['/docs/a.md', '/docs/x.md']);
+  });
+
+  it('loaded is false until the first GET lands', async () => {
+    const hook = renderHook(() => usePinnedFiles());
+    expect(hook.result.current.loaded).toBe(false);
+    await act(async () => gets()[0].resolve(['/docs/a.md']));
+    expect(hook.result.current.loaded).toBe(true);
+  });
+
+  it('every fetch carries an AbortSignal', async () => {
+    const { result } = await mount([]);
+    act(() => result.current.togglePin('/docs/a.md'));
+    expect(gets()[0].signal).toBeInstanceOf(AbortSignal);
+    expect(posts()[0].signal).toBeInstanceOf(AbortSignal);
+  });
+
+  describe('onCanonicalPath', () => {
+    it('is called with (sent, canonical) when the POST answers another path', async () => {
+      const onCanonical = vi.fn();
+      const { result } = await mount([], undefined, onCanonical);
+      act(() => result.current.togglePin('~/link.md'));
+      await act(async () => posts()[0].resolve(['/real/a.md'], 200, '/real/a.md'));
+      expect(onCanonical).toHaveBeenCalledTimes(1);
+      expect(onCanonical).toHaveBeenCalledWith('~/link.md', '/real/a.md');
+    });
+
+    it('is not called when the answered path equals the sent one', async () => {
+      const onCanonical = vi.fn();
+      const { result } = await mount([], undefined, onCanonical);
+      act(() => result.current.togglePin('/docs/a.md'));
+      await act(async () => posts()[0].resolve(['/docs/a.md'], 200, '/docs/a.md'));
+      expect(onCanonical).not.toHaveBeenCalled();
+    });
+
+    it('is not called for an unpin, even when the answered path differs', async () => {
+      const onCanonical = vi.fn();
+      const { result } = await mount(['/real/a.md'], undefined, onCanonical);
+      act(() => result.current.togglePin('/real/a.md'));
+      await act(async () => posts()[0].resolve([], 200, '/other/a.md'));
+      expect(onCanonical).not.toHaveBeenCalled();
+    });
+
+    it('is not called for a failed pin', async () => {
+      const onCanonical = vi.fn();
+      const { result } = await mount([], undefined, onCanonical);
+      act(() => result.current.togglePin('/docs/a.md'));
+      await act(async () => posts()[0].resolve([], 403));
+      expect(onCanonical).not.toHaveBeenCalled();
+    });
   });
 });

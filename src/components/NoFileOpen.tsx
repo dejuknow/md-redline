@@ -89,6 +89,24 @@ export function NoFileOpen({
       target ?? document.querySelector<HTMLButtonElement>('[data-testid="no-file-open-button"]')
     )?.focus();
   }, [recentFiles]);
+  // Pinning or unpinning moves the row to the other list, which unmounts the
+  // focused button. From the keyboard, focus goes to the same file's pin
+  // button in its new place, so Enter again undoes it.
+  const refocusPinRef = useRef<string | null>(null);
+  useEffect(() => {
+    const path = refocusPinRef.current;
+    if (path === null) return;
+    refocusPinRef.current = null;
+    const button = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[data-no-file-open-pin]'),
+    ).find((b) => b.dataset.noFileOpenPin === path);
+    (button ?? openButtonRef.current)?.focus();
+  }, [pinnedFiles, recentFiles]);
+  const togglePinFrom = (e: React.MouseEvent, path: string) => {
+    // Only from the keyboard (no click count): a mouse click leaves focus alone.
+    if (e.detail === 0) refocusPinRef.current = path;
+    onTogglePin(path);
+  };
 
   return (
     <div
@@ -168,7 +186,8 @@ export function NoFileOpen({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onTogglePin(file.path)}
+                    onClick={(e) => togglePinFrom(e, file.path)}
+                    data-no-file-open-pin={file.path}
                     aria-label={`Unpin ${file.name}`}
                     title="Unpin"
                     className={rowActionClass}
@@ -234,7 +253,8 @@ export function NoFileOpen({
                     <span className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
                       <button
                         type="button"
-                        onClick={() => onTogglePin(file.path)}
+                        onClick={(e) => togglePinFrom(e, file.path)}
+                        data-no-file-open-pin={file.path}
                         aria-label={`Pin ${file.name}`}
                         title="Pin"
                         className={rowActionInlineClass}

@@ -8,7 +8,21 @@ export interface PinnedFile {
 }
 
 type PinOp = { op: 'pin' | 'unpin'; path: string };
-type PinsResponse = { paths?: unknown } & ApiErrorPayload;
+type PinsResponse = { paths?: unknown; path?: unknown } & ApiErrorPayload;
+
+/** The server keeps at most this many (MAX_PINNED_FILES in server/pinned-files.ts). */
+export const MAX_PINNED = 100;
+
+/**
+ * Ceiling on one request. The server answers from a small local file, so a
+ * request near this is one that will never come back (a dropped socket, a
+ * suspended laptop); without it one hung change would hold every later one.
+ */
+const REQUEST_TIMEOUT_MS = 10_000;
+
+function sameList(a: string[] | null, b: string[]): boolean {
+  return a !== null && a.length === b.length && a.every((p, i) => p === b[i]);
+}
 
 function pathsOf(data: PinsResponse | null): string[] | null {
   return data && Array.isArray(data.paths)
@@ -29,6 +43,12 @@ export function applyPinOps(paths: string[], ops: PinOp[]): string[] {
 interface Options {
   /** A pin or unpin the server refused or never answered. */
   onError?: (message: string) => void;
+  /**
+   * A pin landed under another spelling of its path (the server keeps the
+   * canonical one: symlinks followed, `~` expanded), so other lists holding
+   * the spelling it was pinned by can switch to the stored one.
+   */
+  onCanonicalPath?: (given: string, canonical: string) => void;
 }
 
 /**
@@ -37,10 +57,10 @@ interface Options {
  * so they reach the server in the order they were made; the list shown is the
  * last list the server answered with the changes still on their way applied
  * over it. The list is read again when the window comes back to the front,
- * which picks up pins made in another window, and after a rename or a trash,
- * which the server applies to the list itself.
+ * which picks up pins made in another window, and (through `refresh`) after a
+ * rename or a trash, which the server applies to the list itself.
  */
-export function usePinnedFiles({ onError }: Options = {}) {
+export function usePinnedFiles({ onError, onCanonicalPath }: Options = {}) {
   // The server's list, null until the first read lands.
   const [confirmed, setConfirmed] = useState<string[] | null>(null);
   const [pending, setPending] = useState<PinOp[]>([]);
@@ -54,6 +74,8 @@ export function usePinnedFiles({ onError }: Options = {}) {
   const refreshWantedRef = useRef(false);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const onCanonicalPathRef = useRef(onCanonicalPath);
+  onCanonicalPathRef.current = onCanonicalPath;
   const mountedRef = useRef(true);
   useEffect(() => {
     // Set here too: StrictMode runs the cleanup and then this effect again.
@@ -66,13 +88,16 @@ export function usePinnedFiles({ onError }: Options = {}) {
   const accept = useCallback((seq: number, paths: string[]) => {
     if (!mountedRef.current || seq < appliedSeqRef.current) return;
     appliedSeqRef.current = seq;
-    setConfirmed(paths);
+    // The same list again (a read on every focus) changes nothing.
+    setConfirmed((prev) => (sameList(prev, paths) ? prev : paths));
   }, []);
 
   const read = useCallback(async () => {
     const seq = ++seqRef.current;
     try {
-      const res = await fetch('/api/pinned-files');
+      const res = await fetch('/api/pinned-files', {
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
       const paths = pathsOf(await readJsonResponse<PinsResponse>(res));
       if (res.ok && paths) accept(seq, paths);
     } catch {
@@ -99,11 +124,17 @@ export function usePinnedFiles({ onError }: Options = {}) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(next),
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           });
           const data = await readJsonResponse<PinsResponse>(res);
           const paths = pathsOf(data);
-          if (res.ok && paths) accept(seq, paths);
-          else {
+          if (res.ok && paths) {
+            accept(seq, paths);
+            const canonical = typeof data?.path === 'string' ? data.path : null;
+            if (next.op === 'pin' && canonical && canonical !== next.path && mountedRef.current) {
+              onCanonicalPathRef.current?.(next.path, canonical);
+            }
+          } else {
             failed = getApiErrorMessage(res, data, 'Could not save pinned files');
           }
         } catch {
@@ -163,28 +194,8 @@ export function usePinnedFiles({ onError }: Options = {}) {
     [enqueue, pinnedSet],
   );
 
-  /**
-   * A file was renamed or moved to the Trash in the app. The server already
-   * changed the list; this shows the change at once and reads the list back.
-   */
-  const renamePinLocally = useCallback(
-    (from: string, to: string) => {
-      setConfirmed((prev) =>
-        prev && prev.includes(from)
-          ? prev.filter((p) => p !== to).map((p) => (p === from ? to : p))
-          : prev,
-      );
-      refresh();
-    },
-    [refresh],
-  );
-  const forgetPinLocally = useCallback(
-    (path: string) => {
-      setConfirmed((prev) => (prev && prev.includes(path) ? prev.filter((p) => p !== path) : prev));
-      refresh();
-    },
-    [refresh],
-  );
+  /** Whether the list has been read from the server yet. */
+  const loaded = confirmed !== null;
 
-  return { pinnedFiles, isPinned, togglePin, renamePinLocally, forgetPinLocally };
+  return { pinnedFiles, isPinned, togglePin, refresh, loaded };
 }

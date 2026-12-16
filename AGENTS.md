@@ -157,7 +157,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
 - `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, a Pinned section with every pinned file (newest pin first, no time, a filled pin that unpins on hover or focus), then the five most recent unpinned files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a pin button and a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
-- `src/components/FileOpener.tsx`: the `Cmd+O` opener: an `Open file…` row (the system file picker), an `Open folder…` row (asks `POST /api/pick-folder?purpose=open` through `requestFolderPick` in `src/lib/pick-folder.ts` and shows the pick in the explorer; a failure toasts `Could not open folder` (only a 409, the trusted list being full, shows the server's message), a cancel is silent), then a Pinned group and a Recent group, both filtered by name or path (`fileRows`: pinned newest pin first, then recent most recent first); `RECENT_OFFSET` (2) is the one place that accounts for the two rows above the file rows. A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter after `classifyTypedPath` asks `GET /api/browse?dir=` with the raw string: 200 is a folder (shown in the explorer), 400 is a file (opened as a tab), 403/404/other falls back to the extension (`.md`/`.markdown` is a file), so a folder named `notes.md` opens as a folder. The fallback splits the path the way the server's OS does (App passes `/api/platform` as `hostPlatform`): on macOS and Linux only `/`, so `report\.md` is a markdown file; on Windows, or before the platform is known, `\` separates too. The same fallback applies when the server cannot be asked at all; a classification still pending when the opener closes, the query is edited, a newer Enter fires or another action (Open file, Open folder, a recent file) takes over is aborted and does nothing. Otherwise every edit to the query re-selects: the first matching recent file when there is one, so Enter opens it, or the Open file row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each file row has a pin button (filled on a pinned row, which unpins), and each recent row a remove ×, both shown on the selected or hovered row and keeping focus in the input; `Cmd/Ctrl+D` pins or unpins the selected row, and selection follows the file into its new group; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
+- `src/components/FileOpener.tsx`: the `Cmd+O` opener: an `Open file…` row (the system file picker), an `Open folder…` row (asks `POST /api/pick-folder?purpose=open` through `requestFolderPick` in `src/lib/pick-folder.ts` and shows the pick in the explorer; a failure toasts `Could not open folder` (only a 409, the trusted list being full, shows the server's message), a cancel is silent), then a Pinned group and a Recent group, both filtered by name or path (`fileRows`: pinned newest pin first, then recent most recent first); `RECENT_OFFSET` (2) is the one place that accounts for the two rows above the file rows. A typed path (`/`, `~/`, `./`, `../`, a drive letter or a UNC prefix) opens directly on Enter after `classifyTypedPath` asks `GET /api/browse?dir=` with the raw string: 200 is a folder (shown in the explorer), 400 is a file (opened as a tab), 403/404/other falls back to the extension (`.md`/`.markdown` is a file), so a folder named `notes.md` opens as a folder. The fallback splits the path the way the server's OS does (App passes `/api/platform` as `hostPlatform`): on macOS and Linux only `/`, so `report\.md` is a markdown file; on Windows, or before the platform is known, `\` separates too. The same fallback applies when the server cannot be asked at all; a classification still pending when the opener closes, the query is edited, a newer Enter fires or another action (Open file, Open folder, a recent file) takes over is aborted and does nothing. Otherwise every edit to the query re-selects: the first matching file when there is one (a pinned match first, else the most recent), so Enter opens it, or the Open file row when the query is empty or matches nothing. Arrow keys and the mouse move selection until the next edit. Each file row has a pin button (filled on a pinned row, which unpins), and each recent row a remove ×, both shown on the selected or hovered row and keeping focus in the input; `Cmd+D` (Apple platforms, where Ctrl+D stays the field's delete forward) or `Ctrl+D` (elsewhere) pins or unpins the selected row, once per press; selection follows the file into its new group, and back if the server refuses, until the reader moves it; the Recent label row has Clear (hidden while a query filters the list) and the opener closes when it is used
 - `src/hooks/useComments.ts`: comment actions, handoff prompt generation, workflow logic
 - `src/hooks/useDraftSession.ts`: any number of unsent comment drafts per file: set aside on a new selection, Escape or a tab or view switch, resumed, posted, discarded and retargeted (see Unsent comment drafts); `src/hooks/useDraftStore.ts` keeps them on disk through `/api/comment-drafts`, `src/components/DraftCard.tsx` is the draft card, and `src/hooks/useCommentDrafts.ts` records which document the committed selection was made on
 - `src/hooks/useCardDrafts.ts`: unsent reply and edit drafts on comment cards, and each file's open card editor, kept per file across tab and view switches; `src/contexts/CardDraftsContext.tsx` hands them to the cards and their surfaces, and `src/components/CardDraftNotice.tsx` offers a draft whose card cannot take it back
@@ -633,7 +633,7 @@ checkedAt }`) is the server-owned npm registry cache, written only by the
   update checker, and `PUT /api/preferences` strips it from any client body;
   `updateDismissedVersion` is the viewer's per-version dismissal of the
   update notice and is written by the client like any other setting.
-- `GET /api/pinned-files` / `POST /api/pinned-files` — the reader's pinned files (`server/pinned-files.ts`, routes in `server/routes/pinned-files.ts`), kept in `~/.md-redline/pinned-files.json` as `{ version: 1, paths }`, newest pin first, at most 100. Not in `~/.md-redline.json`: an older server sharing the home rewrites preferences without keys it does not know and would drop them. GET answers `{ paths }`. POST takes one operation and answers `{ paths }`, the list after it, applied under the file lock so windows and processes never write a whole list over each other: `{ op: 'pin', path }` needs an absolute markdown path to an existing file inside the allowed roots (else 400, 403 or 404), stored under its canonical path and moved to the front; `{ op: 'unpin', path }` drops the path as stored with no access check, so a pin to a gone or untrusted file can always be removed. Paths are non-empty, at most 4096 characters, no NUL. Pinning reads and grants nothing. Renames and trashes in the app update the list themselves (see `POST /api/files/rename`)
+- `GET /api/pinned-files` / `POST /api/pinned-files` — the reader's pinned files (`server/pinned-files.ts`, routes in `server/routes/pinned-files.ts`), kept in `~/.md-redline/pinned-files.json` as `{ version: 1, paths }`, newest pin first, at most 100. Not in `~/.md-redline.json`: an older server sharing the home rewrites preferences without keys it does not know and would drop them. GET answers `{ paths }`. POST takes one operation and answers `{ paths, path }`, the list after it and the canonical path, applied under the file lock so windows and processes never write a whole list over each other: `{ op: 'pin', path }` resolves the path as a read does (`~` expanded, relative to the server's folder, symlinks followed) and needs an existing file inside the allowed roots whose resolved path is markdown (else 400, 403 or 404), stored under that canonical path and moved to the front; `{ op: 'unpin', path }` drops the path as given and, when it still resolves, its canonical form, with no access check, so a pin to a gone or untrusted file can always be removed. Paths are non-empty, at most 4096 characters, no NUL. Pinning reads and grants nothing. Renames and trashes in the app update the list themselves (see `POST /api/files/rename`)
 - `POST /api/grant-access` — grant filesystem access to a new path
 - `POST /api/reveal` — show a file or folder in the OS file manager. Reveal only: nothing is ever opened or executed. A path that does not exist answers 404 `{ error: 'Not found' }` before any OS command runs. Linux asks `dbus-send` for `org.freedesktop.FileManager1.ShowItems` and, if that fails, falls back to `xdg-open` on a directory only (the folder itself, or a file's parent, passed as `<dir>/.` so a swapped-in file cannot be opened). Any D-Bus failure, including no reply within 5s (exec timeout 7s), takes that fallback. Windows accepts only explorer exit code 1 as success
 - `POST /api/shutdown` — graceful server shutdown
@@ -5668,7 +5668,8 @@ synchronous batch: the closed-tab stack, `FileSync` (`rename`), edit-mode line
 endings, unread replies, link-jump bookkeeping, client comment drafts and card
 drafts, recent files (same position), Back and Forward history, reading and
 scroll positions, the diff reference, and, on the server, the stored comment
-drafts (`moveDrafts`) and the agent baseline (`BaselineStore.move`). The old
+drafts (`moveDrafts`), the agent baseline (`BaselineStore.move`) and the file's
+pin (`renamePinnedFile`, same position; the page reads the list back). The old
 path's watcher frames are ignored while the request is out, so the tab never
 flashes "file gone". A rename or trash that ends without moving the file (it
 failed, was refused after the flush, or an unclear answer was read as not done)
@@ -5711,14 +5712,16 @@ draft or a set-aside draft, never by an empty one or none. When the drafts did
 move, `release(from, to)` drops any draft load still out for either name, clears
 both loaded marks and reads the new name afresh (`loading` in `useDraftStore`);
 that read merges by rev like any load, so text typed while the rename was out
-and local deletes win over it. A `'baseline'` warning, and either warning on a trash, shows nothing (the
+and local deletes win over it. A `'pins'` warning toasts that the pin stayed
+with the old name (on a trash: that the file is still pinned). A `'baseline'`
+warning, and the drafts or baseline warning on a trash, shows nothing (the
 diff starts over, or a stale entry is left for a path that is gone).
 
 **What a delete drops.** The tab closes without joining Reopen Closed Tab
 (`closeTab(..., { forget: true })`), and the file leaves recent files, Back and
 Forward (`forgetPath`, so history skips it), reading positions, the diff
 reference, `FileSync`, unread replies and both kinds of comment drafts; the
-server drops its stored drafts and baseline. The server never reports a move it
+server drops its stored drafts and baseline and unpins it. The server never reports a move it
 made as a failure: a failed follow-up comes back as `warnings`. A rename or
 trash whose answer is lost or unreadable (`uncertain`) is reconciled by listing
 the folder (`renameShownByListing`, `trashShownByListing` in
@@ -6535,13 +6538,24 @@ show at once and go to the server one at a time, in order; the list shown is
 the server's last answer with the changes still on their way applied over it,
 and an answer is applied only when nothing sent after it has been (so a read
 that started before a change cannot undo it). The list is read again when the
-window comes to the front and after a rename or a trash in the app. A failed
-pin or unpin toasts and re-reads. A pin to a file moved or deleted outside the
-app stays until unpinned; opening it shows the usual load error.
+window comes to the front and after a rename or a trash in the app. Requests
+time out after 10s, so one that never comes back cannot hold the rest. A failed
+pin or unpin closes the opener (it covers the toast layer), toasts and
+re-reads. When a pin lands under a canonical path other than the one sent, the
+Recent entry switches to it (`onCanonicalPath`), and a tab that loads under
+another path than it asked for renames its Recent entry too (`onPathResolved`),
+so a file has one spelling across both lists. An unpinned file goes back to the
+top of Recent (`bringRecentToFront`, keeping its opened time). On the empty
+page, pinning or unpinning from the keyboard moves focus to the same file's pin
+button in its new place. A pin to a file moved or deleted outside the app stays
+until unpinned; opening it shows the usual load error.
 
 Recent files (`useRecentFiles`, saved in preferences) keep the 10 newest unpinned
 files (`MAX_RECENT`) plus any pinned ones, so opening pinned files never pushes
-unpinned ones out; App lists only the unpinned ones (`unpinnedRecentFiles`). They can be removed
+unpinned ones out; until the pinned list has loaded a trim keeps up to
+`MAX_RECENT + MAX_PINNED` rather than drop entries that may be pinned. Clear
+keeps pinned files' entries. App lists only the unpinned ones
+(`unpinnedRecentFiles`). They can be removed
 one at a time (the × on a row in the empty page or the opener) or cleared (the
 empty page's Clear, the opener's Clear, or the palette). Every clear goes through
 App's `clearRecentWithUndo`: a toast with Undo, which puts the cleared files back

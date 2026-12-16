@@ -15,6 +15,9 @@ let rootFile: string;
 let externalFile: string;
 let linkFile: string;
 let txtFile: string;
+let homeFile: string;
+let mdToTxtLink: string;
+let txtToMdLink: string;
 
 async function call(path: string, init?: RequestInit) {
   const response = await app.request(`http://localhost${path}`, init);
@@ -48,7 +51,18 @@ beforeAll(async () => {
   await writeFile(txtFile, 'text');
   await writeFile(externalFile, '# Outside\n');
   await symlink(rootFile, linkFile);
-  app = createApp({ cwd: cwdRoot, homeDir: home, platformName: 'linux' });
+  homeFile = join(home, 'home-note.md');
+  await writeFile(homeFile, '# Home\n');
+  mdToTxtLink = join(cwdRoot, 'fake.md');
+  txtToMdLink = join(cwdRoot, 'doc.txt');
+  await symlink(txtFile, mdToTxtLink);
+  await symlink(rootFile, txtToMdLink);
+  app = createApp({
+    cwd: cwdRoot,
+    homeDir: home,
+    platformName: 'linux',
+    defaultTrustHome: true,
+  });
 });
 
 afterAll(async () => {
@@ -68,13 +82,46 @@ describe('/api/pinned-files', () => {
 
   it('pins an existing markdown file under its canonical path', async () => {
     const res = await post({ op: 'pin', path: rootFile });
-    expect(res).toEqual({ status: 200, body: { paths: [rootFile] } });
+    expect(res).toEqual({ status: 200, body: { paths: [rootFile], path: rootFile } });
   });
 
   it('pinning through a symlink stores the target path', async () => {
     const res = await post({ op: 'pin', path: linkFile });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ paths: [rootFile] });
+    expect(res.body).toEqual({ paths: [rootFile], path: rootFile });
+  });
+
+  it('a ~/ path under the app home pins the canonical absolute path', async () => {
+    const res = await post({ op: 'pin', path: '~/home-note.md' });
+    expect(res).toEqual({ status: 200, body: { paths: [homeFile], path: homeFile } });
+  });
+
+  it('a relative path resolves against the server folder instead of a 400', async () => {
+    const res = await post({ op: 'pin', path: 'docs/link.md' });
+    expect(res).toEqual({ status: 200, body: { paths: [rootFile], path: rootFile } });
+    expect((await post({ op: 'pin', path: 'root.md' })).body.path).toBe(rootFile);
+  });
+
+  it('refuses a .md symlink that points at a .txt file', async () => {
+    const res = await post({ op: 'pin', path: mdToTxtLink });
+    expect(res.status).toBe(400);
+    expect((await call('/api/pinned-files')).body).toEqual({ paths: [] });
+  });
+
+  it('pins a .txt symlink that points at a .md file under the .md path', async () => {
+    const res = await post({ op: 'pin', path: txtToMdLink });
+    expect(res).toEqual({ status: 200, body: { paths: [rootFile], path: rootFile } });
+  });
+
+  it('unpin sent with a symlink path removes the canonical pin', async () => {
+    await post({ op: 'pin', path: rootFile });
+    const res = await post({ op: 'unpin', path: linkFile });
+    expect(res).toEqual({ status: 200, body: { paths: [], path: rootFile } });
+  });
+
+  it('unpin answers the path as given when it no longer resolves', async () => {
+    const gone = join(cwdRoot, 'gone.md');
+    expect((await post({ op: 'unpin', path: gone })).body).toEqual({ paths: [], path: gone });
   });
 
   it.each([
@@ -83,7 +130,6 @@ describe('/api/pinned-files', () => {
     ['missing path', { op: 'pin' }],
     ['non-string path', { op: 'pin', path: 5 }],
     ['unpin non-string path', { op: 'unpin', path: null }],
-    ['relative path', { op: 'pin', path: 'docs/a.md' }],
     ['non-markdown extension', { op: 'pin', path: txtFile }],
     ['NUL in path', { op: 'pin', path: `${rootFile}\0.md` }],
     ['over-long path', { op: 'pin', path: `/${'a'.repeat(4100)}.md` }],
@@ -124,8 +170,12 @@ describe('/api/pinned-files', () => {
     );
     expect((await post({ op: 'unpin', path: gone })).body).toEqual({
       paths: [externalFile, rootFile],
+      path: gone,
     });
-    expect((await post({ op: 'unpin', path: externalFile })).body).toEqual({ paths: [rootFile] });
+    expect((await post({ op: 'unpin', path: externalFile })).body).toEqual({
+      paths: [rootFile],
+      path: externalFile,
+    });
   });
 
   it('415 without a JSON content type', async () => {

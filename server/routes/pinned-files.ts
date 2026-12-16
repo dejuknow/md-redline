@@ -1,6 +1,6 @@
 import type { Hono } from 'hono';
 import { stat } from 'fs/promises';
-import { extname, isAbsolute } from 'path';
+import { extname } from 'path';
 import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import { isStorablePinPath, listPinnedFiles, pinFile, unpinFile } from '../pinned-files';
 
@@ -15,10 +15,12 @@ export interface PinnedFileRoutesDeps {
  *
  * - `GET` answers `{ paths }`.
  * - `POST` with `{ op: 'pin', path }` pins a markdown file the reader may open
- *   (absolute path, inside the allowed roots, an existing file), stored under
- *   its canonical path; `{ op: 'unpin', path }` drops the path exactly as
- *   stored, with no access check, so a pin to a file that is gone or outside
- *   the roots can always be removed. Both answer `{ paths }`.
+ *   (resolved as a read is: inside the allowed roots, an existing file whose
+ *   resolved path is markdown), stored under its canonical path;
+ *   `{ op: 'unpin', path }` drops the path as given and its canonical form
+ *   when it still resolves, with no access check, so a pin to a file that is
+ *   gone or outside the roots can always be removed. Both answer
+ *   `{ paths, path }`: the list after the change and the canonical path.
  *
  * Renames and trashes made in the app update the list from the file-action
  * routes. Pinning reads nothing and grants nothing: opening a pinned file goes
@@ -53,12 +55,19 @@ export function registerPinnedFileRoutes(app: Hono, deps: PinnedFileRoutesDeps):
     if (!isStorablePinPath(path)) return c.json({ error: 'Invalid path' }, 400);
 
     try {
-      if (op === 'unpin') return c.json({ paths: await unpinFile(homeDir, path) });
-
-      if (!isAbsolute(path)) return c.json({ error: 'Path must be absolute' }, 400);
-      if (!isMarkdownExtension(extname(path))) {
-        return c.json({ error: 'Only markdown files (.md, .markdown) can be pinned' }, 400);
+      if (op === 'unpin') {
+        // The path as stored, and its canonical form when it still resolves,
+        // so an unpin sent with another spelling of the path (a symlinked
+        // folder, `~/`) still finds the pin. A path that no longer resolves
+        // is dropped as given.
+        const canonical = await resolveAndValidate(path).catch(() => null);
+        let paths = await unpinFile(homeDir, path);
+        if (canonical !== null && canonical !== path) paths = await unpinFile(homeDir, canonical);
+        return c.json({ paths, path: canonical ?? path });
       }
+
+      // Resolved as a read is (`~` expanded, relative to the server's folder,
+      // symlinks followed), and judged by where it leads.
       let canonical: string;
       try {
         canonical = await resolveAndValidate(path);
@@ -66,9 +75,12 @@ export function registerPinnedFileRoutes(app: Hono, deps: PinnedFileRoutesDeps):
         const msg = err instanceof Error ? err.message : 'invalid path';
         return c.json({ error: msg }, msg.startsWith('Access denied') ? 403 : 404);
       }
+      if (!isMarkdownExtension(extname(canonical))) {
+        return c.json({ error: 'Only markdown files (.md, .markdown) can be pinned' }, 400);
+      }
       const info = await stat(canonical).catch(() => null);
       if (!info?.isFile()) return c.json({ error: 'File not found' }, 404);
-      return c.json({ paths: await pinFile(homeDir, canonical) });
+      return c.json({ paths: await pinFile(homeDir, canonical), path: canonical });
     } catch (err) {
       console.error('POST /api/pinned-files failed:', err);
       return c.json({ error: 'Failed to save pinned files' }, 500);
