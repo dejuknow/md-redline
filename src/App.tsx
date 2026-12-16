@@ -6680,6 +6680,25 @@ export default function App() {
     [fileActionsOn, requestNewFile, requestRename, requestDuplicate, requestTrash, canTrash],
   );
 
+  // Pin File / Unpin File in the explorer and tab menus, once pins have loaded.
+  // Read through refs: a menu item asks about the list when it is clicked, not
+  // when the menu was built, and a pin change does not rebuild the explorer
+  // and tab strip handlers.
+  const menuIsPinnedRef = useRef(isPinned);
+  menuIsPinnedRef.current = isPinned;
+  const menuTogglePinRef = useRef(togglePin);
+  menuTogglePinRef.current = togglePin;
+  const menuPinActions = useMemo(
+    () =>
+      pinsLoaded
+        ? {
+            isPinned: (path: string) => menuIsPinnedRef.current(path),
+            toggle: (path: string) => menuTogglePinRef.current(path),
+          }
+        : null,
+    [pinsLoaded],
+  );
+
   // Context menu handlers
   const {
     ctxMenuItems,
@@ -6730,6 +6749,7 @@ export default function App() {
     tabCtxMenu,
     sidebarCtxMenu,
     fileActions: menuFileActions,
+    pinActions: menuPinActions,
   });
 
   const handleLocalOtherLink = useCallback(

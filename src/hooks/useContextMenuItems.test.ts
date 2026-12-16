@@ -664,3 +664,132 @@ describe('file actions in the explorer and tab menus', () => {
     expect(explorerCtxMenu.open).toHaveBeenLastCalledWith(10, 20);
   });
 });
+
+describe('Pin File in the explorer and tab menus', () => {
+  type Entry = { type?: string; label?: string; onClick?: () => void };
+  const labels = (items: unknown[]) =>
+    (items as Entry[]).map((entry) => (entry.type === 'divider' ? '-' : entry.label));
+  const fileInfo = { type: 'file', path: '/docs/a.md', name: 'a.md', x: 10, y: 20 } as const;
+  const dirInfo = { type: 'directory', path: '/docs/sub', name: 'sub', x: 10, y: 20 } as const;
+  const otherInfo = { type: 'other', path: '/docs/a.png', name: 'a.png', x: 10, y: 20 } as const;
+  const tabInfo = { filePath: '/docs/a.md', x: 0, y: 0 };
+
+  function setupWith(pinned: string[] | null, withFileActions = false) {
+    const toggle = vi.fn();
+    const pinActions =
+      pinned === null ? null : { isPinned: (p: string) => pinned.includes(p), toggle };
+    const { result } = setup({ text: '' } as SelectionInfo, undefined, [], undefined, {
+      revealLabel: 'Show in Finder',
+      tabs: [{ filePath: '/docs/a.md' }],
+      pinActions,
+      fileActions: withFileActions
+        ? { newFile: vi.fn(), rename: vi.fn(), duplicate: vi.fn(), trash: vi.fn(), canTrash: true }
+        : null,
+    } as Partial<UseContextMenuItemsParams>);
+    return { result, toggle };
+  }
+
+  it('puts Pin File in its own group after the open items in the file menu', () => {
+    const { result } = setupWith([]);
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'Open',
+      'Open in Background Tab',
+      '-',
+      'Pin File',
+      '-',
+      'Show in Finder',
+      'Copy Path',
+      'Copy File Name',
+    ]);
+  });
+
+  it('keeps Pin File ahead of the editing actions', () => {
+    const { result } = setupWith([], true);
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    expect(labels(result.current.explorerCtxMenuItems).slice(0, 7)).toEqual([
+      'Open',
+      'Open in Background Tab',
+      '-',
+      'Pin File',
+      '-',
+      'Rename…',
+      'Duplicate',
+    ]);
+  });
+
+  it('puts Pin File in its own group after the close items in the tab menu', () => {
+    const { result } = setupWith([]);
+    act(() => result.current.handleTabContextMenu(tabInfo));
+    const tab = labels(result.current.tabCtxMenuItems);
+    const reopen = tab.indexOf('Reopen Closed Tab');
+    expect(tab.slice(reopen, reopen + 5)).toEqual([
+      'Reopen Closed Tab',
+      '-',
+      'Pin File',
+      '-',
+      'Reveal in Explorer Sidebar',
+    ]);
+  });
+
+  it('reads Unpin File for a pinned file in both menus', () => {
+    const { result } = setupWith(['/docs/a.md']);
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).toContain('Unpin File');
+    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Pin File');
+    act(() => result.current.handleTabContextMenu(tabInfo));
+    expect(labels(result.current.tabCtxMenuItems)).toContain('Unpin File');
+  });
+
+  it('toggles the item’s path', () => {
+    const { result, toggle } = setupWith([]);
+    const click = (items: unknown[], label: string) =>
+      (items as Entry[]).find((e) => e.label === label)!.onClick!();
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    click(result.current.explorerCtxMenuItems, 'Pin File');
+    act(() => result.current.handleTabContextMenu({ ...tabInfo, filePath: '/docs/b.md' }));
+    click(result.current.tabCtxMenuItems, 'Pin File');
+    expect(toggle.mock.calls).toEqual([['/docs/a.md'], ['/docs/b.md']]);
+  });
+
+  it('does nothing when the list already changed the way the label asked', () => {
+    const pinned: string[] = [];
+    const toggle = vi.fn();
+    const { result } = setup({ text: '' } as SelectionInfo, undefined, [], undefined, {
+      tabs: [{ filePath: '/docs/a.md' }],
+      pinActions: { isPinned: (p: string) => pinned.includes(p), toggle },
+    } as Partial<UseContextMenuItemsParams>);
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    const item = (result.current.explorerCtxMenuItems as Entry[]).find(
+      (e) => e.label === 'Pin File',
+    )!;
+    // Another window pins it while the menu is open.
+    pinned.push('/docs/a.md');
+    item.onClick!();
+    expect(toggle).not.toHaveBeenCalled();
+  });
+
+  it('offers nothing before pins load', () => {
+    const { result } = setupWith(null);
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Pin File');
+    expect(labels(result.current.explorerCtxMenuItems)).toEqual([
+      'Open',
+      'Open in Background Tab',
+      '-',
+      'Show in Finder',
+      'Copy Path',
+      'Copy File Name',
+    ]);
+    act(() => result.current.handleTabContextMenu(tabInfo));
+    expect(labels(result.current.tabCtxMenuItems)).not.toContain('Pin File');
+  });
+
+  it('never offers it on folders or other files', () => {
+    const { result } = setupWith([]);
+    act(() => result.current.handleExplorerContextMenu(dirInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Pin File');
+    act(() => result.current.handleExplorerContextMenu(otherInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Pin File');
+  });
+});
