@@ -296,3 +296,30 @@ test('Add to Favorites in the explorer row menu adds, and Remove from Favorites 
   await menu.getByText('Remove from Favorites', { exact: true }).click();
   await expect.poll(() => favoritePaths(page)).toEqual([]);
 });
+
+async function showExplorer(page: Page) {
+  const panel = page.locator('[data-sidebar-panel]');
+  if ((await panel.count()) === 0) {
+    await page.locator('[data-sidebar-rail] button[title^="Show Explorer"]').click();
+  }
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+test('a menu change says so with Undo, and the explorer row shows a star', async ({ page }) => {
+  const a = seed('notice-doc.md', 'Notice Doc');
+  await open(page, a, 'Notice Doc');
+  const panel = await showExplorer(page);
+  const row = panel.locator(`[data-file-path="${a}"]`);
+  await expect(row.locator('[title="Favorite"]')).toHaveCount(0);
+
+  await row.click({ button: 'right' });
+  await page.locator('.context-menu-enter').getByText('Add to Favorites', { exact: true }).click();
+  await expect(page.getByText('Added notice-doc.md to Favorites.')).toBeVisible();
+  await expect(row.locator('[title="Favorite"]')).toBeVisible();
+  await expect.poll(() => favoritePaths(page)).toEqual([expect.stringMatching(/notice-doc\.md$/)]);
+
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect.poll(() => favoritePaths(page)).toEqual([]);
+  await expect(row.locator('[title="Favorite"]')).toHaveCount(0);
+});

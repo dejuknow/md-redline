@@ -6698,10 +6698,18 @@ listed under Recent. Add or remove from a row's star button, `Cmd/Ctrl+D` in the
 opener, the palette's Add this file to Favorites / Remove this file from Favorites (active file), or Add to
 Favorites / Remove from Favorites in an explorer markdown row's menu and in a tab's menu (each
 in its own group, after Open in Background Tab and after Reopen Closed Tab;
-(named for Favorites so the tab menu does not read as adding the tab); left
-out of both menus until favorites have loaded, as the palette command is; a click
-does what its label said and nothing if the list already changed that way while
-the menu was open). Changes
+left out of both menus until favorites have loaded, as the palette command is; a
+click does what its label said and nothing if the list already changed that way
+while the menu was open). A change from a menu or the palette shows nothing
+else moving, so it toasts "Added X to Favorites." or "Removed X from
+Favorites." with Undo (`toggleFavoriteWithNotice`); Undo reverses it only if
+the list still holds the result, and an undone remove comes back at the top.
+The opener and the empty page show the move, so they do not toast. A favorite
+explorer row ends in a small filled star (`isFavorite` prop on `FileExplorer`,
+muted, the accent color on the active row, `title="Favorite"` and ", favorite"
+for screen readers). Explorer rows and tabs carry canonical paths (`/api/browse`
+lists real files under the resolved folder, and a tab takes the path it
+loaded under), so they match the stored entries as they are. Changes
 show at once and go to the server one at a time, in order; the list shown is
 the server's last answer with the changes still on their way applied over it,
 and an answer is applied only when nothing sent after it has been (so a read
