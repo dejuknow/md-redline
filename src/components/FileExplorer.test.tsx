@@ -2411,6 +2411,67 @@ describe('FileExplorer: folders expanded in place', () => {
     });
   });
 
+  describe('closing a folder that holds a rename field (#449)', () => {
+    const fileActions = () => ({ create: vi.fn(), rename: vi.fn() });
+    /** Opens /docs/sub (and /docs/sub/deep when asked) and starts renaming `path`. */
+    async function renaming(path: string, openDeep = false) {
+      routeFetch({ '/docs': docs, '/docs/sub': sub, '/docs/sub/deep': deep });
+      const actions = fileActions();
+      setup({ fileActions: actions });
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      await screen.findByText('x.md');
+      if (openDeep) {
+        click(folder('/docs/sub/deep'));
+        await screen.findByText('y.md');
+      }
+      const name = path.slice(path.lastIndexOf('/') + 1);
+      fireEvent.keyDown(screen.getByText(name).closest('button')!, { key: 'F2' });
+      const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+      fireEvent.change(input, { target: { value: 'half typed.md' } });
+      return actions;
+    }
+
+    it('cancels the rename, keeps the old name and focuses the folder row', async () => {
+      const actions = await renaming('/docs/sub/x.md');
+      // The press keeps focus in the field (no blur to commit it).
+      expect(fireEvent.mouseDown(folder('/docs/sub'), { button: 0 })).toBe(false);
+      click(folder('/docs/sub'));
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(folder('/docs/sub'));
+      await settle();
+      expect(actions.rename).not.toHaveBeenCalled();
+      // Opened again, the file still has its old name.
+      click(folder('/docs/sub'));
+      expect(await screen.findByText('x.md')).toBeTruthy();
+    });
+
+    it('cancels a rename in a folder below the one closed', async () => {
+      const actions = await renaming('/docs/sub/deep/y.md', true);
+      expect(fireEvent.mouseDown(folder('/docs/sub'), { button: 0 })).toBe(false);
+      click(folder('/docs/sub'));
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      expect(document.activeElement).toBe(folder('/docs/sub'));
+      await settle();
+      expect(actions.rename).not.toHaveBeenCalled();
+    });
+
+    it('keeps the field when a press on its folder ends without a click', async () => {
+      await renaming('/docs/sub/x.md');
+      fireEvent.mouseDown(folder('/docs/sub'), { button: 0 });
+      // Dragged off: no click follows.
+      expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('half typed.md');
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('leaves a rename alone when a folder that does not hold it closes', async () => {
+      await renaming('/docs/sub/x.md', true);
+      // /docs/sub/deep is open but x.md is not inside it.
+      expect(fireEvent.mouseDown(folder('/docs/sub/deep'), { button: 0 })).toBe(true);
+    });
+  });
+
   describe('tree keys', () => {
     const item = (name: string) => screen.getByRole('treeitem', { name });
     const focused = () => (document.activeElement as HTMLElement | null)?.textContent?.trim();

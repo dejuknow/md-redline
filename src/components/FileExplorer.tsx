@@ -2125,11 +2125,18 @@ export function FileExplorer({
     size: number,
   ) {
     const isOpen = expanded.has(dir.path);
-    // A new-file field in this folder or below it: closing the folder backs out.
-    const holdsNewField =
+    // A name field in this folder or below it (a new file there, or a rename
+    // of a file there): closing the folder backs out of it (#449).
+    const fieldDir =
+      field?.kind === 'create'
+        ? field.dir
+        : field?.kind === 'rename'
+          ? getParentDir(field.path)
+          : null;
+    const holdsField =
       isOpen &&
-      field?.kind === 'create' &&
-      (field.dir === dir.path || foldersBelow(dir.path, field.dir) !== null);
+      fieldDir !== null &&
+      (fieldDir === dir.path || foldersBelow(dir.path, fieldDir) !== null);
     return (
       <div key={dir.path}>
         <button
@@ -2138,16 +2145,17 @@ export function FileExplorer({
           {...treeItemProps(dir.path, parent, depth + 1, pos, size, tabStop)}
           aria-expanded={isOpen}
           onMouseDown={(e) => {
-            // The press must not blur the field, which would commit it and
-            // create the file; the click that closes the folder cancels it.
-            const backsOut = e.button === 0 && !e.ctrlKey && holdsNewField;
+            // The press must not blur the field, which would commit it (create
+            // the file, or save the rename); the click that closes the folder
+            // cancels it.
+            const backsOut = e.button === 0 && !e.ctrlKey && holdsField;
             fieldPressRowRef.current = backsOut ? dir.path : null;
             if (backsOut) e.preventDefault();
           }}
           onClick={(e) => {
             const pressed = fieldPressRowRef.current === dir.path;
             fieldPressRowRef.current = null;
-            if (pressed && e.detail > 0 && holdsNewField) {
+            if (pressed && e.detail > 0 && holdsField) {
               // Gone before the row takes focus, so no blur commits it.
               flushSync(() => setField(null));
               e.currentTarget.focus();

@@ -168,6 +168,29 @@ test('closing the subfolder backs out of its new file without creating one', asy
   expect(readdirSync(notes)).toEqual([]);
 });
 
+test('closing the subfolder cancels a rename in progress inside it', async ({ page }) => {
+  const path = seed('spec.md');
+  const notes = resolve(dir, 'notes');
+  mkdirSync(notes);
+  const old = resolve(notes, 'old.md');
+  writeFileSync(old, '# Old\n');
+  await open(page, path);
+  await showExplorer(page);
+  const folderRow = panel(page).locator(`[data-folder-path="${notes}"]`);
+  await folderRow.click();
+  await expect(row(page, old)).toBeVisible();
+  await row(page, old).focus();
+  await page.keyboard.press('F2');
+  await expect(nameField(page)).toHaveValue('old.md');
+  await nameField(page).fill('half typed.md');
+
+  await folderRow.click();
+  await expect(nameField(page)).toHaveCount(0);
+  await expect(folderRow).toHaveAttribute('aria-expanded', 'false');
+  await expect(folderRow).toBeFocused();
+  expect(readdirSync(notes)).toEqual(['old.md']);
+});
+
 test('Duplicate twice lists spec copy.md then spec copy 2.md and leaves the original alone', async ({
   page,
 }) => {
