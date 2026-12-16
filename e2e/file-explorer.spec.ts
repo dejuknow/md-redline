@@ -435,7 +435,7 @@ test.describe('Other files', () => {
     await page.goto(`/?file=${OTHER_SPEC}`);
     await page.locator('.prose').waitFor({ timeout: 10_000 });
     await ensureExplorerVisible(page);
-    await expect(page.getByRole('button', { name: /other files?$/ })).toBeVisible({
+    await expect(page.getByRole('treeitem', { name: /other files?$/ })).toBeVisible({
       timeout: 5_000,
     });
   }
@@ -447,7 +447,7 @@ test.describe('Other files', () => {
     await resetTestAppState(page);
     await openOtherFolder(page);
 
-    const header = page.getByRole('button', { name: /other files?$/ });
+    const header = page.getByRole('treeitem', { name: /other files?$/ });
     await expect(header).toHaveText('2 other files');
     await expect(header).toHaveAttribute('aria-expanded', 'false');
     await expect(rowFor(page, 'mock.png')).toHaveCount(0);
@@ -466,7 +466,7 @@ test.describe('Other files', () => {
     await openOtherFolder(page);
 
     // Still two other files: the .markdown file is not one of them.
-    await expect(page.getByRole('button', { name: /other files?$/ })).toHaveText('2 other files');
+    await expect(page.getByRole('treeitem', { name: /other files?$/ })).toHaveText('2 other files');
     await rowFor(page, 'notes.markdown').click();
 
     await expect(page.locator('.prose h1', { hasText: 'Markdown extension notes' })).toBeVisible();
@@ -481,7 +481,7 @@ test.describe('Other files', () => {
     const tabs = page.locator('[data-doc-strip] button');
     const before = await tabs.count();
 
-    await page.getByRole('button', { name: /other files?$/ }).click();
+    await page.getByRole('treeitem', { name: /other files?$/ }).click();
     await rowFor(page, 'mock.png').click();
 
     await expect.poll(() => bodies).toEqual([{ path: MOCK_PNG }]);
@@ -493,13 +493,13 @@ test.describe('Other files', () => {
     await resetTestAppState(page);
     await openOtherFolder(page);
 
-    await page.getByRole('button', { name: /other files?$/ }).click();
+    await page.getByRole('treeitem', { name: /other files?$/ }).click();
     await expect(rowFor(page, 'mock.png')).toBeVisible();
 
     await toggleExplorer(page);
     await toggleExplorer(page);
 
-    await expect(page.getByRole('button', { name: /other files?$/ })).toHaveAttribute(
+    await expect(page.getByRole('treeitem', { name: /other files?$/ })).toHaveAttribute(
       'aria-expanded',
       'true',
     );
@@ -511,7 +511,7 @@ test.describe('Other files', () => {
     const bodies = await stubReveal(page, 404);
     await openOtherFolder(page);
 
-    await page.getByRole('button', { name: /other files?$/ }).click();
+    await page.getByRole('treeitem', { name: /other files?$/ }).click();
     await rowFor(page, 'data.csv').click();
 
     await expect(
@@ -575,5 +575,53 @@ test.describe('Folders expanded in place', () => {
     await expect(folder).toHaveAttribute('aria-expanded', 'true');
     await expect(row(page, 'note.md')).toBeVisible();
     await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('fixtures');
+  });
+
+  test('the tree is one Tab stop and the arrow keys move through it and open folders', async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await ensureExplorerVisible(page);
+    const tree = page.getByRole('tree', { name: 'Files in fixtures' });
+    const stop = tree.locator('[role="treeitem"][tabindex="0"]');
+    // The open file is the one row Tab reaches.
+    await expect(stop).toHaveCount(1);
+    await expect(stop).toHaveAttribute('title', FIXTURE);
+
+    const folder = page.locator(localLinks());
+    await folder.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(folder).toHaveAttribute('aria-expanded', 'true');
+    await expect(folder).toBeFocused();
+    await expect(row(page, 'sibling.md')).toBeVisible();
+
+    // Right again steps to the folder's first row, Down to the next.
+    await page.keyboard.press('ArrowRight');
+    const first = page.locator(':focus');
+    await expect(first).toHaveAttribute('data-tree-parent', /\/local-links$/);
+    const firstTitle = await first.getAttribute('title');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator(':focus')).toHaveAttribute('data-tree-parent', /\/local-links$/);
+    await expect(page.locator(':focus')).not.toHaveAttribute('title', firstTitle!);
+
+    // Left steps back up to the folder, then closes it.
+    await page.keyboard.press('ArrowLeft');
+    await expect(folder).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(folder).toHaveAttribute('aria-expanded', 'false');
+    await expect(row(page, 'sibling.md')).toHaveCount(0);
+
+    // Home goes to the first row (..), End to the last; Enter on .. goes up.
+    await page.keyboard.press('End');
+    await expect(tree.locator('[role="treeitem"]').last()).toBeFocused();
+    await page.keyboard.press('Home');
+    const up = tree.locator('button[title^="Go up to "]');
+    await expect(up).toBeFocused();
+
+    // The row last on is where Tab comes back to.
+    await expect(stop).toHaveCount(1);
+    await expect(up).toHaveAttribute('tabindex', '0');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('e2e');
   });
 });
