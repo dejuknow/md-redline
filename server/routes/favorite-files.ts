@@ -68,11 +68,13 @@ export function registerFavoriteFileRoutes(app: Hono, deps: FavoriteFileRoutesDe
         // symlinked folder, `~/`) still finds the favorite. A path that no longer
         // resolves is dropped as given.
         const canonical = await resolveAndValidate(path).catch(() => null);
-        const { paths, changed } = await removeFirstFavoriteOf(
+        const { paths, changed, removed } = await removeFirstFavoriteOf(
           homeDir,
           canonical !== null && canonical !== path ? [path, canonical] : [path],
         );
-        return c.json({ paths, path: canonical ?? path, changed });
+        // The entry taken out, so an Undo puts back that one and not the
+        // file the path leads to now.
+        return c.json({ paths, path: removed ?? canonical ?? path, changed });
       }
 
       // Resolved as a read is (`~` expanded, relative to the server's folder,

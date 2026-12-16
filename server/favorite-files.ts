@@ -172,6 +172,8 @@ export interface FavoritesChange {
   paths: string[];
   /** False when the path was already in (add) or already out (remove). */
   changed: boolean;
+  /** For a remove that changed the list: the entry it took out. */
+  removed?: string;
 }
 
 /**
@@ -213,13 +215,12 @@ export async function removeFirstFavoriteOf(
   homeDir: string,
   candidates: string[],
 ): Promise<FavoritesChange> {
-  let changed = false;
+  let removed: string | undefined;
   const paths = await update(homeDir, (paths) => {
-    const hit = candidates.find((c) => paths.includes(c));
-    changed = hit !== undefined;
-    return hit === undefined ? paths : paths.filter((p) => p !== hit);
+    removed = candidates.find((c) => paths.includes(c));
+    return removed === undefined ? paths : paths.filter((p) => p !== removed);
   });
-  return { paths, changed };
+  return removed === undefined ? { paths, changed: false } : { paths, changed: true, removed };
 }
 
 /** Remove `path` from Favorites; nothing changes when it is not a favorite. */

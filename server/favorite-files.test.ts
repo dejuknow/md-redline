@@ -43,7 +43,11 @@ describe('favorites store', () => {
     await addFavorite(home, '/d/b.md');
     expect((await addFavorite(home, '/d/a.md')).changed).toBe(false);
     expect((await removeFirstFavoriteOf(home, ['/d/x.md'])).changed).toBe(false);
-    expect((await removeFirstFavoriteOf(home, ['/d/a.md'])).changed).toBe(true);
+    expect(await removeFirstFavoriteOf(home, ['/d/x.md', '/d/a.md'])).toEqual({
+      paths: ['/d/b.md'],
+      changed: true,
+      removed: '/d/a.md',
+    });
   });
 
   it('remove drops the path and is a no-op when absent', async () => {

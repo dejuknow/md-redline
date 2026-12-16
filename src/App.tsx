@@ -6698,15 +6698,26 @@ export default function App() {
     (path: string) => {
       const name = getPathBasename(path) || path;
       toggleFavorite(path, ({ op, path: stored, changed }) => {
+        if (!changed) {
+          showToast(
+            op === 'add' ? `${name} is already in Favorites.` : `${name} was not in Favorites.`,
+            'info',
+          );
+          return;
+        }
         showToast(
           op === 'add' ? `Added ${name} to Favorites.` : `Removed ${name} from Favorites.`,
           'success',
-          changed
-            ? {
-                label: 'Undo',
-                onClick: () => changeFavorite(op === 'add' ? 'remove' : 'add', stored),
+          {
+            label: 'Undo',
+            // Only while the list still holds what this change made: a later
+            // change, here or in another window, is the reader's to keep.
+            onClick: () => {
+              if (menuIsFavoriteRef.current(stored) === (op === 'add')) {
+                changeFavorite(op === 'add' ? 'remove' : 'add', stored);
               }
-            : undefined,
+            },
+          },
         );
       });
     },

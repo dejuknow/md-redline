@@ -152,6 +152,8 @@ describe('/api/favorite-files', () => {
     const res = await post({ op: 'remove', path: a });
     expect(res.status).toBe(200);
     expect((res.body as { paths: string[] }).paths).toEqual([b]);
+    // It answers the entry it took out, so an Undo puts back a.md, not b.md.
+    expect((res.body as { path: string }).path).toBe(a);
     await post({ op: 'remove', path: b });
   });
 
