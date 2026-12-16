@@ -101,7 +101,7 @@ test.describe('Open folder', () => {
     const urls = await mockPick(page, { cancelled: true });
     await openFixture(page);
     // The fixtures folder lists the scratch root; step into it inside the panel.
-    await panel(page).getByText('open-folder-tmp', { exact: true }).click();
+    await panel(page).getByText('open-folder-tmp', { exact: true }).dblclick();
     await expect(panel(page).getByText('loose.md')).toBeVisible({ timeout: 10_000 });
     await page.keyboard.press(withMod('k'));
     await page.getByPlaceholder('Type a command...').fill('Open folder');

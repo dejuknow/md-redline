@@ -5530,6 +5530,39 @@ The match is checked in the panel rather than by `App` clearing the memory in
 an effect, because a reveal mounts the panel in the same render that bumps the
 nonce, before any `App` effect runs.
 
+**Folders in place.** A click on a folder row (anywhere on it: chevron, icon or
+name) opens or closes it in place, below its row, and Enter or Space on a
+focused row does the same (a click with `detail` 0 or 1). The second click of a
+double-click (`detail === 2`) goes into the folder instead, undoing the first
+click's toggle, and so does the folder menu's Open in Explorer; the row's title
+says "Double-click to open <name>" and the row is `select-none` so the
+double-click selects no text. An open folder shows its subfolders, its markdown
+files and its own `N other files` line (closed by default, scrolls its first
+row into view when opened by click), or "Empty folder", "No access to this
+folder" (403) or the server's message; "Loading…" only once a first listing
+has taken 300ms. Rows indent 12px per level (`INDENT_PX`); folder rows carry a
+16px chevron column (`CHEVRON_PX`), and files at a level that has folders leave
+that column blank so their icons line up (a root with no folders keeps the
+plain 12px). Any number of folders can be open, nested to any depth. The root
+listing drops "No markdown files" when the folder has other files.
+
+Which folders are open (and whose other files are open) lives in the panel,
+seeded from and reported to `App` as an `ExplorerTreeMemory` (`treeMemory` /
+`onTreeChange`, `explorerTreeRef`), so it survives the panel unmounting but not
+a reload. Paths stay open when the panel moves: going into a folder and back up
+finds its open folders as they were.
+
+Each open folder has its own listing in `childListings`, fetched by one
+scheduler effect: every open folder whose row is on screen is listed once per
+root listing (`rootGenRef` counts them), as it comes into view, so a navigation,
+a refresh (`listingNonce`, a committed name field) or a reveal re-lists them
+all, level by level. Opening a folder always lists it afresh; a refresh keeps
+the old rows on screen until the new ones land; an answer to an older request
+for a folder is dropped. Each listing is tagged with the reveal its root
+listing was fetched for. `refreshRoot` re-asks for a listing still on its way
+(a navigation's or a reveal's) instead of cancelling it with one of the folder
+on screen, and `browse` drops a listing that a later browse has replaced.
+
 **Other files.** `/api/browse` returns `otherFiles`, and the listing ends with
 a quiet `N other files` disclosure line (a chevron, `aria-expanded`; the label
 keeps the count in both states) with the rows below it, after every markdown
@@ -5569,9 +5602,21 @@ into the panel as `revealConsumedNonce` and reported back via
 sidebar toggle, Outline switch and focus-mode entry, so panel-local state would
 resurrect a spent reveal on the next remount. It is a ref, not state, because
 recording a consumption must not re-render — that would scroll the panel a
-second time, away from the row just revealed. A reveal whose target never appears is retired
-when the listing for that file's own directory arrives without it, scoped that
-way so a still-in-flight browse of some other directory cannot retire it early.
+second time, away from the row just revealed. A reveal is served or retired only by a listing of the file's own folder that
+was fetched for it (`revealProgress`), so a row in an older listing cannot spend
+it and a still-in-flight browse of some other folder cannot retire it early: it
+is served when that listing has the file and retired when it arrives without.
+
+**A reveal below the folder on screen.** When the panel is showing a folder and
+a reveal names a file strictly below it (`foldersBelow`), the panel stays on
+that folder: it opens every folder from just below it down to the file's
+folder, lists the folder on screen again for the reveal, and the reveal waits
+until each folder on the way has a listing tagged with it. A folder on the way
+that is not listed (a dot folder, gone, refused) falls back to listing the
+file's own folder, as before; closing a folder on the way while it waits spends
+the reveal. A reveal of a folder alone (Open in Explorer, Open folder…, New
+File…), a reveal outside the folder on screen, and any reveal while the panel
+is hidden (it has no listing yet) go to the folder as before.
 
 The revealed row scrolls into view and, when it is not the active file, flashes
 briefly. The flash timer lives in its own effect keyed on `flashPath` rather
@@ -5622,8 +5667,12 @@ an open field. An error (taken name, refused name, anything else) keeps the fiel
 open with the text and shows the message under it as `role="alert"`; the field is read-only while a request is
 out. A rename from the tab menu or palette goes through `requestRename`, which
 reveals the file's folder in the explorer (opening the panel) and sets
-`renameRequest { path, nonce }`; the explorer opens the field once a listing that
-holds the file lands and then drops the request, so hiding and showing the panel
+`renameRequest { path, nonce }`; the explorer opens the field at once when the
+file's row is on screen, else when its reveal is served (and drops it when the
+reveal is retired or fails, or a newer reveal replaces it; a request with no
+reveal of a file waits for the next listing). The field sits at its row's
+indent, and goes when its folder leaves the screen (another folder listed, or
+its folder closed). The request is then dropped, so hiding and showing the panel
 afterwards does not reopen it. Duplicate from the palette or tab menu does the
 same reveal and flashes the copy's row (`dupFlashPath`); it never opens the copy.
 New file opens the new file in a new active tab with edit mode on.
