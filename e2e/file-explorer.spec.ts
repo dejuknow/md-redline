@@ -112,9 +112,9 @@ test.describe('File explorer', () => {
     await ensureExplorerVisible(page);
 
     // Navigate into e2e/ then fixtures/ from the project root
-    await page.locator('button', { hasText: 'e2e' }).click();
+    await page.locator('button', { hasText: 'e2e' }).dblclick();
     await expect(page.locator('button', { hasText: 'fixtures' })).toBeVisible({ timeout: 5000 });
-    await page.locator('button', { hasText: 'fixtures' }).click();
+    await page.locator('button', { hasText: 'fixtures' }).dblclick();
 
     // Click on the test-doc.md file
     await expect(page.locator('button', { hasText: 'test-doc.md' }).first()).toBeVisible({
@@ -128,7 +128,7 @@ test.describe('File explorer', () => {
     });
   });
 
-  test('clicking a directory navigates into it', async ({ page }) => {
+  test('double-clicking a directory goes into it', async ({ page }) => {
     await openFixture(page);
 
     await ensureExplorerVisible(page);
@@ -140,7 +140,7 @@ test.describe('File explorer', () => {
     const dirCount = await dirButtons.count();
 
     if (dirCount > 0) {
-      await dirButtons.first().click();
+      await dirButtons.first().dblclick();
 
       // After navigating, the "Go up" row should appear
       await expect(page.locator('button[title^="Go up to "]')).toBeVisible();
@@ -153,11 +153,11 @@ test.describe('File explorer', () => {
     await ensureExplorerVisible(page);
 
     // Navigate into e2e/ directory
-    await page.locator('button', { hasText: 'e2e' }).click();
+    await page.locator('button', { hasText: 'e2e' }).dblclick();
     await expect(page.locator('button', { hasText: 'fixtures' })).toBeVisible({ timeout: 5000 });
 
     // Navigate into fixtures/
-    await page.locator('button', { hasText: 'fixtures' }).click();
+    await page.locator('button', { hasText: 'fixtures' }).dblclick();
     await expect(page.locator('button', { hasText: 'test-doc.md' }).first()).toBeVisible({
       timeout: 5000,
     });
@@ -172,7 +172,7 @@ test.describe('File explorer', () => {
   async function browseIntoLocalLinks(page: Page) {
     await openFixture(page);
     await ensureExplorerVisible(page);
-    await page.locator('[data-sidebar-panel] button', { hasText: 'local-links' }).click();
+    await page.locator('[data-sidebar-panel] button', { hasText: 'local-links' }).dblclick();
     await expect(page.locator('button.w-full[title$="/local-links/sibling.md"]')).toBeVisible({
       timeout: 5_000,
     });
@@ -215,7 +215,7 @@ test.describe('File explorer', () => {
     try {
       await openFixture(page);
       await ensureExplorerVisible(page);
-      await page.locator('[data-sidebar-panel] button', { hasText: 'explorer-gone' }).click();
+      await page.locator('[data-sidebar-panel] button', { hasText: 'explorer-gone' }).dblclick();
       await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('explorer-gone');
 
       await page.locator('button[title="Document outline"]').click();
@@ -234,7 +234,7 @@ test.describe('File explorer', () => {
   }) => {
     await openFixture(page);
     await ensureExplorerVisible(page);
-    await page.locator('[data-sidebar-panel] button', { hasText: 'baselines' }).click();
+    await page.locator('[data-sidebar-panel] button', { hasText: 'baselines' }).dblclick();
     await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('baselines');
     await toggleExplorer(page);
 
@@ -319,9 +319,12 @@ test.describe('File explorer', () => {
     await expect(path.locator('[aria-current]')).toHaveAttribute('title', target!);
 
     // Escape closes the menu without going anywhere.
-    await page.locator('[data-sidebar-panel] button', { hasText: 'e2e' }).first().click();
-    await page.locator('[data-sidebar-panel] button', { hasText: 'fixtures' }).first().click();
-    await page.locator('[data-sidebar-panel] button', { hasText: 'local-links' }).first().click();
+    await page.locator('[data-sidebar-panel] button', { hasText: 'e2e' }).first().dblclick();
+    await page.locator('[data-sidebar-panel] button', { hasText: 'fixtures' }).first().dblclick();
+    await page
+      .locator('[data-sidebar-panel] button', { hasText: 'local-links' })
+      .first()
+      .dblclick();
     await expect(path.locator('[aria-current]')).toHaveText('local-links');
     await more.click();
     await expect(menu).toBeVisible();
@@ -515,5 +518,62 @@ test.describe('Other files', () => {
       page.getByRole('status').filter({ hasText: 'Could not find data.csv' }),
     ).toBeVisible();
     expect(bodies).toEqual([{ path: resolve(OTHER_DIR, 'data.csv') }]);
+  });
+});
+
+test.describe('Folders expanded in place', () => {
+  const localLinks = () => '[data-sidebar-panel] [data-folder-path$="/local-links"]';
+  const row = (page: Page, file: string) =>
+    page.locator(`[data-sidebar-panel] button.w-full[title$="/local-links/${file}"]`);
+
+  test('a click opens a folder in place, its files open, and a double-click goes in', async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await ensureExplorerVisible(page);
+    const folder = page.locator(localLinks());
+    await folder.click();
+    await expect(folder).toHaveAttribute('aria-expanded', 'true');
+    await expect(row(page, 'sibling.md')).toBeVisible();
+    // Still the same folder on screen.
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('fixtures');
+
+    await row(page, 'sibling.md').click();
+    await expect(page.locator('[data-doc-strip] button', { hasText: 'sibling.md' })).toBeVisible();
+    await expect(row(page, 'sibling.md')).toHaveAttribute('aria-current', 'true');
+
+    // Open across a switch to the Outline and back.
+    await page.locator('button[title="Document outline"]').click();
+    await expect(page.locator('[data-toc-panel]')).toBeVisible();
+    await page.locator('button[title="File explorer"]').click();
+    await expect(row(page, 'sibling.md')).toBeVisible();
+
+    // A double-click goes in; going back up finds it still open.
+    await page.locator(localLinks()).dblclick();
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('local-links');
+    await page.locator('button[title^="Go up to "]').click();
+    await expect(page.locator(localLinks())).toHaveAttribute('aria-expanded', 'true');
+    await expect(row(page, 'sibling.md')).toBeVisible();
+  });
+
+  test('Reveal in Explorer Sidebar opens the folders down to a file below the folder on screen', async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await ensureExplorerVisible(page);
+    const folder = page.locator(localLinks());
+    await folder.click();
+    await row(page, 'note.md').click();
+    await expect(page.locator('[data-doc-strip] button', { hasText: 'note.md' })).toBeVisible();
+    await folder.click();
+    await expect(folder).toHaveAttribute('aria-expanded', 'false');
+
+    const tab = page.locator('[data-doc-strip] button', { hasText: 'note.md' }).first();
+    await tab.click({ button: 'right' });
+    await page.locator('.context-menu-enter').getByText('Reveal in Explorer Sidebar').click();
+
+    await expect(folder).toHaveAttribute('aria-expanded', 'true');
+    await expect(row(page, 'note.md')).toBeVisible();
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('fixtures');
   });
 });

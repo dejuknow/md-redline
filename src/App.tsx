@@ -96,6 +96,7 @@ import {
   FileExplorer,
   type ExplorerFileActions,
   type ExplorerMemory,
+  type ExplorerTreeMemory,
 } from './components/FileExplorer';
 import { FileOpener } from './components/FileOpener';
 import { AccessRequest } from './components/AccessRequest';
@@ -985,6 +986,12 @@ export default function App() {
   const getExplorerMemory = useCallback(() => explorerMemoryRef.current, []);
   const rememberExplorer = useCallback((memory: ExplorerMemory) => {
     explorerMemoryRef.current = memory;
+  }, []);
+  // Which folders the reader left expanded in place, for the same reason.
+  const explorerTreeRef = useRef<ExplorerTreeMemory | null>(null);
+  const getExplorerTree = useCallback(() => explorerTreeRef.current, []);
+  const rememberExplorerTree = useCallback((tree: ExplorerTreeMemory) => {
+    explorerTreeRef.current = tree;
   }, []);
 
   const handleExplorerRevealConsumed = useCallback((nonce: number) => {
@@ -8094,6 +8101,8 @@ export default function App() {
                           grantedDir={grantedDir}
                           memory={getExplorerMemory}
                           onRemember={rememberExplorer}
+                          treeMemory={getExplorerTree}
+                          onTreeChange={rememberExplorerTree}
                           hideHeader
                           fileActions={explorerFileActions}
                           listingNonce={explorerListingNonce}

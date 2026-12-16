@@ -838,12 +838,17 @@ describe('FileExplorer: other files', () => {
     }
   });
 
-  it('keeps "No markdown files" when only other files exist, with the group after it', async () => {
+  it('says only "N other files" when only other files exist', async () => {
     vi.stubGlobal('fetch', mockFetchResolving(browseResult({ files: [], otherFiles: OTHERS })));
     renderOthers();
-    const header = await screen.findByRole('button', { name: /other files?$/ });
-    const empty = screen.getByText('No markdown files');
-    expect(empty.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await screen.findByRole('button', { name: /other files?$/ });
+    expect(screen.queryByText('No markdown files')).toBeNull();
+  });
+
+  it('says "No markdown files" in a folder with nothing in it', async () => {
+    vi.stubGlobal('fetch', mockFetchResolving(browseResult({ files: [] })));
+    renderOthers();
+    expect(await screen.findByText('No markdown files')).toBeTruthy();
   });
 });
 
@@ -1242,7 +1247,9 @@ describe('FileExplorer: file actions', () => {
     });
     // Waits for the listing of /other to render, then for any effect after it.
     async function landOther() {
-      fireEvent.click(screen.getByText('other'));
+      // A double-click goes into a folder; a single click opens it in place.
+      fireEvent.click(screen.getByText('other'), { detail: 1 });
+      fireEvent.click(screen.getByText('other'), { detail: 2 });
       await screen.findByText('x.md');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 0));
@@ -1303,28 +1310,31 @@ describe('FileExplorer: file actions', () => {
       expect(screen.queryByLabelText('File name')).toBeNull();
     });
 
-    it('is dropped when the next listing to land is another folder', async () => {
+    it('survives a refresh while the listing of that folder is on its way', async () => {
       let otherOk = false;
       stubBrowse(() => (otherOk ? Promise.resolve(ok(other)) : new Promise(() => {})));
       const { rerender, fileActions } = setup();
       await screen.findByText('other');
       rerender(withCreate(fileActions));
-      // A refresh of the folder on screen supersedes the listing of /other.
-      rerender(withCreate(fileActions, { listingNonce: 1 }));
       await waitFor(() =>
         expect(
-          (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.filter(
-            (c) => !String(c[0]).includes(encodeURIComponent('/other')),
-          ).length,
-        ).toBe(2),
+          (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.some((c) =>
+            String(c[0]).includes(encodeURIComponent('/other')),
+          ),
+        ).toBe(true),
       );
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 0));
-      });
-      expect(screen.queryByLabelText('File name')).toBeNull();
+      // A refresh asks for the listing on its way again rather than
+      // cancelling it with a listing of the folder still on screen.
       otherOk = true;
-      await landOther();
-      expect(screen.queryByLabelText('File name')).toBeNull();
+      rerender(withCreate(fileActions, { listingNonce: 1 }));
+      expect(((await screen.findByLabelText('File name')) as HTMLInputElement).value).toBe(
+        'Untitled.md',
+      );
+      const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
+      expect(
+        fetchMock.mock.calls.filter((c) => !String(c[0]).includes(encodeURIComponent('/other')))
+          .length,
+      ).toBe(1);
     });
   });
 
@@ -1427,5 +1437,566 @@ describe('FileExplorer: file actions', () => {
     fireEvent.keyDown(await screen.findByLabelText('File name'), { key: 'Enter' });
     expect((await screen.findByRole('alert')).textContent).toBe('Could not reach md-redline.');
     expect(screen.getByLabelText('File name')).toBeTruthy();
+  });
+});
+
+describe('FileExplorer: folders expanded in place', () => {
+  type Answer = BrowseResult | { status: number } | (() => Promise<unknown>);
+  const ok = (result: BrowseResult) => ({
+    ok: true,
+    status: 200,
+    text: () => Promise.resolve(JSON.stringify(result)),
+  });
+  /** Answers each /api/browse by its folder; `routes` can change during a test. */
+  function routeFetch(routes: Record<string, Answer>) {
+    const fetchMock = vi.fn((url: string) => {
+      const dir = new URL(String(url), 'http://x').searchParams.get('dir') ?? '/docs';
+      const answer = routes[dir];
+      if (typeof answer === 'function') return answer();
+      if (!answer) return Promise.resolve({ ok: false, status: 404, text: () => '{}' });
+      if ('status' in answer) {
+        return Promise.resolve({
+          ok: false,
+          status: answer.status,
+          text: () => Promise.resolve(JSON.stringify({ error: 'Access denied' })),
+        });
+      }
+      return Promise.resolve(ok(answer));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+  const calls = (fetchMock: ReturnType<typeof vi.fn>, dir: string) =>
+    fetchMock.mock.calls.filter(
+      (c) => new URL(String(c[0]), 'http://x').searchParams.get('dir') === dir,
+    ).length;
+  function deferred() {
+    let resolve!: (v: unknown) => void;
+    const promise = new Promise((r) => (resolve = r));
+    return { promise, resolve };
+  }
+  const settle = () =>
+    act(async () => {
+      for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+    });
+
+  const docs = browseResult({
+    directories: [
+      { name: 'sub', path: '/docs/sub' },
+      { name: 'empty', path: '/docs/empty' },
+    ],
+  });
+  const sub = browseResult({
+    dir: '/docs/sub',
+    parent: '/docs',
+    directories: [{ name: 'deep', path: '/docs/sub/deep' }],
+    files: [{ name: 'x.md', path: '/docs/sub/x.md' }],
+    otherFiles: [{ name: 'pic.png', path: '/docs/sub/pic.png' }],
+  });
+  const deep = browseResult({
+    dir: '/docs/sub/deep',
+    parent: '/docs/sub',
+    files: [{ name: 'y.md', path: '/docs/sub/deep/y.md' }],
+  });
+  const empty = browseResult({ dir: '/docs/empty', parent: '/docs', files: [] });
+
+  type Props = Partial<React.ComponentProps<typeof FileExplorer>>;
+  function setup(props: Props = {}) {
+    let current: Props = {
+      initialDir: '/docs',
+      activeFilePath: null,
+      onOpenFile: vi.fn(),
+      onClose: vi.fn(),
+      ...props,
+    };
+    const view = () => <FileExplorer {...(current as React.ComponentProps<typeof FileExplorer>)} />;
+    const utils = render(view());
+    return {
+      ...utils,
+      update(next: Props) {
+        current = { ...current, ...next };
+        utils.rerender(view());
+      },
+    };
+  }
+  const folder = (path: string) =>
+    document.querySelector(`[data-folder-path="${path}"]`) as HTMLButtonElement;
+  const click = (el: Element, detail = 1) => fireEvent.click(el, { detail });
+
+  it('a click opens a folder in place and a second click closes it', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub });
+    setup();
+    await screen.findByText('a.md');
+    click(folder('/docs/sub'));
+    expect(await screen.findByText('x.md')).toBeTruthy();
+    expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('deep')).toBeTruthy();
+    // Still the same folder on screen.
+    expect(screen.getByText('a.md')).toBeTruthy();
+    click(folder('/docs/sub'));
+    expect(screen.queryByText('x.md')).toBeNull();
+    expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('Enter (a click with no count) opens and closes a folder too', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub });
+    setup();
+    await screen.findByText('a.md');
+    click(folder('/docs/sub'), 0);
+    expect(await screen.findByText('x.md')).toBeTruthy();
+  });
+
+  it('a double-click goes into the folder and leaves it as it was', async () => {
+    const fetchMock = routeFetch({ '/docs': docs, '/docs/sub': sub });
+    const onTreeChange = vi.fn();
+    setup({ onTreeChange });
+    await screen.findByText('a.md');
+    click(folder('/docs/sub'), 1);
+    click(folder('/docs/sub'), 2);
+    expect(await screen.findByTitle('Go up to docs')).toBeTruthy();
+    await screen.findByText('x.md');
+    expect(screen.queryByText('a.md')).toBeNull();
+    expect(calls(fetchMock, '/docs/sub')).toBeGreaterThanOrEqual(1);
+    expect(onTreeChange).toHaveBeenLastCalledWith({ expanded: [], otherOpen: [] });
+  });
+
+  it('expands to any depth, each level indented further', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub, '/docs/sub/deep': deep });
+    setup();
+    await screen.findByText('a.md');
+    click(folder('/docs/sub'));
+    await screen.findByText('deep');
+    click(folder('/docs/sub/deep'));
+    const y = await screen.findByTitle('/docs/sub/deep/y.md');
+    const x = screen.getByTitle('/docs/sub/x.md');
+    const a = screen.getByTitle('/docs/a.md');
+    const pad = (el: HTMLElement) => parseInt(el.style.paddingLeft, 10);
+    expect(pad(x)).toBeGreaterThan(pad(a));
+    expect(pad(y)).toBeGreaterThan(pad(x));
+    // Files line up with the folder icons beside them.
+    expect(pad(a)).toBe(parseInt(folder('/docs/sub').style.paddingLeft, 10) + 16);
+  });
+
+  it('says an expanded folder is empty, refused or failed', async () => {
+    routeFetch({
+      '/docs': browseResult({
+        directories: [
+          { name: 'empty', path: '/docs/empty' },
+          { name: 'locked', path: '/docs/locked' },
+          { name: 'broken', path: '/docs/broken' },
+        ],
+      }),
+      '/docs/empty': empty,
+      '/docs/locked': { status: 403 },
+      '/docs/broken': { status: 500 },
+    });
+    setup();
+    await screen.findByText('a.md');
+    click(folder('/docs/empty'));
+    click(folder('/docs/locked'));
+    click(folder('/docs/broken'));
+    expect(await screen.findByText('Empty folder')).toBeTruthy();
+    expect(await screen.findByText('No access to this folder')).toBeTruthy();
+    expect(await screen.findByText('Access denied')).toBeTruthy();
+  });
+
+  it('gives an expanded folder its own other files line', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub });
+    setup();
+    await screen.findByText('a.md');
+    click(folder('/docs/sub'));
+    const line = await screen.findByRole('button', { name: '1 other file' });
+    expect(screen.queryByText('pic.png')).toBeNull();
+    fireEvent.click(line);
+    expect(await screen.findByText('pic.png')).toBeTruthy();
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+  });
+
+  it('comes back with the same folders open after a remount, level by level', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub, '/docs/sub/deep': deep });
+    let tree: { expanded: string[]; otherOpen: string[] } | null = null;
+    const props = {
+      treeMemory: () => tree,
+      onTreeChange: (t: { expanded: string[]; otherOpen: string[] }) => (tree = t),
+    };
+    const first = setup(props);
+    await screen.findByText('a.md');
+    click(folder('/docs/sub'));
+    await screen.findByText('deep');
+    click(folder('/docs/sub/deep'));
+    await screen.findByText('y.md');
+    first.unmount();
+    setup(props);
+    expect(await screen.findByText('y.md')).toBeTruthy();
+    expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('lists open folders again when the folder on screen is re-listed', async () => {
+    const fetchMock = routeFetch({ '/docs': docs, '/docs/sub': sub });
+    const { update } = setup({ listingNonce: 0 });
+    await screen.findByText('a.md');
+    click(folder('/docs/sub'));
+    await screen.findByText('x.md');
+    expect(calls(fetchMock, '/docs/sub')).toBe(1);
+    update({ listingNonce: 1 });
+    await waitFor(() => expect(calls(fetchMock, '/docs/sub')).toBe(2));
+  });
+
+  it('drops an older answer for a folder that lands after a newer one', async () => {
+    const first = deferred();
+    const second = deferred();
+    let n = 0;
+    routeFetch({
+      '/docs': docs,
+      '/docs/sub': () => (++n === 1 ? first.promise : second.promise),
+    });
+    setup();
+    await screen.findByText('a.md');
+    click(folder('/docs/sub'));
+    click(folder('/docs/sub'));
+    click(folder('/docs/sub'));
+    await waitFor(() => expect(n).toBe(2));
+    second.resolve(ok({ ...sub, files: [{ name: 'new.md', path: '/docs/sub/new.md' }] }));
+    expect(await screen.findByText('new.md')).toBeTruthy();
+    first.resolve(ok(sub));
+    await settle();
+    expect(screen.queryByText('x.md')).toBeNull();
+  });
+
+  it('opens a folder menu on right-click', async () => {
+    routeFetch({ '/docs': docs });
+    const onContextMenu = vi.fn();
+    setup({ onContextMenu });
+    await screen.findByText('a.md');
+    fireEvent.contextMenu(folder('/docs/sub'), { clientX: 5, clientY: 6 });
+    expect(onContextMenu).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'directory', path: '/docs/sub', x: 5, y: 6 }),
+    );
+  });
+
+  it('opening a folder does not pull the list back to the active file', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub });
+    setup({ activeFilePath: '/docs/a.md' });
+    await screen.findByText('a.md');
+    const scroll = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
+    scroll.mockClear();
+    click(folder('/docs/sub'));
+    await screen.findByText('x.md');
+    await settle();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it('scrolls to the active file once its open folder has listed', async () => {
+    const subAnswer = deferred();
+    routeFetch({ '/docs': docs, '/docs/sub': () => subAnswer.promise });
+    setup({
+      activeFilePath: '/docs/sub/x.md',
+      treeMemory: () => ({ expanded: ['/docs/sub'], otherOpen: [] }),
+    });
+    await screen.findByText('a.md');
+    const scroll = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
+    scroll.mockClear();
+    subAnswer.resolve(ok(sub));
+    const x = await screen.findByTitle('/docs/sub/x.md');
+    await waitFor(() => expect(scroll.mock.contexts).toContain(x));
+  });
+
+  it('opening a closed folder that holds the active file does not scroll to it', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub });
+    setup({ activeFilePath: '/docs/sub/x.md' });
+    await screen.findByText('a.md');
+    const scroll = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
+    await settle();
+    scroll.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'sub' }), { detail: 1 });
+    expect(await screen.findByTitle('/docs/sub/x.md')).toBeTruthy();
+    await settle();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it('two quick clicks on the chevron open and close the folder, never go in', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub });
+    setup();
+    await screen.findByText('a.md');
+    const chevron = folder('/docs/sub').querySelector('[data-chevron]')!;
+    click(chevron, 1);
+    click(chevron, 2);
+    await settle();
+    expect(screen.getByText('a.md')).toBeTruthy();
+    expect(screen.queryByTitle('Go up to docs')).toBeNull();
+    expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  describe('a reveal of a file below the folder on screen', () => {
+    it('opens the folders down to it instead of leaving the folder', async () => {
+      const fetchMock = routeFetch({ '/docs': docs, '/docs/sub': sub, '/docs/sub/deep': deep });
+      const onRevealConsumed = vi.fn();
+      const { update } = setup({ onRevealConsumed, activeFilePath: '/docs/a.md' });
+      await screen.findByText('a.md');
+      update({ initialDir: '/docs/sub/deep', revealNonce: 1, revealPath: '/docs/sub/deep/y.md' });
+      const y = await screen.findByTitle('/docs/sub/deep/y.md');
+      await waitFor(() => expect(onRevealConsumed).toHaveBeenCalledWith(1));
+      expect(screen.getByText('a.md')).toBeTruthy();
+      expect(calls(fetchMock, '/docs/sub/deep')).toBe(1);
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+      expect(hasClass(y, 'bg-tint')).toBe(true);
+    });
+
+    it('waits for a fresh listing of the file folder, not a cached one', async () => {
+      // Open sub with its old contents; a duplicate then lands a new file there.
+      const refresh = deferred();
+      let n = 0;
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': () => (++n === 1 ? Promise.resolve(ok(sub)) : refresh.promise),
+      });
+      const onRevealConsumed = vi.fn();
+      const { update } = setup({
+        onRevealConsumed,
+        fileActions: { create: vi.fn(), rename: vi.fn() },
+      });
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      await screen.findByText('x.md');
+      update({
+        initialDir: '/docs/sub',
+        revealNonce: 1,
+        revealPath: '/docs/sub/copy.md',
+        flashRequest: { path: '/docs/sub/copy.md', nonce: 1 },
+      });
+      await settle();
+      expect(onRevealConsumed).not.toHaveBeenCalled();
+      refresh.resolve(
+        ok({ ...sub, files: [...sub.files, { name: 'copy.md', path: '/docs/sub/copy.md' }] }),
+      );
+      const copy = await screen.findByTitle('/docs/sub/copy.md');
+      await waitFor(() => expect(hasClass(copy, 'explorer-row-flash')).toBe(true));
+      expect(onRevealConsumed).toHaveBeenCalledWith(1);
+    });
+
+    it('opens a rename field two levels down once each level has arrived', async () => {
+      const subAnswer = deferred();
+      const deepAnswer = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': () => subAnswer.promise,
+        '/docs/sub/deep': () => deepAnswer.promise,
+      });
+      const { update } = setup({ fileActions: { create: vi.fn(), rename: vi.fn() } });
+      await screen.findByText('a.md');
+      update({
+        initialDir: '/docs/sub/deep',
+        revealNonce: 1,
+        revealPath: '/docs/sub/deep/y.md',
+        renameRequest: { path: '/docs/sub/deep/y.md', nonce: 1 },
+      });
+      await settle();
+      subAnswer.resolve(ok(sub));
+      await settle();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      deepAnswer.resolve(ok(deep));
+      const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+      expect(input.value).toBe('y.md');
+      const row = input.closest('div') as HTMLElement;
+      expect(parseInt(row.style.paddingLeft, 10)).toBeGreaterThan(12);
+    });
+
+    it('keeps going when the folder on screen is re-listed mid-way', async () => {
+      const deepAnswer = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': sub,
+        '/docs/sub/deep': () => deepAnswer.promise,
+      });
+      const onRevealConsumed = vi.fn();
+      const { update } = setup({ onRevealConsumed, listingNonce: 0 });
+      await screen.findByText('a.md');
+      update({ initialDir: '/docs/sub/deep', revealNonce: 1, revealPath: '/docs/sub/deep/y.md' });
+      await screen.findByText('deep');
+      update({ listingNonce: 1 });
+      await settle();
+      deepAnswer.resolve(ok(deep));
+      await waitFor(() => expect(onRevealConsumed).toHaveBeenCalledWith(1));
+      expect(screen.getByText('y.md')).toBeTruthy();
+      expect(screen.getByText('a.md')).toBeTruthy();
+    });
+
+    it('is spent when the reader goes elsewhere first, and a later move is followed', async () => {
+      const deepAnswer = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': sub,
+        '/docs/sub/deep': () => deepAnswer.promise,
+        '/elsewhere': browseResult({
+          dir: '/elsewhere',
+          parent: '/',
+          files: [{ name: 'q.md', path: '/elsewhere/q.md' }],
+        }),
+      });
+      const onRevealConsumed = vi.fn();
+      const { update } = setup({ onRevealConsumed, placement: 0 });
+      await screen.findByText('a.md');
+      update({ initialDir: '/docs/sub/deep', revealNonce: 1, revealPath: '/docs/sub/deep/y.md' });
+      await screen.findByText('deep');
+      // Into sub before deep has listed.
+      click(folder('/docs/sub'), 1);
+      click(folder('/docs/sub'), 2);
+      await screen.findByTitle('Go up to docs');
+      await waitFor(() => expect(onRevealConsumed).toHaveBeenCalledWith(1));
+      // The app then moves the panel: it goes there, not back to the reveal.
+      update({ initialDir: '/elsewhere', placement: 1 });
+      expect(await screen.findByText('q.md')).toBeTruthy();
+    });
+
+    it('carries on in place when the panel comes back mid-reveal', async () => {
+      const deepAnswer = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': sub,
+        '/docs/sub/deep': () => deepAnswer.promise,
+      });
+      let memory: { dir: string; placement: number; revealNonce: number } | null = null;
+      let tree: { expanded: string[]; otherOpen: string[] } | null = null;
+      const props = {
+        memory: () => memory,
+        onRemember: (m: typeof memory) => (memory = m),
+        treeMemory: () => tree,
+        onTreeChange: (t: typeof tree) => (tree = t),
+        onRevealConsumed: vi.fn(),
+      };
+      const first = setup(props);
+      await screen.findByText('a.md');
+      first.update({
+        initialDir: '/docs/sub/deep',
+        revealNonce: 1,
+        revealPath: '/docs/sub/deep/y.md',
+      });
+      await screen.findByText('deep');
+      first.unmount();
+      deepAnswer.resolve(ok(deep));
+      setup({
+        ...props,
+        initialDir: '/docs/sub/deep',
+        revealNonce: 1,
+        revealPath: '/docs/sub/deep/y.md',
+      });
+      expect(await screen.findByText('y.md')).toBeTruthy();
+      expect(screen.getByText('a.md')).toBeTruthy();
+      await waitFor(() => expect(props.onRevealConsumed).toHaveBeenCalledWith(1));
+    });
+
+    it('is spent by a later placement, which never falls back to the revealed folder', async () => {
+      const elsewhere = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/a': () => elsewhere.promise,
+        '/c': browseResult({
+          dir: '/c',
+          parent: '/',
+          files: [{ name: 'c.md', path: '/c/c.md' }],
+        }),
+      });
+      const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
+      const onRevealConsumed = vi.fn();
+      const { update } = setup({ onRevealConsumed, placement: 0 });
+      await screen.findByText('a.md');
+      // A reveal outside the folder on screen, then a file opened from
+      // outside before its folder has listed.
+      update({ initialDir: '/a', placement: 1, revealNonce: 1, revealPath: '/a/spec.md' });
+      update({ initialDir: '/c', placement: 2 });
+      expect(await screen.findByText('c.md')).toBeTruthy();
+      await waitFor(() => expect(onRevealConsumed).toHaveBeenCalledWith(1));
+      await settle();
+      expect(calls(fetchMock, '/a')).toBe(1);
+      expect(screen.getByText('c.md')).toBeTruthy();
+    });
+
+    it('a panel hidden mid-reveal follows a later placement when it comes back', async () => {
+      const aAnswer = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/a': () => aAnswer.promise,
+        '/z': browseResult({
+          dir: '/z',
+          parent: '/',
+          files: [{ name: 'z.md', path: '/z/z.md' }],
+        }),
+      });
+      const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
+      const first = setup({ placement: 0 });
+      await screen.findByText('a.md');
+      first.update({ initialDir: '/a', placement: 1, revealNonce: 1, revealPath: '/a/b/x.md' });
+      first.unmount();
+      setup({ initialDir: '/z', placement: 2, revealNonce: 1, revealPath: '/a/b/x.md' });
+      expect(await screen.findByText('z.md')).toBeTruthy();
+      await settle();
+      expect(calls(fetchMock, '/a/b')).toBe(0);
+      expect(screen.getByText('z.md')).toBeTruthy();
+    });
+
+    it('lists the file folder itself when a folder on the way is not listed', async () => {
+      routeFetch({
+        '/docs': docs,
+        '/docs/.hidden': browseResult({
+          dir: '/docs/.hidden',
+          parent: '/docs',
+          files: [{ name: 'h.md', path: '/docs/.hidden/h.md' }],
+        }),
+      });
+      const onRevealConsumed = vi.fn();
+      const { update } = setup({ onRevealConsumed });
+      await screen.findByText('a.md');
+      update({ initialDir: '/docs/.hidden', revealNonce: 1, revealPath: '/docs/.hidden/h.md' });
+      expect(await screen.findByTitle('Go up to docs')).toBeTruthy();
+      expect(screen.getByText('h.md')).toBeTruthy();
+      await waitFor(() => expect(onRevealConsumed).toHaveBeenCalledWith(1));
+    });
+
+    it('drops a rename whose reveal failed, and a later re-listing does not revive it', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': { status: 500 } });
+      const { update } = setup({
+        fileActions: { create: vi.fn(), rename: vi.fn() },
+        listingNonce: 0,
+      });
+      await screen.findByText('a.md');
+      update({
+        initialDir: '/docs/sub',
+        revealNonce: 1,
+        revealPath: '/docs/sub/x.md',
+        renameRequest: { path: '/docs/sub/x.md', nonce: 1 },
+      });
+      await settle();
+      // The fallback listing of /docs/sub fails too.
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      update({ listingNonce: 1 });
+      await settle();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+    });
+  });
+
+  it('a reveal outside the folder on screen goes to the file folder', async () => {
+    routeFetch({
+      '/docs': docs,
+      '/elsewhere': browseResult({
+        dir: '/elsewhere',
+        parent: '/',
+        files: [{ name: 'q.md', path: '/elsewhere/q.md' }],
+      }),
+    });
+    const { update } = setup();
+    await screen.findByText('a.md');
+    update({ initialDir: '/elsewhere', revealNonce: 1, revealPath: '/elsewhere/q.md' });
+    expect(await screen.findByText('q.md')).toBeTruthy();
+    expect(screen.queryByText('a.md')).toBeNull();
+  });
+
+  it('a reveal of a folder alone goes into it', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub });
+    const { update } = setup();
+    await screen.findByText('a.md');
+    update({ initialDir: '/docs/sub', revealNonce: 1 });
+    expect(await screen.findByTitle('Go up to docs')).toBeTruthy();
+    expect(screen.queryByText('a.md')).toBeNull();
   });
 });

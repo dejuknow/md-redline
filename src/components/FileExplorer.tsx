@@ -20,6 +20,53 @@ interface BrowseResult {
 
 type BrowseResponse = BrowseResult & ApiErrorPayload;
 
+/**
+ * A folder expanded in place: its listing, the root listing generation it was
+ * fetched under (`gen`), and the reveal the root listing was fetched for at
+ * the time (`tag`). A listing whose `gen` is behind the root's is shown until
+ * its refresh lands.
+ */
+type ChildListing =
+  | { status: 'loading'; gen: number; tag: number | null; since: number }
+  | { status: 'ok'; data: BrowseResult; gen: number; tag: number | null }
+  | { status: 'error'; message: string; gen: number; tag: number | null };
+
+/** Which folders are expanded in place, kept above the panel since it unmounts when hidden. */
+export interface ExplorerTreeMemory {
+  expanded: string[];
+  /** Expanded folders whose "N other files" line is open. */
+  otherOpen: string[];
+}
+
+/** Indent per level below the folder on screen. */
+const INDENT_PX = 12;
+/** The chevron's column on a folder row; files beside folders leave it blank. */
+const CHEVRON_PX = 16;
+const BASE_PAD_PX = 6;
+
+/** Left padding of a row `depth` levels below the folder on screen. */
+function rowPad(depth: number, withGutter: boolean): number {
+  // A folder with no subfolders keeps the plain 12px.
+  if (depth === 0 && !withGutter) return 12;
+  return BASE_PAD_PX + depth * INDENT_PX + (withGutter ? CHEVRON_PX : 0);
+}
+
+/**
+ * The folders from just below `root` down to `dir`, outermost first, or null
+ * when `dir` is not strictly inside `root`.
+ */
+function foldersBelow(root: string, dir: string): string[] | null {
+  const chain: string[] = [];
+  let d = dir;
+  for (let i = 0; i < 256 && d && d !== root; i++) {
+    chain.unshift(d);
+    const up = getParentDir(d);
+    if (up === d) return null;
+    d = up;
+  }
+  return d === root && chain.length > 0 ? chain : null;
+}
+
 const LOADING_INDICATOR_DELAY_MS = 300;
 
 const OTHER_FILES_OPEN_KEY = 'md-redline-explorer-other-files-open';
@@ -78,10 +125,13 @@ function NameFieldRow({
   initial,
   mode,
   currentName,
+  pad = 12,
   onCommit,
   onCancel,
 }: {
   initial: string;
+  /** Left padding, so the field sits where its row did. */
+  pad?: number;
   mode: 'create' | 'rename';
   currentName?: string;
   onCommit: (name: string) => Promise<FileActionResult>;
@@ -128,7 +178,10 @@ function NameFieldRow({
 
   return (
     <div>
-      <div className="w-full px-3 py-1.5 text-xs flex items-center gap-2">
+      <div
+        className="w-full pr-3 py-1.5 text-xs flex items-center gap-2"
+        style={{ paddingLeft: pad }}
+      >
         <svg
           className="w-3.5 h-3.5 shrink-0 text-content-muted"
           fill="none"
@@ -175,7 +228,8 @@ function NameFieldRow({
       {error && (
         <div
           role="alert"
-          className="pl-[2.125rem] pr-3 pb-1 text-[11px] leading-snug text-danger-text"
+          className="pr-3 pb-1 text-[11px] leading-snug text-danger-text"
+          style={{ paddingLeft: pad + 22 }}
         >
           {error}
         </div>
@@ -247,6 +301,10 @@ interface Props {
   memory?: () => ExplorerMemory | null;
   /** Reports each folder the panel lists. */
   onRemember?: (memory: ExplorerMemory) => void;
+  /** Which folders were left expanded in place. */
+  treeMemory?: () => ExplorerTreeMemory | null;
+  /** Reports each change to the expanded folders. */
+  onTreeChange?: (tree: ExplorerTreeMemory) => void;
   /** New file and rename from the explorer, plus the Delete key. Absent: the feature is off. */
   fileActions?: ExplorerFileActions;
   /** Bumped by the app after an action made elsewhere: re-lists the folder on screen. */
@@ -281,6 +339,8 @@ export function FileExplorer({
   grantedDir = null,
   memory,
   onRemember,
+  treeMemory,
+  onTreeChange,
   fileActions,
   listingNonce = 0,
   renameRequest = null,
@@ -331,12 +391,18 @@ export function FileExplorer({
     failsAfter: number;
   } | null>(null);
   const failedListingsRef = useRef(0);
-  const pendingRenamePathRef = useRef<{ path: string; after: BrowseResult | null } | null>(null);
-  const pendingFlashPathRef = useRef<{ path: string; after: BrowseResult | null } | null>(null);
   const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingFocusPathRef = useRef<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  // The listing on its way, to ask for again on a refresh instead of cancelling it.
+  const inflightRef = useRef<{
+    dir?: string;
+    forRevealNonce?: number;
+    onFail?: () => void;
+  } | null>(null);
+  // Counts root listings; an expanded folder fetched under an older one is stale.
+  const rootGenRef = useRef(0);
   const activeFileRef = useRef<HTMLButtonElement | null>(null);
   const revealFileRef = useRef<HTMLButtonElement | null>(null);
   // A reveal applies once. The app keeps `revealPath` set after the reveal
@@ -368,6 +434,7 @@ export function FileExplorer({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    inflightRef.current = { dir, forRevealNonce, onFail };
     // What placed the panel when this listing was asked for: a listing that
     // lands after the app has moved the panel on is not where it was left.
     const placed = placedRef.current;
@@ -391,11 +458,14 @@ export function FileExplorer({
         }
         throw new Error(getApiErrorMessage(res, result, 'Failed to browse'));
       }
+      // A later browse owns the panel now, even if this one's body was read.
+      if (abortRef.current !== controller) return;
+      rootGenRef.current++;
       setData(result);
       dataRevealNonceRef.current = forRevealNonce ?? null;
       rememberRef.current?.({ dir: result.dir, ...placed });
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || abortRef.current !== controller) return;
       failedListingsRef.current++;
       if (onFail) {
         onFail();
@@ -418,11 +488,235 @@ export function FileExplorer({
         setErrorKind('generic');
       }
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (abortRef.current === controller) {
+        inflightRef.current = null;
+        if (!controller.signal.aborted) setLoading(false);
+      }
     }
   }, []);
 
+  /**
+   * Lists the folder on screen again, or, while a listing is on its way, asks
+   * for that one again, so a refresh never cancels a reveal's or a
+   * navigation's listing.
+   */
+  const refreshRoot = useCallback(() => {
+    const going = inflightRef.current;
+    if (going) {
+      browse(going.dir, going.forRevealNonce, going.onFail);
+      return;
+    }
+    const shown = dataRef.current;
+    if (shown) browse(shown.dir, dataRevealNonceRef.current ?? undefined);
+  }, [browse]);
+
+  // ── Folders expanded in place ──────────────────────────────────────────
+  const scrollToChildOtherRef = useRef<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(
+    () => new Set(treeMemory?.()?.expanded ?? []),
+  );
+  const [childOtherOpen, setChildOtherOpen] = useState<Set<string>>(
+    () => new Set(treeMemory?.()?.otherOpen ?? []),
+  );
+  const [childListings, setChildListings] = useState<Record<string, ChildListing>>({});
+  // The latest request per folder; an answer to an older one is dropped.
+  const childRequestRef = useRef(new Map<string, { seq: number; gen: number }>());
+  const childSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const treeChangeRef = useRef(onTreeChange);
+  treeChangeRef.current = onTreeChange;
+  useEffect(() => {
+    treeChangeRef.current?.({ expanded: [...expanded], otherOpen: [...childOtherOpen] });
+  }, [expanded, childOtherOpen]);
+
+  const loadChild = useCallback(async (dir: string, gen: number, tag: number | null) => {
+    const seq = ++childSeqRef.current;
+    childRequestRef.current.set(dir, { seq, gen });
+    setChildListings((prev) =>
+      prev[dir]
+        ? prev
+        : { ...prev, [dir]: { status: 'loading', gen: -1, tag: null, since: Date.now() } },
+    );
+    let next: ChildListing;
+    try {
+      const res = await fetch(`/api/browse?dir=${encodeURIComponent(dir)}`);
+      const result = await readJsonResponse<BrowseResponse>(res);
+      if (res.ok && result) {
+        next = { status: 'ok', data: result, gen, tag };
+      } else {
+        const message =
+          res.status === 403
+            ? 'No access to this folder'
+            : getApiErrorMessage(res, result, 'Could not list this folder');
+        next = { status: 'error', message, gen, tag };
+      }
+    } catch {
+      next = { status: 'error', message: 'Could not list this folder', gen, tag };
+    }
+    if (!mountedRef.current || childRequestRef.current.get(dir)?.seq !== seq) return;
+    childRequestRef.current.delete(dir);
+    setChildListings((prev) => ({ ...prev, [dir]: next }));
+  }, []);
+
+  /** Calls `visit` for each expanded folder whose row is on screen, outermost first. */
+  const forEachShownExpanded = useCallback(
+    (visit: (dir: string) => void) => {
+      if (!data) return;
+      const walk = (dirs: { path: string }[]) => {
+        for (const d of dirs) {
+          if (!expanded.has(d.path)) continue;
+          visit(d.path);
+          const entry = childListings[d.path];
+          if (entry?.status === 'ok') walk(entry.data.directories);
+        }
+      };
+      walk(data.directories);
+    },
+    [data, expanded, childListings],
+  );
+
+  // The one place expanded folders are listed: each one on screen is fetched
+  // once per root listing (a navigation, a refresh, a reveal), as it comes
+  // into view, tagged with the reveal that root listing was fetched for.
+  useEffect(() => {
+    const gen = rootGenRef.current;
+    const tag = dataRevealNonceRef.current;
+    forEachShownExpanded((dir) => {
+      if (childListings[dir]?.gen === gen) return;
+      if (childRequestRef.current.get(dir)?.gen === gen) return;
+      void loadChild(dir, gen, tag);
+    });
+  }, [forEachShownExpanded, childListings, loadChild]);
+
+  // "Loading…" under an expanded folder only once its own first listing has
+  // taken LOADING_INDICATOR_DELAY_MS; a re-render is asked for at the next
+  // such moment.
+  const [loadingTick, setLoadingTick] = useState(0);
+  let nextSlowAt = Infinity;
+  forEachShownExpanded((dir) => {
+    const entry = childListings[dir];
+    if (entry?.status !== 'loading') return;
+    const at = entry.since + LOADING_INDICATOR_DELAY_MS;
+    if (at > Date.now()) nextSlowAt = Math.min(nextSlowAt, at);
+  });
+  useEffect(() => {
+    if (nextSlowAt === Infinity) return;
+    const timer = window.setTimeout(
+      () => setLoadingTick((n) => n + 1),
+      // A margin, so the render it asks for is past the moment, not a hair before.
+      Math.max(0, nextSlowAt - Date.now()) + 5,
+    );
+    return () => window.clearTimeout(timer);
+  }, [nextSlowAt, loadingTick]);
+
+  // Opening an expanded folder's other files by click brings the first into view.
+  useEffect(() => {
+    const dir = scrollToChildOtherRef.current;
+    if (!dir || !childOtherOpen.has(dir)) return;
+    scrollToChildOtherRef.current = null;
+    const row = Array.from(
+      listRef.current?.querySelectorAll<HTMLElement>('[data-first-other-of]') ?? [],
+    ).find((el) => el.dataset.firstOtherOf === dir);
+    row?.scrollIntoView({ block: 'nearest' });
+  }, [childOtherOpen]);
+
+  const toggleExpanded = useCallback((dir: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(dir)) next.delete(dir);
+      else next.add(dir);
+      return next;
+    });
+    // Opening always lists the folder afresh. A first listing still on its
+    // way is forgotten, answer and all, so it cannot sit as "loading".
+    setChildListings((prev) => {
+      const entry = prev[dir];
+      if (!entry) return prev;
+      if (entry.status === 'loading') {
+        const next = { ...prev };
+        delete next[dir];
+        return next;
+      }
+      return entry.gen === -1 ? prev : { ...prev, [dir]: { ...entry, gen: -1 } };
+    });
+    childRequestRef.current.delete(dir);
+  }, []);
+
+  /** The listing of `dir` as on screen: the folder on screen, or an expanded folder shown. */
+  const listingFor = useCallback(
+    (dir: string): BrowseResult | null => {
+      if (!data) return null;
+      if (dir === data.dir) return data;
+      let found: BrowseResult | null = null;
+      forEachShownExpanded((d) => {
+        const entry = childListings[d];
+        if (d === dir && entry?.status === 'ok') found = entry.data;
+      });
+      return found;
+    },
+    [data, childListings, forEachShownExpanded],
+  );
+  const listingForRef = useRef(listingFor);
+  listingForRef.current = listingFor;
+
+  const revealPathRef = useRef(revealPath);
+  revealPathRef.current = revealPath;
+  // A reveal served in place: the folder on screen stays, and the folders down
+  // to the file are expanded. `chain` runs from just below `root` to the file's
+  // folder.
+  const inPlaceRevealRef = useRef<{
+    nonce: number;
+    root: string;
+    chain: string[];
+    /** Failed listings before it began; one more spends it. */
+    failsAt: number;
+  } | null>(null);
+  // The reveal the effect below last acted on, so a later placement does not
+  // serve an older pending reveal in place again.
+  const handledRevealRef = useRef<number | null>(null);
+  // The placement a pending reveal came with: a later one (a file opened from
+  // outside, an opened folder) moves the panel on and spends it.
+  const revealPlacementRef = useRef<number | null>(null);
+  // The reveal that fell back to listing the file's own folder.
+  const revealFallbackRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    // A reveal of a file below the folder on screen, while the panel shows
+    // it, opens the folders down to the file instead of leaving this folder.
+    // A hidden panel (no listing yet) goes to the file's folder as before.
+    const shown = dataRef.current;
+    const target = revealPathRef.current;
+    const newReveal = revealNonce !== handledRevealRef.current;
+    handledRevealRef.current = revealNonce;
+    if (newReveal) revealPlacementRef.current = placement;
+    if (shown && target && newReveal && revealNonce !== consumedRevealRef.current) {
+      const chain = foldersBelow(shown.dir, getParentDir(target));
+      if (chain) {
+        inPlaceRevealRef.current = {
+          nonce: revealNonce,
+          root: shown.dir,
+          chain,
+          failsAt: failedListingsRef.current,
+        };
+        setExpanded((prev) => {
+          if (chain.every((d) => prev.has(d))) return prev;
+          const next = new Set(prev);
+          for (const d of chain) next.add(d);
+          return next;
+        });
+        browse(shown.dir, revealNonce);
+        return () => {
+          abortRef.current?.abort();
+        };
+      }
+    }
     // Back where the reader left the panel, unless the app moved it since
     // (a reveal, a file opened from outside).
     const left = memoryRef.current?.();
@@ -457,40 +751,175 @@ export function FileExplorer({
     browse(startFolderRefusedRef.current && granted ? granted : denied);
   }, [grantNonce, browse]);
 
+  // Pending rename and flash requests wait for the reveal they came with.
+  // One that came with no reveal of a file waits for the next listing instead.
+  type PendingRequest = {
+    path: string;
+    nonce: number;
+    failsAfter: number;
+    after: BrowseResult | null;
+  };
+  const pendingRenameRef = useRef<PendingRequest | null>(null);
+  const pendingFlashRef = useRef<PendingRequest | null>(null);
+
+  /** A reveal ended: serve or drop the requests that waited for it. */
+  const settleRequests = useCallback((nonce: number, found: BrowseResult | null) => {
+    const rename = pendingRenameRef.current;
+    if (rename && rename.nonce === nonce) {
+      pendingRenameRef.current = null;
+      if (found?.files.some((f) => f.path === rename.path)) {
+        setField({ kind: 'rename', path: rename.path });
+      }
+    }
+    const flash = pendingFlashRef.current;
+    if (flash && flash.nonce === nonce) {
+      pendingFlashRef.current = null;
+      if (found?.files.some((f) => f.path === flash.path)) setDupFlashPath(flash.path);
+    }
+  }, []);
+
+  /**
+   * Where a pending reveal stands: the listing of the revealed file's folder,
+   * fetched for this reveal ('ready'); not yet ('wait'); or a folder on the
+   * way down that is gone or refused ('fallback').
+   */
+  const revealProgress = useCallback(
+    (
+      nonce: number,
+      fileDir: string,
+    ):
+      | { kind: 'ready'; listing: BrowseResult }
+      | { kind: 'wait' }
+      | { kind: 'fallback' }
+      | { kind: 'abandon' }
+      | { kind: 'adopt'; chain: string[] } => {
+      if (!data) return { kind: 'wait' };
+      if (revealPlacementRef.current !== placedRef.current.placement) return { kind: 'abandon' };
+      const rootFresh = dataRevealNonceRef.current === nonce;
+      if (data.dir === fileDir)
+        return rootFresh ? { kind: 'ready', listing: data } : { kind: 'wait' };
+      const inPlace = inPlaceRevealRef.current?.nonce === nonce ? inPlaceRevealRef.current : null;
+      if (!inPlace) {
+        // A panel that came back mid-reveal resumed the folder it was served
+        // in: carry on in place from there. Any other listing (a later
+        // placement, or the fallback's own listing still on its way) leaves
+        // the reveal waiting for its folder, as before.
+        if (!rootFresh || revealFallbackRef.current === nonce) return { kind: 'wait' };
+        const chain = foldersBelow(data.dir, fileDir);
+        return chain ? { kind: 'adopt', chain } : { kind: 'wait' };
+      }
+      // The reader went elsewhere, or the listing for it failed: spent.
+      if (inPlace.root !== data.dir || failedListingsRef.current !== inPlace.failsAt) {
+        return { kind: 'abandon' };
+      }
+      if (!rootFresh) return { kind: 'wait' };
+      let parent: BrowseResult = data;
+      for (const dir of inPlace.chain) {
+        if (!parent.directories.some((d) => d.path === dir)) return { kind: 'fallback' };
+        // The reader closed a folder on the way: they moved on.
+        if (!expanded.has(dir)) return { kind: 'abandon' };
+        const entry = childListings[dir];
+        if (!entry || entry.tag !== nonce || entry.gen !== rootGenRef.current) {
+          return { kind: 'wait' };
+        }
+        if (entry.status === 'error') return { kind: 'fallback' };
+        if (entry.status !== 'ok') return { kind: 'wait' };
+        parent = entry.data;
+      }
+      return { kind: 'ready', listing: parent };
+    },
+    // `error` re-runs it when a listing fails.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data, expanded, childListings, error],
+  );
+
+  // The last listing and active file the panel scrolled for: opening a folder
+  // or a folder's listing landing must not pull the list back to the active
+  // file. While the active file's row waits on an open folder's listing,
+  // the scroll stays owed.
+  const scrolledForRef = useRef<{
+    data: BrowseResult | null;
+    active: string | null;
+    found: boolean;
+  }>({ data: null, active: null, found: false });
+
   // Keep the open file visible when the listing changes or a reveal lands, so
   // it is not stranded below the fold in a long directory. A revealed file that
-  // is not the active one gets a brief flash so the eye can find it.
+  // is not the active one gets a brief flash so the eye can find it. A reveal
+  // is served only by a listing of the file's folder fetched for it, so a row
+  // in an older listing cannot spend it.
   useEffect(() => {
     if (!data) return;
     const revealPending = revealNonce !== consumedRevealRef.current;
-    const revealed = revealPending ? revealFileRef.current : null;
-    const target = revealed ?? activeFileRef.current;
-    target?.scrollIntoView({ block: 'nearest' });
-    if (!revealed) {
-      // The listing for the revealed file's own directory has arrived without
-      // it (deleted, filtered out), so the request is spent. Retiring it here
-      // stops a long-dead reveal from firing if that row ever appears later.
-      // A listing for some other directory means the browse is still in
-      // flight, so the reveal stays pending.
-      // Only retire against the listing this reveal actually fetched: the
-      // effect also runs against whatever was already on screen, which for a
-      // newly created file does not contain it yet.
-      const listingIsForThisReveal = dataRevealNonceRef.current === revealNonce;
-      if (
-        revealPending &&
-        revealPath &&
-        listingIsForThisReveal &&
-        data.dir === getParentDir(revealPath)
-      ) {
+    if (revealPending && revealPath) {
+      const progress = revealProgress(revealNonce, getParentDir(revealPath));
+      if (progress.kind === 'adopt') {
+        inPlaceRevealRef.current = {
+          nonce: revealNonce,
+          root: data.dir,
+          chain: progress.chain,
+          failsAt: failedListingsRef.current,
+        };
+        setExpanded((prev) => {
+          if (progress.chain.every((d) => prev.has(d))) return prev;
+          const next = new Set(prev);
+          for (const d of progress.chain) next.add(d);
+          return next;
+        });
+        return;
+      }
+      if (progress.kind === 'fallback') {
+        // A folder on the way is not listed (a dot folder, gone, refused):
+        // list the file's own folder, as a reveal of a hidden panel does.
+        if (revealFallbackRef.current !== revealNonce) {
+          revealFallbackRef.current = revealNonce;
+          inPlaceRevealRef.current = null;
+          browse(getParentDir(revealPath), revealNonce);
+        }
+      } else if (progress.kind === 'abandon') {
         consumedRevealRef.current = revealNonce;
         onRevealConsumed?.(revealNonce);
+        settleRequests(revealNonce, null);
+      } else if (progress.kind === 'ready') {
+        consumedRevealRef.current = revealNonce;
+        onRevealConsumed?.(revealNonce);
+        settleRequests(revealNonce, progress.listing);
+        const row = revealFileRef.current;
+        if (row && progress.listing.files.some((f) => f.path === revealPath)) {
+          row.scrollIntoView({ block: 'nearest' });
+          setFlashPath(revealPath === activeFilePath ? null : revealPath);
+          scrolledForRef.current = { data, active: activeFilePath, found: true };
+          return;
+        }
+        // The file's folder arrived without it (deleted, filtered out): the
+        // reveal is spent, so it cannot fire if that row appears later.
       }
-      return;
     }
-    consumedRevealRef.current = revealNonce;
-    onRevealConsumed?.(revealNonce);
-    setFlashPath(revealPath === activeFilePath ? null : (revealPath ?? null));
-  }, [data, activeFilePath, revealPath, revealNonce, onRevealConsumed]);
+    const last = scrolledForRef.current;
+    if (last.data === data && last.active === activeFilePath && last.found) return;
+    const row = activeFileRef.current;
+    // Owed only while the file sits in open folders whose listing is on its
+    // way; opening a closed folder that holds it is the reader's own move.
+    const chain =
+      !row && activeFilePath && data ? foldersBelow(data.dir, getParentDir(activeFilePath)) : null;
+    const owed =
+      !!chain &&
+      chain.every((d) => expanded.has(d)) &&
+      chain.some((d) => childListings[d]?.status !== 'ok');
+    scrolledForRef.current = { data, active: activeFilePath, found: !owed };
+    row?.scrollIntoView({ block: 'nearest' });
+  }, [
+    data,
+    childListings,
+    expanded,
+    activeFilePath,
+    revealPath,
+    revealNonce,
+    onRevealConsumed,
+    revealProgress,
+    settleRequests,
+    browse,
+  ]);
 
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -501,15 +930,16 @@ export function FileExplorer({
     if (!fileActions) setField(null);
   }, [fileActions]);
 
-  // A field belongs to the folder it was opened in; listing another one drops it.
+  // A field belongs to the folder it was opened in; once that folder is no
+  // longer on screen (another folder listed, or it was collapsed) it goes.
   useEffect(() => {
     if (!data) return;
     setField((f) => {
       if (!f) return f;
       const home = f.kind === 'create' ? f.dir : getParentDir(f.path);
-      return home === data.dir ? f : null;
+      return listingFor(home) ? f : null;
     });
-  }, [data]);
+  }, [data, listingFor]);
 
   // Requests from the app wait for a listing that can show them. A request
   // already present at mount is fresh (nonces start above 0); the app clears
@@ -536,30 +966,44 @@ export function FileExplorer({
   useEffect(() => {
     if (!renameRequest || renameRequest.nonce === lastRenameNonceRef.current) return;
     lastRenameNonceRef.current = renameRequest.nonce;
-    const shown = dataRef.current;
-    if (shown?.files.some((f) => f.path === renameRequest.path)) {
-      setField({ kind: 'rename', path: renameRequest.path });
-    } else {
-      pendingRenamePathRef.current = { path: renameRequest.path, after: shown };
+    const { path } = renameRequest;
+    pendingRenameRef.current = null;
+    if (listingForRef.current(getParentDir(path))?.files.some((f) => f.path === path)) {
+      setField({ kind: 'rename', path });
+      return;
     }
+    // Otherwise it waits for the reveal it came with, or the next listing.
+    const nonce = placedRef.current.revealNonce;
+    pendingRenameRef.current = {
+      path,
+      nonce,
+      failsAfter: failedListingsRef.current,
+      after: dataRef.current,
+    };
   }, [renameRequest]);
   useEffect(() => {
     if (!flashRequest || flashRequest.nonce === lastFlashNonceRef.current) return;
     lastFlashNonceRef.current = flashRequest.nonce;
     setDupFlashPath(null);
-    const shown = dataRef.current;
-    if (shown?.files.some((f) => f.path === flashRequest.path)) {
-      setDupFlashPath(flashRequest.path);
-    } else {
-      pendingFlashPathRef.current = { path: flashRequest.path, after: shown };
+    const { path } = flashRequest;
+    pendingFlashRef.current = null;
+    if (listingForRef.current(getParentDir(path))?.files.some((f) => f.path === path)) {
+      setDupFlashPath(path);
+      return;
     }
+    const nonce = placedRef.current.revealNonce;
+    pendingFlashRef.current = {
+      path,
+      nonce,
+      failsAfter: failedListingsRef.current,
+      after: dataRef.current,
+    };
   }, [flashRequest]);
   useEffect(() => {
     if (listingNonce === lastListingNonceRef.current) return;
     lastListingNonceRef.current = listingNonce;
-    const dir = dataRef.current?.dir;
-    if (dir) browse(dir);
-  }, [listingNonce, browse]);
+    refreshRoot();
+  }, [listingNonce, refreshRoot]);
   // Applies whatever request is waiting once the listing on screen has its target.
   useEffect(() => {
     const create = pendingCreateDirRef.current;
@@ -569,21 +1013,41 @@ export function FileExplorer({
       pendingCreateDirRef.current = null;
       if (create.dir === data.dir) openCreateField(create.dir);
     }
-    if (!data) return;
-    const rename = pendingRenamePathRef.current;
-    if (rename !== null && rename.after !== data) {
-      pendingRenamePathRef.current = null;
-      if (data.files.some((f) => f.path === rename.path)) {
-        setField({ kind: 'rename', path: rename.path });
+    // A request whose reveal failed or was replaced by a newer one is dropped.
+    for (const ref of [pendingRenameRef, pendingFlashRef]) {
+      const pending = ref.current;
+      if (
+        pending &&
+        (failedListingsRef.current !== pending.failsAfter ||
+          pending.nonce !== placedRef.current.revealNonce)
+      ) {
+        ref.current = null;
       }
     }
-    const flash = pendingFlashPathRef.current;
-    if (flash !== null && flash.after !== data) {
-      pendingFlashPathRef.current = null;
-      if (data.files.some((f) => f.path === flash.path)) setDupFlashPath(flash.path);
+    if (!data) return;
+    // No reveal of a file on its way: the next listing decides.
+    const revealing =
+      revealPathRef.current !== undefined &&
+      placedRef.current.revealNonce !== consumedRevealRef.current;
+    if (!revealing) {
+      for (const ref of [pendingRenameRef, pendingFlashRef]) {
+        const pending = ref.current;
+        if (pending && pending.after !== data) {
+          settleRequests(pending.nonce, listingFor(getParentDir(pending.path)));
+        }
+      }
     }
     focusPendingRow();
-  }, [data, error, flashRequest, renameRequest, createRequest]);
+  }, [
+    data,
+    childListings,
+    error,
+    flashRequest,
+    renameRequest,
+    createRequest,
+    listingFor,
+    settleRequests,
+  ]);
   useEffect(() => {
     if (!dupFlashPath) return;
     const timer = window.setTimeout(() => setDupFlashPath(null), 1600);
@@ -785,37 +1249,7 @@ export function FileExplorer({
           )}
 
           {/* Directories */}
-          {data.directories.map((dir) => (
-            <button
-              key={dir.path}
-              onClick={() => browse(dir.path)}
-              onKeyDown={(e) => {
-                openMenuFromKey(e, { type: 'directory', path: dir.path, name: dir.name });
-              }}
-              onContextMenu={(e) => {
-                if (!onCtxMenu) return;
-                e.preventDefault();
-                if (trailsKeyMenu()) return;
-                onCtxMenu({ type: 'directory', path: dir.path, name: dir.name, ...menuAnchor(e) });
-              }}
-              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-tint transition-colors"
-            >
-              <svg
-                className="w-3.5 h-3.5 text-warning shrink-0"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"
-                />
-              </svg>
-              <span className="text-content truncate">{dir.name}</span>
-            </button>
-          ))}
+          {data.directories.map((dir) => renderDirRow(dir, 0))}
 
           {/* The new file's name field, after the folders */}
           {fileActions && field?.kind === 'create' && field.dir === data.dir && (
@@ -823,6 +1257,7 @@ export function FileExplorer({
               key="new-file"
               mode="create"
               initial={field.name}
+              pad={rowPad(0, data.directories.length > 0)}
               onCommit={(name) => commitField(fileActions.create(field.dir, name))}
               onCancel={() => {
                 setField(null);
@@ -832,105 +1267,10 @@ export function FileExplorer({
           )}
 
           {/* Files */}
-          {data.files.map((file) => {
-            const isActive = file.path === activeFilePath;
-            if (fileActions && field?.kind === 'rename' && field.path === file.path) {
-              return (
-                <NameFieldRow
-                  key={file.path}
-                  mode="rename"
-                  initial={file.name}
-                  currentName={file.name}
-                  onCommit={(name) => commitField(fileActions.rename(file.path, name), true)}
-                  onCancel={() => {
-                    setField(null);
-                    pendingFocusPathRef.current = file.path;
-                    requestAnimationFrame(() => focusPendingRow());
-                  }}
-                />
-              );
-            }
-            return (
-              <button
-                data-file-path={file.path}
-                key={file.path}
-                ref={(el) => {
-                  // A row can be both the reveal target and the active file, so
-                  // claim each ref independently. An either/or ternary left
-                  // activeFileRef null for that row, and the effect above then
-                  // had nothing to scroll to for the rest of the session.
-                  if (file.path === revealPath) revealFileRef.current = el;
-                  if (isActive) activeFileRef.current = el;
-                }}
-                onClick={(e) => {
-                  if (onOpenFileInBackground && isBackgroundOpenClick(e)) {
-                    onOpenFileInBackground(file.path);
-                  } else {
-                    onOpenFile(file.path);
-                  }
-                }}
-                // A middle press would start autoscroll on Windows and Linux.
-                onMouseDown={(e) => {
-                  if (e.button === 1 && onOpenFileInBackground) e.preventDefault();
-                }}
-                onAuxClick={(e) => {
-                  if (e.button !== 1 || !onOpenFileInBackground) return;
-                  e.preventDefault();
-                  onOpenFileInBackground(file.path);
-                }}
-                onContextMenu={(e) => {
-                  if (!onCtxMenu) return;
-                  e.preventDefault();
-                  if (trailsKeyMenu()) return;
-                  onCtxMenu({ type: 'file', path: file.path, name: file.name, ...menuAnchor(e) });
-                }}
-                onKeyDown={(e) => {
-                  // The menu exists with the setting off; only F2 and Delete need it.
-                  if (openMenuFromKey(e, { type: 'file', path: file.path, name: file.name }))
-                    return;
-                  if (!fileActions || field) return;
-                  if (e.key === 'F2') {
-                    e.preventDefault();
-                    setField({ kind: 'rename', path: file.path });
-                  } else if (
-                    (e.key === 'Delete' || (e.key === 'Backspace' && e.metaKey)) &&
-                    fileActions.trash
-                  ) {
-                    e.preventDefault();
-                    fileActions.trash(file.path);
-                  }
-                }}
-                className={`w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 transition-colors ${
-                  file.path === dupFlashPath ? 'explorer-row-flash ' : ''
-                }${
-                  isActive
-                    ? 'bg-primary-bg text-primary-text font-medium'
-                    : file.path === flashPath
-                      ? 'bg-tint text-content font-medium'
-                      : 'text-content hover:bg-tint'
-                }`}
-                title={file.path}
-              >
-                <svg
-                  className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-primary-text' : 'text-content-muted'}`}
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"
-                  />
-                </svg>
-                <span className="truncate">{file.name}</span>
-              </button>
-            );
-          })}
+          {data.files.map((file) => renderFileRow(file, 0, data.directories.length > 0))}
 
           {/* Empty state */}
-          {data.directories.length === 0 && data.files.length === 0 && (
+          {data.directories.length === 0 && data.files.length === 0 && otherCount === 0 && (
             <div className="px-3 py-6 text-center text-[10px] text-content-muted">
               No markdown files
             </div>
@@ -1032,21 +1372,266 @@ export function FileExplorer({
     request: Promise<FileActionResult>,
     focusResult = false,
   ): Promise<FileActionResult> {
+    const openedWith = field;
     const result = await request;
     if (result.ok) {
-      setField(null);
+      // Only the field this commit came from; a newer one stays open.
+      setField((f) => (f === openedWith ? null : f));
       if (focusResult) pendingFocusPathRef.current = result.path;
-      const dir = dataRef.current?.dir;
-      if (dir) browse(dir);
+      // Re-lists the folder on screen, and with it every expanded folder.
+      refreshRoot();
     }
     return result;
   }
 
-  function renderOtherRow(file: { name: string; path: string }, first: boolean) {
+  /**
+   * A folder row. A click opens or closes it in place; the second click of a
+   * double-click goes into it instead (leaving it as it was), as the folder
+   * menu's Open in Explorer does.
+   */
+  function renderDirRow(dir: { name: string; path: string }, depth: number) {
+    const isOpen = expanded.has(dir.path);
+    return (
+      <div key={dir.path}>
+        <button
+          type="button"
+          data-folder-path={dir.path}
+          aria-expanded={isOpen}
+          onClick={(e) => {
+            // The chevron only ever opens and closes, however fast it is clicked.
+            const onChevron = (e.target as Element).closest?.('[data-chevron]');
+            if (e.detail === 2 && !onChevron) {
+              toggleExpanded(dir.path);
+              browse(dir.path);
+            } else if (e.detail <= 1 || onChevron) {
+              toggleExpanded(dir.path);
+            }
+          }}
+          onKeyDown={(e) => {
+            openMenuFromKey(e, { type: 'directory', path: dir.path, name: dir.name });
+          }}
+          onContextMenu={(e) => {
+            if (!onCtxMenu) return;
+            e.preventDefault();
+            if (trailsKeyMenu()) return;
+            onCtxMenu({ type: 'directory', path: dir.path, name: dir.name, ...menuAnchor(e) });
+          }}
+          title={`Double-click to open ${dir.name}`}
+          className="w-full text-left pr-3 py-1.5 text-xs flex items-center gap-2 select-none hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+          style={{ paddingLeft: BASE_PAD_PX + depth * INDENT_PX }}
+        >
+          <span
+            data-chevron
+            className="shrink-0 -mr-2 flex items-center justify-center text-content-secondary"
+            style={{ width: CHEVRON_PX }}
+            aria-hidden
+          >
+            <svg
+              className={`w-3.5 h-3.5 transition-transform ${isOpen ? 'rotate-90' : ''}`}
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2.25}
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+          </span>
+          <svg
+            className="w-3.5 h-3.5 text-warning shrink-0"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={2}
+            aria-hidden
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"
+            />
+          </svg>
+          <span className="text-content truncate">{dir.name}</span>
+        </button>
+        {isOpen && renderChildren(dir.path, depth + 1)}
+      </div>
+    );
+  }
+
+  /** What an expanded folder holds, one level below its row. */
+  function renderChildren(dir: string, depth: number) {
+    const listing = childListings[dir];
+    const note = (text: string, tone: 'muted' | 'danger' = 'muted') => (
+      <div
+        className={`py-1.5 pr-3 text-[11px] ${tone === 'danger' ? 'text-danger' : 'text-content-muted'}`}
+        style={{ paddingLeft: rowPad(depth, true) }}
+      >
+        {text}
+      </div>
+    );
+    if (!listing) return null;
+    if (listing.status === 'loading') {
+      // Said only once it is slow, as the folder on screen does.
+      return Date.now() - listing.since >= LOADING_INDICATOR_DELAY_MS ? note('Loading…') : null;
+    }
+    if (listing.status === 'error') return note(listing.message, 'danger');
+    const { directories, files, otherFiles = [] } = listing.data;
+    const othersOpen = childOtherOpen.has(dir);
+    return (
+      <>
+        {directories.map((d) => renderDirRow(d, depth))}
+        {files.map((f) => renderFileRow(f, depth, true))}
+        {directories.length === 0 &&
+          files.length === 0 &&
+          otherFiles.length === 0 &&
+          note('Empty folder')}
+        {otherFiles.length > 0 && (
+          <>
+            <button
+              type="button"
+              aria-expanded={othersOpen}
+              onClick={() => {
+                if (!othersOpen) scrollToChildOtherRef.current = dir;
+                setChildOtherOpen((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(dir)) next.delete(dir);
+                  else next.add(dir);
+                  return next;
+                });
+              }}
+              style={{ paddingLeft: rowPad(depth, true) }}
+              className="w-full text-left pr-3 py-1.5 text-[11px] flex items-center gap-2 text-content-muted hover:text-content-secondary hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+            >
+              <svg
+                className={`w-3.5 h-3.5 shrink-0 transition-transform ${othersOpen ? 'rotate-90' : ''}`}
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+                aria-hidden
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+              </svg>
+              {otherFiles.length} other {otherFiles.length === 1 ? 'file' : 'files'}
+            </button>
+            {othersOpen &&
+              otherFiles.map((f, i) => renderOtherRow(f, false, depth, i === 0 ? dir : undefined))}
+          </>
+        )}
+      </>
+    );
+  }
+
+  function renderFileRow(file: { name: string; path: string }, depth: number, gutter: boolean) {
+    const isActive = file.path === activeFilePath;
+    if (fileActions && field?.kind === 'rename' && field.path === file.path) {
+      return (
+        <NameFieldRow
+          key={file.path}
+          mode="rename"
+          initial={file.name}
+          currentName={file.name}
+          pad={rowPad(depth, gutter)}
+          onCommit={(name) => commitField(fileActions.rename(file.path, name), true)}
+          onCancel={() => {
+            setField(null);
+            pendingFocusPathRef.current = file.path;
+            requestAnimationFrame(() => focusPendingRow());
+          }}
+        />
+      );
+    }
+    return (
+      <button
+        data-file-path={file.path}
+        aria-current={isActive ? 'true' : undefined}
+        key={file.path}
+        ref={(el) => {
+          // A row can be both the reveal target and the active file, so
+          // claim each ref independently. An either/or ternary left
+          // activeFileRef null for that row, and the effect above then
+          // had nothing to scroll to for the rest of the session.
+          if (file.path === revealPath) revealFileRef.current = el;
+          if (isActive) activeFileRef.current = el;
+        }}
+        onClick={(e) => {
+          if (onOpenFileInBackground && isBackgroundOpenClick(e)) {
+            onOpenFileInBackground(file.path);
+          } else {
+            onOpenFile(file.path);
+          }
+        }}
+        // A middle press would start autoscroll on Windows and Linux.
+        onMouseDown={(e) => {
+          if (e.button === 1 && onOpenFileInBackground) e.preventDefault();
+        }}
+        onAuxClick={(e) => {
+          if (e.button !== 1 || !onOpenFileInBackground) return;
+          e.preventDefault();
+          onOpenFileInBackground(file.path);
+        }}
+        onContextMenu={(e) => {
+          if (!onCtxMenu) return;
+          e.preventDefault();
+          if (trailsKeyMenu()) return;
+          onCtxMenu({ type: 'file', path: file.path, name: file.name, ...menuAnchor(e) });
+        }}
+        onKeyDown={(e) => {
+          // The menu exists with the setting off; only F2 and Delete need it.
+          if (openMenuFromKey(e, { type: 'file', path: file.path, name: file.name })) return;
+          if (!fileActions || field) return;
+          if (e.key === 'F2') {
+            e.preventDefault();
+            setField({ kind: 'rename', path: file.path });
+          } else if (
+            (e.key === 'Delete' || (e.key === 'Backspace' && e.metaKey)) &&
+            fileActions.trash
+          ) {
+            e.preventDefault();
+            fileActions.trash(file.path);
+          }
+        }}
+        style={{ paddingLeft: rowPad(depth, gutter) }}
+        className={`w-full text-left pr-3 py-1.5 text-xs flex items-center gap-2 transition-colors ${
+          file.path === dupFlashPath ? 'explorer-row-flash ' : ''
+        }${
+          isActive
+            ? 'bg-primary-bg text-primary-text font-medium'
+            : file.path === flashPath
+              ? 'bg-tint text-content font-medium'
+              : 'text-content hover:bg-tint'
+        }`}
+        title={file.path}
+      >
+        <svg
+          className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-primary-text' : 'text-content-muted'}`}
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"
+          />
+        </svg>
+        <span className="truncate">{file.name}</span>
+      </button>
+    );
+  }
+
+  /** `firstOf`: the expanded folder this row is the first other file of. */
+  function renderOtherRow(
+    file: { name: string; path: string },
+    first: boolean,
+    depth?: number,
+    firstOf?: string,
+  ) {
     return (
       <button
         key={file.path}
         ref={first ? firstOtherRef : undefined}
+        data-first-other-of={firstOf}
         type="button"
         onClick={(e) => {
           if (isBackgroundOpenClick(e)) return;
@@ -1083,7 +1668,8 @@ export function FileExplorer({
             y: e.clientY,
           });
         }}
-        className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 text-content-muted hover:bg-tint hover:text-content-secondary focus-visible:bg-tint focus-visible:text-content-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 transition-colors"
+        style={depth === undefined ? undefined : { paddingLeft: rowPad(depth, true) }}
+        className={`w-full text-left pr-3 ${depth === undefined ? 'pl-3' : ''} py-1.5 text-xs flex items-center gap-2 text-content-muted hover:bg-tint hover:text-content-secondary focus-visible:bg-tint focus-visible:text-content-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 transition-colors`}
         title={file.path}
         aria-label={otherFileHint ? `${file.name}, ${otherFileHint}` : file.name}
       >
