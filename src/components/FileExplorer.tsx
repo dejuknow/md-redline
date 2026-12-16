@@ -311,8 +311,9 @@ interface Props {
   listingNonce?: number;
   /** Start the name field on this file once a listing containing it lands. */
   renameRequest?: { path: string; nonce: number } | null;
-  /** Start the new-file field in this folder (browsing to it first). */
-  createRequest?: { dir: string; nonce: number } | null;
+  /** Start the new-file field in this folder (browsing to it first). With
+   *  `inPlace`, a folder whose row is on screen opens in place instead. */
+  createRequest?: { dir: string; nonce: number; inPlace?: boolean } | null;
   /** Flash this file's row once (a duplicate). */
   flashRequest?: { path: string; nonce: number } | null;
 }
@@ -390,6 +391,11 @@ export function FileExplorer({
     after: BrowseResult | null;
     failsAfter: number;
   } | null>(null);
+  // A create asked from a folder row: the folder opens in place and the field
+  // opens in it once its listing lands, dropped if it fails, the row goes, or
+  // the reader closes the folder (`opened`: the open has rendered, since the
+  // effect that waits runs once before it has).
+  const pendingCreateInPlaceRef = useRef<{ dir: string; opened: boolean } | null>(null);
   const failedListingsRef = useRef(0);
   const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingFocusPathRef = useRef<string | null>(null);
@@ -665,6 +671,17 @@ export function FileExplorer({
   );
   const listingForRef = useRef(listingFor);
   listingForRef.current = listingFor;
+  /** Whether `dir`'s own row is on screen, in the folder on screen or an expanded one. */
+  const folderRowShown = useCallback(
+    (dir: string) => !!listingFor(getParentDir(dir))?.directories.some((d) => d.path === dir),
+    [listingFor],
+  );
+  const folderRowShownRef = useRef(folderRowShown);
+  folderRowShownRef.current = folderRowShown;
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const childListingsRef = useRef(childListings);
+  childListingsRef.current = childListings;
 
   const revealPathRef = useRef(revealPath);
   revealPathRef.current = revealPath;
@@ -952,8 +969,19 @@ export function FileExplorer({
     if (!createRequest || createRequest.nonce === lastCreateNonceRef.current) return;
     lastCreateNonceRef.current = createRequest.nonce;
     pendingCreateDirRef.current = null;
+    pendingCreateInPlaceRef.current = null;
     if (dataRef.current?.dir === createRequest.dir) {
       openCreateField(createRequest.dir);
+      return;
+    }
+    if (createRequest.inPlace && folderRowShownRef.current(createRequest.dir)) {
+      const { dir } = createRequest;
+      if (expandedRef.current.has(dir) && childListingsRef.current[dir]?.status === 'ok') {
+        openCreateField(dir);
+        return;
+      }
+      if (!expandedRef.current.has(dir)) toggleExpanded(dir);
+      pendingCreateInPlaceRef.current = { dir, opened: false };
       return;
     }
     pendingCreateDirRef.current = {
@@ -962,7 +990,7 @@ export function FileExplorer({
       failsAfter: failedListingsRef.current,
     };
     browse(createRequest.dir);
-  }, [createRequest, browse]);
+  }, [createRequest, browse, toggleExpanded]);
   useEffect(() => {
     if (!renameRequest || renameRequest.nonce === lastRenameNonceRef.current) return;
     lastRenameNonceRef.current = renameRequest.nonce;
@@ -1013,6 +1041,20 @@ export function FileExplorer({
       pendingCreateDirRef.current = null;
       if (create.dir === data.dir) openCreateField(create.dir);
     }
+    const inPlace = pendingCreateInPlaceRef.current;
+    if (inPlace !== null) {
+      const entry = childListings[inPlace.dir];
+      const open = expanded.has(inPlace.dir);
+      if (open) inPlace.opened = true;
+      // Only a listing asked for since the open counts (an older one has gen -1).
+      const landed = open && entry && entry.status !== 'loading' && entry.gen !== -1;
+      if ((!open && inPlace.opened) || !folderRowShown(inPlace.dir)) {
+        pendingCreateInPlaceRef.current = null;
+      } else if (landed) {
+        pendingCreateInPlaceRef.current = null;
+        if (entry.status === 'ok') openCreateField(inPlace.dir);
+      }
+    }
     // A request whose reveal failed or was replaced by a newer one is dropped.
     for (const ref of [pendingRenameRef, pendingFlashRef]) {
       const pending = ref.current;
@@ -1046,6 +1088,8 @@ export function FileExplorer({
     renameRequest,
     createRequest,
     listingFor,
+    folderRowShown,
+    expanded,
     settleRequests,
   ]);
   useEffect(() => {
@@ -1349,10 +1393,16 @@ export function FileExplorer({
     return Date.now() - keyMenuAtRef.current < 400;
   }
 
-  /** Opens the new-file field in `dir` (the folder on screen), named once, now. */
+  /** Opens the new-file field in `dir` (the folder on screen or an open one), named once, now. */
   function openCreateField(dir: string) {
-    const files = dataRef.current?.files ?? [];
+    const files = listingForRef.current(dir)?.files ?? [];
     setField({ kind: 'create', dir, name: nextUntitledName(files.map((f) => f.name)) });
+  }
+
+  function folderRow(dir: string): HTMLElement | undefined {
+    return Array.from(
+      listRef.current?.querySelectorAll<HTMLElement>('[data-folder-path]') ?? [],
+    ).find((el) => el.dataset.folderPath === dir);
   }
 
   function focusPendingRow() {
@@ -1479,6 +1529,19 @@ export function FileExplorer({
     return (
       <>
         {directories.map((d) => renderDirRow(d, depth))}
+        {fileActions && field?.kind === 'create' && field.dir === dir && (
+          <NameFieldRow
+            key="new-file"
+            mode="create"
+            initial={field.name}
+            pad={rowPad(depth, true)}
+            onCommit={(name) => commitField(fileActions.create(dir, name))}
+            onCancel={() => {
+              setField(null);
+              folderRow(dir)?.focus();
+            }}
+          />
+        )}
         {files.map((f) => renderFileRow(f, depth, true))}
         {directories.length === 0 &&
           files.length === 0 &&
