@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { getParentDir, getPathBasename } from '../lib/path-utils';
@@ -50,6 +50,42 @@ function rowPad(depth: number, withGutter: boolean): number {
   // A folder with no subfolders keeps the plain 12px.
   if (depth === 0 && !withGutter) return 12;
   return BASE_PAD_PX + depth * INDENT_PX + (withGutter ? CHEVRON_PX : 0);
+}
+
+/** The tree key of the `..` row; every other row's key is its path, which is
+ *  absolute, so no path takes these. */
+const UP_ROW_KEY = 'up:';
+/** The tree key of the "N other files" line of `dir`. */
+function otherLineKey(dir: string): string {
+  return `others:${dir}`;
+}
+
+/** Keys the tree takes on a row, pressed with no modifier. */
+const TREE_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End']);
+
+/** The tree's rows, in the order they show. */
+function treeRows(list: HTMLElement | null): HTMLElement[] {
+  return Array.from(list?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []);
+}
+
+/** Props every tree row carries: its key, the row it sits under, and where it sits. */
+function treeItemProps(
+  key: string,
+  parent: string | undefined,
+  level: number,
+  pos: number,
+  size: number,
+  tabStop: string | null,
+) {
+  return {
+    role: 'treeitem',
+    'data-tree-key': key,
+    'data-tree-parent': parent,
+    'aria-level': level,
+    'aria-posinset': pos,
+    'aria-setsize': size,
+    tabIndex: key === tabStop ? 0 : -1,
+  } as const;
 }
 
 /**
@@ -383,6 +419,14 @@ export function FileExplorer({
   const [field, setField] = useState<NameField | null>(null);
   const [dupFlashPath, setDupFlashPath] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // The tree is one Tab stop: the row last focused or clicked, else the
+  // nearest of its folders still showing, else the open file, else the first
+  // row. `lastRowRef` holds that row's key and its folders' keys, innermost first.
+  const [tabStop, setTabStop] = useState<string | null>(null);
+  const lastRowRef = useRef<{ key: string; above: string[] } | null>(null);
+  // The row that has focus, so one that leaves the list while focused (going
+  // into a folder, the folder on screen re-listed) hands the focus on.
+  const focusedRowRef = useRef<HTMLElement | null>(null);
   // A create, rename or flash request waits for the first listing that lands
   // after it (`after` is the one on screen when it arrived), then is served if
   // that listing is its folder or has its file, and dropped either way. A
@@ -640,6 +684,92 @@ export function FileExplorer({
     ).find((el) => el.dataset.firstOtherOf === dir);
     row?.scrollIntoView({ block: 'nearest' });
   }, [childOtherOpen]);
+
+  // Settles the Tab stop from the rows now showing, whenever what draws them
+  // changes. A focused row that went with them hands the focus to it, unless
+  // a name field is taking the focus.
+  useLayoutEffect(() => {
+    const rows = treeRows(listRef.current);
+    const keys = new Set(rows.map((r) => r.dataset.treeKey));
+    const last = lastRowRef.current;
+    const want =
+      [last?.key, ...(last?.above ?? []), activeFilePath ?? undefined].find((k) => keys.has(k)) ??
+      rows[0]?.dataset.treeKey ??
+      null;
+    setTabStop((prev) => (prev === want ? prev : want));
+    const lost = focusedRowRef.current;
+    if (!lost || lost.isConnected) return;
+    focusedRowRef.current = null;
+    const active = document.activeElement;
+    if (field || (active && active !== document.body)) return;
+    rows.find((r) => r.dataset.treeKey === want)?.focus({ preventScroll: true });
+  }, [data, expanded, childListings, childOtherOpen, otherOpen, field, activeFilePath]);
+
+  /** Remembers `row` as the tree's Tab stop, with the rows it sits under. */
+  const rememberRow = useCallback((row: HTMLElement) => {
+    const above: string[] = [];
+    // A row's group follows the row it sits under.
+    let el: Element | null | undefined = row;
+    while ((el = el.closest('[role="group"]')?.previousElementSibling)) {
+      if (el.getAttribute('role') !== 'treeitem') break;
+      above.push((el as HTMLElement).dataset.treeKey!);
+    }
+    lastRowRef.current = { key: row.dataset.treeKey!, above };
+    setTabStop(row.dataset.treeKey!);
+  }, []);
+
+  /** The row an event happened on, when it is one of the tree's. */
+  const eventRow = (e: React.SyntheticEvent): HTMLElement | null => {
+    const row = (e.target as Element).closest?.<HTMLElement>('[role="treeitem"]');
+    return row && listRef.current?.contains(row) ? row : null;
+  };
+
+  /**
+   * The tree keys: Up and Down step through the rows showing, Home and End go
+   * to the first and last, Right opens a closed folder or steps to an open
+   * one's first row, Left closes an open folder or steps to the one above. An
+   * "N other files" line works as a folder. Keys with a modifier are left to
+   * the app (Alt+Left is Back), and keys in the name field to the text.
+   */
+  const onTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !TREE_KEYS.has(e.key)) return;
+    const row = e.target as HTMLElement;
+    if (row.getAttribute('role') !== 'treeitem' || !listRef.current?.contains(row)) return;
+    e.preventDefault();
+    const rows = treeRows(listRef.current);
+    const at = rows.indexOf(row);
+    const open = row.getAttribute('aria-expanded');
+    let next: HTMLElement | undefined;
+    if (e.key === 'ArrowDown') next = rows[at + 1];
+    else if (e.key === 'ArrowUp') next = rows[at - 1];
+    else if (e.key === 'Home') next = rows[0];
+    else if (e.key === 'End') next = rows[rows.length - 1];
+    else if (e.key === 'ArrowRight') {
+      // A click with no count opens or closes, as Enter does.
+      if (open === 'false') row.click();
+      else if (open === 'true' && rows[at + 1]?.dataset.treeParent === row.dataset.treeKey)
+        next = rows[at + 1];
+    } else if (open === 'true') {
+      row.click();
+    } else {
+      const parent = row.dataset.treeParent;
+      if (parent) next = rows.find((r) => r.dataset.treeKey === parent);
+    }
+    if (!next) return;
+    next.focus({ preventScroll: true });
+    next.scrollIntoView?.({ block: 'nearest' });
+  };
+
+  /**
+   * Before `row` closes by click: a row of its own that had focus would go
+   * with it, so the focus moves up to `row`.
+   */
+  const keepFocusOnClose = (row: HTMLElement) => {
+    const group = row.nextElementSibling;
+    if (group?.getAttribute('role') === 'group' && group.contains(document.activeElement)) {
+      row.focus({ preventScroll: true });
+    }
+  };
 
   /** Has the scheduler list `dir` afresh, keeping its old rows until then. */
   const relistChild = useCallback((dir: string) => {
@@ -1175,6 +1305,13 @@ export function FileExplorer({
     [homeDir],
   );
 
+  // The top level of the tree: the .. row, the folders, the files, the other files line.
+  const rootFirst = data?.parent ? 2 : 1;
+  const rootSize = data
+    ? rootFirst - 1 + data.directories.length + data.files.length + (otherCount > 0 ? 1 : 0)
+    : 0;
+  const rootOtherKey = otherLineKey(data?.dir ?? '');
+
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Header */}
@@ -1285,7 +1422,29 @@ export function FileExplorer({
       {data && (
         <div
           ref={listRef}
+          role="tree"
+          aria-label={`Files in ${crumbLabel(data.dir)}`}
           className="flex-1 overflow-y-auto py-1"
+          onKeyDown={onTreeKeyDown}
+          onFocus={(e) => {
+            const row = eventRow(e);
+            if (!row) return;
+            focusedRowRef.current = row;
+            rememberRow(row);
+          }}
+          onBlur={(e) => {
+            const row = e.target as HTMLElement;
+            if (row !== focusedRowRef.current) return;
+            // A row unmounted with focus may blur as it goes; it stays
+            // recorded for the effect that hands the focus on.
+            queueMicrotask(() => {
+              if (row.isConnected && focusedRowRef.current === row) focusedRowRef.current = null;
+            });
+          }}
+          onClick={(e) => {
+            const row = eventRow(e);
+            if (row) rememberRow(row);
+          }}
           onContextMenu={(e) => {
             // Fire on blank space — skip if a file/dir button already handled it
             if (!onCtxMenu || !data) return;
@@ -1304,6 +1463,7 @@ export function FileExplorer({
           {/* Up to the folder above, first in the list */}
           {data.parent && (
             <button
+              {...treeItemProps(UP_ROW_KEY, undefined, 1, 1, rootSize, tabStop)}
               onClick={() => browse(data.parent!)}
               // No app menu for it; keep the browser's own from showing.
               onContextMenu={(e) => e.preventDefault()}
@@ -1330,7 +1490,9 @@ export function FileExplorer({
           )}
 
           {/* Directories */}
-          {data.directories.map((dir) => renderDirRow(dir, 0))}
+          {data.directories.map((dir, i) =>
+            renderDirRow(dir, 0, undefined, rootFirst + i, rootSize),
+          )}
 
           {/* The new file's name field, after the folders */}
           {fileActions && field?.kind === 'create' && field.dir === data.dir && (
@@ -1348,7 +1510,16 @@ export function FileExplorer({
           )}
 
           {/* Files */}
-          {data.files.map((file) => renderFileRow(file, 0, data.directories.length > 0))}
+          {data.files.map((file, i) =>
+            renderFileRow(
+              file,
+              0,
+              data.directories.length > 0,
+              undefined,
+              rootFirst + data.directories.length + i,
+              rootSize,
+            ),
+          )}
 
           {/* Empty state */}
           {data.directories.length === 0 && data.files.length === 0 && otherCount === 0 && (
@@ -1363,9 +1534,11 @@ export function FileExplorer({
             <>
               <button
                 type="button"
+                {...treeItemProps(rootOtherKey, undefined, 1, rootSize, rootSize, tabStop)}
                 aria-expanded={otherOpen}
-                onClick={() => {
+                onClick={(e) => {
                   const next = !otherOpen;
+                  if (!next) keepFocusOnClose(e.currentTarget);
                   scrollToOtherRef.current = next;
                   setOtherOpen(next);
                   writeOtherFilesOpen(next);
@@ -1384,7 +1557,13 @@ export function FileExplorer({
                 </svg>
                 {otherCount} other {otherCount === 1 ? 'file' : 'files'}
               </button>
-              {otherOpen && data.otherFiles!.map((f, i) => renderOtherRow(f, i === 0))}
+              {otherOpen && (
+                <div role="group">
+                  {data.otherFiles!.map((f, i) =>
+                    renderOtherRow(f, i === 0, rootOtherKey, 2, i + 1, otherCount),
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>
@@ -1476,7 +1655,13 @@ export function FileExplorer({
    * double-click goes into it instead (leaving it as it was), as the folder
    * menu's Open in Explorer does.
    */
-  function renderDirRow(dir: { name: string; path: string }, depth: number) {
+  function renderDirRow(
+    dir: { name: string; path: string },
+    depth: number,
+    parent: string | undefined,
+    pos: number,
+    size: number,
+  ) {
     const isOpen = expanded.has(dir.path);
     // A new-file field in this folder or below it: closing the folder backs out.
     const holdsNewField =
@@ -1488,6 +1673,7 @@ export function FileExplorer({
         <button
           type="button"
           data-folder-path={dir.path}
+          {...treeItemProps(dir.path, parent, depth + 1, pos, size, tabStop)}
           aria-expanded={isOpen}
           onMouseDown={(e) => {
             // The press must not blur the field, which would commit it and
@@ -1510,6 +1696,7 @@ export function FileExplorer({
               toggleExpanded(dir.path);
               browse(dir.path);
             } else if (e.detail <= 1 || onChevron) {
+              if (isOpen) keepFocusOnClose(e.currentTarget);
               toggleExpanded(dir.path);
             }
           }}
@@ -1582,9 +1769,12 @@ export function FileExplorer({
     if (listing.status === 'error') return note(listing.message, 'danger');
     const { directories, files, otherFiles = [] } = listing.data;
     const othersOpen = childOtherOpen.has(dir);
+    const level = depth + 1;
+    const size = directories.length + files.length + (otherFiles.length > 0 ? 1 : 0);
+    const lineKey = otherLineKey(dir);
     return (
-      <>
-        {directories.map((d) => renderDirRow(d, depth))}
+      <div role="group">
+        {directories.map((d, i) => renderDirRow(d, depth, dir, i + 1, size))}
         {fileActions && field?.kind === 'create' && field.dir === dir && (
           <NameFieldRow
             key="new-file"
@@ -1598,7 +1788,7 @@ export function FileExplorer({
             }}
           />
         )}
-        {files.map((f) => renderFileRow(f, depth, true))}
+        {files.map((f, i) => renderFileRow(f, depth, true, dir, directories.length + i + 1, size))}
         {directories.length === 0 &&
           files.length === 0 &&
           otherFiles.length === 0 &&
@@ -1608,8 +1798,10 @@ export function FileExplorer({
           <>
             <button
               type="button"
+              {...treeItemProps(lineKey, dir, level, size, size, tabStop)}
               aria-expanded={othersOpen}
-              onClick={() => {
+              onClick={(e) => {
+                if (othersOpen) keepFocusOnClose(e.currentTarget);
                 if (!othersOpen) scrollToChildOtherRef.current = dir;
                 setChildOtherOpen((prev) => {
                   const next = new Set(prev);
@@ -1633,15 +1825,36 @@ export function FileExplorer({
               </svg>
               {otherFiles.length} other {otherFiles.length === 1 ? 'file' : 'files'}
             </button>
-            {othersOpen &&
-              otherFiles.map((f, i) => renderOtherRow(f, false, depth, i === 0 ? dir : undefined))}
+            {othersOpen && (
+              <div role="group">
+                {otherFiles.map((f, i) =>
+                  renderOtherRow(
+                    f,
+                    false,
+                    lineKey,
+                    level + 1,
+                    i + 1,
+                    otherFiles.length,
+                    depth,
+                    i === 0 ? dir : undefined,
+                  ),
+                )}
+              </div>
+            )}
           </>
         )}
-      </>
+      </div>
     );
   }
 
-  function renderFileRow(file: { name: string; path: string }, depth: number, gutter: boolean) {
+  function renderFileRow(
+    file: { name: string; path: string },
+    depth: number,
+    gutter: boolean,
+    parent: string | undefined,
+    pos: number,
+    size: number,
+  ) {
     const isActive = file.path === activeFilePath;
     if (fileActions && field?.kind === 'rename' && field.path === file.path) {
       return (
@@ -1663,6 +1876,7 @@ export function FileExplorer({
     return (
       <button
         data-file-path={file.path}
+        {...treeItemProps(file.path, parent, depth + 1, pos, size, tabStop)}
         aria-current={isActive ? 'true' : undefined}
         key={file.path}
         ref={(el) => {
@@ -1744,12 +1958,17 @@ export function FileExplorer({
   function renderOtherRow(
     file: { name: string; path: string },
     first: boolean,
+    line: string,
+    level: number,
+    pos: number,
+    size: number,
     depth?: number,
     firstOf?: string,
   ) {
     return (
       <button
         key={file.path}
+        {...treeItemProps(file.path, line, level, pos, size, tabStop)}
         ref={first ? firstOtherRef : undefined}
         data-first-other-of={firstOf}
         type="button"

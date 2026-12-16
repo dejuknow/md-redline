@@ -646,14 +646,14 @@ describe('FileExplorer: other files', () => {
   }
 
   async function openGroup() {
-    const header = await screen.findByRole('button', { name: /other files?$/ });
+    const header = await screen.findByRole('treeitem', { name: /other files?$/ });
     fireEvent.click(header);
     return header;
   }
 
   it('shows a collapsed "3 other files" line and no rows by default', async () => {
     renderOthers();
-    const header = await screen.findByRole('button', { name: /other files?$/ });
+    const header = await screen.findByRole('treeitem', { name: /other files?$/ });
     expect(header.textContent).toBe('3 other files');
     expect(header.getAttribute('aria-expanded')).toBe('false');
     for (const f of OTHERS) {
@@ -671,7 +671,7 @@ describe('FileExplorer: other files', () => {
     first.unmount();
 
     renderOthers();
-    const again = await screen.findByRole('button', { name: /other files?$/ });
+    const again = await screen.findByRole('treeitem', { name: /other files?$/ });
     expect(again.getAttribute('aria-expanded')).toBe('true');
     // The label keeps the count when open; the chevron shows the state.
     expect(again.textContent).toBe('3 other files');
@@ -681,7 +681,7 @@ describe('FileExplorer: other files', () => {
   it('says "1 other file" for a single file', async () => {
     vi.stubGlobal('fetch', mockFetchResolving(browseResult({ otherFiles: [OTHERS[0]] })));
     renderOthers();
-    const header = await screen.findByRole('button', { name: /other files?$/ });
+    const header = await screen.findByRole('treeitem', { name: /other files?$/ });
     expect(header.textContent).toBe('1 other file');
   });
 
@@ -715,7 +715,7 @@ describe('FileExplorer: other files', () => {
   it('scrolls the first other file into view when opened, not on a remembered open', async () => {
     const scroll = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
     const first = renderOthers();
-    const header = await screen.findByRole('button', { name: /other files?$/ });
+    const header = await screen.findByRole('treeitem', { name: /other files?$/ });
     scroll.mockClear();
     fireEvent.click(header);
     const photo = screen.getByTitle('/docs/photo.png');
@@ -731,12 +731,12 @@ describe('FileExplorer: other files', () => {
   it('reads each row with what a click does, or by name alone without a hint', async () => {
     const first = renderOthers({ otherFileHint: 'Show in Finder' });
     await openGroup();
-    const local = screen.getByRole('button', { name: 'data.csv, Show in Finder' });
+    const local = screen.getByRole('treeitem', { name: 'data.csv, Show in Finder' });
     expect(local.getAttribute('aria-haspopup')).toBeNull();
     first.unmount();
 
     renderOthers();
-    const remote = await screen.findByRole('button', { name: 'data.csv' });
+    const remote = await screen.findByRole('treeitem', { name: 'data.csv' });
     expect(remote.getAttribute('aria-haspopup')).toBeNull();
   });
 
@@ -827,7 +827,7 @@ describe('FileExplorer: other files', () => {
     });
     try {
       renderOthers();
-      const header = await screen.findByRole('button', { name: /other files?$/ });
+      const header = await screen.findByRole('treeitem', { name: /other files?$/ });
       expect(header.getAttribute('aria-expanded')).toBe('false');
       fireEvent.click(header);
       expect(header.getAttribute('aria-expanded')).toBe('true');
@@ -841,7 +841,7 @@ describe('FileExplorer: other files', () => {
   it('says only "N other files" when only other files exist', async () => {
     vi.stubGlobal('fetch', mockFetchResolving(browseResult({ files: [], otherFiles: OTHERS })));
     renderOthers();
-    await screen.findByRole('button', { name: /other files?$/ });
+    await screen.findByRole('treeitem', { name: /other files?$/ });
     expect(screen.queryByText('No markdown files')).toBeNull();
   });
 
@@ -1605,7 +1605,7 @@ describe('FileExplorer: folders expanded in place', () => {
     setup();
     await screen.findByText('a.md');
     click(folder('/docs/sub'));
-    const line = await screen.findByRole('button', { name: '1 other file' });
+    const line = await screen.findByRole('treeitem', { name: '1 other file' });
     expect(screen.queryByText('pic.png')).toBeNull();
     fireEvent.click(line);
     expect(await screen.findByText('pic.png')).toBeTruthy();
@@ -1708,7 +1708,7 @@ describe('FileExplorer: folders expanded in place', () => {
     const scroll = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
     await settle();
     scroll.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: 'sub' }), { detail: 1 });
+    fireEvent.click(screen.getByRole('treeitem', { name: 'sub' }), { detail: 1 });
     expect(await screen.findByTitle('/docs/sub/x.md')).toBeTruthy();
     await settle();
     expect(scroll).not.toHaveBeenCalled();
@@ -2269,5 +2269,267 @@ describe('FileExplorer: folders expanded in place', () => {
       expect(await screen.findByTitle('Go up to docs')).toBeTruthy();
       expect(screen.queryByText('a.md')).toBeNull();
     });
+  });
+
+  describe('tree keys', () => {
+    const item = (name: string) => screen.getByRole('treeitem', { name });
+    const focused = () => (document.activeElement as HTMLElement | null)?.textContent?.trim();
+    /** Presses a key on the focused row; true when the tree took it. */
+    const press = (key: string, init: Record<string, unknown> = {}) =>
+      !fireEvent.keyDown(document.activeElement!, { key, ...init });
+    const tabStops = () => screen.getAllByRole('treeitem').filter((el) => el.tabIndex === 0);
+
+    it('is a tree of rows with their level, position and open state', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      setup();
+      await screen.findByText('a.md');
+      const tree = screen.getByRole('tree', { name: 'Files in docs' });
+      expect(tree).toBeTruthy();
+      click(folder('/docs/sub'));
+      await screen.findByText('x.md');
+      expect(item('sub').getAttribute('aria-expanded')).toBe('true');
+      expect(item('empty').getAttribute('aria-expanded')).toBe('false');
+      expect(item('Go up to /').getAttribute('aria-level')).toBe('1');
+      expect(item('a.md').getAttribute('aria-level')).toBe('1');
+      expect(item('x.md').getAttribute('aria-level')).toBe('2');
+      // Root: .., sub, empty, a, b, c. In sub: deep, x.md, the other files line.
+      expect(item('a.md').getAttribute('aria-posinset')).toBe('4');
+      expect(item('a.md').getAttribute('aria-setsize')).toBe('6');
+      expect(item('x.md').getAttribute('aria-posinset')).toBe('2');
+      expect(item('x.md').getAttribute('aria-setsize')).toBe('3');
+      expect(item('1 other file').getAttribute('aria-expanded')).toBe('false');
+      // A file has no open state.
+      expect(item('a.md').hasAttribute('aria-expanded')).toBe(false);
+      // An open folder's rows sit in a group.
+      expect(item('x.md').closest('[role="group"]')).toBeTruthy();
+      expect(item('a.md').closest('[role="group"]')).toBeNull();
+    });
+
+    it('is one Tab stop: the open file, else the first row', async () => {
+      routeFetch({ '/docs': docs });
+      const { update } = setup({ activeFilePath: '/docs/b.md' });
+      await screen.findByText('a.md');
+      await waitFor(() => expect(tabStops()).toEqual([item('b.md')]));
+      update({ activeFilePath: null });
+      await waitFor(() => expect(tabStops()).toEqual([item('Go up to /')]));
+    });
+
+    it('Up and Down move through the visible rows and stop at the ends', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      setup();
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      await screen.findByText('x.md');
+      item('Go up to /').focus();
+      expect(press('ArrowUp')).toBe(true);
+      expect(document.activeElement).toBe(item('Go up to /'));
+      const seen: (string | undefined)[] = [];
+      for (let i = 0; i < 9; i++) {
+        press('ArrowDown');
+        seen.push(focused());
+      }
+      expect(seen).toEqual([
+        'sub',
+        'deep',
+        'x.md',
+        '1 other file',
+        'empty',
+        'a.md',
+        'b.md',
+        'c.md',
+        'c.md',
+      ]);
+      press('ArrowUp');
+      expect(focused()).toBe('b.md');
+      // The row that has focus is the one Tab stop.
+      expect(tabStops()).toEqual([item('b.md')]);
+    });
+
+    it('Home and End go to the first and last rows', async () => {
+      routeFetch({ '/docs': docs });
+      setup();
+      await screen.findByText('a.md');
+      item('a.md').focus();
+      expect(press('End')).toBe(true);
+      expect(focused()).toBe('c.md');
+      expect(press('Home')).toBe(true);
+      expect(document.activeElement).toBe(item('Go up to /'));
+    });
+
+    it('Right opens a folder, then steps to its first row', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      setup();
+      await screen.findByText('a.md');
+      item('sub').focus();
+      expect(press('ArrowRight')).toBe(true);
+      expect(await screen.findByText('x.md')).toBeTruthy();
+      expect(focused()).toBe('sub');
+      press('ArrowRight');
+      expect(focused()).toBe('deep');
+    });
+
+    it('Right on an open folder with nothing listed stays put', async () => {
+      routeFetch({ '/docs': docs, '/docs/empty': empty });
+      setup();
+      await screen.findByText('a.md');
+      item('empty').focus();
+      press('ArrowRight');
+      await screen.findByText('Empty folder');
+      press('ArrowRight');
+      expect(focused()).toBe('empty');
+      press('ArrowDown');
+      // The note is not a row.
+      expect(focused()).toBe('a.md');
+    });
+
+    it('Left closes an open folder, else steps to the folder above', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub, '/docs/sub/deep': deep });
+      setup();
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      await screen.findByText('deep');
+      click(folder('/docs/sub/deep'));
+      await screen.findByText('y.md');
+      item('y.md').focus();
+      expect(press('ArrowLeft')).toBe(true);
+      expect(focused()).toBe('deep');
+      press('ArrowLeft');
+      expect(screen.queryByText('y.md')).toBeNull();
+      expect(focused()).toBe('deep');
+      press('ArrowLeft');
+      expect(focused()).toBe('sub');
+      press('ArrowLeft');
+      expect(screen.queryByText('x.md')).toBeNull();
+      press('ArrowLeft');
+      // Nothing above the top level.
+      expect(focused()).toBe('sub');
+    });
+
+    it('works the other files line like a folder', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      setup();
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      await screen.findByText('x.md');
+      item('1 other file').focus();
+      press('ArrowRight');
+      expect(await screen.findByText('pic.png')).toBeTruthy();
+      expect(focused()).toBe('1 other file');
+      press('ArrowRight');
+      expect(focused()).toBe('pic.png');
+      expect(item('pic.png').getAttribute('aria-level')).toBe('3');
+      press('ArrowRight');
+      expect(focused()).toBe('pic.png');
+      press('ArrowLeft');
+      expect(focused()).toBe('1 other file');
+      press('ArrowLeft');
+      expect(screen.queryByText('pic.png')).toBeNull();
+      press('ArrowLeft');
+      expect(focused()).toBe('sub');
+    });
+
+    it('Right and Left do nothing on a file at the top or the .. row', async () => {
+      routeFetch({ '/docs': docs });
+      setup();
+      await screen.findByText('a.md');
+      item('a.md').focus();
+      expect(press('ArrowRight')).toBe(true);
+      expect(press('ArrowLeft')).toBe(true);
+      expect(focused()).toBe('a.md');
+      item('Go up to /').focus();
+      press('ArrowRight');
+      press('ArrowLeft');
+      expect(document.activeElement).toBe(item('Go up to /'));
+      expect(screen.getByText('a.md')).toBeTruthy();
+    });
+
+    it('leaves arrows with a modifier to the app (Alt+Left is Back)', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      setup();
+      await screen.findByText('a.md');
+      item('sub').focus();
+      expect(press('ArrowRight', { altKey: true })).toBe(false);
+      expect(press('ArrowDown', { metaKey: true })).toBe(false);
+      expect(press('ArrowDown', { shiftKey: true })).toBe(false);
+      expect(focused()).toBe('sub');
+      expect(item('sub').getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('a folder closed by click while a row inside had focus takes the focus', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      setup();
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      await screen.findByText('x.md');
+      item('x.md').focus();
+      click(folder('/docs/sub'));
+      expect(screen.queryByText('x.md')).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(item('sub')));
+      expect(tabStops()).toEqual([item('sub')]);
+    });
+
+    it('a focused folder gone after going into it hands the focus to the first row', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      setup();
+      await screen.findByText('a.md');
+      item('sub').focus();
+      click(folder('/docs/sub'), 2);
+      await screen.findByTitle('Go up to docs');
+      await waitFor(() => expect(document.activeElement).toBe(item('Go up to docs')));
+      expect(tabStops()).toEqual([item('Go up to docs')]);
+    });
+
+    it('a row that loses focus to the page does not take it back when it goes', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      setup();
+      await screen.findByText('a.md');
+      item('sub').focus();
+      item('sub').blur();
+      await act(async () => {});
+      click(folder('/docs/sub'), 2);
+      await screen.findByTitle('Go up to docs');
+      await settle();
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it('a click on a row makes it the Tab stop', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      setup({ activeFilePath: '/docs/a.md' });
+      await screen.findByText('a.md');
+      click(folder('/docs/sub'));
+      await screen.findByText('x.md');
+      await waitFor(() => expect(tabStops()).toEqual([item('sub')]));
+    });
+  });
+});
+
+describe('FileExplorer: tree keys around the name field', () => {
+  it('leaves arrows in the rename field to the text', async () => {
+    render(
+      <FileExplorer
+        initialDir="/docs"
+        activeFilePath={null}
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        fileActions={{
+          create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
+          rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/z.md' }),
+          trash: vi.fn(),
+        }}
+      />,
+    );
+    const b = await screen.findByRole('treeitem', { name: 'b.md' });
+    b.focus();
+    fireEvent.keyDown(b, { key: 'F2' });
+    const input = await screen.findByRole('textbox', { name: 'File name' });
+    // The field takes the focus from the row it replaced.
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(fireEvent.keyDown(input, { key: 'ArrowDown' })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'Home' })).toBe(true);
+    expect(document.activeElement).toBe(input);
+    // Down from the row above skips the field.
+    screen.getByRole('treeitem', { name: 'a.md' }).focus();
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByRole('treeitem', { name: 'c.md' }));
   });
 });

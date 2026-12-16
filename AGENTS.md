@@ -5548,6 +5548,26 @@ that column blank so their icons line up (a root with no folders keeps the
 plain 12px). Any number of folders can be open, nested to any depth. The root
 listing drops "No markdown files" when the folder has other files.
 
+**Tree keys.** The listing is a tree (`role="tree"`, "Files in <folder>"):
+every row (`..`, folders, files, each `N other files` line, other files) is a
+`treeitem` that keeps its `<button>`, carrying `aria-level`, `aria-posinset`
+and `aria-setsize`, with an open folder's rows (and an open line's files) in a
+`role="group"` after its row. Each row has a tree key (`data-tree-key`: its
+path, `up:` for `..`, `others:<folder>` for a line) and the key of the row it
+sits under (`data-tree-parent`). One `onKeyDown` on the tree takes plain
+arrows, Home and End on a row: Up and Down step through the rows showing (no
+wrap; notes like "Empty folder" and the name field are not rows), Home and End
+go to the first and last, Right opens a closed folder or line (a click with no
+count, as Enter) and on an open one steps to its first row, Left closes an open
+one and otherwise steps to the row it sits under (nothing at the top level, on
+`..`, or Right on a file). A modifier leaves the key to the app (Alt+Left is
+Back). The tree is one Tab stop (roving `tabIndex`, `tabStop`): the row last
+focused or clicked (`lastRowRef`, with the keys of the folders above it), else
+the nearest of those folders still showing, else the open file, else the first
+row, settled by a layout effect after the rows change. Closing a folder or line
+by click while a row inside it had focus moves the focus to it
+(`keepFocusOnClose`). Letters keep their app meanings (no type-ahead).
+
 Which folders are open (and whose other files are open) lives in the panel,
 seeded from and reported to `App` as an `ExplorerTreeMemory` (`treeMemory` /
 `onTreeChange`, `explorerTreeRef`), so it survives the panel unmounting but not
@@ -6366,6 +6386,9 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 | `Cmd+.`                                       | Toggle focus mode                                                                                             |
 | `Cmd+O`                                       | Open file                                                                                                     |
 | `Cmd+D` _(file opener)_                       | Pin or unpin the selected file                                                                                |
+| `↑` / `↓` _(explorer row)_                    | Previous / next row showing                                                                                   |
+| `→` / `←` _(explorer row)_                    | Open a folder, or step to its first row / close it, or step to the folder above                               |
+| `Home` / `End` _(explorer row)_               | First / last row                                                                                              |
 | `F2` _(explorer row)_                         | Rename the file (Editing (beta) on)                                                                           |
 | `Delete` / `Cmd+Backspace` _(explorer row)_   | Move the file to the Trash, after a confirm (Editing (beta) on, where the host can trash)                     |
 | `Shift+F10` / Menu key _(explorer row)_       | Open the row's menu (file or folder), first item focused                                                      |

@@ -458,15 +458,10 @@ test.describe('File watcher - external changes', () => {
     await page.waitForTimeout(700);
     expect(stampedAt()).toBeNull();
 
-    // Close through the tab's own X. Three buttons carry this filename (the
-    // explorer entry, the tab, the X), so a name-based `.first()` reaches the
-    // explorer and closes nothing, which is how this test first passed for the
-    // wrong reason. The tab strip emptying is the signal that it really closed.
+    // Close through the tab's own X. The tab strip emptying is the signal
+    // that it really closed.
     await page.locator('[data-doc-strip] button.group').first().hover();
-    await page
-      .getByRole('button', { name: /test-doc\.md/ })
-      .nth(2)
-      .click();
+    await page.getByRole('button', { name: 'Close test-doc.md', exact: true }).click();
     await expect(page.locator('[data-doc-strip] button.group')).toHaveCount(0, { timeout: 5_000 });
 
     // Well past the debounce: nothing may reach disk for a closed tab.
