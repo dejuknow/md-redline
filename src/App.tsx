@@ -6116,7 +6116,11 @@ export default function App() {
   const [explorerCreateRequest, setExplorerCreateRequest] = useState<{
     dir: string;
     nonce: number;
+    /** From a folder row's menu: the folder opens in place, the root stays. */
+    inPlace?: boolean;
   } | null>(null);
+  // Whether the FileExplorer is rendered, for callbacks defined above it.
+  const explorerMountedRef = useRef(false);
   const [explorerRenameRequest, setExplorerRenameRequest] = useState<{
     path: string;
     nonce: number;
@@ -6466,11 +6470,20 @@ export default function App() {
     [inReviewMessage, showToast, revealDirInExplorer],
   );
 
-  /** New file in `dir`: the name field opens there, in the explorer. */
+  /**
+   * New file in `dir`: the name field opens there, in the explorer. `inPlace`
+   * (a folder row's menu) opens the folder below its row instead of going in,
+   * when the explorer is on screen to do it.
+   */
   const requestNewFile = useCallback(
-    (dir: string) => {
-      revealDirInExplorer(dir);
-      setExplorerCreateRequest({ dir, nonce: ++explorerRequestNonceRef.current });
+    (dir: string, opts?: { inPlace?: boolean }) => {
+      const inPlace = !!opts?.inPlace && explorerMountedRef.current;
+      if (!inPlace) revealDirInExplorer(dir);
+      setExplorerCreateRequest({
+        dir,
+        nonce: ++explorerRequestNonceRef.current,
+        ...(inPlace ? { inPlace } : {}),
+      });
     },
     [revealDirInExplorer],
   );
@@ -7997,6 +8010,7 @@ export default function App() {
   // Exactly when the FileExplorer below is rendered.
   const explorerMounted =
     !focusMode && explorerVisible && leftPanelView === 'explorer' && explorerDirKnown;
+  explorerMountedRef.current = explorerMounted;
   // A request the mounted explorer has seen is dropped: its effects ran
   // before this one in the same commit, and it keeps what it took from the
   // request itself. Left in place, the request would replay at the next

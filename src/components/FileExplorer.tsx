@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { getParentDir, getPathBasename } from '../lib/path-utils';
 import { isBackgroundOpenClick } from '../lib/platform';
@@ -379,8 +380,9 @@ interface Props {
   listingNonce?: number;
   /** Start the name field on this file once a listing containing it lands. */
   renameRequest?: { path: string; nonce: number } | null;
-  /** Start the new-file field in this folder (browsing to it first). */
-  createRequest?: { dir: string; nonce: number } | null;
+  /** Start the new-file field in this folder (browsing to it first). With
+   *  `inPlace`, a folder whose row is on screen opens in place instead. */
+  createRequest?: { dir: string; nonce: number; inPlace?: boolean } | null;
   /** Flash this file's row once (a duplicate). */
   flashRequest?: { path: string; nonce: number } | null;
 }
@@ -468,11 +470,23 @@ export function FileExplorer({
     afterGen: number;
     failsAfter: number;
   } | null>(null);
+  // A create asked from a folder row: the folder opens in place and the field
+  // opens in it once its listing lands, dropped if it fails, the row goes, or
+  // the reader closes the folder. The effect that waits runs once before the
+  // open or re-list has rendered: `opened` says the folder has been seen open,
+  // and `seen` is the listing entry from before, which never counts.
+  const pendingCreateInPlaceRef = useRef<{
+    dir: string;
+    opened: boolean;
+    seen: ChildListing | undefined;
+  } | null>(null);
   const failedListingsRef = useRef(0);
   const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
   // A row to focus once it shows (after a rename or create, or a cancelled
   // field), with the count of the root listing on screen when it was asked.
   const pendingFocusRef = useRef<{ path: string; afterGen: number; failsAt: number } | null>(null);
+  // The folder row last pressed while it held a new-file field.
+  const fieldPressRowRef = useRef<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   // The listing on its way, to ask for again on a refresh instead of cancelling it.
@@ -1120,15 +1134,10 @@ export function FileExplorer({
     }
   };
 
-  const toggleExpanded = useCallback((dir: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(dir)) next.delete(dir);
-      else next.add(dir);
-      return next;
-    });
-    // Opening always lists the folder afresh. A first listing still on its
-    // way is forgotten, answer and all, so it cannot sit as "loading".
+  /** Has the scheduler list `dir` afresh, keeping its old rows until then. */
+  const relistChild = useCallback((dir: string) => {
+    // A first listing still on its way is forgotten, answer and all, so it
+    // cannot sit as "loading".
     setChildListings((prev) => {
       const entry = prev[dir];
       if (!entry) return prev;
@@ -1141,6 +1150,20 @@ export function FileExplorer({
     });
     childRequestRef.current.delete(dir);
   }, []);
+
+  const toggleExpanded = useCallback(
+    (dir: string) => {
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        if (next.has(dir)) next.delete(dir);
+        else next.add(dir);
+        return next;
+      });
+      // Opening always lists the folder afresh.
+      relistChild(dir);
+    },
+    [relistChild],
+  );
 
   /** The listing of `dir` as on screen: the folder on screen, or an expanded folder shown. */
   const listingFor = useCallback(
@@ -1158,6 +1181,17 @@ export function FileExplorer({
   );
   const listingForRef = useRef(listingFor);
   listingForRef.current = listingFor;
+  /** Whether `dir`'s own row is on screen, in the folder on screen or an expanded one. */
+  const folderRowShown = useCallback(
+    (dir: string) => !!listingFor(getParentDir(dir))?.directories.some((d) => d.path === dir),
+    [listingFor],
+  );
+  const folderRowShownRef = useRef(folderRowShown);
+  folderRowShownRef.current = folderRowShown;
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const childListingsRef = useRef(childListings);
+  childListingsRef.current = childListings;
 
   const revealPathRef = useRef(revealPath);
   revealPathRef.current = revealPath;
@@ -1439,7 +1473,10 @@ export function FileExplorer({
   // The setting was switched off: an open field goes, and does not come back
   // when it is switched on again.
   useEffect(() => {
-    if (!fileActions) setField(null);
+    if (fileActions) return;
+    setField(null);
+    pendingCreateInPlaceRef.current = null;
+    pendingCreateDirRef.current = null;
   }, [fileActions]);
 
   // A field belongs to the folder it was opened in; once that folder is no
@@ -1469,8 +1506,23 @@ export function FileExplorer({
     if (!createRequest || createRequest.nonce === lastCreateNonceRef.current) return;
     lastCreateNonceRef.current = createRequest.nonce;
     pendingCreateDirRef.current = null;
+    pendingCreateInPlaceRef.current = null;
     if (dataRef.current?.dir === createRequest.dir) {
       openCreateField(createRequest.dir);
+      return;
+    }
+    if (createRequest.inPlace && folderRowShownRef.current(createRequest.dir)) {
+      const { dir } = createRequest;
+      const open = expandedRef.current.has(dir);
+      const entry = childListingsRef.current[dir];
+      if (open && entry?.status === 'ok' && entry.gen === rootGenRef.current) {
+        openCreateField(dir);
+        return;
+      }
+      // A closed folder opens; an open one that failed to list is asked again.
+      if (!open) toggleExpanded(dir);
+      else if (entry?.status === 'error') relistChild(dir);
+      pendingCreateInPlaceRef.current = { dir, opened: open, seen: entry };
       return;
     }
     pendingCreateDirRef.current = {
@@ -1479,7 +1531,12 @@ export function FileExplorer({
       failsAfter: failedListingsRef.current,
     };
     browse(createRequest.dir);
-  }, [createRequest, browse]);
+  }, [createRequest, browse, toggleExpanded, relistChild]);
+  // A field the reader opens meanwhile (a rename, New file elsewhere) wins
+  // over an in-place create still waiting for its folder.
+  useEffect(() => {
+    if (field) pendingCreateInPlaceRef.current = null;
+  }, [field]);
   useEffect(() => {
     if (!renameRequest || renameRequest.nonce === lastRenameNonceRef.current) return;
     lastRenameNonceRef.current = renameRequest.nonce;
@@ -1565,6 +1622,30 @@ export function FileExplorer({
     listingFor,
     settleRequests,
   ]);
+  // An in-place create opens its field once a fresh listing of its folder lands.
+  useEffect(() => {
+    const inPlace = pendingCreateInPlaceRef.current;
+    if (inPlace !== null) {
+      const entry = childListings[inPlace.dir];
+      const open = expanded.has(inPlace.dir);
+      if (open) inPlace.opened = true;
+      // Only a listing of the current root listing, asked for since the open,
+      // counts (an older one has gen -1 or an older gen).
+      const landed =
+        open &&
+        entry &&
+        entry !== inPlace.seen &&
+        entry.status !== 'loading' &&
+        entry.gen === rootGenRef.current;
+      if ((!open && inPlace.opened) || !folderRowShown(inPlace.dir)) {
+        pendingCreateInPlaceRef.current = null;
+      } else if (landed) {
+        pendingCreateInPlaceRef.current = null;
+        if (entry.status === 'ok') openCreateField(inPlace.dir);
+      }
+    }
+    // `error` re-runs it when a listing fails.
+  }, [data, childListings, expanded, folderRowShown, error]);
   useEffect(() => {
     if (!dupFlashPath) return;
     const timer = window.setTimeout(() => setDupFlashPath(null), 1600);
@@ -1915,10 +1996,16 @@ export function FileExplorer({
     return Date.now() - keyMenuAtRef.current < 400;
   }
 
-  /** Opens the new-file field in `dir` (the folder on screen), named once, now. */
+  /** Opens the new-file field in `dir` (the folder on screen or an open one), named once, now. */
   function openCreateField(dir: string) {
-    const files = dataRef.current?.files ?? [];
+    const files = listingForRef.current(dir)?.files ?? [];
     setField({ kind: 'create', dir, name: nextUntitledName(files.map((f) => f.name)) });
+  }
+
+  function folderRow(dir: string): HTMLElement | undefined {
+    return Array.from(
+      listRef.current?.querySelectorAll<HTMLElement>('[data-folder-path]') ?? [],
+    ).find((el) => el.dataset.folderPath === dir);
   }
 
   function focusPendingRow() {
@@ -1987,6 +2074,11 @@ export function FileExplorer({
     size: number,
   ) {
     const isOpen = expanded.has(dir.path);
+    // A new-file field in this folder or below it: closing the folder backs out.
+    const holdsNewField =
+      isOpen &&
+      field?.kind === 'create' &&
+      (field.dir === dir.path || foldersBelow(dir.path, field.dir) !== null);
     return (
       <div key={dir.path}>
         <button
@@ -1994,7 +2086,21 @@ export function FileExplorer({
           data-folder-path={dir.path}
           {...treeItemProps(dir.path, parent, depth + 1, pos, size, tabStop)}
           aria-expanded={isOpen}
+          onMouseDown={(e) => {
+            // The press must not blur the field, which would commit it and
+            // create the file; the click that closes the folder cancels it.
+            const backsOut = e.button === 0 && !e.ctrlKey && holdsNewField;
+            fieldPressRowRef.current = backsOut ? dir.path : null;
+            if (backsOut) e.preventDefault();
+          }}
           onClick={(e) => {
+            const pressed = fieldPressRowRef.current === dir.path;
+            fieldPressRowRef.current = null;
+            if (pressed && e.detail > 0 && holdsNewField) {
+              // Gone before the row takes focus, so no blur commits it.
+              flushSync(() => setField(null));
+              e.currentTarget.focus();
+            }
             // The chevron only ever opens and closes, however fast it is clicked.
             const onChevron = (e.target as Element).closest?.('[data-chevron]');
             if (e.detail === 2 && !onChevron) {
@@ -2080,10 +2186,24 @@ export function FileExplorer({
     return (
       <div role="group">
         {directories.map((d, i) => renderDirRow(d, depth, dir, i + 1, size))}
+        {fileActions && field?.kind === 'create' && field.dir === dir && (
+          <NameFieldRow
+            key="new-file"
+            mode="create"
+            initial={field.name}
+            pad={rowPad(depth, true)}
+            onCommit={(name) => commitField(fileActions.create(dir, name))}
+            onCancel={() => {
+              setField(null);
+              folderRow(dir)?.focus();
+            }}
+          />
+        )}
         {files.map((f, i) => renderFileRow(f, depth, true, dir, directories.length + i + 1, size))}
         {directories.length === 0 &&
           files.length === 0 &&
           otherFiles.length === 0 &&
+          !(field?.kind === 'create' && field.dir === dir) &&
           note('Empty folder')}
         {otherFiles.length > 0 && (
           <>

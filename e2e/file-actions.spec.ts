@@ -119,6 +119,55 @@ test('New file from the header opens an empty file in edit mode', async ({ page 
   expect(readFileSync(created, 'utf-8')).toBe('');
 });
 
+test('New File… on a subfolder opens it in place and creates the file there', async ({ page }) => {
+  const path = seed('spec.md');
+  const notes = resolve(dir, 'notes');
+  mkdirSync(notes);
+  writeFileSync(resolve(notes, 'old.md'), '# Old\n');
+  await open(page, path);
+  await showExplorer(page);
+  const folderRow = panel(page).locator(`[data-folder-path="${notes}"]`);
+  await expect(folderRow).toHaveAttribute('aria-expanded', 'false');
+  await folderRow.click({ button: 'right' });
+  await menu(page).getByText('New File…').click();
+
+  // The folder opens below its row; the panel stays on the folder it showed.
+  await expect(nameField(page)).toHaveValue('Untitled.md');
+  await expect(folderRow).toHaveAttribute('aria-expanded', 'true');
+  await expect(row(page, path)).toBeVisible();
+  await expect(panel(page).getByRole('button', { name: /^Go up to notes/ })).toHaveCount(0);
+  await expect(row(page, resolve(notes, 'old.md'))).toBeVisible();
+
+  await nameField(page).fill('ideas');
+  await nameField(page).press('Enter');
+  const created = resolve(notes, 'ideas.md');
+  await expect(tabFor(page, created)).toBeVisible({ timeout: 10_000 });
+  await expect(pencil(page)).toHaveAttribute('data-editing', 'true');
+  expect(existsSync(created)).toBe(true);
+  // Listed inside the open folder as the active file, the root unchanged.
+  await expect(row(page, created)).toHaveAttribute('aria-current', 'true');
+  await expect(folderRow).toHaveAttribute('aria-expanded', 'true');
+  await expect(row(page, path)).toBeVisible();
+});
+
+test('closing the subfolder backs out of its new file without creating one', async ({ page }) => {
+  const path = seed('spec.md');
+  const notes = resolve(dir, 'notes');
+  mkdirSync(notes);
+  await open(page, path);
+  await showExplorer(page);
+  const folderRow = panel(page).locator(`[data-folder-path="${notes}"]`);
+  await folderRow.click({ button: 'right' });
+  await menu(page).getByText('New File…').click();
+  await expect(nameField(page)).toHaveValue('Untitled.md');
+
+  await folderRow.click();
+  await expect(nameField(page)).toHaveCount(0);
+  await expect(folderRow).toHaveAttribute('aria-expanded', 'false');
+  await expect(folderRow).toBeFocused();
+  expect(readdirSync(notes)).toEqual([]);
+});
+
 test('Duplicate twice lists spec copy.md then spec copy 2.md and leaves the original alone', async ({
   page,
 }) => {
