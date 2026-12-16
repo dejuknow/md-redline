@@ -2,7 +2,13 @@ import type { Hono } from 'hono';
 import { stat } from 'fs/promises';
 import { extname } from 'path';
 import { isMarkdownExtension } from '../../src/lib/markdown-path';
-import { isStorablePinPath, listPinnedFiles, pinFile, unpinFile } from '../pinned-files';
+import {
+  PinTargetGoneError,
+  isStorablePinPath,
+  listPinnedFiles,
+  pinFile,
+  unpinFirstOf,
+} from '../pinned-files';
 
 export interface PinnedFileRoutesDeps {
   homeDir: string;
@@ -56,13 +62,15 @@ export function registerPinnedFileRoutes(app: Hono, deps: PinnedFileRoutesDeps):
 
     try {
       if (op === 'unpin') {
-        // The path as stored, and its canonical form when it still resolves,
-        // so an unpin sent with another spelling of the path (a symlinked
-        // folder, `~/`) still finds the pin. A path that no longer resolves
-        // is dropped as given.
+        // The path as stored, else its canonical form when it still
+        // resolves, so an unpin sent with another spelling of the path (a
+        // symlinked folder, `~/`) still finds the pin. A path that no longer
+        // resolves is dropped as given.
         const canonical = await resolveAndValidate(path).catch(() => null);
-        let paths = await unpinFile(homeDir, path);
-        if (canonical !== null && canonical !== path) paths = await unpinFile(homeDir, canonical);
+        const paths = await unpinFirstOf(
+          homeDir,
+          canonical !== null && canonical !== path ? [path, canonical] : [path],
+        );
         return c.json({ paths, path: canonical ?? path });
       }
 
@@ -78,9 +86,14 @@ export function registerPinnedFileRoutes(app: Hono, deps: PinnedFileRoutesDeps):
       if (!isMarkdownExtension(extname(canonical))) {
         return c.json({ error: 'Only markdown files (.md, .markdown) can be pinned' }, 400);
       }
-      const info = await stat(canonical).catch(() => null);
-      if (!info?.isFile()) return c.json({ error: 'File not found' }, 404);
-      return c.json({ paths: await pinFile(homeDir, canonical), path: canonical });
+      const isFile = async () => (await stat(canonical).catch(() => null))?.isFile() === true;
+      if (!(await isFile())) return c.json({ error: 'File not found' }, 404);
+      try {
+        return c.json({ paths: await pinFile(homeDir, canonical, isFile), path: canonical });
+      } catch (err) {
+        if (err instanceof PinTargetGoneError) return c.json({ error: err.message }, 404);
+        throw err;
+      }
     } catch (err) {
       console.error('POST /api/pinned-files failed:', err);
       return c.json({ error: 'Failed to save pinned files' }, 500);

@@ -3,8 +3,15 @@ import { getPathBasename } from '../lib/path-utils';
 import { fetchPreferences, savePreferencesToDisk } from '../lib/preferences-client';
 import { MAX_PINNED } from './usePinnedFiles';
 
-/** How many unpinned files Recent keeps. Pinned files are kept on top of these. */
+/** How many unpinned files Recent shows. Pinned files are kept on top of these. */
 export const MAX_RECENT = 10;
+/**
+ * Unpinned entries kept beyond what Recent shows. A file opened under another
+ * spelling of its path (a symlink, `~/`) is added under that spelling and only
+ * renamed to the path it loads under once it loads; if that turns out to be a
+ * pinned file, the entry it pushed past the tenth is still here to show.
+ */
+const RECENT_SPARE = 5;
 
 export interface RecentFile {
   path: string;
@@ -13,13 +20,17 @@ export interface RecentFile {
 }
 
 /**
- * Keeps the newest MAX_RECENT unpinned files, and every pinned one: pinned
+ * Keeps the newest MAX_RECENT (+ RECENT_SPARE) unpinned files, and every pinned one: pinned
  * files are not shown under Recent, so they must not push out the files that
  * are.
  */
-function trimRecent(list: RecentFile[], isPinned: (path: string) => boolean): RecentFile[] {
+function trimRecent(
+  list: RecentFile[],
+  isPinned: (path: string) => boolean,
+  keep: number,
+): RecentFile[] {
   let unpinned = 0;
-  return list.filter((f) => isPinned(f.path) || ++unpinned <= MAX_RECENT);
+  return list.filter((f) => isPinned(f.path) || ++unpinned <= keep);
 }
 
 interface Options {
@@ -40,9 +51,9 @@ export function useRecentFiles({ isPinned, pinsLoaded = true }: Options = {}) {
   pinsLoadedRef.current = pinsLoaded;
   const trim = useCallback((list: RecentFile[]) => {
     const pinned = isPinnedRef.current;
-    if (!pinned) return trimRecent(list, () => false);
-    if (!pinsLoadedRef.current) return list.slice(0, MAX_RECENT + MAX_PINNED);
-    return trimRecent(list, pinned);
+    if (!pinned) return trimRecent(list, () => false, MAX_RECENT);
+    if (!pinsLoadedRef.current) return list.slice(0, MAX_RECENT + RECENT_SPARE + MAX_PINNED);
+    return trimRecent(list, pinned, MAX_RECENT + RECENT_SPARE);
   }, []);
   const [recentFiles, setRecentFiles] = useState<RecentFile[]>([]);
   // The live list. Every change is computed from it and writes it at once,

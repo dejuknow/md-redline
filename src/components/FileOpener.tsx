@@ -146,6 +146,7 @@ export function FileOpener({
   useEffect(() => {
     if (open) {
       setQuery('');
+      followPathRef.current = null;
       setSelectedIndex(0);
       requestAnimationFrame(() => inputRef.current?.focus());
     }

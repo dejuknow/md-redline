@@ -515,6 +515,33 @@ describe('FileOpener pinned files', () => {
     expect(selectedText()).toContain('alpha-pinned.md');
   });
 
+  it('reopening the opener starts on Open file, not the last toggled row', () => {
+    const element = (open: boolean) => (
+      <FileOpener
+        open={open}
+        onClose={() => {}}
+        onOpenFile={() => {}}
+        onOpenFolder={() => {}}
+        onOpenFolderPath={() => {}}
+        pinnedFiles={[]}
+        recentFiles={RECENT}
+        activeFilePath={null}
+        onTogglePin={() => {}}
+        onRemoveRecent={() => {}}
+        onClearRecent={() => {}}
+      />
+    );
+    const utils = render(element(true));
+    const input = utils.getByPlaceholderText('File path or name...');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'd', metaKey: true });
+    utils.rerender(element(false));
+    utils.rerender(element(true));
+    const selected = utils.container.querySelector('[data-selected="true"]');
+    expect(selected?.textContent).toContain('Open file');
+  });
+
   describe('selection follows a toggled file', () => {
     const pinnedBeta: PinnedFile[] = [{ path: '/docs/beta-notes.md', name: 'beta-notes.md' }];
     const recentWithoutBeta = RECENT.filter((f) => f.path !== '/docs/beta-notes.md');

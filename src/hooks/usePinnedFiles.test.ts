@@ -233,6 +233,14 @@ describe('usePinnedFiles', () => {
     expect(hook.result.current.loaded).toBe(true);
   });
 
+  it('settled turns true after a first GET that fails, while loaded stays false', async () => {
+    const hook = renderHook(() => usePinnedFiles());
+    expect(hook.result.current.settled).toBe(false);
+    await act(async () => gets()[0].resolve([], 500));
+    expect(hook.result.current.settled).toBe(true);
+    expect(hook.result.current.loaded).toBe(false);
+  });
+
   it('every fetch carries an AbortSignal', async () => {
     const { result } = await mount([]);
     act(() => result.current.togglePin('/docs/a.md'));

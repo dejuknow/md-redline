@@ -63,6 +63,8 @@ interface Options {
 export function usePinnedFiles({ onError, onCanonicalPath }: Options = {}) {
   // The server's list, null until the first read lands.
   const [confirmed, setConfirmed] = useState<string[] | null>(null);
+  // True once the first read has finished, whether or not it succeeded.
+  const [settled, setSettled] = useState(false);
   const [pending, setPending] = useState<PinOp[]>([]);
   const pendingRef = useRef<PinOp[]>([]);
   const sendingRef = useRef(false);
@@ -103,6 +105,7 @@ export function usePinnedFiles({ onError, onCanonicalPath }: Options = {}) {
     } catch {
       // Unreachable server: keep what is shown; the next focus reads again.
     }
+    if (mountedRef.current) setSettled(true);
   }, [accept]);
 
   /** Read the list now, or once the changes on their way have landed. */
@@ -197,5 +200,5 @@ export function usePinnedFiles({ onError, onCanonicalPath }: Options = {}) {
   /** Whether the list has been read from the server yet. */
   const loaded = confirmed !== null;
 
-  return { pinnedFiles, isPinned, togglePin, refresh, loaded };
+  return { pinnedFiles, isPinned, togglePin, refresh, loaded, settled };
 }

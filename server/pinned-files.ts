@@ -119,7 +119,10 @@ let writeChain: Promise<void> = Promise.resolve();
  * Apply `change` to the list on disk under the lock and write the result when
  * it differs. Answers the list as it now stands.
  */
-function update(homeDir: string, change: (paths: string[]) => string[]): Promise<string[]> {
+function update(
+  homeDir: string,
+  change: (paths: string[]) => string[] | Promise<string[]>,
+): Promise<string[]> {
   return new Promise<string[]>((resolve, reject) => {
     writeChain = writeChain.then(async () => {
       try {
@@ -128,7 +131,7 @@ function update(homeDir: string, change: (paths: string[]) => string[]): Promise
         const release = await acquireFileLock(filePath);
         try {
           const file = await readForWrite(filePath);
-          const next = change(file.paths).slice(0, MAX_PINNED_FILES);
+          const next = (await change(file.paths)).slice(0, MAX_PINNED_FILES);
           const same =
             next.length === file.paths.length && next.every((p, i) => p === file.paths[i]);
           if (!same) {
@@ -148,9 +151,47 @@ function update(homeDir: string, change: (paths: string[]) => string[]): Promise
   });
 }
 
-/** Pin `path`, or move it to the front when it is already pinned. */
-export function pinFile(homeDir: string, path: string): Promise<string[]> {
-  return update(homeDir, (paths) => [path, ...paths.filter((p) => p !== path)]);
+/** Thrown by `pinFile` when its `stillThere` check fails under the lock. */
+export class PinTargetGoneError extends Error {
+  constructor() {
+    super('File not found');
+    this.name = 'PinTargetGoneError';
+  }
+}
+
+/**
+ * Pin `path`, or move it to the front when it is already pinned. `stillThere`
+ * runs under the lock, just before the write: a rename or trash in another
+ * window updates the list under the same lock, so a file it moved away after
+ * the caller checked it is refused here rather than pinned under a dead path.
+ */
+export async function pinFile(
+  homeDir: string,
+  path: string,
+  stillThere?: () => Promise<boolean>,
+): Promise<string[]> {
+  let gone = false;
+  const paths = await update(homeDir, async (paths) => {
+    if (stillThere && !(await stillThere())) {
+      gone = true;
+      return paths;
+    }
+    return [path, ...paths.filter((p) => p !== path)];
+  });
+  if (gone) throw new PinTargetGoneError();
+  return paths;
+}
+
+/**
+ * Unpin the first of `candidates` that is pinned (the path as the reader
+ * sent it, then its canonical form), in one write. Only one goes, so a path
+ * that now leads to another pinned file never unpins that one too.
+ */
+export function unpinFirstOf(homeDir: string, candidates: string[]): Promise<string[]> {
+  return update(homeDir, (paths) => {
+    const hit = candidates.find((c) => paths.includes(c));
+    return hit === undefined ? paths : paths.filter((p) => p !== hit);
+  });
 }
 
 /** Unpin `path`; nothing changes when it is not pinned. */

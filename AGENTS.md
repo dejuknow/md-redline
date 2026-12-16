@@ -633,7 +633,7 @@ checkedAt }`) is the server-owned npm registry cache, written only by the
   update checker, and `PUT /api/preferences` strips it from any client body;
   `updateDismissedVersion` is the viewer's per-version dismissal of the
   update notice and is written by the client like any other setting.
-- `GET /api/pinned-files` / `POST /api/pinned-files` — the reader's pinned files (`server/pinned-files.ts`, routes in `server/routes/pinned-files.ts`), kept in `~/.md-redline/pinned-files.json` as `{ version: 1, paths }`, newest pin first, at most 100. Not in `~/.md-redline.json`: an older server sharing the home rewrites preferences without keys it does not know and would drop them. GET answers `{ paths }`. POST takes one operation and answers `{ paths, path }`, the list after it and the canonical path, applied under the file lock so windows and processes never write a whole list over each other: `{ op: 'pin', path }` resolves the path as a read does (`~` expanded, relative to the server's folder, symlinks followed) and needs an existing file inside the allowed roots whose resolved path is markdown (else 400, 403 or 404), stored under that canonical path and moved to the front; `{ op: 'unpin', path }` drops the path as given and, when it still resolves, its canonical form, with no access check, so a pin to a gone or untrusted file can always be removed. Paths are non-empty, at most 4096 characters, no NUL. Pinning reads and grants nothing. Renames and trashes in the app update the list themselves (see `POST /api/files/rename`)
+- `GET /api/pinned-files` / `POST /api/pinned-files` — the reader's pinned files (`server/pinned-files.ts`, routes in `server/routes/pinned-files.ts`), kept in `~/.md-redline/pinned-files.json` as `{ version: 1, paths }`, newest pin first, at most 100. Not in `~/.md-redline.json`: an older server sharing the home rewrites preferences without keys it does not know and would drop them. GET answers `{ paths }`. POST takes one operation and answers `{ paths, path }`, the list after it and the canonical path, applied under the file lock so windows and processes never write a whole list over each other: `{ op: 'pin', path }` resolves the path as a read does (`~` expanded, relative to the server's folder, symlinks followed) and needs an existing file inside the allowed roots whose resolved path is markdown (else 400, 403 or 404), stored under that canonical path and moved to the front (the file is checked again under the lock, so a pin racing a rename or trash in another window is refused rather than left on a dead path); `{ op: 'unpin', path }` drops, in one write, the path as given if it is pinned, else its canonical form when it still resolves (never both, so a path that now leads to another pinned file leaves that pin alone), with no access check, so a pin to a gone or untrusted file can always be removed. Paths are non-empty, at most 4096 characters, no NUL. Pinning reads and grants nothing. Renames and trashes in the app update the list themselves (see `POST /api/files/rename`)
 - `POST /api/grant-access` — grant filesystem access to a new path
 - `POST /api/reveal` — show a file or folder in the OS file manager. Reveal only: nothing is ever opened or executed. A path that does not exist answers 404 `{ error: 'Not found' }` before any OS command runs. Linux asks `dbus-send` for `org.freedesktop.FileManager1.ShowItems` and, if that fails, falls back to `xdg-open` on a directory only (the folder itself, or a file's parent, passed as `<dir>/.` so a swapped-in file cannot be opened). Any D-Bus failure, including no reply within 5s (exec timeout 7s), takes that fallback. Windows accepts only explorer exit code 1 as success
 - `POST /api/shutdown` — graceful server shutdown
@@ -6550,12 +6550,16 @@ page, pinning or unpinning from the keyboard moves focus to the same file's pin
 button in its new place. A pin to a file moved or deleted outside the app stays
 until unpinned; opening it shows the usual load error.
 
-Recent files (`useRecentFiles`, saved in preferences) keep the 10 newest unpinned
-files (`MAX_RECENT`) plus any pinned ones, so opening pinned files never pushes
-unpinned ones out; until the pinned list has loaded a trim keeps up to
-`MAX_RECENT + MAX_PINNED` rather than drop entries that may be pinned. Clear
-keeps pinned files' entries. App lists only the unpinned ones
-(`unpinnedRecentFiles`). They can be removed
+Recent files (`useRecentFiles`, saved in preferences) keep the newest unpinned
+files, 10 shown (`MAX_RECENT`) plus 5 spare (`RECENT_SPARE`, so a file opened
+under another spelling of a pinned file's path cannot push one out before it
+resolves), plus any pinned ones, so opening pinned files never pushes unpinned
+ones out; until the pinned list has loaded a trim keeps up to
+`MAX_RECENT + RECENT_SPARE + MAX_PINNED` rather than drop entries that may be
+pinned. Clear keeps pinned files' entries. App lists only the unpinned ones
+(`unpinnedRecentFiles`), and none until the first read of the pins has finished
+(`settled`), so a pinned file never flashes under Recent and Clear cannot run
+before it knows what to keep. They can be removed
 one at a time (the × on a row in the empty page or the opener) or cleared (the
 empty page's Clear, the opener's Clear, or the palette). Every clear goes through
 App's `clearRecentWithUndo`: a toast with Undo, which puts the cleared files back

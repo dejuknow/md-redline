@@ -119,6 +119,22 @@ describe('/api/pinned-files', () => {
     expect(res).toEqual({ status: 200, body: { paths: [], path: rootFile } });
   });
 
+  it('unpin of a path that now leads to another pinned file leaves that pin alone', async () => {
+    const a = join(cwdRoot, 'swap-a.md');
+    const b = join(cwdRoot, 'swap-b.md');
+    await writeFile(a, '# A\n');
+    await writeFile(b, '# B\n');
+    await post({ op: 'pin', path: b });
+    await post({ op: 'pin', path: a });
+    // a.md is replaced outside the app by a link to b.md.
+    await rm(a);
+    await symlink(b, a);
+    const res = await post({ op: 'unpin', path: a });
+    expect(res.status).toBe(200);
+    expect((res.body as { paths: string[] }).paths).toEqual([b]);
+    await post({ op: 'unpin', path: b });
+  });
+
   it('unpin answers the path as given when it no longer resolves', async () => {
     const gone = join(cwdRoot, 'gone.md');
     expect((await post({ op: 'unpin', path: gone })).body).toEqual({ paths: [], path: gone });

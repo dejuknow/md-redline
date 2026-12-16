@@ -4,12 +4,14 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   MAX_PINNED_FILES,
+  PinTargetGoneError,
   isStorablePinPath,
   listPinnedFiles,
   pinFile,
   pinnedFilesPath,
   renamePinnedFile,
   unpinFile,
+  unpinFirstOf,
 } from './pinned-files';
 
 let home: string;
@@ -103,6 +105,30 @@ describe('pinned files store', () => {
     expect(corrupt).toHaveLength(1);
     expect(await readFile(join(home, '.md-redline', corrupt[0]), 'utf-8')).toBe('{not json');
     expect(await listPinnedFiles(home)).toEqual(['/d/a.md']);
+  });
+
+  it('refuses a pin whose file is gone by the time the lock is held', async () => {
+    await pinFile(home, '/d/a.md');
+    await expect(pinFile(home, '/d/b.md', async () => false)).rejects.toBeInstanceOf(
+      PinTargetGoneError,
+    );
+    expect(await listPinnedFiles(home)).toEqual(['/d/a.md']);
+  });
+
+  it('pins when the under-lock check passes', async () => {
+    expect(await pinFile(home, '/d/a.md', async () => true)).toEqual(['/d/a.md']);
+  });
+
+  it('unpinFirstOf removes only the first candidate that is pinned', async () => {
+    await pinFile(home, '/d/b.md');
+    await pinFile(home, '/d/a.md');
+    // a.md now leads to b.md: unpinning a.md must leave b.md pinned.
+    expect(await unpinFirstOf(home, ['/d/a.md', '/d/b.md'])).toEqual(['/d/b.md']);
+    // A spelling that is not stored falls back to the canonical one.
+    expect(await unpinFirstOf(home, ['/alias/b.md', '/d/b.md'])).toEqual([]);
+    // Nothing pinned among the candidates: no change.
+    await pinFile(home, '/d/c.md');
+    expect(await unpinFirstOf(home, ['/x.md', '/y.md'])).toEqual(['/d/c.md']);
   });
 
   it('keeps every pin from concurrent calls', async () => {

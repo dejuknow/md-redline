@@ -232,17 +232,17 @@ describe('useRecentFiles', () => {
       expect(paths).toHaveLength(25);
     });
 
-    it('still caps the unpinned entries at 10 when some are pinned', async () => {
+    it('caps the unpinned entries at 10 shown plus 5 spare when some are pinned', async () => {
       const pinned = new Set(['/docs/f3.md']);
       const { result } = renderHook(() => useRecentFiles({ isPinned: (p) => pinned.has(p) }));
       await settle();
-      act(() => result.current.addRecentFiles(entries(15, 'f').map((f) => f.path)));
+      act(() => result.current.addRecentFiles(entries(25, 'f').map((f) => f.path)));
       const paths = result.current.recentFiles.map((f) => f.path);
-      expect(paths.filter((p) => !pinned.has(p))).toHaveLength(10);
+      expect(paths.filter((p) => !pinned.has(p))).toHaveLength(15);
       expect(paths).toContain('/docs/f3.md');
     });
 
-    it('pinsLoaded=false keeps up to 110 entries and drops none below that', async () => {
+    it('pinsLoaded=false keeps up to 115 entries and drops none below that', async () => {
       const { result } = renderHook(() =>
         useRecentFiles({ isPinned: () => false, pinsLoaded: false }),
       );
@@ -250,7 +250,7 @@ describe('useRecentFiles', () => {
       act(() => result.current.addRecentFiles(entries(30, 'f').map((f) => f.path)));
       expect(result.current.recentFiles).toHaveLength(30);
       act(() => result.current.addRecentFiles(entries(150, 'g').map((f) => f.path)));
-      expect(result.current.recentFiles).toHaveLength(110);
+      expect(result.current.recentFiles).toHaveLength(115);
       expect(result.current.recentFiles[0].path).toBe('/docs/g0.md');
     });
 
@@ -265,7 +265,7 @@ describe('useRecentFiles', () => {
       loaded = true;
       rerender();
       act(() => result.current.addRecentFile('/docs/new.md'));
-      expect(result.current.recentFiles).toHaveLength(10);
+      expect(result.current.recentFiles).toHaveLength(15);
     });
   });
 

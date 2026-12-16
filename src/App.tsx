@@ -811,6 +811,7 @@ export default function App() {
     isPinned,
     refresh: refreshPins,
     loaded: pinsLoaded,
+    settled: pinsSettled,
   } = usePinnedFiles({
     onError: (message) => {
       // The opener sits above the toast layer and would cover the error.
@@ -838,10 +839,12 @@ export default function App() {
     },
     [isPinned, bringRecentToFront, togglePinnedFile],
   );
-  // What Recent shows: a pinned file is listed under Pinned only.
+  // What Recent shows: a pinned file is listed under Pinned only. Nothing
+  // until the pins have been read, so a pinned file never flashes under
+  // Recent and Clear cannot run before it knows which entries to keep.
   const unpinnedRecentFiles = useMemo(
-    () => recentFiles.filter((f) => !isPinned(f.path)).slice(0, MAX_RECENT),
-    [recentFiles, isPinned],
+    () => (pinsSettled ? recentFiles.filter((f) => !isPinned(f.path)).slice(0, MAX_RECENT) : []),
+    [recentFiles, isPinned, pinsSettled],
   );
   const { author, setAuthor } = useAuthor();
   const {
