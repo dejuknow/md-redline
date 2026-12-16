@@ -2190,6 +2190,44 @@ describe('FileExplorer: folders expanded in place', () => {
       expect(await screen.findByText('Empty folder')).toBeTruthy();
     });
 
+    it('closing the folder backs out of the field without creating a file', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const actions = fileActions();
+      const { update } = setup({ fileActions: actions });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      const input = await field();
+      fireEvent.mouseDown(folder('/docs/sub'), { button: 0 });
+      // The press did not move focus, so no blur commits the field.
+      fireEvent.blur(input);
+      click(folder('/docs/sub'));
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(folder('/docs/sub'));
+      await settle();
+      expect(actions.create).not.toHaveBeenCalled();
+    });
+
+    it('is dropped when Editing is turned off while the folder loads', async () => {
+      const pending = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': () => pending.promise.then(() => ok(sub)),
+      });
+      const actions = fileActions();
+      const { update } = setup({ fileActions: actions });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      await settle();
+      update({ fileActions: undefined });
+      pending.resolve(undefined);
+      await screen.findByText('x.md');
+      await settle();
+      update({ fileActions: actions });
+      await settle();
+      expect(screen.queryByLabelText('File name')).toBeNull();
+    });
+
     it('returns focus to the folder row on Escape', async () => {
       routeFetch({ '/docs': docs, '/docs/sub': sub });
       const { update } = setup({ fileActions: fileActions() });

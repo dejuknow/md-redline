@@ -404,6 +404,8 @@ export function FileExplorer({
   const failedListingsRef = useRef(0);
   const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingFocusPathRef = useRef<string | null>(null);
+  // The folder row whose press just cancelled a new-file field in it.
+  const cancelledFieldForRowRef = useRef<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   // The listing on its way, to ask for again on a refresh instead of cancelling it.
@@ -958,7 +960,9 @@ export function FileExplorer({
   // The setting was switched off: an open field goes, and does not come back
   // when it is switched on again.
   useEffect(() => {
-    if (!fileActions) setField(null);
+    if (fileActions) return;
+    setField(null);
+    pendingCreateInPlaceRef.current = null;
   }, [fileActions]);
 
   // A field belongs to the folder it was opened in; once that folder is no
@@ -1064,26 +1068,6 @@ export function FileExplorer({
       pendingCreateDirRef.current = null;
       if (create.dir === data.dir) openCreateField(create.dir);
     }
-    const inPlace = pendingCreateInPlaceRef.current;
-    if (inPlace !== null) {
-      const entry = childListings[inPlace.dir];
-      const open = expanded.has(inPlace.dir);
-      if (open) inPlace.opened = true;
-      // Only a listing of the current root listing, asked for since the open,
-      // counts (an older one has gen -1 or an older gen).
-      const landed =
-        open &&
-        entry &&
-        entry !== inPlace.seen &&
-        entry.status !== 'loading' &&
-        entry.gen === rootGenRef.current;
-      if ((!open && inPlace.opened) || !folderRowShown(inPlace.dir)) {
-        pendingCreateInPlaceRef.current = null;
-      } else if (landed) {
-        pendingCreateInPlaceRef.current = null;
-        if (entry.status === 'ok') openCreateField(inPlace.dir);
-      }
-    }
     // A request whose reveal failed or was replaced by a newer one is dropped.
     for (const ref of [pendingRenameRef, pendingFlashRef]) {
       const pending = ref.current;
@@ -1117,10 +1101,31 @@ export function FileExplorer({
     renameRequest,
     createRequest,
     listingFor,
-    folderRowShown,
-    expanded,
     settleRequests,
   ]);
+  // An in-place create opens its field once a fresh listing of its folder lands.
+  useEffect(() => {
+    const inPlace = pendingCreateInPlaceRef.current;
+    if (inPlace !== null) {
+      const entry = childListings[inPlace.dir];
+      const open = expanded.has(inPlace.dir);
+      if (open) inPlace.opened = true;
+      // Only a listing of the current root listing, asked for since the open,
+      // counts (an older one has gen -1 or an older gen).
+      const landed =
+        open &&
+        entry &&
+        entry !== inPlace.seen &&
+        entry.status !== 'loading' &&
+        entry.gen === rootGenRef.current;
+      if ((!open && inPlace.opened) || !folderRowShown(inPlace.dir)) {
+        pendingCreateInPlaceRef.current = null;
+      } else if (landed) {
+        pendingCreateInPlaceRef.current = null;
+        if (entry.status === 'ok') openCreateField(inPlace.dir);
+      }
+    }
+  }, [data, childListings, expanded, folderRowShown]);
   useEffect(() => {
     if (!dupFlashPath) return;
     const timer = window.setTimeout(() => setDupFlashPath(null), 1600);
@@ -1470,13 +1475,30 @@ export function FileExplorer({
    */
   function renderDirRow(dir: { name: string; path: string }, depth: number) {
     const isOpen = expanded.has(dir.path);
+    // A new-file field in this folder or below it: closing the folder backs out.
+    const holdsNewField =
+      isOpen &&
+      field?.kind === 'create' &&
+      (field.dir === dir.path || foldersBelow(dir.path, field.dir) !== null);
     return (
       <div key={dir.path}>
         <button
           type="button"
           data-folder-path={dir.path}
           aria-expanded={isOpen}
+          onMouseDown={(e) => {
+            // Cancel the field before the press can blur it, which would
+            // commit it and create the file; the row takes focus on the click.
+            if (e.button !== 0 || !holdsNewField) return;
+            e.preventDefault();
+            setField(null);
+            cancelledFieldForRowRef.current = dir.path;
+          }}
           onClick={(e) => {
+            if (cancelledFieldForRowRef.current === dir.path) {
+              cancelledFieldForRowRef.current = null;
+              e.currentTarget.focus();
+            }
             // The chevron only ever opens and closes, however fast it is clicked.
             const onChevron = (e.target as Element).closest?.('[data-chevron]');
             if (e.detail === 2 && !onChevron) {
