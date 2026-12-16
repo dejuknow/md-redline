@@ -2,7 +2,8 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { getPathBasename } from '../lib/path-utils';
 import { fetchPreferences, savePreferencesToDisk } from '../lib/preferences-client';
 
-const MAX_RECENT = 10;
+/** How many unpinned files Recent keeps. Pinned files are kept on top of these. */
+export const MAX_RECENT = 10;
 
 export interface RecentFile {
   path: string;
@@ -10,7 +11,28 @@ export interface RecentFile {
   openedAt: string; // ISO-8601
 }
 
-export function useRecentFiles() {
+/**
+ * Keeps the newest MAX_RECENT unpinned files, and every pinned one: pinned
+ * files are not shown under Recent, so they must not push out the files that
+ * are.
+ */
+function trimRecent(list: RecentFile[], isPinned: (path: string) => boolean): RecentFile[] {
+  let unpinned = 0;
+  return list.filter((f) => isPinned(f.path) || ++unpinned <= MAX_RECENT);
+}
+
+interface Options {
+  /** Whether a file is pinned, for trimming (see trimRecent). */
+  isPinned?: (path: string) => boolean;
+}
+
+export function useRecentFiles({ isPinned }: Options = {}) {
+  const isPinnedRef = useRef(isPinned);
+  isPinnedRef.current = isPinned;
+  const trim = useCallback(
+    (list: RecentFile[]) => trimRecent(list, isPinnedRef.current ?? (() => false)),
+    [],
+  );
   const [recentFiles, setRecentFiles] = useState<RecentFile[]>([]);
   // The live list. Every change is computed from it and writes it at once,
   // so changes in the same tick build on each other and clear hands its Undo
@@ -86,10 +108,10 @@ export function useRecentFiles() {
           name: getPathBasename(path) || path,
           openedAt,
         }));
-        return [...added, ...prev.filter((f) => !fresh.includes(f.path))].slice(0, MAX_RECENT);
+        return trim([...added, ...prev.filter((f) => !fresh.includes(f.path))]);
       });
     },
-    [commit],
+    [commit, trim],
   );
 
   const addRecentFile = useCallback((path: string) => addRecentFiles([path]), [addRecentFiles]);
@@ -137,10 +159,10 @@ export function useRecentFiles() {
       if (removed.length === 0) return;
       commit((prev) => {
         const kept = new Set(prev.map((f) => f.path));
-        return [...prev, ...removed.filter((f) => !kept.has(f.path))].slice(0, MAX_RECENT);
+        return trim([...prev, ...removed.filter((f) => !kept.has(f.path))]);
       });
     },
-    [commit],
+    [commit, trim],
   );
 
   return {

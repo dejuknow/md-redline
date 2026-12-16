@@ -34,7 +34,8 @@ import { remapSelection } from './lib/selection-remap';
 import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
-import { useRecentFiles } from './hooks/useRecentFiles';
+import { MAX_RECENT, useRecentFiles } from './hooks/useRecentFiles';
+import { usePinnedFiles } from './hooks/usePinnedFiles';
 import { useFileWatcher, type WatchedChange, type WatchedGone } from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
 import { usePageVisible } from './hooks/usePageVisible';
@@ -797,6 +798,9 @@ export default function App() {
   // re-render (that would scroll the panel a second time).
   const explorerRevealConsumedRef = useRef<number | null>(null);
   const [homeDir, setHomeDir] = useState<string>('');
+  const { pinnedFiles, togglePin, isPinned, renamePinLocally, forgetPinLocally } = usePinnedFiles({
+    onError: (message) => showToastRef.current?.(message, 'error'),
+  });
   const {
     recentFiles,
     addRecentFile,
@@ -805,7 +809,12 @@ export default function App() {
     renameRecentFile,
     clearRecentFiles,
     restoreRecentFiles,
-  } = useRecentFiles();
+  } = useRecentFiles({ isPinned });
+  // What Recent shows: a pinned file is listed under Pinned only.
+  const unpinnedRecentFiles = useMemo(
+    () => recentFiles.filter((f) => !isPinned(f.path)).slice(0, MAX_RECENT),
+    [recentFiles, isPinned],
+  );
   const { author, setAuthor } = useAuthor();
   const {
     settings,
@@ -6138,6 +6147,7 @@ export default function App() {
         else renameDraftSessionFile(from, to);
         renameCardDraftsFile(from, to);
         renameRecentFile(from, to);
+        renamePinLocally(from, to);
         navHistory.renamePath(from, to);
         moveScrollPositions(from, to);
         restoreReference(getReference(from), to);
@@ -6168,6 +6178,7 @@ export default function App() {
       setAsideDraftSessionFile,
       renameCardDraftsFile,
       renameRecentFile,
+      renamePinLocally,
       navHistory,
       restoreReference,
       getReference,
@@ -6189,6 +6200,7 @@ export default function App() {
       forgetDraftSessionFile(path);
       forgetCardDraftsFile(path);
       removeRecentFile(path);
+      forgetPinLocally(path);
       navHistory.forgetPath(path);
       forgetScrollPositions(path);
       restoreReference(null, path);
@@ -6203,6 +6215,7 @@ export default function App() {
       forgetDraftSessionFile,
       forgetCardDraftsFile,
       removeRecentFile,
+      forgetPinLocally,
       navHistory,
       restoreReference,
       forgetBaselinePath,
@@ -7372,6 +7385,12 @@ export default function App() {
         section: 'File',
         onExecute: () => revealInFinder(activeFilePath),
       });
+      cmds.push({
+        id: 'toggle-pin',
+        label: isPinned(activeFilePath) ? 'Unpin this file' : 'Pin this file',
+        section: 'File',
+        onExecute: () => togglePin(activeFilePath),
+      });
     }
     if (fileActionsOn) {
       cmds.push({
@@ -7413,7 +7432,7 @@ export default function App() {
         }
       }
     }
-    if (recentFiles.length > 0) {
+    if (unpinnedRecentFiles.length > 0) {
       cmds.push({
         id: 'clear-recent-files',
         label: 'Clear recent files',
@@ -7438,7 +7457,7 @@ export default function App() {
     activeFilePath,
     revealLabel,
     revealInFinder,
-    recentFiles.length,
+    unpinnedRecentFiles.length,
     clearRecentWithUndo,
     fileActionsOn,
     explorerDir,
@@ -7449,6 +7468,8 @@ export default function App() {
     requestDuplicate,
     requestTrash,
     canTrash,
+    isPinned,
+    togglePin,
   ]);
 
   const generalCommands = useMemo(
@@ -8523,7 +8544,9 @@ export default function App() {
                           {!deckCoversDoc && renderPageNotice(() => containerRef.current, false)}
                           {!activeFilePath && startupTargetKnown && (
                             <NoFileOpen
-                              recentFiles={recentFiles}
+                              pinnedFiles={pinnedFiles}
+                              recentFiles={unpinnedRecentFiles}
+                              onTogglePin={togglePin}
                               homeDir={homeDir}
                               explorerShown={explorerVisible}
                               onOpenPicker={openFilePicker}
@@ -9134,7 +9157,9 @@ export default function App() {
               setActiveModal(null);
               revealDirInExplorer(path);
             }}
-            recentFiles={recentFiles}
+            pinnedFiles={pinnedFiles}
+            recentFiles={unpinnedRecentFiles}
+            onTogglePin={togglePin}
             activeFilePath={activeFilePath}
             hostPlatform={hostPlatform}
             onRemoveRecent={removeRecentFile}

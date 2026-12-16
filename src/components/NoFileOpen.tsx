@@ -4,14 +4,20 @@ import { getParentDir, middleTruncatePath, tildeShortenPath } from '../lib/path-
 import { isApplePlatform } from '../lib/platform';
 import { timeAgo } from '../lib/time-ago';
 import { AppLogo } from './AppLogo';
+import { PinIcon } from './icons';
+import type { PinnedFile } from '../hooks/usePinnedFiles';
 
 interface Props {
+  /** Pinned files, newest pin first. */
+  pinnedFiles: PinnedFile[];
+  /** Recent files, without the pinned ones. */
   recentFiles: RecentFile[];
   homeDir?: string;
   /** True when the left panel is open, so the card can point at the Explorer. */
   explorerShown: boolean;
   onOpenPicker: () => void;
   onOpenRecent: (path: string) => void;
+  onTogglePin: (path: string) => void;
   onRemoveRecent: (path: string) => void;
   onClearRecent: () => void;
   onOpenPalette: () => void;
@@ -38,6 +44,11 @@ function openedLabel(openedAt: string): string | null {
 const hintButtonClass =
   'h-7 px-2 inline-flex items-center gap-2 rounded-md text-[12px] text-content-muted hover:text-content hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40';
 
+const rowActionInlineClass =
+  'w-6 h-6 inline-flex items-center justify-center rounded text-content-muted hover:text-content hover:bg-tint opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40';
+
+const rowActionClass = `absolute right-1.5 top-1/2 -translate-y-1/2 ${rowActionInlineClass}`;
+
 const kbdClass =
   'px-1 rounded border border-border-subtle bg-surface font-sans text-[11px] leading-[16px] text-content-muted';
 
@@ -46,11 +57,13 @@ const kbdClass =
  * files so picking up where you left off is one click.
  */
 export function NoFileOpen({
+  pinnedFiles,
   recentFiles,
   homeDir = '',
   explorerShown,
   onOpenPicker,
   onOpenRecent,
+  onTogglePin,
   onRemoveRecent,
   onClearRecent,
   onOpenPalette,
@@ -128,8 +141,48 @@ export function NoFileOpen({
           </button>
         </div>
 
-        {recent.length > 0 && (
+        {pinnedFiles.length > 0 && (
           <div className="mt-12 w-full">
+            <div className="px-1 mb-1.5">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-content-muted">
+                Pinned
+              </span>
+            </div>
+            <ul className="-mx-1">
+              {pinnedFiles.map((file) => (
+                <li key={file.path} className="group relative">
+                  <button
+                    type="button"
+                    onClick={() => onOpenRecent(file.path)}
+                    title={file.path}
+                    data-pinned-row
+                    className="w-full min-w-0 flex items-center gap-2.5 px-2 py-1.5 pr-9 rounded-md text-left group-hover:bg-tint transition-colors focus-visible:outline-none focus-visible:bg-tint"
+                  >
+                    <FileGlyph />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px] text-content">{file.name}</span>
+                      <span className="block truncate text-[11px] leading-4 text-content-muted">
+                        {middleTruncatePath(tildeShortenPath(getParentDir(file.path), homeDir), 48)}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onTogglePin(file.path)}
+                    aria-label={`Unpin ${file.name}`}
+                    title="Unpin"
+                    className={rowActionClass}
+                  >
+                    <PinIcon className="w-3.5 h-3.5" filled />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {recent.length > 0 && (
+          <div className={`${pinnedFiles.length > 0 ? 'mt-6' : 'mt-12'} w-full`}>
             <div className="px-1 mb-1.5 flex items-baseline justify-between">
               <span className="text-[11px] font-medium uppercase tracking-wide text-content-muted">
                 Recent
@@ -174,36 +227,47 @@ export function NoFileOpen({
                       </span>
                       {/* Holds the row's right edge for the remove button, so
                           the name never runs under it. */}
-                      <span className="shrink-0 min-w-6 pl-3 text-right text-[11px] text-content-muted group-hover:invisible group-focus-within:invisible">
+                      <span className="shrink-0 min-w-[3.25rem] pl-3 text-right text-[11px] text-content-muted group-hover:invisible group-focus-within:invisible">
                         {opened}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        // Only from the keyboard (no click count): a mouse
-                        // click on a row's × leaves focus alone.
-                        if (e.detail === 0) {
-                          refocusRowRef.current = index;
-                        }
-                        onRemoveRecent(file.path);
-                      }}
-                      aria-label={`Remove ${file.name} from Recent`}
-                      title="Remove from Recent"
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 inline-flex items-center justify-center rounded text-content-muted hover:text-content hover:bg-tint opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                    >
-                      <svg
-                        className="w-3 h-3"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth={2.25}
-                        strokeLinecap="round"
-                        aria-hidden="true"
+                    <span className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => onTogglePin(file.path)}
+                        aria-label={`Pin ${file.name}`}
+                        title="Pin"
+                        className={rowActionInlineClass}
                       >
-                        <path d="M6 6l12 12M18 6L6 18" />
-                      </svg>
-                    </button>
+                        <PinIcon className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          // Only from the keyboard (no click count): a mouse
+                          // click on a row's × leaves focus alone.
+                          if (e.detail === 0) {
+                            refocusRowRef.current = index;
+                          }
+                          onRemoveRecent(file.path);
+                        }}
+                        aria-label={`Remove ${file.name} from Recent`}
+                        title="Remove from Recent"
+                        className={rowActionInlineClass}
+                      >
+                        <svg
+                          className="w-3 h-3"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={2.25}
+                          strokeLinecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M6 6l12 12M18 6L6 18" />
+                        </svg>
+                      </button>
+                    </span>
                   </li>
                 );
               })}

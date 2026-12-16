@@ -202,4 +202,44 @@ describe('useRecentFiles', () => {
     expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/a.md']);
     expect(save).not.toHaveBeenCalled();
   });
+
+  describe('trimming', () => {
+    const entries = (n: number, prefix: string) =>
+      Array.from({ length: n }, (_, i) => ({
+        path: `/docs/${prefix}${i}.md`,
+        name: `${prefix}${i}.md`,
+        openedAt: '2026-11-01T00:00:00.000Z',
+      }));
+
+    it('without isPinned keeps the newest 10', async () => {
+      const { result } = await mount();
+      act(() => result.current.addRecentFiles(entries(15, 'f').map((f) => f.path)));
+      expect(result.current.recentFiles).toHaveLength(10);
+      expect(result.current.recentFiles[0].path).toBe('/docs/f0.md');
+    });
+
+    it('adding many pinned files never evicts the 10 newest unpinned entries', async () => {
+      const pinnedPaths = entries(15, 'pin').map((f) => f.path);
+      const pinned = new Set(pinnedPaths);
+      const unpinnedPaths = entries(10, 'u').map((f) => f.path);
+      const { result } = renderHook(() => useRecentFiles({ isPinned: (p) => pinned.has(p) }));
+      await settle();
+      act(() => result.current.addRecentFiles(unpinnedPaths));
+      for (const p of pinnedPaths) act(() => result.current.addRecentFile(p));
+      const paths = result.current.recentFiles.map((f) => f.path);
+      for (const p of unpinnedPaths) expect(paths).toContain(p);
+      for (const p of pinnedPaths) expect(paths).toContain(p);
+      expect(paths).toHaveLength(25);
+    });
+
+    it('still caps the unpinned entries at 10 when some are pinned', async () => {
+      const pinned = new Set(['/docs/f3.md']);
+      const { result } = renderHook(() => useRecentFiles({ isPinned: (p) => pinned.has(p) }));
+      await settle();
+      act(() => result.current.addRecentFiles(entries(15, 'f').map((f) => f.path)));
+      const paths = result.current.recentFiles.map((f) => f.path);
+      expect(paths.filter((p) => !pinned.has(p))).toHaveLength(10);
+      expect(paths).toContain('/docs/f3.md');
+    });
+  });
 });

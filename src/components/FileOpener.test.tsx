@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { FileOpener } from './FileOpener';
 import type { RecentFile } from '../hooks/useRecentFiles';
+import type { PinnedFile } from '../hooks/usePinnedFiles';
 import { classifyTypedPath } from '../lib/pick-folder';
 
 vi.mock('../lib/pick-folder', () => ({ classifyTypedPath: vi.fn() }));
@@ -14,7 +15,12 @@ const RECENT: RecentFile[] = [
   { path: '/docs/alpha-review.md', name: 'alpha-review.md', openedAt: '2026-11-25T08:00:00Z' },
 ];
 
-function setup(respond?: () => Promise<Response>, hostPlatform?: string | null) {
+function setup(
+  respond?: () => Promise<Response>,
+  hostPlatform?: string | null,
+  pinned: PinnedFile[] = [],
+) {
+  const onTogglePin = vi.fn();
   const onOpenFile = vi.fn();
   const onOpenFolder = vi.fn();
   const onOpenFolderPath = vi.fn();
@@ -32,8 +38,10 @@ function setup(respond?: () => Promise<Response>, hostPlatform?: string | null) 
       onOpenFile={onOpenFile}
       onOpenFolder={onOpenFolder}
       onOpenFolderPath={onOpenFolderPath}
+      pinnedFiles={pinned}
       recentFiles={RECENT}
       activeFilePath={null}
+      onTogglePin={onTogglePin}
       onRemoveRecent={onRemoveRecent}
       onClearRecent={() => {}}
       onError={onError}
@@ -54,6 +62,7 @@ function setup(respond?: () => Promise<Response>, hostPlatform?: string | null) 
     onClose,
     onError,
     onRemoveRecent,
+    onTogglePin,
     utils,
     input,
     type,
@@ -164,8 +173,10 @@ describe('FileOpener Enter', () => {
         onOpenFile={onOpenFile}
         onOpenFolder={() => {}}
         onOpenFolderPath={onOpenFolderPath}
+        pinnedFiles={[]}
         recentFiles={RECENT}
         activeFilePath={null}
+        onTogglePin={vi.fn()}
         onRemoveRecent={() => {}}
         onClearRecent={() => {}}
       />,
@@ -366,8 +377,10 @@ describe('FileOpener remove', () => {
         onOpenFile={() => {}}
         onOpenFolder={() => {}}
         onOpenFolderPath={() => {}}
+        pinnedFiles={[]}
         recentFiles={RECENT.filter((f) => f.path !== '/docs/alpha-plan.md')}
         activeFilePath={null}
+        onTogglePin={vi.fn()}
         onRemoveRecent={onRemoveRecent}
         onClearRecent={() => {}}
       />,
@@ -380,5 +393,103 @@ describe('FileOpener remove', () => {
     expect(utils.queryByRole('button', { name: 'Clear' })).not.toBeNull();
     type('alpha');
     expect(utils.queryByRole('button', { name: 'Clear' })).toBeNull();
+  });
+});
+
+describe('FileOpener pinned files', () => {
+  const PINNED: PinnedFile[] = [
+    { path: '/docs/gamma-spec.md', name: 'gamma-spec.md' },
+    { path: '/docs/alpha-pinned.md', name: 'alpha-pinned.md' },
+  ];
+
+  it('renders the Pinned header and rows above Recent', () => {
+    const { utils } = setup(undefined, undefined, PINNED);
+    const text = utils.container.textContent ?? '';
+    const pinnedAt = text.indexOf('Pinned');
+    const recentAt = text.indexOf('Recent');
+    expect(pinnedAt).toBeGreaterThanOrEqual(0);
+    expect(recentAt).toBeGreaterThan(pinnedAt);
+    expect(text.indexOf('gamma-spec.md')).toBeGreaterThan(pinnedAt);
+    expect(text.indexOf('gamma-spec.md')).toBeLessThan(recentAt);
+    expect(text.indexOf('gamma-spec.md')).toBeLessThan(text.indexOf('alpha-pinned.md'));
+    expect(text.indexOf('alpha-plan.md')).toBeGreaterThan(recentAt);
+  });
+
+  it('shows no Pinned header when nothing is pinned', () => {
+    const { utils } = setup();
+    expect(utils.queryByText('Pinned')).toBeNull();
+  });
+
+  it('filters both groups by the query', () => {
+    const { utils, type } = setup(undefined, undefined, PINNED);
+    type('alpha');
+    expect(utils.queryByText('alpha-pinned.md')).not.toBeNull();
+    expect(utils.queryByText('alpha-plan.md')).not.toBeNull();
+    expect(utils.queryByText('alpha-review.md')).not.toBeNull();
+    expect(utils.queryByText('gamma-spec.md')).toBeNull();
+    expect(utils.queryByText('beta-notes.md')).toBeNull();
+    expect(utils.queryByText('Pinned')).not.toBeNull();
+  });
+
+  it('Cmd+D toggles the pin of the selected recent row', () => {
+    const { input, onTogglePin, press } = setup();
+    press('ArrowDown');
+    press('ArrowDown');
+    fireEvent.keyDown(input, { key: 'd', metaKey: true });
+    expect(onTogglePin).toHaveBeenCalledTimes(1);
+    expect(onTogglePin).toHaveBeenCalledWith('/docs/alpha-plan.md');
+  });
+
+  it('Ctrl+D toggles the pin of the selected recent row', () => {
+    const { input, onTogglePin, press } = setup();
+    press('ArrowDown');
+    press('ArrowDown');
+    fireEvent.keyDown(input, { key: 'd', ctrlKey: true });
+    expect(onTogglePin).toHaveBeenCalledWith('/docs/alpha-plan.md');
+  });
+
+  it('Cmd+D on an action row does nothing', () => {
+    const { input, onTogglePin } = setup();
+    fireEvent.keyDown(input, { key: 'd', metaKey: true });
+    expect(onTogglePin).not.toHaveBeenCalled();
+  });
+
+  it('Cmd+D on a selected pinned row toggles that path', () => {
+    const { input, onTogglePin, press } = setup(undefined, undefined, PINNED);
+    press('ArrowDown');
+    press('ArrowDown');
+    fireEvent.keyDown(input, { key: 'd', metaKey: true });
+    expect(onTogglePin).toHaveBeenCalledWith('/docs/gamma-spec.md');
+  });
+
+  it('the pin button toggles the pin and does not open the file', () => {
+    const { utils, onTogglePin, onOpenFile } = setup();
+    fireEvent.click(utils.getByRole('button', { name: 'Pin beta-notes.md' }));
+    expect(onTogglePin).toHaveBeenCalledWith('/docs/beta-notes.md');
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('the pinned row button offers Unpin and does not open the file', () => {
+    const { utils, onTogglePin, onOpenFile } = setup(undefined, undefined, PINNED);
+    fireEvent.click(utils.getByRole('button', { name: 'Unpin gamma-spec.md' }));
+    expect(onTogglePin).toHaveBeenCalledWith('/docs/gamma-spec.md');
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('pinned rows have no Remove from Recent button, recent rows do', () => {
+    const { utils } = setup(undefined, undefined, PINNED);
+    expect(utils.queryByRole('button', { name: /Remove gamma-spec.md from Recent/ })).toBeNull();
+    expect(utils.queryByRole('button', { name: /Remove alpha-pinned.md from Recent/ })).toBeNull();
+    expect(
+      utils.queryByRole('button', { name: 'Remove alpha-plan.md from Recent' }),
+    ).not.toBeNull();
+  });
+
+  it('Enter on a selected pinned row opens it', () => {
+    const { onOpenFile, press } = setup(undefined, undefined, PINNED);
+    press('ArrowDown');
+    press('ArrowDown');
+    press('Enter');
+    expect(onOpenFile).toHaveBeenCalledWith('/docs/gamma-spec.md');
   });
 });
