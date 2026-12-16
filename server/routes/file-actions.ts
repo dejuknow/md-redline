@@ -7,6 +7,7 @@ import { basename, dirname, extname, join } from 'path';
 import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import type { BaselineStore } from '../baselines';
 import { dropDrafts, moveDrafts } from '../comment-drafts';
+import { renamePinnedFile, unpinFile } from '../pinned-files';
 import { PathMissingError } from '../path-missing';
 import { TrashUnavailableError } from '../trash';
 
@@ -31,7 +32,7 @@ export type FileActionCode =
   | 'TRASH_FAILED'
   | 'TRASH_UNAVAILABLE';
 
-export type FileActionWarning = 'drafts' | 'baseline';
+export type FileActionWarning = 'drafts' | 'baseline' | 'pins';
 
 /**
  * What review admission needs to know about file actions: which paths an
@@ -584,6 +585,12 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
             console.warn(`[file-actions] baseline did not follow ${src} -> ${dst}:`, err);
             warnings.push('baseline');
           }
+          try {
+            await renamePinnedFile(deps.homeDir, src, dst);
+          } catch (err) {
+            console.warn(`[file-actions] pin did not follow ${src} -> ${dst}:`, err);
+            warnings.push('pins');
+          }
           return warnings.length > 0 ? { path: dst, warnings } : { path: dst };
         });
       },
@@ -626,6 +633,12 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
           } catch (err) {
             console.warn(`[file-actions] baseline of ${src} was not dropped:`, err);
             warnings.push('baseline');
+          }
+          try {
+            await unpinFile(deps.homeDir, src);
+          } catch (err) {
+            console.warn(`[file-actions] pin of ${src} was not dropped:`, err);
+            warnings.push('pins');
           }
           return warnings.length > 0 ? { ok: true, warnings } : { ok: true };
         });

@@ -34,7 +34,8 @@ import { remapSelection } from './lib/selection-remap';
 import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
-import { useRecentFiles } from './hooks/useRecentFiles';
+import { MAX_RECENT, useRecentFiles } from './hooks/useRecentFiles';
+import { usePinnedFiles } from './hooks/usePinnedFiles';
 import { useFileWatcher, type WatchedChange, type WatchedGone } from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
 import { usePageVisible } from './hooks/usePageVisible';
@@ -515,6 +516,18 @@ export default function App() {
   // set up further down; handlers defined before it call through this.
   const recordNavJumpRef = useRef<(step?: NavStepKind) => void>(() => {});
   const navEndRunRef = useRef<() => void>(() => {});
+  // A path a pin was sent under -> the canonical path the server stored, so
+  // the opener and the empty page keep their place on a file whose Recent
+  // entry switched spelling when it was pinned.
+  const pinPathAliasesRef = useRef(new Map<string, string>());
+  const canonicalPinPath = useCallback(
+    (path: string) => pinPathAliasesRef.current.get(path) ?? path,
+    [],
+  );
+  // Set once useRecentFiles has run, further down.
+  const renameRecentFileRef = useRef<((from: string, to: string) => void) | null>(null);
+  // Set once useModalState has run, further down.
+  const closeFileOpenerRef = useRef<(() => void) | null>(null);
   const onPathResolved = useCallback((requestedPath: string, loadedPath: string) => {
     const jump = pendingLinkJumpRef.current;
     if (jump?.file === requestedPath) pendingLinkJumpRef.current = { ...jump, file: loadedPath };
@@ -535,6 +548,9 @@ export default function App() {
       }
     }
     migrateUnreadPathRef.current?.(requestedPath, loadedPath);
+    // Recent keeps the path the file loads under, so a file reached through a
+    // symlink or a `~/` path is one entry, and matches its pin.
+    if (requestedPath !== loadedPath) renameRecentFileRef.current?.(requestedPath, loadedPath);
   }, []);
   const {
     tabs,
@@ -799,6 +815,24 @@ export default function App() {
   const explorerRevealConsumedRef = useRef<number | null>(null);
   const [homeDir, setHomeDir] = useState<string>('');
   const {
+    pinnedFiles,
+    togglePin: togglePinnedFile,
+    isPinned,
+    refresh: refreshPins,
+    loaded: pinsLoaded,
+    settled: pinsSettled,
+  } = usePinnedFiles({
+    onError: (message) => {
+      // The opener sits above the toast layer and would cover the error.
+      closeFileOpenerRef.current?.();
+      showToastRef.current?.(message, 'error');
+    },
+    onCanonicalPath: (given, canonical) => {
+      pinPathAliasesRef.current.set(given, canonical);
+      renameRecentFileRef.current?.(given, canonical);
+    },
+  });
+  const {
     recentFiles,
     addRecentFile,
     addRecentFiles,
@@ -806,7 +840,31 @@ export default function App() {
     renameRecentFile,
     clearRecentFiles,
     restoreRecentFiles,
-  } = useRecentFiles();
+    bringRecentToFront,
+  } = useRecentFiles({ isPinned, pinsLoaded });
+  renameRecentFileRef.current = renameRecentFile;
+  /** Pin or unpin; an unpinned file goes back to the top of Recent. */
+  const togglePin = useCallback(
+    (path: string) => {
+      // Until the list has been read, which way a toggle goes is unknown.
+      if (!pinsLoaded) {
+        refreshPins();
+        closeFileOpenerRef.current?.();
+        showToastRef.current?.('Pinned files have not loaded yet. Try again in a moment.', 'error');
+        return;
+      }
+      if (isPinned(path)) bringRecentToFront(path);
+      togglePinnedFile(path);
+    },
+    [pinsLoaded, refreshPins, isPinned, bringRecentToFront, togglePinnedFile],
+  );
+  // What Recent shows: a pinned file is listed under Pinned only. Nothing
+  // until the pins have been read, so a pinned file never flashes under
+  // Recent and Clear cannot run before it knows which entries to keep.
+  const unpinnedRecentFiles = useMemo(
+    () => (pinsSettled ? recentFiles.filter((f) => !isPinned(f.path)).slice(0, MAX_RECENT) : []),
+    [recentFiles, isPinned, pinsSettled],
+  );
   const { author, setAuthor } = useAuthor();
   const {
     settings,
@@ -1257,6 +1315,7 @@ export default function App() {
 
   // Modal state — only one modal can be open at a time
   const { activeModal, setActiveModal, toggleModal, openFilePicker } = useModalState();
+  closeFileOpenerRef.current = () => setActiveModal((m) => (m === 'fileOpener' ? null : m));
   // The section Settings opens on: About from the palette or the desktop
   // app's menu, else whatever was shown last. Cleared once the dialog closes,
   // so Cmd+, keeps reopening the last section.
@@ -6322,6 +6381,10 @@ export default function App() {
           // The server could not move the stored drafts: they, and the
           // writes queued for them, stay with the old name.
           const draftsStayed = result.warnings?.includes('drafts') ?? false;
+          // The server moves the pin with the file; read the list back. When
+          // it could not, the pin stays on the old name.
+          const pinStayed = result.warnings?.includes('pins') ?? false;
+          refreshPins();
           let outcome: 'moved' | 'closed' | 'kept' | null = null;
           for (let attempt = 0; attempt < 2 && outcome === null; attempt++) {
             await fileSync.whenIdle(syncKey);
@@ -6349,6 +6412,8 @@ export default function App() {
               `Renamed to ${newLabel}. Unsent comment drafts stayed with the old name.`,
               'info',
             );
+          } else if (pinStayed) {
+            showToast(`Renamed to ${newLabel}. Its pin stayed with the old name.`, 'info');
           } else if (outcome === 'closed') {
             showToast(`Renamed to ${newLabel}.`, 'info');
           }
@@ -6380,6 +6445,7 @@ export default function App() {
       showToast,
       refreshExplorerListing,
       hostPlatform,
+      refreshPins,
     ],
   );
 
@@ -6535,7 +6601,15 @@ export default function App() {
       if (trashed) {
         forgetFilePath(path);
         refreshExplorerListing();
-        showToast(`Moved ${fileLabel(path)} to the Trash`, 'success');
+        // The server unpins a trashed file; read the list back.
+        refreshPins();
+        const pinStayed = result.ok && (result.warnings?.includes('pins') ?? false);
+        showToast(
+          pinStayed
+            ? `Moved ${fileLabel(path)} to the Trash. It is still pinned.`
+            : `Moved ${fileLabel(path)} to the Trash`,
+          'success',
+        );
       } else {
         releaseFile(path);
         draftStore.release(path);
@@ -6556,6 +6630,7 @@ export default function App() {
     releaseFile,
     draftStore,
     resyncAfterFileAction,
+    refreshPins,
   ]);
 
   // What the explorer and the menus are handed: nothing while the setting is off.
@@ -7379,6 +7454,14 @@ export default function App() {
         section: 'File',
         onExecute: () => revealInFinder(activeFilePath),
       });
+      if (pinsLoaded) {
+        cmds.push({
+          id: 'toggle-pin',
+          label: isPinned(activeFilePath) ? 'Unpin this file' : 'Pin this file',
+          section: 'File',
+          onExecute: () => togglePin(activeFilePath),
+        });
+      }
     }
     if (fileActionsOn) {
       cmds.push({
@@ -7420,7 +7503,7 @@ export default function App() {
         }
       }
     }
-    if (recentFiles.length > 0) {
+    if (unpinnedRecentFiles.length > 0) {
       cmds.push({
         id: 'clear-recent-files',
         label: 'Clear recent files',
@@ -7445,7 +7528,7 @@ export default function App() {
     activeFilePath,
     revealLabel,
     revealInFinder,
-    recentFiles.length,
+    unpinnedRecentFiles.length,
     clearRecentWithUndo,
     fileActionsOn,
     explorerDir,
@@ -7456,6 +7539,9 @@ export default function App() {
     requestDuplicate,
     requestTrash,
     canTrash,
+    isPinned,
+    togglePin,
+    pinsLoaded,
   ]);
 
   const generalCommands = useMemo(
@@ -8532,7 +8618,10 @@ export default function App() {
                           {!deckCoversDoc && renderPageNotice(() => containerRef.current, false)}
                           {!activeFilePath && startupTargetKnown && (
                             <NoFileOpen
-                              recentFiles={recentFiles}
+                              pinnedFiles={pinnedFiles}
+                              canonicalPinPath={canonicalPinPath}
+                              recentFiles={unpinnedRecentFiles}
+                              onTogglePin={togglePin}
                               homeDir={homeDir}
                               explorerShown={explorerVisible}
                               onOpenPicker={openFilePicker}
@@ -9143,7 +9232,10 @@ export default function App() {
               setActiveModal(null);
               revealDirInExplorer(path);
             }}
-            recentFiles={recentFiles}
+            pinnedFiles={pinnedFiles}
+            canonicalPinPath={canonicalPinPath}
+            recentFiles={unpinnedRecentFiles}
+            onTogglePin={togglePin}
             activeFilePath={activeFilePath}
             hostPlatform={hostPlatform}
             onRemoveRecent={removeRecentFile}

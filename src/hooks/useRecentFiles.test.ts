@@ -202,4 +202,127 @@ describe('useRecentFiles', () => {
     expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/a.md']);
     expect(save).not.toHaveBeenCalled();
   });
+
+  describe('trimming', () => {
+    const entries = (n: number, prefix: string) =>
+      Array.from({ length: n }, (_, i) => ({
+        path: `/docs/${prefix}${i}.md`,
+        name: `${prefix}${i}.md`,
+        openedAt: '2026-11-01T00:00:00.000Z',
+      }));
+
+    it('without isPinned keeps the newest 10', async () => {
+      const { result } = await mount();
+      act(() => result.current.addRecentFiles(entries(15, 'f').map((f) => f.path)));
+      expect(result.current.recentFiles).toHaveLength(10);
+      expect(result.current.recentFiles[0].path).toBe('/docs/f0.md');
+    });
+
+    it('adding many pinned files never evicts the 10 newest unpinned entries', async () => {
+      const pinnedPaths = entries(15, 'pin').map((f) => f.path);
+      const pinned = new Set(pinnedPaths);
+      const unpinnedPaths = entries(10, 'u').map((f) => f.path);
+      const { result } = renderHook(() => useRecentFiles({ isPinned: (p) => pinned.has(p) }));
+      await settle();
+      act(() => result.current.addRecentFiles(unpinnedPaths));
+      for (const p of pinnedPaths) act(() => result.current.addRecentFile(p));
+      const paths = result.current.recentFiles.map((f) => f.path);
+      for (const p of unpinnedPaths) expect(paths).toContain(p);
+      for (const p of pinnedPaths) expect(paths).toContain(p);
+      expect(paths).toHaveLength(25);
+    });
+
+    it('caps the unpinned entries at 10 shown plus 5 spare when some are pinned', async () => {
+      const pinned = new Set(['/docs/f3.md']);
+      const { result } = renderHook(() => useRecentFiles({ isPinned: (p) => pinned.has(p) }));
+      await settle();
+      act(() => result.current.addRecentFiles(entries(25, 'f').map((f) => f.path)));
+      const paths = result.current.recentFiles.map((f) => f.path);
+      expect(paths.filter((p) => !pinned.has(p))).toHaveLength(15);
+      expect(paths).toContain('/docs/f3.md');
+    });
+
+    it('pinsLoaded=false keeps up to 115 entries and drops none below that', async () => {
+      const { result } = renderHook(() =>
+        useRecentFiles({ isPinned: () => false, pinsLoaded: false }),
+      );
+      await settle();
+      act(() => result.current.addRecentFiles(entries(30, 'f').map((f) => f.path)));
+      expect(result.current.recentFiles).toHaveLength(30);
+      act(() => result.current.addRecentFiles(entries(150, 'g').map((f) => f.path)));
+      expect(result.current.recentFiles).toHaveLength(115);
+      expect(result.current.recentFiles[0].path).toBe('/docs/g0.md');
+    });
+
+    it('once pins are loaded the same list trims to the unpinned cap', async () => {
+      let loaded = false;
+      const { result, rerender } = renderHook(() =>
+        useRecentFiles({ isPinned: () => false, pinsLoaded: loaded }),
+      );
+      await settle();
+      act(() => result.current.addRecentFiles(entries(30, 'f').map((f) => f.path)));
+      expect(result.current.recentFiles).toHaveLength(30);
+      loaded = true;
+      rerender();
+      act(() => result.current.addRecentFile('/docs/new.md'));
+      expect(result.current.recentFiles).toHaveLength(15);
+    });
+  });
+
+  describe('clear with pins', () => {
+    it('keeps pinned entries and returns only the unpinned ones', async () => {
+      const pinned = new Set(['/docs/b.md']);
+      const { result } = renderHook(() => useRecentFiles({ isPinned: (p) => pinned.has(p) }));
+      await settle();
+      act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md', '/docs/c.md']));
+      let removed: { path: string }[] = [];
+      act(() => {
+        removed = result.current.clearRecentFiles();
+      });
+      expect(removed.map((f) => f.path)).toEqual(['/docs/a.md', '/docs/c.md']);
+      expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/b.md']);
+    });
+
+    it('clears everything while pins are not loaded', async () => {
+      const { result } = renderHook(() =>
+        useRecentFiles({ isPinned: () => true, pinsLoaded: false }),
+      );
+      await settle();
+      act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md']));
+      let removed: { path: string }[] = [];
+      act(() => {
+        removed = result.current.clearRecentFiles();
+      });
+      expect(removed).toHaveLength(2);
+      expect(result.current.recentFiles).toEqual([]);
+    });
+  });
+
+  describe('bringRecentToFront', () => {
+    it('moves an existing entry to the front keeping its openedAt', async () => {
+      const old = '2026-11-01T00:00:00.000Z';
+      readPrefs = () =>
+        Promise.resolve({
+          recentFiles: [
+            { path: '/docs/a.md', name: 'a.md', openedAt: '2026-12-01T00:00:00.000Z' },
+            { path: '/docs/b.md', name: 'b.md', openedAt: old },
+          ],
+        });
+      const { result } = await mount();
+      act(() => result.current.bringRecentToFront('/docs/b.md'));
+      expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/b.md', '/docs/a.md']);
+      expect(result.current.recentFiles[0].openedAt).toBe(old);
+    });
+
+    it('adds a new entry with openedAt now when absent', async () => {
+      const { result } = await mount();
+      act(() => result.current.addRecentFile('/docs/a.md'));
+      const before = Date.now();
+      act(() => result.current.bringRecentToFront('/docs/z.md'));
+      const [first, second] = result.current.recentFiles;
+      expect(first).toMatchObject({ path: '/docs/z.md', name: 'z.md' });
+      expect(Date.parse(first.openedAt)).toBeGreaterThanOrEqual(before);
+      expect(second.path).toBe('/docs/a.md');
+    });
+  });
 });

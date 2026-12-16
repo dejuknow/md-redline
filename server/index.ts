@@ -34,6 +34,7 @@ import { BaselineStore } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
 import { PathMissingError } from './path-missing';
 import { registerCommentDraftRoutes } from './routes/comment-drafts';
+import { registerPinnedFileRoutes } from './routes/pinned-files';
 import {
   FileActionTracker,
   registerFileActionRoutes,
@@ -1065,6 +1066,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   registerBaselineRoutes(app, baselines, { resolveAndValidate });
   registerCommentDraftRoutes(app, { homeDir, resolveAndValidate });
+  registerPinnedFileRoutes(app, { homeDir, resolveAndValidate });
 
   registerFileActionRoutes(app, {
     resolveAndValidate,

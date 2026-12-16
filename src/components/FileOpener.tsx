@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { RecentFile } from '../hooks/useRecentFiles';
+import type { PinnedFile } from '../hooks/usePinnedFiles';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
-import { FolderIcon } from './icons';
+import { FolderIcon, PinIcon } from './icons';
 import { classifyTypedPath } from '../lib/pick-folder';
 import { isMarkdownHostPath } from '../lib/markdown-path';
+import { isApplePlatform } from '../lib/platform';
 
 interface Props {
   open: boolean;
@@ -13,8 +15,17 @@ interface Props {
   onOpenFolder: () => void;
   /** A typed path that turned out to be a folder. */
   onOpenFolderPath: (path: string) => void;
+  /** Pinned files, newest pin first. */
+  pinnedFiles: PinnedFile[];
+  /** Recent files, without the pinned ones. */
   recentFiles: RecentFile[];
+  /**
+   * The path a pin sent under `path` was stored as, when the server stored
+   * another spelling (a symlink followed). Lets selection follow the file.
+   */
+  canonicalPinPath?: (path: string) => string;
   activeFilePath: string | null;
+  onTogglePin: (path: string) => void;
   onRemoveRecent: (path: string) => void;
   onClearRecent: () => void;
   /** Called after the opener closes when the system picker's pick is refused or fails. */
@@ -45,30 +56,42 @@ function looksLikeDirectPath(value: string): boolean {
   );
 }
 
-function filterRecent(recentFiles: RecentFile[], query: string): RecentFile[] {
-  if (!query) return recentFiles;
+function filterFiles<T extends { name: string; path: string }>(files: T[], query: string): T[] {
+  if (!query) return files;
   const q = query.toLowerCase();
-  return recentFiles.filter(
-    (f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q),
-  );
+  return files.filter((f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q));
 }
 
-// Items: "Open file…" at 0, "Open folder…" at 1, then the filtered
-// recent files. Every recent index goes through RECENT_OFFSET.
+interface FileRow {
+  path: string;
+  name: string;
+  pinned: boolean;
+}
+
+/** The file rows in list order: pinned files, then recent ones. */
+function fileRows(pinned: PinnedFile[], recent: RecentFile[], query: string): FileRow[] {
+  return [
+    ...filterFiles(pinned, query).map((f) => ({ path: f.path, name: f.name, pinned: true })),
+    ...filterFiles(recent, query).map((f) => ({ path: f.path, name: f.name, pinned: false })),
+  ];
+}
+
+// Items: "Open file…" at 0, "Open folder…" at 1, then the filtered pinned
+// and recent files. Every file row's index goes through RECENT_OFFSET.
 const SYSTEM_INDEX = 0;
 const FOLDER_INDEX = 1;
 const RECENT_OFFSET = 2;
 
 /**
  * Where selection lands after the query changes. A name query that matches
- * recent files selects the first match (the most recent one), so Enter opens
- * it. An empty query, a query with no match, or a typed path keeps the system
+ * files selects the first match (a pinned match first, else the most recent
+ * one), so Enter opens it. An empty query, a query with no match, or a typed path keeps the system
  * picker row selected; a typed path opens directly on Enter anyway.
  */
-function initialIndexFor(recentFiles: RecentFile[], query: string): number {
+function initialIndexFor(rows: FileRow[], query: string): number {
   const trimmed = query.trim();
   if (!trimmed || looksLikeDirectPath(trimmed)) return SYSTEM_INDEX;
-  return filterRecent(recentFiles, query).length > 0 ? RECENT_OFFSET : SYSTEM_INDEX;
+  return rows.length > 0 ? RECENT_OFFSET : SYSTEM_INDEX;
 }
 
 export function FileOpener({
@@ -77,25 +100,60 @@ export function FileOpener({
   onOpenFile,
   onOpenFolder,
   onOpenFolderPath,
+  pinnedFiles,
   recentFiles,
+  canonicalPinPath,
   activeFilePath,
+  onTogglePin,
   onRemoveRecent,
   onClearRecent,
   onError,
   hostPlatform = null,
 }: Props) {
+  const isApple = isApplePlatform();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isKeyboardNav, setIsKeyboardNav] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const filtered = filterRecent(recentFiles, query);
+  const filtered = fileRows(pinnedFiles, recentFiles, query);
+  const pinnedCount = filtered.filter((r) => r.pinned).length;
   const itemCount = filtered.length + RECENT_OFFSET;
+
+  // Pinning or unpinning moves a row to the other group, and again if the
+  // server refuses the change. Selection follows the file wherever it goes
+  // until the reader moves it, so Enter and the pin key go on acting on it.
+  const followPathRef = useRef<string | null>(null);
+  const stopFollowing = () => {
+    followPathRef.current = null;
+  };
+  useEffect(() => {
+    const path = followPathRef.current;
+    if (path === null) return;
+    const stored = canonicalPinPath?.(path) ?? path;
+    const index = filtered.findIndex((r) => r.path === path || r.path === stored);
+    if (index < 0) {
+      // Gone from the list: land on a row that opens nothing by itself.
+      followPathRef.current = null;
+      setSelectedIndex(SYSTEM_INDEX);
+      return;
+    }
+    const next = index + RECENT_OFFSET;
+    setSelectedIndex((i) => (i === next ? i : next));
+  }, [filtered, canonicalPinPath]);
+  const togglePin = useCallback(
+    (path: string) => {
+      followPathRef.current = path;
+      onTogglePin(path);
+    },
+    [onTogglePin],
+  );
 
   useEffect(() => {
     if (open) {
       setQuery('');
+      followPathRef.current = null;
       setSelectedIndex(0);
       requestAnimationFrame(() => inputRef.current?.focus());
     }
@@ -211,10 +269,12 @@ export function FileOpener({
     if (e.key === 'ArrowDown' || (e.key === 'j' && e.ctrlKey)) {
       e.preventDefault();
       setIsKeyboardNav(true);
+      stopFollowing();
       setSelectedIndex((i) => (i + 1) % itemCount);
     } else if (e.key === 'ArrowUp' || (e.key === 'k' && e.ctrlKey)) {
       e.preventDefault();
       setIsKeyboardNav(true);
+      stopFollowing();
       setSelectedIndex((i) => (i - 1 + itemCount) % itemCount);
     } else if (e.key === 'Enter') {
       e.preventDefault();
@@ -227,6 +287,21 @@ export function FileOpener({
     } else if (e.key === 'Escape') {
       e.preventDefault();
       onClose();
+    } else if (
+      // The letter typed; the physical key only when the layout types no
+      // Latin letter there (Cyrillic, Greek), so Dvorak's Cmd+E is not taken.
+      (e.key.toLowerCase() === 'd' || (!/^[a-z]$/i.test(e.key) && e.code === 'KeyD')) &&
+      (isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+      !e.altKey &&
+      !e.shiftKey
+    ) {
+      // Pin or unpin the selected file: Cmd+D on Apple platforms (Ctrl+D
+      // there stays the text field's delete forward), Ctrl+D elsewhere. A
+      // held key toggles once.
+      e.preventDefault();
+      if (e.repeat) return;
+      const row = filtered[selectedIndex - RECENT_OFFSET];
+      if (row) togglePin(row.path);
     }
   };
 
@@ -265,8 +340,11 @@ export function FileOpener({
               // Every edit re-selects the best match, even after the arrow
               // keys or the mouse moved selection somewhere else.
               cancelClassify();
+              stopFollowing();
               setQuery(e.target.value);
-              setSelectedIndex(initialIndexFor(recentFiles, e.target.value));
+              setSelectedIndex(
+                initialIndexFor(fileRows(pinnedFiles, recentFiles, e.target.value), e.target.value),
+              );
             }}
             onKeyDown={handleKeyDown}
             placeholder="File path or name..."
@@ -278,7 +356,7 @@ export function FileOpener({
         </div>
 
         {/* List */}
-        <div ref={listRef} className="max-h-80 overflow-y-auto py-1">
+        <div ref={listRef} className="max-h-96 overflow-y-auto py-1">
           {/* Actions */}
           <div className={filtered.length > 0 ? 'border-b border-border-subtle mb-1' : ''}>
             <button
@@ -286,7 +364,10 @@ export function FileOpener({
               onClick={handleSystemPicker}
               onMouseMove={() => {
                 if (isKeyboardNav) setIsKeyboardNav(false);
-                else setSelectedIndex(SYSTEM_INDEX);
+                else {
+                  stopFollowing();
+                  setSelectedIndex(SYSTEM_INDEX);
+                }
               }}
               className={`w-full text-left px-4 py-2.5 flex items-center gap-3 text-sm transition-colors ${
                 selectedIndex === SYSTEM_INDEX
@@ -315,7 +396,10 @@ export function FileOpener({
               onClick={handleOpenFolder}
               onMouseMove={() => {
                 if (isKeyboardNav) setIsKeyboardNav(false);
-                else setSelectedIndex(FOLDER_INDEX);
+                else {
+                  stopFollowing();
+                  setSelectedIndex(FOLDER_INDEX);
+                }
               }}
               className={`w-full text-left px-4 py-2.5 flex items-center gap-3 text-sm transition-colors ${
                 selectedIndex === FOLDER_INDEX
@@ -331,114 +415,143 @@ export function FileOpener({
             </button>
           </div>
 
-          {/* Recent files */}
-          {filtered.length > 0 && (
-            <>
-              <div className="px-4 pt-2 pb-1 flex items-center justify-between">
-                <span className="text-[10px] font-semibold text-content-muted uppercase tracking-wider">
-                  Recent
-                </span>
-                {/* Clear empties the whole list, so it hides while a query
-                    shows only some of it. */}
-                {!query && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onClearRecent();
-                    }}
-                    className="text-[10px] text-content-muted hover:text-danger transition-colors"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-              {filtered.map((file, i) => {
-                const itemIndex = i + RECENT_OFFSET;
-                const isSelected = itemIndex === selectedIndex;
-                const isActive = file.path === activeFilePath;
-                return (
-                  <div key={file.path} className="group relative">
+          {/* Pinned, then recent files */}
+          {filtered.map((file, i) => {
+            const itemIndex = i + RECENT_OFFSET;
+            const isSelected = itemIndex === selectedIndex;
+            const isActive = file.path === activeFilePath;
+            const actionClass = `w-6 h-6 inline-flex items-center justify-center rounded transition-opacity hover:bg-tint ${
+              isSelected
+                ? 'opacity-100 text-primary-text/70 hover:text-primary-text'
+                : 'opacity-0 group-hover:opacity-100 text-content-muted hover:text-content'
+            }`;
+            const groupHeader =
+              i === 0 && file.pinned ? (
+                <div className="px-4 pt-2 pb-1">
+                  <span className="text-[10px] font-semibold text-content-muted uppercase tracking-wider">
+                    Pinned
+                  </span>
+                </div>
+              ) : i === pinnedCount ? (
+                <div className="px-4 pt-2 pb-1 flex items-center justify-between">
+                  <span className="text-[10px] font-semibold text-content-muted uppercase tracking-wider">
+                    Recent
+                  </span>
+                  {/* Clear empties the whole list, so it hides while a query
+                      shows only some of it. */}
+                  {!query && (
                     <button
-                      data-selected={isSelected}
-                      onClick={() => handleOpen(file.path)}
-                      onMouseMove={() => {
-                        if (isKeyboardNav) setIsKeyboardNav(false);
-                        else setSelectedIndex(itemIndex);
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onClearRecent();
                       }}
-                      className={`w-full text-left pl-4 pr-11 py-2 flex items-center gap-3 transition-colors ${
-                        isSelected
-                          ? 'bg-primary-bg text-primary-text'
-                          : 'text-content hover:bg-tint'
-                      }`}
+                      className="text-[10px] text-content-muted hover:text-danger transition-colors"
                     >
-                      <svg
-                        className={`w-4 h-4 shrink-0 ${isSelected ? 'text-primary-text' : 'text-content-muted'}`}
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                        strokeWidth={2}
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"
-                        />
-                      </svg>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-medium truncate">
-                          {file.name}
-                          {isActive && (
-                            <span
-                              className={`ml-2 text-[10px] font-normal ${isSelected ? 'text-primary-text/70' : 'text-content-muted'}`}
-                            >
-                              active
-                            </span>
-                          )}
-                        </div>
-                        <div
-                          className={`text-xs truncate ${isSelected ? 'text-primary-text/60' : 'text-content-muted'}`}
-                        >
-                          {file.path}
-                        </div>
-                      </div>
+                      Clear
                     </button>
-                    {/* Keeps focus in the input, so the keys go on working. */}
+                  )}
+                </div>
+              ) : null;
+            return (
+              <div key={file.path}>
+                {groupHeader}
+                <div className="group relative">
+                  <button
+                    data-selected={isSelected}
+                    onClick={() => handleOpen(file.path)}
+                    onMouseMove={() => {
+                      if (isKeyboardNav) setIsKeyboardNav(false);
+                      else if (followPathRef.current !== file.path) {
+                        stopFollowing();
+                        setSelectedIndex(itemIndex);
+                      }
+                    }}
+                    className={`w-full text-left pl-4 ${file.pinned ? 'pr-11' : 'pr-[4.5rem]'} py-2 flex items-center gap-3 transition-colors ${
+                      isSelected ? 'bg-primary-bg text-primary-text' : 'text-content hover:bg-tint'
+                    }`}
+                  >
+                    <svg
+                      className={`w-4 h-4 shrink-0 ${isSelected ? 'text-primary-text' : 'text-content-muted'}`}
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"
+                      />
+                    </svg>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-medium truncate">
+                        {file.name}
+                        {isActive && (
+                          <span
+                            className={`ml-2 text-[10px] font-normal ${isSelected ? 'text-primary-text/70' : 'text-content-muted'}`}
+                          >
+                            active
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className={`text-xs truncate ${isSelected ? 'text-primary-text/60' : 'text-content-muted'}`}
+                      >
+                        {file.path}
+                      </div>
+                    </div>
+                  </button>
+                  {/* Keep focus in the input, so the keys go on working. */}
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
                     <button
                       type="button"
                       tabIndex={-1}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={(e) => {
                         e.stopPropagation();
-                        // Rows below move up one, so a selection below this
-                        // one follows its file rather than landing on the next.
-                        if (itemIndex < selectedIndex) setSelectedIndex((n) => n - 1);
-                        onRemoveRecent(file.path);
+                        togglePin(file.path);
                       }}
-                      aria-label={`Remove ${file.name} from Recent`}
-                      title="Remove from Recent"
-                      className={`absolute right-3 top-1/2 -translate-y-1/2 w-6 h-6 inline-flex items-center justify-center rounded transition-opacity hover:bg-tint ${
-                        isSelected
-                          ? 'opacity-100 text-primary-text/70 hover:text-primary-text'
-                          : 'opacity-0 group-hover:opacity-100 text-content-muted hover:text-content'
-                      }`}
+                      aria-label={file.pinned ? `Unpin ${file.name}` : `Pin ${file.name}`}
+                      title={`${file.pinned ? 'Unpin' : 'Pin'} (${isApple ? '⌘D' : 'Ctrl+D'})`}
+                      className={actionClass}
                     >
-                      <svg
-                        className="w-3 h-3"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth={2.25}
-                        strokeLinecap="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M6 6l12 12M18 6L6 18" />
-                      </svg>
+                      <PinIcon className="w-3.5 h-3.5" filled={file.pinned} />
                     </button>
+                    {!file.pinned && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          // Rows below move up one, so a selection below this
+                          // one follows its file rather than landing on the next.
+                          stopFollowing();
+                          if (itemIndex < selectedIndex) setSelectedIndex((n) => n - 1);
+                          onRemoveRecent(file.path);
+                        }}
+                        aria-label={`Remove ${file.name} from Recent`}
+                        title="Remove from Recent"
+                        className={actionClass}
+                      >
+                        <svg
+                          className="w-3 h-3"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={2.25}
+                          strokeLinecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M6 6l12 12M18 6L6 18" />
+                        </svg>
+                      </button>
+                    )}
                   </div>
-                );
-              })}
-            </>
-          )}
+                </div>
+              </div>
+            );
+          })}
 
           {/* Empty state when filtering yields no results */}
           {filtered.length === 0 && query && !looksLikeDirectPath(query) && (
