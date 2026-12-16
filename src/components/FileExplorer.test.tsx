@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, act, waitFor, fireEvent } from '@testing-library/react';
+import { Profiler } from 'react';
 import { FileExplorer, type ExplorerContextMenuInfo } from './FileExplorer';
 
 interface BrowseResult {
@@ -2260,5 +2261,399 @@ describe('FileExplorer: tree keys around the name field', () => {
     screen.getByRole('treeitem', { name: 'a.md' }).focus();
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(screen.getByRole('treeitem', { name: 'c.md' }));
+  });
+});
+
+describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
+  type Answer = BrowseResult | { status: number } | (() => Promise<unknown>);
+  const respond = (answer: Answer | undefined) => {
+    if (typeof answer === 'function') return answer();
+    if (!answer) return Promise.resolve({ ok: false, status: 404, text: () => '{}' });
+    if ('status' in answer) {
+      return Promise.resolve({
+        ok: false,
+        status: answer.status,
+        text: () => Promise.resolve(JSON.stringify({ error: 'Broken' })),
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      text: () => Promise.resolve(JSON.stringify(answer)),
+    });
+  };
+  /** Answers each /api/browse by its folder; `routes` can change during a test. */
+  function routeFetch(routes: Record<string, Answer>) {
+    const fetchMock = vi.fn((url: string, _init?: RequestInit) => {
+      void _init;
+      const dir = new URL(String(url), 'http://x').searchParams.get('dir') ?? '/docs';
+      return respond(routes[dir]);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+  const calls = (fetchMock: ReturnType<typeof vi.fn>, dir: string) =>
+    fetchMock.mock.calls.filter(
+      (c) => new URL(String(c[0]), 'http://x').searchParams.get('dir') === dir,
+    ).length;
+  function deferred() {
+    let resolve!: (v: unknown) => void;
+    const promise = new Promise((r) => (resolve = r));
+    return { promise, resolve };
+  }
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  const folder = (path: string) =>
+    document.querySelector(`[data-folder-path="${path}"]`) as HTMLButtonElement;
+  const click = (el: Element, detail = 1) => fireEvent.click(el, { detail });
+
+  const docs = browseResult({
+    directories: [{ name: 'sub', path: '/docs/sub' }],
+  });
+  const sub = browseResult({
+    dir: '/docs/sub',
+    parent: '/docs',
+    directories: [{ name: 'deep', path: '/docs/sub/deep' }],
+    files: [{ name: 'x.md', path: '/docs/sub/x.md' }],
+  });
+  const deep = browseResult({
+    dir: '/docs/sub/deep',
+    parent: '/docs/sub',
+    files: [{ name: 'y.md', path: '/docs/sub/deep/y.md' }],
+  });
+  const withFile = (listing: BrowseResult, name: string): BrowseResult => ({
+    ...listing,
+    files: [...listing.files, { name, path: `${listing.dir}/${name}` }].sort((a, b) =>
+      a.name.localeCompare(b.name),
+    ),
+  });
+
+  type Props = Partial<React.ComponentProps<typeof FileExplorer>>;
+  function setup(props: Props = {}) {
+    let current: Props = {
+      initialDir: '/docs',
+      activeFilePath: null,
+      onOpenFile: vi.fn(),
+      onClose: vi.fn(),
+      ...props,
+    };
+    const view = () => <FileExplorer {...(current as React.ComponentProps<typeof FileExplorer>)} />;
+    const utils = render(view());
+    return {
+      ...utils,
+      update(next: Props) {
+        current = { ...current, ...next };
+        utils.rerender(view());
+      },
+    };
+  }
+
+  let visibility: DocumentVisibilityState = 'visible';
+  const setVisibility = (state: DocumentVisibilityState) =>
+    act(async () => {
+      visibility = state;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    visibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    // @ts-expect-error - drop the test-only override, back to jsdom's own
+    delete document.visibilityState;
+  });
+
+  it('shows a file added to the folder on screen without scrolling the list', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs };
+    routeFetch(routes);
+    setup({ activeFilePath: '/docs/a.md' });
+    await advance(0);
+    expect(screen.getByText('a.md')).toBeTruthy();
+    const scroll = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
+    scroll.mockClear();
+    routes['/docs'] = withFile(docs, 'new.md');
+    await advance(2000);
+    expect(screen.getByText('new.md')).toBeTruthy();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it('follows files added, removed and renamed in an open folder', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': sub };
+    routeFetch(routes);
+    setup();
+    await advance(0);
+    click(folder('/docs/sub'));
+    await advance(0);
+    expect(screen.getByText('x.md')).toBeTruthy();
+
+    routes['/docs/sub'] = withFile(sub, 'added.md');
+    await advance(2000);
+    expect(screen.getByText('added.md')).toBeTruthy();
+
+    routes['/docs/sub'] = { ...sub, files: [{ name: 'added.md', path: '/docs/sub/added.md' }] };
+    await advance(2000);
+    expect(screen.queryByText('x.md')).toBeNull();
+
+    routes['/docs/sub'] = { ...sub, files: [{ name: 'renamed.md', path: '/docs/sub/renamed.md' }] };
+    await advance(2000);
+    expect(screen.queryByText('added.md')).toBeNull();
+    expect(screen.getByText('renamed.md')).toBeTruthy();
+  });
+
+  it('re-lists one folder at a time, outermost first, and nothing when nothing changed', async () => {
+    const routes: Record<string, Answer> = {
+      '/docs': docs,
+      '/docs/sub': sub,
+      '/docs/sub/deep': deep,
+    };
+    const fetchMock = routeFetch(routes);
+    let commits = 0;
+    render(
+      <Profiler id="x" onRender={() => commits++}>
+        <FileExplorer
+          initialDir="/docs"
+          activeFilePath={null}
+          onOpenFile={vi.fn()}
+          onClose={vi.fn()}
+          treeMemory={() => ({ expanded: ['/docs/sub', '/docs/sub/deep'], otherOpen: [] })}
+        />
+      </Profiler>,
+    );
+    await advance(0);
+    await advance(0);
+    expect(screen.getByText('y.md')).toBeTruthy();
+
+    const order: string[] = [];
+    let open = 0;
+    let most = 0;
+    fetchMock.mockImplementation((url: string) => {
+      const dir = new URL(String(url), 'http://x').searchParams.get('dir') ?? '/docs';
+      order.push(dir);
+      open++;
+      most = Math.max(most, open);
+      return respond(routes[dir]).finally(() => open--);
+    });
+    commits = 0;
+    await advance(2000);
+    expect(order).toEqual(['/docs', '/docs/sub', '/docs/sub/deep']);
+    expect(most).toBe(1);
+    expect(commits).toBe(0);
+  });
+
+  it('keeps re-listing after a reveal of a folder alone', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs };
+    routeFetch(routes);
+    setup({ revealNonce: 1, placement: 1 });
+    await advance(0);
+    routes['/docs'] = withFile(docs, 'new.md');
+    await advance(2000);
+    expect(screen.getByText('new.md')).toBeTruthy();
+  });
+
+  it('drops an answer that lands after the panel went to another folder', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': sub };
+    routeFetch(routes);
+    setup();
+    await advance(0);
+    const late = deferred();
+    routes['/docs'] = () => late.promise;
+    await advance(2000);
+    // Into the subfolder while the quiet answer is out.
+    click(folder('/docs/sub'), 1);
+    click(folder('/docs/sub'), 2);
+    await advance(0);
+    expect(screen.getByText('x.md')).toBeTruthy();
+    late.resolve({
+      ok: true,
+      status: 200,
+      text: () => Promise.resolve(JSON.stringify(withFile(docs, 'stale.md'))),
+    });
+    await advance(0);
+    expect(screen.queryByText('stale.md')).toBeNull();
+    expect(screen.getByText('x.md')).toBeTruthy();
+  });
+
+  it('never stands in for the listing a rename request waits for', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs };
+    routeFetch(routes);
+    const fileActions = {
+      create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
+      rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/z.md' }),
+      trash: vi.fn(),
+    };
+    const view = setup({ fileActions, listingNonce: 0 });
+    await advance(0);
+    // The request names a file the next listing will have.
+    view.update({ renameRequest: { path: '/docs/new.md', nonce: 1 } });
+    await advance(0);
+    // A quiet answer without it lands first: the request must still wait.
+    routes['/docs'] = withFile(docs, 'other.md');
+    await advance(2000);
+    expect(screen.getByText('other.md')).toBeTruthy();
+    expect(screen.queryByLabelText('File name')).toBeNull();
+    routes['/docs'] = withFile(withFile(docs, 'other.md'), 'new.md');
+    view.update({ listingNonce: 1 });
+    await advance(0);
+    expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('new.md');
+  });
+
+  it('leaves the list alone while a name field is open', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs };
+    const fetchMock = routeFetch(routes);
+    setup({
+      fileActions: {
+        create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
+        rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/z.md' }),
+        trash: vi.fn(),
+      },
+    });
+    await advance(0);
+    fireEvent.click(screen.getByLabelText('New file'));
+    await advance(0);
+    const before = calls(fetchMock, '/docs');
+    routes['/docs'] = withFile(docs, 'new.md');
+    await advance(4000);
+    expect(calls(fetchMock, '/docs')).toBe(before);
+    expect(screen.queryByText('new.md')).toBeNull();
+    fireEvent.keyDown(screen.getByLabelText('File name'), { key: 'Escape' });
+    await advance(2000);
+    expect(screen.getByText('new.md')).toBeTruthy();
+  });
+
+  it('stops re-listing the folders under one that closed', async () => {
+    const routes: Record<string, Answer> = {
+      '/docs': docs,
+      '/docs/sub': sub,
+      '/docs/sub/deep': deep,
+    };
+    const fetchMock = routeFetch(routes);
+    setup({ treeMemory: () => ({ expanded: ['/docs/sub', '/docs/sub/deep'], otherOpen: [] }) });
+    await advance(0);
+    await advance(0);
+    expect(screen.getByText('y.md')).toBeTruthy();
+    click(folder('/docs/sub'));
+    await advance(0);
+    const before = calls(fetchMock, '/docs/sub/deep');
+    await advance(6000);
+    expect(calls(fetchMock, '/docs/sub/deep')).toBe(before);
+    expect(calls(fetchMock, '/docs/sub')).toBeGreaterThan(0);
+  });
+
+  it('drops an answer for a folder that closed while it was out', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': sub };
+    routeFetch(routes);
+    setup();
+    await advance(0);
+    click(folder('/docs/sub'));
+    await advance(0);
+    const late = deferred();
+    routes['/docs/sub'] = () => late.promise;
+    await advance(2000);
+    click(folder('/docs/sub'));
+    late.resolve({
+      ok: true,
+      status: 200,
+      text: () => Promise.resolve(JSON.stringify(withFile(sub, 'stale.md'))),
+    });
+    await advance(0);
+    routes['/docs/sub'] = sub;
+    click(folder('/docs/sub'));
+    await advance(0);
+    expect(screen.queryByText('stale.md')).toBeNull();
+    expect(screen.getByText('x.md')).toBeTruthy();
+  });
+
+  it('lists an open folder whose first listing failed once it lists again', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': { status: 500 } };
+    routeFetch(routes);
+    setup();
+    await advance(0);
+    click(folder('/docs/sub'));
+    await advance(0);
+    expect(screen.getByText('Broken')).toBeTruthy();
+    routes['/docs/sub'] = sub;
+    await advance(2000);
+    expect(screen.queryByText('Broken')).toBeNull();
+    expect(screen.getByText('x.md')).toBeTruthy();
+  });
+
+  it('keeps the rows when a re-list fails, and a stalled one does not hold up the rest', async () => {
+    const routes: Record<string, Answer> = {
+      '/docs': docs,
+      '/docs/sub': sub,
+      '/docs/sub/deep': deep,
+    };
+    routeFetch(routes);
+    setup({ treeMemory: () => ({ expanded: ['/docs/sub', '/docs/sub/deep'], otherOpen: [] }) });
+    await advance(0);
+    await advance(0);
+    routes['/docs'] = { status: 500 };
+    // Never answers, unless aborted.
+    routes['/docs/sub'] = () => new Promise(() => {});
+    routes['/docs/sub/deep'] = withFile(deep, 'later.md');
+    await advance(2000);
+    expect(screen.queryByText('later.md')).toBeNull();
+    await advance(5000);
+    expect(screen.getByText('later.md')).toBeTruthy();
+    expect(screen.getByText('a.md')).toBeTruthy();
+    expect(screen.getByText('x.md')).toBeTruthy();
+    expect(screen.queryByText('Broken')).toBeNull();
+  });
+
+  it('asks the browser not to answer from its cache', async () => {
+    const fetchMock = routeFetch({ '/docs': docs });
+    setup();
+    await advance(0);
+    fetchMock.mockClear();
+    await advance(2000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
+  });
+
+  it('pauses while the page is hidden and catches up at once when it shows again', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs };
+    const fetchMock = routeFetch(routes);
+    setup();
+    await advance(0);
+    await setVisibility('hidden');
+    const before = fetchMock.mock.calls.length;
+    await advance(10000);
+    expect(fetchMock.mock.calls.length).toBe(before);
+    routes['/docs'] = withFile(docs, 'new.md');
+    await setVisibility('visible');
+    await advance(0);
+    expect(fetchMock.mock.calls.length).toBe(before + 1);
+    expect(screen.getByText('new.md')).toBeTruthy();
+  });
+
+  it('drops an answer that lands after the page was hidden or the panel unmounted', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs };
+    const fetchMock = routeFetch(routes);
+    const view = setup();
+    await advance(0);
+    let signal: AbortSignal | undefined;
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      signal = init?.signal ?? undefined;
+      return new Promise(() => {});
+    });
+    await advance(2000);
+    expect(signal?.aborted).toBe(false);
+    await setVisibility('hidden');
+    expect(signal?.aborted).toBe(true);
+    await setVisibility('visible');
+    await advance(0);
+    const second = signal;
+    expect(second?.aborted).toBe(false);
+    view.unmount();
+    expect(second?.aborted).toBe(true);
   });
 });

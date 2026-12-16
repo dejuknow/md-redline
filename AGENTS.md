@@ -5590,6 +5590,30 @@ listing was fetched for. `refreshRoot` re-asks for a listing still on its way
 (a navigation's or a reveal's) instead of cancelling it with one of the folder
 on screen, and `browse` drops a listing that a later browse has replaced.
 
+**Changes on disk (#440).** Files added, removed or renamed outside the app
+(an agent writing a spec) show up without a refresh: while the panel is
+mounted and the page visible, the folder on screen and every open folder shown
+are listed again every `QUIET_RELIST_MS` (2s), one request at a time
+(`cache: 'no-store'`, given up after `QUIET_RELIST_TIMEOUT_MS`, 5s, so a
+stalled folder does not hold up the rest), and right away when the page
+shows again. There is no server folder watch: the page keeps one watch stream
+(#363), and on Windows a watched folder blocks renaming the folder above it. A
+listing is swapped in only when it differs (`sameListing`), so an idle folder
+costs a request and no render. A quiet listing is not a listing landing: it
+never bumps `rootGenRef` or a child's `gen` and `tag`, so it cannot serve or
+spend a reveal, a create, rename or flash request (they wait on the root
+listing count, `afterGen`), nor scroll to the active file (`scrolledForRef`
+holds the count too). A folder whose own listing is on its way is skipped, an
+answer is dropped when the root listing or that folder's entry changed, or the
+folder is no longer shown, and no sweep runs while a name field is open or a
+row focus is pending. A failed quiet listing keeps the rows (a deleted folder
+goes when its parent's listing drops it); an open folder whose listing failed
+recovers when it lists again. Rows added or removed above the view do not move
+the rows in view: the first fully visible row is kept where it was
+(`anchorRef`, an instant `scrollTo`, since the list scrolls smoothly and WebKit
+has no CSS scroll anchoring), except at the very top, where a new first row
+shows.
+
 **Other files.** `/api/browse` returns `otherFiles`, and the listing ends with
 a quiet `N other files` disclosure line (a chevron, `aria-expanded`; the label
 keeps the count in both states) with the rows below it, after every markdown
