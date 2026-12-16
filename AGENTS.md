@@ -5534,7 +5534,8 @@ nonce, before any `App` effect runs.
 name) opens or closes it in place, below its row, and Enter or Space on a
 focused row does the same (a click with `detail` 0 or 1). The second click of a
 double-click (`detail === 2`) goes into the folder instead, undoing the first
-click's toggle, and so does the folder menu's Open in Explorer; the row's title
+click's toggle, and so does the folder menu's Open in Explorer. The chevron
+(`[data-chevron]`) only ever opens and closes, however fast it is clicked; the row's title
 says "Double-click to open <name>" and the row is `select-none` so the
 double-click selects no text. An open folder shows its subfolders, its markdown
 files and its own `N other files` line (closed by default, scrolls its first
@@ -5550,7 +5551,9 @@ Which folders are open (and whose other files are open) lives in the panel,
 seeded from and reported to `App` as an `ExplorerTreeMemory` (`treeMemory` /
 `onTreeChange`, `explorerTreeRef`), so it survives the panel unmounting but not
 a reload. Paths stay open when the panel moves: going into a folder and back up
-finds its open folders as they were.
+finds its open folders as they were. Opening a folder, or a folder's listing
+landing, never scrolls the list: the active file is scrolled into view only
+when the root listing or the active file changes (`scrolledForRef`).
 
 Each open folder has its own listing in `childListings`, fetched by one
 scheduler effect: every open folder whose row is on screen is listed once per
@@ -5613,8 +5616,12 @@ that folder: it opens every folder from just below it down to the file's
 folder, lists the folder on screen again for the reveal, and the reveal waits
 until each folder on the way has a listing tagged with it. A folder on the way
 that is not listed (a dot folder, gone, refused) falls back to listing the
-file's own folder, as before; closing a folder on the way while it waits spends
-the reveal. A reveal of a folder alone (Open in Explorer, Open folder…, New
+file's own folder, as before. The reveal is spent (its rename or flash request
+dropped) when the reader closes a folder on the way, goes to another folder, or
+the listing for it fails. A panel that unmounts mid-reveal resumes the folder it
+was served in and carries on in place from there (`adopt`). Only the effect run
+for a new reveal nonce serves it in place (`handledRevealRef`), so a later
+placement goes where the app points it. A reveal of a folder alone (Open in Explorer, Open folder…, New
 File…), a reveal outside the folder on screen, and any reveal while the panel
 is hidden (it has no listing yet) go to the folder as before.
 

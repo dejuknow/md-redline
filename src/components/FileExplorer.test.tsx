@@ -1509,14 +1509,7 @@ describe('FileExplorer: folders expanded in place', () => {
       onClose: vi.fn(),
       ...props,
     };
-    const view = () => (
-      <FileExplorer
-        activeFilePath={null}
-        onOpenFile={vi.fn()}
-        onClose={vi.fn()}
-        {...(current as React.ComponentProps<typeof FileExplorer>)}
-      />
-    );
+    const view = () => <FileExplorer {...(current as React.ComponentProps<typeof FileExplorer>)} />;
     const utils = render(view());
     return {
       ...utils,
@@ -1681,6 +1674,31 @@ describe('FileExplorer: folders expanded in place', () => {
     );
   });
 
+  it('opening a folder does not pull the list back to the active file', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub });
+    setup({ activeFilePath: '/docs/a.md' });
+    await screen.findByText('a.md');
+    const scroll = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
+    scroll.mockClear();
+    click(folder('/docs/sub'));
+    await screen.findByText('x.md');
+    await settle();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it('two quick clicks on the chevron open and close the folder, never go in', async () => {
+    routeFetch({ '/docs': docs, '/docs/sub': sub });
+    setup();
+    await screen.findByText('a.md');
+    const chevron = folder('/docs/sub').querySelector('[data-chevron]')!;
+    click(chevron, 1);
+    click(chevron, 2);
+    await settle();
+    expect(screen.getByText('a.md')).toBeTruthy();
+    expect(screen.queryByTitle('Go up to docs')).toBeNull();
+    expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('false');
+  });
+
   describe('a reveal of a file below the folder on screen', () => {
     it('opens the folders down to it instead of leaving the folder', async () => {
       const fetchMock = routeFetch({ '/docs': docs, '/docs/sub': sub, '/docs/sub/deep': deep });
@@ -1773,6 +1791,70 @@ describe('FileExplorer: folders expanded in place', () => {
       await waitFor(() => expect(onRevealConsumed).toHaveBeenCalledWith(1));
       expect(screen.getByText('y.md')).toBeTruthy();
       expect(screen.getByText('a.md')).toBeTruthy();
+    });
+
+    it('is spent when the reader goes elsewhere first, and a later move is followed', async () => {
+      const deepAnswer = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': sub,
+        '/docs/sub/deep': () => deepAnswer.promise,
+        '/elsewhere': browseResult({
+          dir: '/elsewhere',
+          parent: '/',
+          files: [{ name: 'q.md', path: '/elsewhere/q.md' }],
+        }),
+      });
+      const onRevealConsumed = vi.fn();
+      const { update } = setup({ onRevealConsumed, placement: 0 });
+      await screen.findByText('a.md');
+      update({ initialDir: '/docs/sub/deep', revealNonce: 1, revealPath: '/docs/sub/deep/y.md' });
+      await screen.findByText('deep');
+      // Into sub before deep has listed.
+      click(folder('/docs/sub'), 1);
+      click(folder('/docs/sub'), 2);
+      await screen.findByTitle('Go up to docs');
+      await waitFor(() => expect(onRevealConsumed).toHaveBeenCalledWith(1));
+      // The app then moves the panel: it goes there, not back to the reveal.
+      update({ initialDir: '/elsewhere', placement: 1 });
+      expect(await screen.findByText('q.md')).toBeTruthy();
+    });
+
+    it('carries on in place when the panel comes back mid-reveal', async () => {
+      const deepAnswer = deferred();
+      routeFetch({
+        '/docs': docs,
+        '/docs/sub': sub,
+        '/docs/sub/deep': () => deepAnswer.promise,
+      });
+      let memory: { dir: string; placement: number; revealNonce: number } | null = null;
+      let tree: { expanded: string[]; otherOpen: string[] } | null = null;
+      const props = {
+        memory: () => memory,
+        onRemember: (m: typeof memory) => (memory = m),
+        treeMemory: () => tree,
+        onTreeChange: (t: typeof tree) => (tree = t),
+        onRevealConsumed: vi.fn(),
+      };
+      const first = setup(props);
+      await screen.findByText('a.md');
+      first.update({
+        initialDir: '/docs/sub/deep',
+        revealNonce: 1,
+        revealPath: '/docs/sub/deep/y.md',
+      });
+      await screen.findByText('deep');
+      first.unmount();
+      deepAnswer.resolve(ok(deep));
+      setup({
+        ...props,
+        initialDir: '/docs/sub/deep',
+        revealNonce: 1,
+        revealPath: '/docs/sub/deep/y.md',
+      });
+      expect(await screen.findByText('y.md')).toBeTruthy();
+      expect(screen.getByText('a.md')).toBeTruthy();
+      await waitFor(() => expect(props.onRevealConsumed).toHaveBeenCalledWith(1));
     });
 
     it('lists the file folder itself when a folder on the way is not listed', async () => {

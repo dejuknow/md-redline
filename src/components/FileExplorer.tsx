@@ -593,8 +593,12 @@ export function FileExplorer({
     });
   }, [forEachShownExpanded, childListings, loadChild]);
 
-  // "Loading…" under an expanded folder only once some first listing is slow.
-  const childLoading = Object.values(childListings).some((l) => l.status === 'loading');
+  // "Loading…" under an expanded folder only once some first listing on
+  // screen is slow.
+  let childLoading = false;
+  forEachShownExpanded((dir) => {
+    if (!childListings[dir] || childListings[dir].status === 'loading') childLoading = true;
+  });
   const [childLoadingIsSlow, setChildLoadingIsSlow] = useState(false);
   useEffect(() => {
     if (!childLoading) {
@@ -623,10 +627,18 @@ export function FileExplorer({
       else next.add(dir);
       return next;
     });
-    // Opening always lists the folder afresh.
-    setChildListings((prev) =>
-      prev[dir] && prev[dir].gen !== -1 ? { ...prev, [dir]: { ...prev[dir], gen: -1 } } : prev,
-    );
+    // Opening always lists the folder afresh. A first listing still on its
+    // way is forgotten, answer and all, so it cannot sit as "loading".
+    setChildListings((prev) => {
+      const entry = prev[dir];
+      if (!entry) return prev;
+      if (entry.status === 'loading') {
+        const next = { ...prev };
+        delete next[dir];
+        return next;
+      }
+      return entry.gen === -1 ? prev : { ...prev, [dir]: { ...entry, gen: -1 } };
+    });
     childRequestRef.current.delete(dir);
   }, []);
 
@@ -652,7 +664,16 @@ export function FileExplorer({
   // A reveal served in place: the folder on screen stays, and the folders down
   // to the file are expanded. `chain` runs from just below `root` to the file's
   // folder.
-  const inPlaceRevealRef = useRef<{ nonce: number; root: string; chain: string[] } | null>(null);
+  const inPlaceRevealRef = useRef<{
+    nonce: number;
+    root: string;
+    chain: string[];
+    /** Failed listings before it began; one more spends it. */
+    failsAt: number;
+  } | null>(null);
+  // The reveal the effect below last acted on, so a later placement does not
+  // serve an older pending reveal in place again.
+  const handledRevealRef = useRef<number | null>(null);
   // The reveal that fell back to listing the file's own folder.
   const revealFallbackRef = useRef<number | null>(null);
 
@@ -662,10 +683,17 @@ export function FileExplorer({
     // A hidden panel (no listing yet) goes to the file's folder as before.
     const shown = dataRef.current;
     const target = revealPathRef.current;
-    if (shown && target && revealNonce !== consumedRevealRef.current) {
+    const newReveal = revealNonce !== handledRevealRef.current;
+    handledRevealRef.current = revealNonce;
+    if (shown && target && newReveal && revealNonce !== consumedRevealRef.current) {
       const chain = foldersBelow(shown.dir, getParentDir(target));
       if (chain) {
-        inPlaceRevealRef.current = { nonce: revealNonce, root: shown.dir, chain };
+        inPlaceRevealRef.current = {
+          nonce: revealNonce,
+          root: shown.dir,
+          chain,
+          failsAt: failedListingsRef.current,
+        };
         setExpanded((prev) => {
           if (chain.every((d) => prev.has(d))) return prev;
           const next = new Set(prev);
@@ -752,15 +780,26 @@ export function FileExplorer({
       | { kind: 'ready'; listing: BrowseResult }
       | { kind: 'wait' }
       | { kind: 'fallback' }
-      | { kind: 'abandon' } => {
+      | { kind: 'abandon' }
+      | { kind: 'adopt'; chain: string[] } => {
       if (!data) return { kind: 'wait' };
       const rootFresh = dataRevealNonceRef.current === nonce;
       if (data.dir === fileDir)
         return rootFresh ? { kind: 'ready', listing: data } : { kind: 'wait' };
-      const inPlace = inPlaceRevealRef.current;
-      if (!inPlace || inPlace.nonce !== nonce || inPlace.root !== data.dir || !rootFresh) {
-        return { kind: 'wait' };
+      const inPlace = inPlaceRevealRef.current?.nonce === nonce ? inPlaceRevealRef.current : null;
+      if (!inPlace) {
+        // A panel that came back mid-reveal resumed the folder it was served
+        // in: carry on in place from there. Any other listing for this reveal
+        // is not the file's folder: list that.
+        if (!rootFresh) return { kind: 'wait' };
+        const chain = foldersBelow(data.dir, fileDir);
+        return chain ? { kind: 'adopt', chain } : { kind: 'fallback' };
       }
+      // The reader went elsewhere, or the listing for it failed: spent.
+      if (inPlace.root !== data.dir || failedListingsRef.current !== inPlace.failsAt) {
+        return { kind: 'abandon' };
+      }
+      if (!rootFresh) return { kind: 'wait' };
       let parent: BrowseResult = data;
       for (const dir of inPlace.chain) {
         if (!parent.directories.some((d) => d.path === dir)) return { kind: 'fallback' };
@@ -776,8 +815,17 @@ export function FileExplorer({
       }
       return { kind: 'ready', listing: parent };
     },
-    [data, expanded, childListings],
+    // `error` re-runs it when a listing fails.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data, expanded, childListings, error],
   );
+
+  // The last listing and active file the panel scrolled for: opening a folder
+  // or a folder's listing landing must not pull the list back to the active file.
+  const scrolledForRef = useRef<{ data: BrowseResult | null; active: string | null }>({
+    data: null,
+    active: null,
+  });
 
   // Keep the open file visible when the listing changes or a reveal lands, so
   // it is not stranded below the fold in a long directory. A revealed file that
@@ -789,6 +837,21 @@ export function FileExplorer({
     const revealPending = revealNonce !== consumedRevealRef.current;
     if (revealPending && revealPath) {
       const progress = revealProgress(revealNonce, getParentDir(revealPath));
+      if (progress.kind === 'adopt') {
+        inPlaceRevealRef.current = {
+          nonce: revealNonce,
+          root: data.dir,
+          chain: progress.chain,
+          failsAt: failedListingsRef.current,
+        };
+        setExpanded((prev) => {
+          if (progress.chain.every((d) => prev.has(d))) return prev;
+          const next = new Set(prev);
+          for (const d of progress.chain) next.add(d);
+          return next;
+        });
+        return;
+      }
       if (progress.kind === 'fallback') {
         // A folder on the way is not listed (a dot folder, gone, refused):
         // list the file's own folder, as a reveal of a hidden panel does.
@@ -809,12 +872,16 @@ export function FileExplorer({
         if (row && progress.listing.files.some((f) => f.path === revealPath)) {
           row.scrollIntoView({ block: 'nearest' });
           setFlashPath(revealPath === activeFilePath ? null : revealPath);
+          scrolledForRef.current = { data, active: activeFilePath };
           return;
         }
         // The file's folder arrived without it (deleted, filtered out): the
         // reveal is spent, so it cannot fire if that row appears later.
       }
     }
+    const last = scrolledForRef.current;
+    if (last.data === data && last.active === activeFilePath) return;
+    scrolledForRef.current = { data, active: activeFilePath };
     activeFileRef.current?.scrollIntoView({ block: 'nearest' });
   }, [
     data,
@@ -1305,10 +1372,12 @@ export function FileExplorer({
           data-folder-path={dir.path}
           aria-expanded={isOpen}
           onClick={(e) => {
-            if (e.detail === 2) {
+            // The chevron only ever opens and closes, however fast it is clicked.
+            const onChevron = (e.target as Element).closest?.('[data-chevron]');
+            if (e.detail === 2 && !onChevron) {
               toggleExpanded(dir.path);
               browse(dir.path);
-            } else if (e.detail <= 1) {
+            } else if (e.detail <= 1 || onChevron) {
               toggleExpanded(dir.path);
             }
           }}
@@ -1326,6 +1395,7 @@ export function FileExplorer({
           style={{ paddingLeft: BASE_PAD_PX + depth * INDENT_PX }}
         >
           <span
+            data-chevron
             className="shrink-0 -mr-2 flex items-center justify-center text-content-secondary"
             style={{ width: CHEVRON_PX }}
             aria-hidden
