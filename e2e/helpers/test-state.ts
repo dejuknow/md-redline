@@ -10,8 +10,8 @@ const prefsFile = resolve(e2eHomeDir, '.md-redline.json');
 // Unposted comment drafts persist across reloads and restarts, so one test's
 // drafts would otherwise come back as cards in the next.
 const draftsFile = resolve(e2eHomeDir, '.md-redline', 'drafts.json');
-// Pinned files persist the same way and would show in every later spec.
-const pinsFile = resolve(e2eHomeDir, '.md-redline', 'pinned-files.json');
+// Favorites persist the same way and would show in every later spec.
+const favoritesFile = resolve(e2eHomeDir, '.md-redline', 'favorite-files.json');
 
 /**
  * `enableResolve` is pinned rather than left to the shipped default. Specs
@@ -28,7 +28,7 @@ export async function resetTestAppState(page: Page, settings: Record<string, unk
   const prefs = { settings: { ...E2E_BASELINE_PREFS.settings, ...settings } };
   writeFileSync(prefsFile, JSON.stringify(prefs), 'utf8');
   clearPersistedDrafts();
-  clearPersistedPins();
+  clearPersistedFavorites();
   await page.goto('/');
 }
 
@@ -62,9 +62,9 @@ export function clearPersistedDrafts() {
   rmSync(`${draftsFile}.lock`, { force: true });
 }
 
-export function clearPersistedPins() {
-  rmSync(pinsFile, { force: true });
-  rmSync(`${pinsFile}.lock`, { force: true });
+export function clearPersistedFavorites() {
+  rmSync(favoritesFile, { force: true });
+  rmSync(`${favoritesFile}.lock`, { force: true });
 }
 
 /** The path of the stored drafts file, for specs that check what was kept. */

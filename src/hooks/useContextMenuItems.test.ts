@@ -232,7 +232,7 @@ describe('Copy Code Block in the viewer menu', () => {
     const comment = {
       id: 'c1',
       anchor: 'npm install',
-      text: 'Pin it?',
+      text: 'Keep it handy?',
       author: 'Reader',
       timestamp: '2026-01-01T00:00:00Z',
     } as unknown as MdComment;
@@ -665,7 +665,7 @@ describe('file actions in the explorer and tab menus', () => {
   });
 });
 
-describe('Pin File in the explorer and tab menus', () => {
+describe('Add to Favorites in the explorer and tab menus', () => {
   type Entry = { type?: string; label?: string; onClick?: () => void };
   const labels = (items: unknown[]) =>
     (items as Entry[]).map((entry) => (entry.type === 'divider' ? '-' : entry.label));
@@ -674,14 +674,14 @@ describe('Pin File in the explorer and tab menus', () => {
   const otherInfo = { type: 'other', path: '/docs/a.png', name: 'a.png', x: 10, y: 20 } as const;
   const tabInfo = { filePath: '/docs/a.md', x: 0, y: 0 };
 
-  function setupWith(pinned: string[] | null, withFileActions = false) {
+  function setupWith(favorited: string[] | null, withFileActions = false) {
     const toggle = vi.fn();
-    const pinActions =
-      pinned === null ? null : { isPinned: (p: string) => pinned.includes(p), toggle };
+    const favoriteActions =
+      favorited === null ? null : { isFavorite: (p: string) => favorited.includes(p), toggle };
     const { result } = setup({ text: '' } as SelectionInfo, undefined, [], undefined, {
       revealLabel: 'Show in Finder',
       tabs: [{ filePath: '/docs/a.md' }],
-      pinActions,
+      favoriteActions,
       fileActions: withFileActions
         ? { newFile: vi.fn(), rename: vi.fn(), duplicate: vi.fn(), trash: vi.fn(), canTrash: true }
         : null,
@@ -689,14 +689,14 @@ describe('Pin File in the explorer and tab menus', () => {
     return { result, toggle };
   }
 
-  it('puts Pin File in its own group after the open items in the file menu', () => {
+  it('puts Add to Favorites in its own group after the open items in the file menu', () => {
     const { result } = setupWith([]);
     act(() => result.current.handleExplorerContextMenu(fileInfo));
     expect(labels(result.current.explorerCtxMenuItems)).toEqual([
       'Open',
       'Open in Background Tab',
       '-',
-      'Pin File',
+      'Add to Favorites',
       '-',
       'Show in Finder',
       'Copy Path',
@@ -704,21 +704,21 @@ describe('Pin File in the explorer and tab menus', () => {
     ]);
   });
 
-  it('keeps Pin File ahead of the editing actions', () => {
+  it('keeps Add to Favorites ahead of the editing actions', () => {
     const { result } = setupWith([], true);
     act(() => result.current.handleExplorerContextMenu(fileInfo));
     expect(labels(result.current.explorerCtxMenuItems).slice(0, 7)).toEqual([
       'Open',
       'Open in Background Tab',
       '-',
-      'Pin File',
+      'Add to Favorites',
       '-',
       'Rename…',
       'Duplicate',
     ]);
   });
 
-  it('puts Pin File in its own group after the close items in the tab menu', () => {
+  it('puts Add to Favorites in its own group after the close items in the tab menu', () => {
     const { result } = setupWith([]);
     act(() => result.current.handleTabContextMenu(tabInfo));
     const tab = labels(result.current.tabCtxMenuItems);
@@ -726,19 +726,19 @@ describe('Pin File in the explorer and tab menus', () => {
     expect(tab.slice(reopen, reopen + 5)).toEqual([
       'Reopen Closed Tab',
       '-',
-      'Pin File',
+      'Add to Favorites',
       '-',
       'Reveal in Explorer Sidebar',
     ]);
   });
 
-  it('reads Unpin File for a pinned file in both menus', () => {
+  it('reads Remove from Favorites for a favorite in both menus', () => {
     const { result } = setupWith(['/docs/a.md']);
     act(() => result.current.handleExplorerContextMenu(fileInfo));
-    expect(labels(result.current.explorerCtxMenuItems)).toContain('Unpin File');
-    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Pin File');
+    expect(labels(result.current.explorerCtxMenuItems)).toContain('Remove from Favorites');
+    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Add to Favorites');
     act(() => result.current.handleTabContextMenu(tabInfo));
-    expect(labels(result.current.tabCtxMenuItems)).toContain('Unpin File');
+    expect(labels(result.current.tabCtxMenuItems)).toContain('Remove from Favorites');
   });
 
   it('toggles the item’s path', () => {
@@ -746,33 +746,33 @@ describe('Pin File in the explorer and tab menus', () => {
     const click = (items: unknown[], label: string) =>
       (items as Entry[]).find((e) => e.label === label)!.onClick!();
     act(() => result.current.handleExplorerContextMenu(fileInfo));
-    click(result.current.explorerCtxMenuItems, 'Pin File');
+    click(result.current.explorerCtxMenuItems, 'Add to Favorites');
     act(() => result.current.handleTabContextMenu({ ...tabInfo, filePath: '/docs/b.md' }));
-    click(result.current.tabCtxMenuItems, 'Pin File');
+    click(result.current.tabCtxMenuItems, 'Add to Favorites');
     expect(toggle.mock.calls).toEqual([['/docs/a.md'], ['/docs/b.md']]);
   });
 
   it('does nothing when the list already changed the way the label asked', () => {
-    const pinned: string[] = [];
+    const favorited: string[] = [];
     const toggle = vi.fn();
     const { result } = setup({ text: '' } as SelectionInfo, undefined, [], undefined, {
       tabs: [{ filePath: '/docs/a.md' }],
-      pinActions: { isPinned: (p: string) => pinned.includes(p), toggle },
+      favoriteActions: { isFavorite: (p: string) => favorited.includes(p), toggle },
     } as Partial<UseContextMenuItemsParams>);
     act(() => result.current.handleExplorerContextMenu(fileInfo));
     const item = (result.current.explorerCtxMenuItems as Entry[]).find(
-      (e) => e.label === 'Pin File',
+      (e) => e.label === 'Add to Favorites',
     )!;
-    // Another window pins it while the menu is open.
-    pinned.push('/docs/a.md');
+    // Another window favorites it while the menu is open.
+    favorited.push('/docs/a.md');
     item.onClick!();
     expect(toggle).not.toHaveBeenCalled();
   });
 
-  it('offers nothing before pins load', () => {
+  it('offers nothing before favorites load', () => {
     const { result } = setupWith(null);
     act(() => result.current.handleExplorerContextMenu(fileInfo));
-    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Pin File');
+    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Add to Favorites');
     expect(labels(result.current.explorerCtxMenuItems)).toEqual([
       'Open',
       'Open in Background Tab',
@@ -782,14 +782,14 @@ describe('Pin File in the explorer and tab menus', () => {
       'Copy File Name',
     ]);
     act(() => result.current.handleTabContextMenu(tabInfo));
-    expect(labels(result.current.tabCtxMenuItems)).not.toContain('Pin File');
+    expect(labels(result.current.tabCtxMenuItems)).not.toContain('Add to Favorites');
   });
 
   it('never offers it on folders or other files', () => {
     const { result } = setupWith([]);
     act(() => result.current.handleExplorerContextMenu(dirInfo));
-    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Pin File');
+    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Add to Favorites');
     act(() => result.current.handleExplorerContextMenu(otherInfo));
-    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Pin File');
+    expect(labels(result.current.explorerCtxMenuItems)).not.toContain('Add to Favorites');
   });
 });

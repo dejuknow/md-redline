@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { RecentFile } from '../hooks/useRecentFiles';
-import type { PinnedFile } from '../hooks/usePinnedFiles';
+import type { FavoriteFile } from '../hooks/useFavoriteFiles';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
-import { FolderIcon, PinIcon } from './icons';
+import { FolderIcon, StarIcon } from './icons';
 import { classifyTypedPath } from '../lib/pick-folder';
 import { isMarkdownHostPath } from '../lib/markdown-path';
 import { isApplePlatform } from '../lib/platform';
@@ -15,17 +15,17 @@ interface Props {
   onOpenFolder: () => void;
   /** A typed path that turned out to be a folder. */
   onOpenFolderPath: (path: string) => void;
-  /** Pinned files, newest pin first. */
-  pinnedFiles: PinnedFile[];
-  /** Recent files, without the pinned ones. */
+  /** Favorites, newest first. */
+  favoriteFiles: FavoriteFile[];
+  /** Recent files, without the favorites. */
   recentFiles: RecentFile[];
   /**
-   * The path a pin sent under `path` was stored as, when the server stored
+   * The path a favorite was sent under `path` was stored as, when the server stored
    * another spelling (a symlink followed). Lets selection follow the file.
    */
-  canonicalPinPath?: (path: string) => string;
+  canonicalFavoritePath?: (path: string) => string;
   activeFilePath: string | null;
-  onTogglePin: (path: string) => void;
+  onToggleFavorite: (path: string) => void;
   onRemoveRecent: (path: string) => void;
   onClearRecent: () => void;
   /** Called after the opener closes when the system picker's pick is refused or fails. */
@@ -65,18 +65,18 @@ function filterFiles<T extends { name: string; path: string }>(files: T[], query
 interface FileRow {
   path: string;
   name: string;
-  pinned: boolean;
+  favorite: boolean;
 }
 
-/** The file rows in list order: pinned files, then recent ones. */
-function fileRows(pinned: PinnedFile[], recent: RecentFile[], query: string): FileRow[] {
+/** The file rows in list order: favorites, then recent ones. */
+function fileRows(favorites: FavoriteFile[], recent: RecentFile[], query: string): FileRow[] {
   return [
-    ...filterFiles(pinned, query).map((f) => ({ path: f.path, name: f.name, pinned: true })),
-    ...filterFiles(recent, query).map((f) => ({ path: f.path, name: f.name, pinned: false })),
+    ...filterFiles(favorites, query).map((f) => ({ path: f.path, name: f.name, favorite: true })),
+    ...filterFiles(recent, query).map((f) => ({ path: f.path, name: f.name, favorite: false })),
   ];
 }
 
-// Items: "Open file…" at 0, "Open folder…" at 1, then the filtered pinned
+// Items: "Open file…" at 0, "Open folder…" at 1, then the filtered favorites
 // and recent files. Every file row's index goes through RECENT_OFFSET.
 const SYSTEM_INDEX = 0;
 const FOLDER_INDEX = 1;
@@ -84,7 +84,7 @@ const RECENT_OFFSET = 2;
 
 /**
  * Where selection lands after the query changes. A name query that matches
- * files selects the first match (a pinned match first, else the most recent
+ * files selects the first match (a favorite match first, else the most recent
  * one), so Enter opens it. An empty query, a query with no match, or a typed path keeps the system
  * picker row selected; a typed path opens directly on Enter anyway.
  */
@@ -100,11 +100,11 @@ export function FileOpener({
   onOpenFile,
   onOpenFolder,
   onOpenFolderPath,
-  pinnedFiles,
+  favoriteFiles,
   recentFiles,
-  canonicalPinPath,
+  canonicalFavoritePath,
   activeFilePath,
-  onTogglePin,
+  onToggleFavorite,
   onRemoveRecent,
   onClearRecent,
   onError,
@@ -117,13 +117,13 @@ export function FileOpener({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const filtered = fileRows(pinnedFiles, recentFiles, query);
-  const pinnedCount = filtered.filter((r) => r.pinned).length;
+  const filtered = fileRows(favoriteFiles, recentFiles, query);
+  const favoriteCount = filtered.filter((r) => r.favorite).length;
   const itemCount = filtered.length + RECENT_OFFSET;
 
-  // Pinning or unpinning moves a row to the other group, and again if the
+  // Adding or removing a favorite moves a row to the other group, and again if the
   // server refuses the change. Selection follows the file wherever it goes
-  // until the reader moves it, so Enter and the pin key go on acting on it.
+  // until the reader moves it, so Enter and the favorite key go on acting on it.
   const followPathRef = useRef<string | null>(null);
   const stopFollowing = () => {
     followPathRef.current = null;
@@ -131,7 +131,7 @@ export function FileOpener({
   useEffect(() => {
     const path = followPathRef.current;
     if (path === null) return;
-    const stored = canonicalPinPath?.(path) ?? path;
+    const stored = canonicalFavoritePath?.(path) ?? path;
     const index = filtered.findIndex((r) => r.path === path || r.path === stored);
     if (index < 0) {
       // Gone from the list: land on a row that opens nothing by itself.
@@ -141,13 +141,13 @@ export function FileOpener({
     }
     const next = index + RECENT_OFFSET;
     setSelectedIndex((i) => (i === next ? i : next));
-  }, [filtered, canonicalPinPath]);
-  const togglePin = useCallback(
+  }, [filtered, canonicalFavoritePath]);
+  const toggleFavorite = useCallback(
     (path: string) => {
       followPathRef.current = path;
-      onTogglePin(path);
+      onToggleFavorite(path);
     },
-    [onTogglePin],
+    [onToggleFavorite],
   );
 
   useEffect(() => {
@@ -295,13 +295,13 @@ export function FileOpener({
       !e.altKey &&
       !e.shiftKey
     ) {
-      // Pin or unpin the selected file: Cmd+D on Apple platforms (Ctrl+D
+      // Add or remove the selected file from Favorites: Cmd+D on Apple platforms (Ctrl+D
       // there stays the text field's delete forward), Ctrl+D elsewhere. A
       // held key toggles once.
       e.preventDefault();
       if (e.repeat) return;
       const row = filtered[selectedIndex - RECENT_OFFSET];
-      if (row) togglePin(row.path);
+      if (row) toggleFavorite(row.path);
     }
   };
 
@@ -343,7 +343,10 @@ export function FileOpener({
               stopFollowing();
               setQuery(e.target.value);
               setSelectedIndex(
-                initialIndexFor(fileRows(pinnedFiles, recentFiles, e.target.value), e.target.value),
+                initialIndexFor(
+                  fileRows(favoriteFiles, recentFiles, e.target.value),
+                  e.target.value,
+                ),
               );
             }}
             onKeyDown={handleKeyDown}
@@ -415,7 +418,7 @@ export function FileOpener({
             </button>
           </div>
 
-          {/* Pinned, then recent files */}
+          {/* Favorites, then recent files */}
           {filtered.map((file, i) => {
             const itemIndex = i + RECENT_OFFSET;
             const isSelected = itemIndex === selectedIndex;
@@ -426,13 +429,13 @@ export function FileOpener({
                 : 'opacity-0 group-hover:opacity-100 text-content-muted hover:text-content'
             }`;
             const groupHeader =
-              i === 0 && file.pinned ? (
+              i === 0 && file.favorite ? (
                 <div className="px-4 pt-2 pb-1">
                   <span className="text-[10px] font-semibold text-content-muted uppercase tracking-wider">
-                    Pinned
+                    Favorites
                   </span>
                 </div>
-              ) : i === pinnedCount ? (
+              ) : i === favoriteCount ? (
                 <div className="px-4 pt-2 pb-1 flex items-center justify-between">
                   <span className="text-[10px] font-semibold text-content-muted uppercase tracking-wider">
                     Recent
@@ -466,7 +469,7 @@ export function FileOpener({
                         setSelectedIndex(itemIndex);
                       }
                     }}
-                    className={`w-full text-left pl-4 ${file.pinned ? 'pr-11' : 'pr-[4.5rem]'} py-2 flex items-center gap-3 transition-colors ${
+                    className={`w-full text-left pl-4 ${file.favorite ? 'pr-11' : 'pr-[4.5rem]'} py-2 flex items-center gap-3 transition-colors ${
                       isSelected ? 'bg-primary-bg text-primary-text' : 'text-content hover:bg-tint'
                     }`}
                   >
@@ -509,15 +512,19 @@ export function FileOpener({
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={(e) => {
                         e.stopPropagation();
-                        togglePin(file.path);
+                        toggleFavorite(file.path);
                       }}
-                      aria-label={file.pinned ? `Unpin ${file.name}` : `Pin ${file.name}`}
-                      title={`${file.pinned ? 'Unpin' : 'Pin'} (${isApple ? '⌘D' : 'Ctrl+D'})`}
+                      aria-label={
+                        file.favorite
+                          ? `Remove ${file.name} from Favorites`
+                          : `Add ${file.name} to Favorites`
+                      }
+                      title={`${file.favorite ? 'Remove from Favorites' : 'Add to Favorites'} (${isApple ? '⌘D' : 'Ctrl+D'})`}
                       className={actionClass}
                     >
-                      <PinIcon className="w-3.5 h-3.5" filled={file.pinned} />
+                      <StarIcon className="w-3.5 h-3.5" filled={file.favorite} />
                     </button>
-                    {!file.pinned && (
+                    {!file.favorite && (
                       <button
                         type="button"
                         tabIndex={-1}

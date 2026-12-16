@@ -1,3 +1,4 @@
+import { StarIcon } from './icons';
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
@@ -348,6 +349,8 @@ interface Props {
   onOpenFileInBackground?: (path: string) => void;
   onClose: () => void;
   onContextMenu?: (info: ExplorerContextMenuInfo) => void;
+  /** Favorites get a small filled star at the end of their row. */
+  isFavorite?: (path: string) => boolean;
   /** A click or Enter on a non-markdown file. Never opens a tab; the app
    *  decides what the file offers (a menu at the row, for now). */
   onActivateOtherFile?: (info: ExplorerContextMenuInfo, viaKeyboard: boolean) => void;
@@ -413,6 +416,7 @@ export function FileExplorer({
   onOpenFileInBackground,
   onClose,
   onContextMenu: onCtxMenu,
+  isFavorite,
   onActivateOtherFile,
   otherFileHint,
   hideHeader,
@@ -2412,6 +2416,15 @@ export function FileExplorer({
           />
         </svg>
         <span className="truncate">{file.name}</span>
+        {isFavorite?.(file.path) && (
+          <span className="ml-auto flex shrink-0 items-center" title="Favorite">
+            <StarIcon
+              filled
+              className={`w-3 h-3 ${isActive ? 'text-primary-text' : 'text-content-muted'}`}
+            />
+            <span className="sr-only">, favorite</span>
+          </span>
+        )}
       </button>
     );
   }

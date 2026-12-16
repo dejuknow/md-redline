@@ -3478,3 +3478,36 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 });
+
+describe('FileExplorer: favorite rows', () => {
+  function renderWith(isFavorite?: (path: string) => boolean) {
+    return render(
+      <FileExplorer
+        initialDir="/docs"
+        revealNonce={0}
+        activeFilePath="/docs/c.md"
+        onOpenFile={vi.fn()}
+        onClose={vi.fn()}
+        isFavorite={isFavorite}
+      />,
+    );
+  }
+  const row = (path: string) => document.querySelector(`[data-file-path="${path}"]`)!;
+
+  it('ends a favorite row with a star that reads as favorite, and only that row', async () => {
+    renderWith((p) => p === '/docs/b.md' || p === '/docs/c.md');
+    await screen.findByText('a.md');
+    expect(row('/docs/b.md').querySelector('[title="Favorite"] svg')).not.toBeNull();
+    expect(row('/docs/b.md').textContent).toContain(', favorite');
+    expect(row('/docs/a.md').querySelector('[title="Favorite"]')).toBeNull();
+    // The active row's star takes the accent color with the rest of the row.
+    const activeStar = row('/docs/c.md').querySelector('[title="Favorite"] svg')!;
+    expect(activeStar.getAttribute('class')).toContain('text-primary-text');
+  });
+
+  it('shows no stars before favorites have loaded', async () => {
+    renderWith(undefined);
+    await screen.findByText('a.md');
+    expect(document.querySelector('[title="Favorite"]')).toBeNull();
+  });
+});
