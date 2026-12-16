@@ -82,23 +82,40 @@ describe('/api/favorite-files', () => {
 
   it('adds an existing markdown file under its canonical path', async () => {
     const res = await post({ op: 'add', path: rootFile });
-    expect(res).toEqual({ status: 200, body: { paths: [rootFile], path: rootFile } });
+    expect(res).toEqual({
+      status: 200,
+      body: { paths: [rootFile], path: rootFile, changed: true },
+    });
+  });
+
+  it('says whether an add or a remove changed the list', async () => {
+    expect((await post({ op: 'add', path: rootFile })).body.changed).toBe(true);
+    // Already in: moved to the front, membership unchanged.
+    expect((await post({ op: 'add', path: rootFile })).body.changed).toBe(false);
+    expect((await post({ op: 'remove', path: rootFile })).body.changed).toBe(true);
+    expect((await post({ op: 'remove', path: rootFile })).body.changed).toBe(false);
   });
 
   it('adding through a symlink stores the target path', async () => {
     const res = await post({ op: 'add', path: linkFile });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ paths: [rootFile], path: rootFile });
+    expect(res.body).toEqual({ paths: [rootFile], path: rootFile, changed: true });
   });
 
   it('a ~/ path under the app home adds the canonical absolute path', async () => {
     const res = await post({ op: 'add', path: '~/home-note.md' });
-    expect(res).toEqual({ status: 200, body: { paths: [homeFile], path: homeFile } });
+    expect(res).toEqual({
+      status: 200,
+      body: { paths: [homeFile], path: homeFile, changed: true },
+    });
   });
 
   it('a relative path resolves against the server folder instead of a 400', async () => {
     const res = await post({ op: 'add', path: 'docs/link.md' });
-    expect(res).toEqual({ status: 200, body: { paths: [rootFile], path: rootFile } });
+    expect(res).toEqual({
+      status: 200,
+      body: { paths: [rootFile], path: rootFile, changed: true },
+    });
     expect((await post({ op: 'add', path: 'root.md' })).body.path).toBe(rootFile);
   });
 
@@ -110,13 +127,16 @@ describe('/api/favorite-files', () => {
 
   it('adds a .txt symlink that points at a .md file under the .md path', async () => {
     const res = await post({ op: 'add', path: txtToMdLink });
-    expect(res).toEqual({ status: 200, body: { paths: [rootFile], path: rootFile } });
+    expect(res).toEqual({
+      status: 200,
+      body: { paths: [rootFile], path: rootFile, changed: true },
+    });
   });
 
   it('remove sent with a symlink path removes the canonical favorite', async () => {
     await post({ op: 'add', path: rootFile });
     const res = await post({ op: 'remove', path: linkFile });
-    expect(res).toEqual({ status: 200, body: { paths: [], path: rootFile } });
+    expect(res).toEqual({ status: 200, body: { paths: [], path: rootFile, changed: true } });
   });
 
   it('remove of a path that now leads to another favorite leaves that favorite alone', async () => {
@@ -151,7 +171,11 @@ describe('/api/favorite-files', () => {
 
   it('remove answers the path as given when it no longer resolves', async () => {
     const gone = join(cwdRoot, 'gone.md');
-    expect((await post({ op: 'remove', path: gone })).body).toEqual({ paths: [], path: gone });
+    expect((await post({ op: 'remove', path: gone })).body).toEqual({
+      paths: [],
+      path: gone,
+      changed: false,
+    });
   });
 
   it.each([
@@ -201,10 +225,12 @@ describe('/api/favorite-files', () => {
     expect((await post({ op: 'remove', path: gone })).body).toEqual({
       paths: [externalFile, rootFile],
       path: gone,
+      changed: true,
     });
     expect((await post({ op: 'remove', path: externalFile })).body).toEqual({
       paths: [rootFile],
       path: externalFile,
+      changed: true,
     });
   });
 

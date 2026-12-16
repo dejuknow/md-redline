@@ -68,11 +68,11 @@ export function registerFavoriteFileRoutes(app: Hono, deps: FavoriteFileRoutesDe
         // symlinked folder, `~/`) still finds the favorite. A path that no longer
         // resolves is dropped as given.
         const canonical = await resolveAndValidate(path).catch(() => null);
-        const paths = await removeFirstFavoriteOf(
+        const { paths, changed } = await removeFirstFavoriteOf(
           homeDir,
           canonical !== null && canonical !== path ? [path, canonical] : [path],
         );
-        return c.json({ paths, path: canonical ?? path });
+        return c.json({ paths, path: canonical ?? path, changed });
       }
 
       // Resolved as a read is (`~` expanded, relative to the server's folder,
@@ -93,7 +93,8 @@ export function registerFavoriteFileRoutes(app: Hono, deps: FavoriteFileRoutesDe
       const isFile = async () => (await stat(canonical).catch(() => null))?.isFile() === true;
       if (!(await isFile())) return c.json({ error: 'File not found' }, 404);
       try {
-        return c.json({ paths: await addFavorite(homeDir, canonical, isFile), path: canonical });
+        const { paths, changed } = await addFavorite(homeDir, canonical, isFile);
+        return c.json({ paths, path: canonical, changed });
       } catch (err) {
         if (err instanceof FavoriteTargetGoneError) return c.json({ error: err.message }, 404);
         if (err instanceof FavoritesFullError) return c.json({ error: err.message }, 409);

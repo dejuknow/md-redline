@@ -167,6 +167,13 @@ export class FavoriteTargetGoneError extends Error {
   }
 }
 
+/** A list after a change, and whether the change added or removed the path. */
+export interface FavoritesChange {
+  paths: string[];
+  /** False when the path was already in (add) or already out (remove). */
+  changed: boolean;
+}
+
 /**
  * Add `path` to Favorites, or move it to the front when it is already there. `stillThere`
  * runs under the lock, just before the write: a rename or trash in another
@@ -177,8 +184,9 @@ export async function addFavorite(
   homeDir: string,
   path: string,
   stillThere?: () => Promise<boolean>,
-): Promise<string[]> {
+): Promise<FavoritesChange> {
   let refused: Error | null = null;
+  let changed = false;
   const paths = await update(homeDir, async (paths) => {
     // Full: refused rather than drop the oldest favorite without a word.
     if (!paths.includes(path) && paths.length >= MAX_FAVORITE_FILES) {
@@ -189,10 +197,11 @@ export async function addFavorite(
       refused = new FavoriteTargetGoneError();
       return paths;
     }
+    changed = !paths.includes(path);
     return [path, ...paths.filter((p) => p !== path)];
   });
   if (refused) throw refused;
-  return paths;
+  return { paths, changed };
 }
 
 /**
@@ -200,11 +209,17 @@ export async function addFavorite(
  * sent it, then its canonical form), in one write. Only one goes, so a path
  * that now leads to another favorite never removes that one too.
  */
-export function removeFirstFavoriteOf(homeDir: string, candidates: string[]): Promise<string[]> {
-  return update(homeDir, (paths) => {
+export async function removeFirstFavoriteOf(
+  homeDir: string,
+  candidates: string[],
+): Promise<FavoritesChange> {
+  let changed = false;
+  const paths = await update(homeDir, (paths) => {
     const hit = candidates.find((c) => paths.includes(c));
+    changed = hit !== undefined;
     return hit === undefined ? paths : paths.filter((p) => p !== hit);
   });
+  return { paths, changed };
 }
 
 /** Remove `path` from Favorites; nothing changes when it is not a favorite. */

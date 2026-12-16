@@ -35,7 +35,7 @@ import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
 import { MAX_RECENT, useRecentFiles } from './hooks/useRecentFiles';
-import { useFavoriteFiles } from './hooks/useFavoriteFiles';
+import { useFavoriteFiles, type FavoriteChangeResult } from './hooks/useFavoriteFiles';
 import { useFileWatcher, type WatchedChange, type WatchedGone } from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
 import { usePageVisible } from './hooks/usePageVisible';
@@ -818,6 +818,7 @@ export default function App() {
   const {
     favoriteFiles,
     toggleFavorite: toggleFavoriteFile,
+    changeFavorite,
     isFavorite,
     refresh: refreshFavorites,
     loaded: favoritesLoaded,
@@ -846,7 +847,7 @@ export default function App() {
   renameRecentFileRef.current = renameRecentFile;
   /** Add or remove a favorite; a removed file goes back to the top of Recent. */
   const toggleFavorite = useCallback(
-    (path: string) => {
+    (path: string, onDone?: (result: FavoriteChangeResult) => void) => {
       // Until the list has been read, which way a toggle goes is unknown.
       if (!favoritesLoaded) {
         refreshFavorites();
@@ -855,7 +856,7 @@ export default function App() {
         return;
       }
       if (isFavorite(path)) bringRecentToFront(path);
-      toggleFavoriteFile(path);
+      toggleFavoriteFile(path, onDone);
     },
     [favoritesLoaded, refreshFavorites, isFavorite, bringRecentToFront, toggleFavoriteFile],
   );
@@ -6687,32 +6688,29 @@ export default function App() {
   // and tab strip handlers.
   const menuIsFavoriteRef = useRef(isFavorite);
   menuIsFavoriteRef.current = isFavorite;
-  const menuToggleFavoriteRef = useRef(toggleFavorite);
-  menuToggleFavoriteRef.current = toggleFavorite;
-  // Changing Favorites from a menu or the palette changes nothing on screen, so it says
-  // so in a toast with Undo. The opener and the empty page show the move.
+  // Changing Favorites from a menu or the palette changes nothing on screen, so
+  // it says so in a toast once the server has taken the change (a refused one
+  // gets the error toast instead). Undo is offered only when the change added
+  // or removed the file (not when another window had already done it), and
+  // sends the inverse straight to the list, leaving Recent alone. The opener
+  // and the empty page show the move.
   const toggleFavoriteWithNotice = useCallback(
     (path: string) => {
-      if (!favoritesLoaded) {
-        toggleFavorite(path);
-        return;
-      }
       const name = getPathBasename(path) || path;
-      const wasFavorite = isFavorite(path);
-      toggleFavorite(path);
-      showToast(
-        wasFavorite ? `Removed ${name} from Favorites.` : `Added ${name} to Favorites.`,
-        'success',
-        {
-          label: 'Undo',
-          onClick: () => {
-            if (menuIsFavoriteRef.current(path) !== wasFavorite)
-              menuToggleFavoriteRef.current(path);
-          },
-        },
-      );
+      toggleFavorite(path, ({ op, path: stored, changed }) => {
+        showToast(
+          op === 'add' ? `Added ${name} to Favorites.` : `Removed ${name} from Favorites.`,
+          'success',
+          changed
+            ? {
+                label: 'Undo',
+                onClick: () => changeFavorite(op === 'add' ? 'remove' : 'add', stored),
+              }
+            : undefined,
+        );
+      });
     },
-    [favoritesLoaded, isFavorite, toggleFavorite, showToast],
+    [toggleFavorite, changeFavorite, showToast],
   );
   const menuToggleFavoriteWithNoticeRef = useRef(toggleFavoriteWithNotice);
   menuToggleFavoriteWithNoticeRef.current = toggleFavoriteWithNotice;

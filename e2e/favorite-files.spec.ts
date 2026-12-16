@@ -307,10 +307,12 @@ async function showExplorer(page: Page) {
 }
 
 test('a menu change says so with Undo, and the explorer row shows a star', async ({ page }) => {
-  const a = seed('notice-doc.md', 'Notice Doc');
-  await open(page, a, 'Notice Doc');
+  const a = seed('notice-host.md', 'Notice Host');
+  // Never opened: undoing its add must not put it in Recent.
+  const b = seed('notice-doc.md', 'Notice Doc');
+  await open(page, a, 'Notice Host');
   const panel = await showExplorer(page);
-  const row = panel.locator(`[data-file-path="${a}"]`);
+  const row = panel.locator(`[data-file-path="${b}"]`);
   await expect(row.locator('[title="Favorite"]')).toHaveCount(0);
 
   await row.click({ button: 'right' });
@@ -322,4 +324,8 @@ test('a menu change says so with Undo, and the explorer row shows a star', async
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect.poll(() => favoritePaths(page)).toEqual([]);
   await expect(row.locator('[title="Favorite"]')).toHaveCount(0);
+
+  await openOpener(page);
+  await expect(openerRow(page, 'notice-host.md')).toBeVisible();
+  await expect(openerRow(page, 'notice-doc.md')).toHaveCount(0);
 });

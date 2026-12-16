@@ -8,6 +8,8 @@ interface Pending {
   body: { op?: string; path?: string } | null;
   signal: AbortSignal | null | undefined;
   resolve: (paths: string[], status?: number, path?: string) => void;
+  /** Answer with this exact body. */
+  respond: (body: unknown, status?: number) => void;
 }
 
 let calls: Pending[];
@@ -36,6 +38,7 @@ beforeEach(() => {
                 ? json(path === undefined ? { paths } : { paths, path })
                 : json({ error: 'nope' }, status),
             ),
+          respond: (body, status = 200) => res(json(body, status)),
         });
       });
     }),
@@ -281,5 +284,53 @@ describe('useFavoriteFiles', () => {
       await act(async () => posts()[0].resolve([], 403));
       expect(onCanonical).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('confirmed changes', () => {
+  it('reports what the server did once it answers, and not before', async () => {
+    const { result } = await mount(['/a.md']);
+    const onDone = vi.fn();
+    act(() => result.current.toggleFavorite('/b.md', onDone));
+    await flush();
+    expect(onDone).not.toHaveBeenCalled();
+    // The body sent is the operation alone.
+    expect(posts()[0].body).toEqual({ op: 'add', path: '/b.md' });
+    await act(async () => {
+      posts()[0].respond({ paths: ['/real/b.md', '/a.md'], path: '/real/b.md', changed: true });
+    });
+    expect(onDone).toHaveBeenCalledWith({ op: 'add', path: '/real/b.md', changed: true });
+  });
+
+  it('reports an add that changed nothing, and never a refused one', async () => {
+    const { result } = await mount(['/a.md']);
+    const onDone = vi.fn();
+    act(() => result.current.toggleFavorite('/b.md', onDone));
+    await flush();
+    await act(async () => {
+      posts()[0].respond({ paths: ['/b.md', '/a.md'], path: '/b.md', changed: false });
+    });
+    expect(onDone).toHaveBeenLastCalledWith({ op: 'add', path: '/b.md', changed: false });
+
+    const refused = vi.fn();
+    act(() => result.current.toggleFavorite('/c.md', refused));
+    await flush();
+    await act(async () => {
+      posts()[1].respond({ error: 'full' }, 409);
+    });
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  it('changeFavorite sends the operation it is given, whatever the list shows', async () => {
+    const { result } = await mount(['/a.md']);
+    act(() => result.current.changeFavorite('add', '/a.md'));
+    await flush();
+    expect(posts()[0].body).toEqual({ op: 'add', path: '/a.md' });
+    await act(async () => {
+      posts()[0].respond({ paths: ['/a.md'], path: '/a.md', changed: false });
+    });
+    act(() => result.current.changeFavorite('remove', '/z.md'));
+    await flush();
+    expect(posts()[1].body).toEqual({ op: 'remove', path: '/z.md' });
   });
 });

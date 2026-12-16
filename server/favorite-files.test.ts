@@ -34,8 +34,16 @@ describe('favorites store', () => {
     await addFavorite(home, '/docs/a.md');
     await addFavorite(home, '/docs/b.md');
     expect(await listFavoriteFiles(home)).toEqual(['/docs/b.md', '/docs/a.md']);
-    expect(await addFavorite(home, '/docs/a.md')).toEqual(['/docs/a.md', '/docs/b.md']);
+    expect((await addFavorite(home, '/docs/a.md')).paths).toEqual(['/docs/a.md', '/docs/b.md']);
     expect(await listFavoriteFiles(home)).toEqual(['/docs/a.md', '/docs/b.md']);
+  });
+
+  it('reports whether an add changed membership', async () => {
+    expect((await addFavorite(home, '/d/a.md')).changed).toBe(true);
+    await addFavorite(home, '/d/b.md');
+    expect((await addFavorite(home, '/d/a.md')).changed).toBe(false);
+    expect((await removeFirstFavoriteOf(home, ['/d/x.md'])).changed).toBe(false);
+    expect((await removeFirstFavoriteOf(home, ['/d/a.md'])).changed).toBe(true);
   });
 
   it('remove drops the path and is a no-op when absent', async () => {
@@ -84,7 +92,7 @@ describe('favorites store', () => {
     await expect(addFavorite(home, '/d/new.md')).rejects.toBeInstanceOf(FavoritesFullError);
     expect(await listFavoriteFiles(home)).toEqual(seeded);
     // Adding one already in the full list still moves it to the front.
-    const out = await addFavorite(home, '/d/5.md');
+    const out = (await addFavorite(home, '/d/5.md')).paths;
     expect(out[0]).toBe('/d/5.md');
     expect(out).toHaveLength(MAX_FAVORITE_FILES);
   });
@@ -101,7 +109,7 @@ describe('favorites store', () => {
   it('quarantines a corrupt file on write and starts from empty', async () => {
     await mkdir(join(home, '.md-redline'), { recursive: true });
     await writeFile(favoriteFilesPath(home), '{not json');
-    expect(await addFavorite(home, '/d/a.md')).toEqual(['/d/a.md']);
+    expect((await addFavorite(home, '/d/a.md')).paths).toEqual(['/d/a.md']);
     const names = await readdir(join(home, '.md-redline'));
     const corrupt = names.filter((n) => n.startsWith('favorite-files.json.corrupt-'));
     expect(corrupt).toHaveLength(1);
@@ -118,19 +126,19 @@ describe('favorites store', () => {
   });
 
   it('adds when the under-lock check passes', async () => {
-    expect(await addFavorite(home, '/d/a.md', async () => true)).toEqual(['/d/a.md']);
+    expect((await addFavorite(home, '/d/a.md', async () => true)).paths).toEqual(['/d/a.md']);
   });
 
   it('removeFirstFavoriteOf removes only the first candidate that is a favorite', async () => {
     await addFavorite(home, '/d/b.md');
     await addFavorite(home, '/d/a.md');
     // a.md now leads to b.md: removing a.md must leave b.md a favorite.
-    expect(await removeFirstFavoriteOf(home, ['/d/a.md', '/d/b.md'])).toEqual(['/d/b.md']);
+    expect((await removeFirstFavoriteOf(home, ['/d/a.md', '/d/b.md'])).paths).toEqual(['/d/b.md']);
     // A spelling that is not stored falls back to the canonical one.
-    expect(await removeFirstFavoriteOf(home, ['/alias/b.md', '/d/b.md'])).toEqual([]);
+    expect((await removeFirstFavoriteOf(home, ['/alias/b.md', '/d/b.md'])).paths).toEqual([]);
     // No favorites among the candidates: no change.
     await addFavorite(home, '/d/c.md');
-    expect(await removeFirstFavoriteOf(home, ['/x.md', '/y.md'])).toEqual(['/d/c.md']);
+    expect((await removeFirstFavoriteOf(home, ['/x.md', '/y.md'])).paths).toEqual(['/d/c.md']);
   });
 
   it('keeps every favorite from concurrent calls', async () => {

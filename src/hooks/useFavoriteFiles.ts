@@ -7,8 +7,21 @@ export interface FavoriteFile {
   name: string;
 }
 
-type FavoriteOp = { op: 'add' | 'remove'; path: string };
-type FavoritesResponse = { paths?: unknown; path?: unknown } & ApiErrorPayload;
+/** What the server did with one add or remove, once it has answered. */
+export interface FavoriteChangeResult {
+  op: 'add' | 'remove';
+  /** The path as stored (canonical for an add). */
+  path: string;
+  /** False when the path was already in (add) or already out (remove). */
+  changed: boolean;
+}
+
+type FavoriteOp = {
+  op: 'add' | 'remove';
+  path: string;
+  onDone?: (result: FavoriteChangeResult) => void;
+};
+type FavoritesResponse = { paths?: unknown; path?: unknown; changed?: unknown } & ApiErrorPayload;
 
 /** The server keeps at most this many (MAX_FAVORITE_FILES in server/favorite-files.ts). */
 export const MAX_FAVORITES = 100;
@@ -126,7 +139,7 @@ export function useFavoriteFiles({ onError, onCanonicalPath }: Options = {}) {
           const res = await fetch('/api/favorite-files', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(next),
+            body: JSON.stringify({ op: next.op, path: next.path }),
             signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           });
           const data = await readJsonResponse<FavoritesResponse>(res);
@@ -136,6 +149,13 @@ export function useFavoriteFiles({ onError, onCanonicalPath }: Options = {}) {
             const canonical = typeof data?.path === 'string' ? data.path : null;
             if (next.op === 'add' && canonical && canonical !== next.path && mountedRef.current) {
               onCanonicalPathRef.current?.(next.path, canonical);
+            }
+            if (mountedRef.current) {
+              next.onDone?.({
+                op: next.op,
+                path: canonical ?? next.path,
+                changed: data?.changed === true,
+              });
             }
           } else {
             failed = getApiErrorMessage(res, data, 'Could not save favorites');
@@ -192,13 +212,21 @@ export function useFavoriteFiles({ onError, onCanonicalPath }: Options = {}) {
   );
   const isFavorite = useCallback((path: string) => favoriteSet.has(path), [favoriteSet]);
 
+  /** Add when not a favorite, else remove; `onDone` runs once the server has answered. */
   const toggleFavorite = useCallback(
-    (path: string) => enqueue({ op: favoriteSet.has(path) ? 'remove' : 'add', path }),
+    (path: string, onDone?: (result: FavoriteChangeResult) => void) =>
+      enqueue({ op: favoriteSet.has(path) ? 'remove' : 'add', path, onDone }),
     [enqueue, favoriteSet],
+  );
+
+  /** One explicit add or remove, whatever the list shows (an Undo sends the inverse). */
+  const changeFavorite = useCallback(
+    (op: 'add' | 'remove', path: string) => enqueue({ op, path }),
+    [enqueue],
   );
 
   /** Whether the list has been read from the server yet. */
   const loaded = confirmed !== null;
 
-  return { favoriteFiles, isFavorite, toggleFavorite, refresh, loaded, settled };
+  return { favoriteFiles, isFavorite, toggleFavorite, changeFavorite, refresh, loaded, settled };
 }
