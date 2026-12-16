@@ -2196,16 +2196,28 @@ describe('FileExplorer: folders expanded in place', () => {
       const { update } = setup({ fileActions: actions });
       await screen.findByText('a.md');
       update(inPlace('/docs/sub'));
-      const input = await field();
-      fireEvent.mouseDown(folder('/docs/sub'), { button: 0 });
-      // The press did not move focus, so no blur commits the field.
-      fireEvent.blur(input);
+      await field();
+      // The press keeps focus in the field (no blur to commit it).
+      expect(fireEvent.mouseDown(folder('/docs/sub'), { button: 0 })).toBe(false);
       click(folder('/docs/sub'));
       expect(screen.queryByLabelText('File name')).toBeNull();
       expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('false');
       expect(document.activeElement).toBe(folder('/docs/sub'));
       await settle();
       expect(actions.create).not.toHaveBeenCalled();
+    });
+
+    it('keeps the field when a press on its folder ends without a click', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const { update } = setup({ fileActions: fileActions() });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      const input = await field();
+      fireEvent.change(input, { target: { value: 'half' } });
+      fireEvent.mouseDown(folder('/docs/sub'), { button: 0 });
+      // Dragged off: no click follows.
+      expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('half');
+      expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
     });
 
     it('is dropped when Editing is turned off while the folder loads', async () => {

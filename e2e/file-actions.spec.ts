@@ -150,6 +150,24 @@ test('New File… on a subfolder opens it in place and creates the file there', 
   await expect(row(page, path)).toBeVisible();
 });
 
+test('closing the subfolder backs out of its new file without creating one', async ({ page }) => {
+  const path = seed('spec.md');
+  const notes = resolve(dir, 'notes');
+  mkdirSync(notes);
+  await open(page, path);
+  await showExplorer(page);
+  const folderRow = panel(page).locator(`[data-folder-path="${notes}"]`);
+  await folderRow.click({ button: 'right' });
+  await menu(page).getByText('New File…').click();
+  await expect(nameField(page)).toHaveValue('Untitled.md');
+
+  await folderRow.click();
+  await expect(nameField(page)).toHaveCount(0);
+  await expect(folderRow).toHaveAttribute('aria-expanded', 'false');
+  await expect(folderRow).toBeFocused();
+  expect(readdirSync(notes)).toEqual([]);
+});
+
 test('Duplicate twice lists spec copy.md then spec copy 2.md and leaves the original alone', async ({
   page,
 }) => {

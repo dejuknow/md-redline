@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { getParentDir, getPathBasename } from '../lib/path-utils';
 import { isBackgroundOpenClick } from '../lib/platform';
@@ -404,8 +405,8 @@ export function FileExplorer({
   const failedListingsRef = useRef(0);
   const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingFocusPathRef = useRef<string | null>(null);
-  // The folder row whose press just cancelled a new-file field in it.
-  const cancelledFieldForRowRef = useRef<string | null>(null);
+  // The folder row last pressed while it held a new-file field.
+  const fieldPressRowRef = useRef<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   // The listing on its way, to ask for again on a refresh instead of cancelling it.
@@ -963,6 +964,7 @@ export function FileExplorer({
     if (fileActions) return;
     setField(null);
     pendingCreateInPlaceRef.current = null;
+    pendingCreateDirRef.current = null;
   }, [fileActions]);
 
   // A field belongs to the folder it was opened in; once that folder is no
@@ -1125,7 +1127,8 @@ export function FileExplorer({
         if (entry.status === 'ok') openCreateField(inPlace.dir);
       }
     }
-  }, [data, childListings, expanded, folderRowShown]);
+    // `error` re-runs it when a listing fails.
+  }, [data, childListings, expanded, folderRowShown, error]);
   useEffect(() => {
     if (!dupFlashPath) return;
     const timer = window.setTimeout(() => setDupFlashPath(null), 1600);
@@ -1487,16 +1490,18 @@ export function FileExplorer({
           data-folder-path={dir.path}
           aria-expanded={isOpen}
           onMouseDown={(e) => {
-            // Cancel the field before the press can blur it, which would
-            // commit it and create the file; the row takes focus on the click.
-            if (e.button !== 0 || !holdsNewField) return;
-            e.preventDefault();
-            setField(null);
-            cancelledFieldForRowRef.current = dir.path;
+            // The press must not blur the field, which would commit it and
+            // create the file; the click that closes the folder cancels it.
+            const backsOut = e.button === 0 && !e.ctrlKey && holdsNewField;
+            fieldPressRowRef.current = backsOut ? dir.path : null;
+            if (backsOut) e.preventDefault();
           }}
           onClick={(e) => {
-            if (cancelledFieldForRowRef.current === dir.path) {
-              cancelledFieldForRowRef.current = null;
+            const pressed = fieldPressRowRef.current === dir.path;
+            fieldPressRowRef.current = null;
+            if (pressed && e.detail > 0 && holdsNewField) {
+              // Gone before the row takes focus, so no blur commits it.
+              flushSync(() => setField(null));
               e.currentTarget.focus();
             }
             // The chevron only ever opens and closes, however fast it is clicked.
