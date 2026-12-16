@@ -5608,10 +5608,11 @@ or flash request, nor scroll to the active file. Those compare the count of the
 root listing on screen, `genOf(data)` (a module `WeakMap` from each root
 listing to its count; a quiet listing keeps the count of the one it replaced),
 not `rootGenRef`, which `browse` bumps before its listing renders. A scroll
-still owed to an open folder whose listing failed is called off when that
-folder lists quietly, rather than jumping the list whenever it recovers; an
-open file whose folder was listed without it (opened a moment after an agent
-wrote it) is scrolled to once when a quiet listing brings its row in. A
+still owed to an open folder on the way to the active file whose listing
+failed is called off when that folder lists quietly, rather than jumping the
+list whenever it recovers; an open file whose folder was listed without it
+(opened a moment after an agent wrote it) is scrolled to once when a quiet
+listing brings its row in, unless the reader closed that folder meanwhile. A
 folder whose own listing is on its way is skipped, an answer is dropped when
 the root listing or that folder's entry changed, a real listing started or
 failed since, or the folder is no longer shown (the root swap is a functional
@@ -5619,19 +5620,22 @@ update, so a cleared listing queued by a failed browse wins), and no sweep
 runs while a name field is open. A rename field whose file is no longer listed
 closes (it would otherwise stay open with nothing on screen to close it), and
 a pending row focus (`pendingFocusRef`, after a rename, create or cancelled
-field) is forgotten once the listing it waited for lands without the row, so a
-file of that name made later does not take the focus.
+field) is forgotten once the listing it waited for lands without the row or
+fails, so a file of that name made later does not take the focus.
 
 A failed quiet listing keeps the rows, and that folder is asked again after 1,
 3, 7… sweeps (at most about a minute) until it lists, or at once after a real
-listing of it lands; an open folder whose
+listing of it lands (a quiet answer counts, failed or not, only if no real
+listing started, failed or landed while it was out); an open folder whose
 listing failed recovers when it lists again. `/api/browse` answers a deleted
 folder with a 404 and logs nothing (a folder whose parent is still there fails
 at the `stat` with ENOENT on that folder's own path, not as a
 `PathMissingError`; an entry vanishing mid-read is still logged). A folder a
 quiet listing drops loses its listing, every listing under it (found through
-the listings' own paths, never by separator) and any listing of them still on
-its way, so if it comes back it is listed afresh rather than with its old rows.
+the listings' own paths, never by separator: the folders a listing below
+lists, and those whose own listing names one below as `parent`, so a folder
+whose listing failed does not hide them) and any listing of them still on its
+way, so if it comes back it is listed afresh rather than with its old rows.
 
 Rows added or removed above the view do not move the rows in view: before a
 swap the panel measures up to eight rows in view (`anchorRef`), and after it
@@ -5640,7 +5644,7 @@ still there is where it was. WebKit has no CSS scroll anchoring; Chromium's is
 switched off on the list (`overflow-anchor: none`) only while a measurement
 waits, so the two do not fight and real listings keep it. The measurement
 serves every quiet listing set before the next render and is dropped at the
-first render of the tree without any of them. Not at the very top, where a new
+first render of the tree without any of them, or after a second if none comes. Not at the very top, where a new
 first row shows, and not when the list scrolled between the measure and the
 render (the reader is moving it).
 
