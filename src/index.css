@@ -2252,6 +2252,27 @@ body {
   border-radius: 3px;
   cursor: pointer;
 }
+/* The space a highlight's words wrap at hangs at the line's end here, where
+   the rendered view drops it (anchorWrapGaps.ts splits the anchor around
+   it): leave it unpainted, whatever state the comment is in (hence
+   !important over the active ring and hover), and square the pieces'
+   corners at the wrap, as one highlight running on to the next line has
+   none there. The piece beside the gap may sit inside a bold or link span. */
+.mdr-live-editor .cm-anchor-wrap-gap mark[data-comment-ids] {
+  background-color: transparent !important;
+  text-decoration: none !important;
+  outline: none !important;
+}
+.mdr-live-editor mark[data-comment-ids]:has(+ .cm-anchor-wrap-gap),
+.mdr-live-editor :has(+ .cm-anchor-wrap-gap) mark[data-comment-ids]:last-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.mdr-live-editor .cm-anchor-wrap-gap + mark[data-comment-ids],
+.mdr-live-editor .cm-anchor-wrap-gap + * mark[data-comment-ids]:first-child {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
 /* Same amber ring as the rendered view's active anchor: red is the pen and
    belongs to the document's own caret and selection, amber to the comment. */
 .mdr-live-editor .cm-comment-anchor.comment-highlight-active {

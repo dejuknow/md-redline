@@ -16,6 +16,7 @@ import {
   getFrontmatterRange,
   parseComments,
 } from '../lib/comment-parser';
+import { anchorWrapGaps } from './anchorWrapGaps';
 import { externalSync } from './sync';
 import { displayAnchor, getEffectiveStatus } from '../types';
 
@@ -260,6 +261,7 @@ const layerDecorations: Extension = [
   EditorView.decorations.from(layerField, (l) => l.markerDecos),
   EditorView.decorations.from(layerField, (l) => l.anchorDecos),
   EditorView.atomicRanges.of((view) => view.state.field(layerField).markerDecos),
+  anchorWrapGaps((view) => view.state.field(layerField).anchorDecos),
 ];
 
 /** Index of the first of `markers` (ascending) whose end lies past `pos`;

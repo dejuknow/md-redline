@@ -1108,6 +1108,54 @@ test('a resolved comment shows as the same faint trace in edit mode', async ({ p
   await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible();
 });
 
+test('a highlight that wraps stops at the last word of each line, as in read mode', async ({
+  page,
+}) => {
+  const words =
+    'Guests can check out without an account, but the order page asks them to save their address for next time, and the confirmation email repeats that offer with a single link that signs them in and keeps the cart they had open.';
+  writeFileSync(
+    FIXTURE,
+    `# Product Specification\n\nIntro. <!-- @comment{"id":"wrap","anchor":${JSON.stringify(words)},"text":"check","author":"Tester","timestamp":"2026-01-01T00:00:00Z","status":"open"} -->${words} The end.\n`,
+  );
+  await openFixture(page);
+  // The right edge of the painted highlight on each line it covers, from the
+  // left of the text column, so the two views compare as numbers.
+  const paintedEnds = (scope: string) =>
+    page.evaluate((scope) => {
+      const marks = [...document.querySelectorAll(`${scope} mark[data-comment-ids="wrap"]`)];
+      const column = marks[0].closest('p, .cm-line')!.getBoundingClientRect().left;
+      const ends = new Map<number, number>();
+      for (const m of marks) {
+        // Inside a wrap gap the mark draws nothing (anchorWrapGaps.ts).
+        if (m.closest('.cm-anchor-wrap-gap')) continue;
+        for (const r of m.getClientRects()) {
+          const top = Math.round(r.top);
+          ends.set(top, Math.max(ends.get(top) ?? 0, Math.round(r.right - column)));
+        }
+      }
+      return [...ends.entries()].sort((a, b) => a[0] - b[0]).map(([, end]) => end);
+    }, scope);
+  const reading = await paintedEnds('.prose');
+  expect(reading.length).toBeGreaterThan(2);
+  await pencil(page).click();
+  await expect(page.locator('[data-live-editor] .cm-anchor-wrap-gap')).toHaveCount(
+    reading.length - 1,
+  );
+  const editing = await paintedEnds('[data-live-editor]');
+  expect(editing.length).toBe(reading.length);
+  editing.forEach((end, i) => expect(Math.abs(end - reading[i])).toBeLessThanOrEqual(1));
+  // Split at the wraps, the highlight still lights on every line under the
+  // pointer, as the reading view's one mark does.
+  const pieces = page.locator('[data-live-editor] mark[data-comment-ids="wrap"]');
+  const rest = await pieces.last().evaluate((m) => getComputedStyle(m).backgroundColor);
+  await pieces.first().hover();
+  await expect(pieces.last()).not.toHaveCSS('background-color', rest);
+  await expect(page.locator('[data-live-editor] .cm-anchor-wrap-gap mark').first()).toHaveCSS(
+    'background-color',
+    'rgba(0, 0, 0, 0)',
+  );
+});
+
 test('edit mode is per tab', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
