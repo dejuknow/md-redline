@@ -1576,9 +1576,15 @@ test('typing over a sentence holding a comment keeps the comment', async ({ page
   expect(saved.match(/"id":"demo-comment-2"/g) ?? []).toHaveLength(1);
   // Its words are gone; the marker kept its place, so the comment follows
   // it to the text that replaced them, drawn and badged for a look.
-  await expect(
-    editor(page).locator('mark[data-comment-ids]', { hasText: 'and signs them in.' }),
-  ).toBeVisible();
+  // A highlight that wraps is split at each wrap (anchorWrapGaps.ts), so its
+  // words are read across all of its pieces.
+  await expect
+    .poll(() =>
+      editor(page)
+        .locator('mark[data-comment-ids="demo-comment-2"]')
+        .evaluateAll((marks) => marks.map((m) => m.textContent).join('')),
+    )
+    .toContain('and signs them in.');
   const card = page.locator('.group.rounded-lg', { hasText: 'requests a second magic link' });
   await expect(card).toBeVisible();
   await expect(card.getByText('Re-anchored')).toBeVisible();
