@@ -154,6 +154,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/editor/LiveEditor.tsx`: the whole-document CodeMirror 6 editor edit mode swaps in for the rendered view
 - `src/editor/inlineImages.ts`: draws images inside a line in edit mode (a markdown image anywhere, an HTML `<img>` tag) as the reading view's own `<img>` (see Edit mode)
 - `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble
+- `src/editor/anchorWrapGaps.ts`: keeps a comment highlight off the space its words wrap at in edit mode (see Edit mode)
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
 - `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, a Favorites section with every favorite (newest favorite first, no time, a filled star that removes it on hover or focus), then the five most recent non-favorite files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a star button and a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
@@ -4737,7 +4738,19 @@ rendered view uses, with `comment-highlight-active` / `comment-highlight-sent`
 added for the active and already-handed-off states. A resolved comment
 paints as the rendered view's faint trace (`mark.comment-highlight-resolved`),
 not at all where an open comment marks the same words, and never on a
-diagram label. A table, a Mermaid
+diagram label. A highlight that wraps stops at the last word of each line,
+as the rendered view's does: the editor's text is pre-wrap and editable, so
+the space a line wraps at hangs past the word, and no CSS drops it in both
+engines (WebKit keeps it under the `line-break: after-white-space` editable
+lines get, Chromium in any editable text). `anchorWrapGaps.ts` measures
+which whitespace runs inside a painted anchor end a visual line (the next
+character's top below the previous one's bottom) and wraps each in an outer
+`cm-anchor-wrap-gap` mark that splits the anchor there; the stylesheet
+leaves the anchor unpainted inside it and squares the corners beside it.
+The gaps are measured again on an edit, a scroll, a resize or a change to
+the anchors, and set by an effect-only transaction from a microtask, since
+none can start in the measure cycle. A run inside inline code is left, as
+its padding would move the wrap once split. A table, a Mermaid
 diagram, or a paragraph that is only an image renders as a block widget
 (`cm-md-block-table` / `cm-md-block-mermaid` / `cm-md-block-image`) through
 the app's own markdown pipeline; the selection entering the block's source
