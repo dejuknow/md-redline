@@ -6800,7 +6800,8 @@ frontmatter box), opening any closed `<details>` around it. The raw view
 lands on the line's own row (`RawViewHandle.goToLine`, which records only
 when the row exists). Both record a Back entry before anything moves (in the
 rendered view, before a `<details>` opens: WebKit has no scroll anchoring to
-absorb it) and flash the landed element (`flashLineJumpTarget` in
+absorb it) and flash the landed element once the scroll has held still for a few
+frames (`flashLineJumpTarget` in
 `src/lib/jump-flash.ts`, the `.line-jump-flash` tint, still under reduced
 motion). Not offered in the diff or while editing.
 

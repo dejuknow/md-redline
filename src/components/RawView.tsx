@@ -817,7 +817,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
         scrollParent,
         scrollParent.scrollTop + rowTop - parentTop - pageCoverFor(scrollParent),
       );
-      flashLineJumpTarget(row);
+      flashLineJumpTarget(row, scrollParent);
       return true;
     },
     [getScrollParent],

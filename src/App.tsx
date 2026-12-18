@@ -4817,7 +4817,7 @@ export default function App() {
         d.open = true;
       }
       scrollRenderedToBlock(el, 'smooth');
-      flashLineJumpTarget(el);
+      flashLineJumpTarget(el, containerRef.current);
     },
     [readingView, recordNavJump, getViewerBlocks, scrollRenderedToBlock],
   );

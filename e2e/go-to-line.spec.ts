@@ -70,10 +70,14 @@ test.describe('Go to line', () => {
   }) => {
     await openLong(page);
     await goToLine(page, 80);
-    await expectLandedOn(page, 'li', 'Item 80');
+    // The flash waits for the smooth scroll to settle: when it shows, the
+    // block is already in place.
     await expect(page.locator('.prose li', { hasText: /^Item 80$/ })).toHaveClass(
       /line-jump-flash/,
     );
+    expect(
+      Math.abs((await blockOffset(page, 'li', 'Item 80')) - LANDING_OFFSET),
+    ).toBeLessThanOrEqual(3);
   });
 
   test('Back returns to where the reader was', async ({ page }) => {
