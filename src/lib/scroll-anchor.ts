@@ -25,6 +25,12 @@ export interface ScrollAnchor {
    *  widget, and correcting for that would move the reader off the offset
    *  they had. */
   pageHeight: number;
+  /** The document page's top relative to the container's top edge, to the
+   *  fraction of a pixel. `scrollTop` alone cannot carry the place: at a page
+   *  zoom (the desktop app runs at 125%) a trackpad leaves the container
+   *  between whole CSS pixels, `scrollTop` reads that rounded and writes it
+   *  rounded again, and the page lands up to a pixel off where it was. */
+  pageTop?: number;
 }
 
 /** Height of the document page inside the scroll container. */
@@ -32,6 +38,45 @@ export function pageHeightOf(scrollEl: HTMLElement): number {
   return (
     scrollEl.querySelector<HTMLElement>('[data-doc-page]')?.getBoundingClientRect().height ?? 0
   );
+}
+
+/** The document page's top relative to the container's top edge. */
+export function pageTopOf(scrollEl: HTMLElement): number | null {
+  const page = scrollEl.querySelector<HTMLElement>('[data-doc-page]');
+  if (!page) return null;
+  return page.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
+}
+
+/**
+ * Put the container back on the captured scroll offset, to the fraction of
+ * a pixel. Under a page zoom (the desktop app runs at 125%) a trackpad
+ * leaves the container between whole CSS pixels, but `scrollTop` reads that
+ * rounded and writes only whole pixels, snapped down to the zoomed grid, so
+ * writing it back put the page a device pixel or two off where the reader
+ * had it: every line jumped on the switch (#460).
+ *
+ * The exact offset is worked out from the page's captured top instead: at
+ * offset 0 (always exact) the page's top is its place in the content, and
+ * the captured top is that much less the offset. `scrollTo` takes fractions,
+ * snapping down to the grid, so it is aimed a hair past the offset: far less
+ * than a grid step, enough that rounding error never lands it a step short.
+ * `scrollTop` reads at most a pixel past the offset, so one that disagrees
+ * by more means the page sits differently in this view; `scrollTop` stands
+ * then. Scrolls here are instant whatever the container's own behavior.
+ */
+export function restoreScrollTop(scrollEl: HTMLElement, anchor: ScrollAnchor): void {
+  const prev = scrollEl.style.scrollBehavior;
+  scrollEl.style.scrollBehavior = 'auto';
+  if (anchor.pageTop === undefined) {
+    scrollEl.scrollTop = anchor.scrollTop;
+  } else {
+    scrollEl.scrollTop = 0;
+    const origin = pageTopOf(scrollEl);
+    const exact = origin === null ? NaN : origin - anchor.pageTop;
+    if (Math.abs(exact - anchor.scrollTop) < 1) scrollEl.scrollTo(0, exact + 0.01);
+    else scrollEl.scrollTop = anchor.scrollTop;
+  }
+  scrollEl.style.scrollBehavior = prev;
 }
 
 /** The rendered block straddling the container's top edge, or the first one
@@ -62,6 +107,7 @@ export function captureRenderedAnchor(
     scrollTop: scrollEl.scrollTop,
     contentHeight: proseEl.getBoundingClientRect().height,
     pageHeight: pageHeightOf(scrollEl),
+    pageTop: pageTopOf(scrollEl) ?? undefined,
   };
 }
 
@@ -71,10 +117,7 @@ export function applyRenderedAnchor(
   anchor: ScrollAnchor,
 ): void {
   if (Math.abs(pageHeightOf(scrollEl) - anchor.pageHeight) < 0.5) {
-    const prev = scrollEl.style.scrollBehavior;
-    scrollEl.style.scrollBehavior = 'auto';
-    scrollEl.scrollTop = anchor.scrollTop;
-    scrollEl.style.scrollBehavior = prev;
+    restoreScrollTop(scrollEl, anchor);
     return;
   }
   let best: HTMLElement | null = null;
