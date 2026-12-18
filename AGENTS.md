@@ -6457,6 +6457,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 | `U`                                           | Reopen active comment                                                                                         |
 | `Cmd+F`                                       | Find in document                                                                                              |
 | `Cmd+K`                                       | Command palette                                                                                               |
+| `Ctrl+G`                                      | Go to line (every platform; reading views only, not the diff or while editing)                                |
 | `Cmd+\`                                       | Toggle comments rail (drawer when the rail can't fit)                                                         |
 | `Cmd+B`                                       | Toggle file explorer                                                                                          |
 | `Cmd+Shift+O`                                 | Toggle document outline                                                                                       |
@@ -6687,6 +6688,7 @@ share a 140ms fade/scale enter motion via the `.overlay-backdrop-enter` and
 
 `Cmd+K`, or the empty page's Command palette button, opens the palette; both run App's
 `openCommandPalette()`. Commands include: navigation (next/prev comment, find),
+go to line (fills the input with `:`, see Go to line below),
 tabs (prev/next, new tab, close tab while one is open, reopen closed tab while one is left; their
 desktop keys show only inside the desktop app), view toggles (comments rail, file explorer, outline, raw/rendered, diff,
 edit document / stop editing),
@@ -6774,6 +6776,34 @@ Changes made before the saved list has loaded (a file opened at startup, as
 `mdr foo.md` does) show at once but are replayed over the loaded list and only
 then saved, so they never overwrite the history on disk. Saves go one at a time,
 newest waiting list last, so quick removes or a Clear then Undo land in order.
+
+### Go to line
+
+`Ctrl+G` on every platform (`Cmd+G` is the browser's find next), or the
+palette's **Go to line…**, opens the palette with `:` in its input. A query
+that starts with `:` replaces the command list with one row (`CommandPalette`'s
+`goToLine` prop): "Go to line N of TOTAL", or a hint for `:` without a usable
+number and for a line past the end, where Enter does nothing. TOTAL counts the
+file as saved, comment markers included, without the empty line after a final
+newline: the count an agent citing a line uses. `Ctrl+G` from the palette's
+own input switches it to `:` (App's `paletteQueryRequest`, a text and a
+token); from any other text field it does nothing. Where go to line is not
+offered (the diff, editing) the key still does nothing, rather than the
+browser's find next. The palette puts the caret after the prefilled `:`
+(`focusAtEnd`); WebKit would otherwise leave it before, so typing 80 gave
+`80:`, which is why `go-to-line.spec.ts` also runs in the webkit project.
+
+The rendered view lands on the block that holds the line with
+`findLinkJumpBlock`, the mapping `notes.md:120` links use (a line holding
+only a comment marker lands on the next block; one in frontmatter on the
+frontmatter box), opening any closed `<details>` around it. The raw view
+lands on the line's own row (`RawViewHandle.goToLine`, which records only
+when the row exists). Both record a Back entry before anything moves (in the
+rendered view, before a `<details>` opens: WebKit has no scroll anchoring to
+absorb it) and flash the landed element once the scroll has held still for a few
+frames (`flashLineJumpTarget` in
+`src/lib/jump-flash.ts`, the `.line-jump-flash` tint, still under reduced
+motion). Not offered in the diff or while editing.
 
 ### Update notice
 

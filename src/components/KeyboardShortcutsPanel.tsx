@@ -15,6 +15,7 @@ const shift = isApplePlatform() ? '\u21e7' : 'Shift+';
 const modAltShift = isApplePlatform() ? '\u2325\u2318\u21e7' : 'Ctrl+Alt+Shift+';
 const goBack = isApplePlatform() ? '\u2318[' : 'Alt+\u2190';
 const goForward = isApplePlatform() ? '\u2318]' : 'Alt+\u2192';
+const ctrl = isApplePlatform() ? '\u2303' : 'Ctrl+';
 const ctrlTab = isApplePlatform() ? '\u2303\u21e5' : 'Ctrl+Tab';
 const ctrlShiftTab = isApplePlatform() ? '\u2303\u21e7\u21e5' : 'Ctrl+Shift+Tab';
 
@@ -44,6 +45,7 @@ const sections: Section[] = [
       { keys: goBack, label: 'Go back (or the mouse Back button)' },
       { keys: goForward, label: 'Go forward (or the mouse Forward button)' },
       { keys: `${mod}F`, label: 'Find in document' },
+      { keys: `${ctrl}G`, label: 'Go to line' },
       { keys: `${mod}K`, label: 'Command palette' },
       { keys: `${mod}${shift}[`, label: 'Previous tab' },
       { keys: `${mod}${shift}]`, label: 'Next tab' },
