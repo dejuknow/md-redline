@@ -453,6 +453,9 @@ describe('LiveEditor', () => {
         rerender: (q: P) => r.rerender(el(q)),
       };
     };
+    afterEach(() => {
+      parse.slowParses = 0;
+    });
     it('moves past the dash as the editor opens, and reports it once', async () => {
       const { text, onChange } = mount({ rawMarkdown: GLUED });
       await settle();
@@ -487,6 +490,16 @@ describe('LiveEditor', () => {
       await settle();
       expect(text()).toBe(FIXED);
       expect(onChange).toHaveBeenLastCalledWith(FIXED);
+    });
+    it('leaves text that changed while the editor was read-only', async () => {
+      const { text, rerender, onChange } = mount({ rawMarkdown: 'draft', readOnly: true });
+      await settle();
+      // An agent's rewrite lands during the hold.
+      rerender({ rawMarkdown: GLUED, readOnly: true });
+      rerender({ rawMarkdown: GLUED, readOnly: false });
+      await settle();
+      expect(text()).toBe(GLUED);
+      expect(onChange).not.toHaveBeenCalled();
     });
     it('tries again while the parse is still under way', async () => {
       parse.slowParses = 2;

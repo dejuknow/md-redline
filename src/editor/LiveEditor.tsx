@@ -844,27 +844,27 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   // the editor is read-only (it would drop the change). Text that comes in
   // later (an agent's write, a paste into an empty file) is left as it is.
   const gluedRepairPendingRef = useRef(true);
+  // The tab's own text, as it stood when it arrived.
+  const ownTextRef = useRef<Text | null>(null);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
-  const textLoadingRef = useRef(textLoading);
-  textLoadingRef.current = textLoading;
   const repairGluedMarkers = useCallback(() => {
     const view = viewRef.current;
     if (!view || !gluedRepairPendingRef.current) return;
     gluedRepairPendingRef.current = false;
-    let start: Text | null = null;
+    let tries = 0;
     const attempt = () => {
       // React's development double mount discards the first view.
       if (viewRef.current !== view) return;
-      if (readOnlyRef.current || textLoadingRef.current) {
+      if (readOnlyRef.current) {
         gluedRepairPendingRef.current = true;
         return;
       }
+      // Text that changed since it arrived is no longer the tab's own.
+      if (view.state.doc !== ownTextRef.current) return;
       // A long document may still be parsing; each try parses a little
-      // more. If the text changes meanwhile, it is no longer the tab's own.
-      if (start && view.state.doc !== start) return;
-      start = view.state.doc;
-      if (!moveGluedMarkers(view)) setTimeout(attempt, 50);
+      // more, for up to about five seconds.
+      if (!moveGluedMarkers(view) && ++tries < 100) setTimeout(attempt, 50);
     };
     // After this commit: the host's layout effects, which record the tab's
     // text (and so its line endings) for the save, run after this child's.
@@ -1135,6 +1135,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     });
     viewRef.current = view;
     gluedRepairPendingRef.current = true;
+    ownTextRef.current = null;
     pinLineHeightSample(view);
     // The active-comment effect must treat this view's first pass as the
     // mount (no reveal). The ref outlives the view under React's dev-mode
@@ -1259,7 +1260,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   }, [readOnly]);
   // The glued-marker repair, once the tab's text is in and takes typing.
   useEffect(() => {
-    if (!readOnly && !textLoading) repairGluedMarkers();
+    if (textLoading) return;
+    if (!ownTextRef.current) ownTextRef.current = viewRef.current?.state.doc ?? null;
+    if (!readOnly) repairGluedMarkers();
   }, [rawMarkdown, readOnly, textLoading, repairGluedMarkers]);
 
   useEffect(() => {

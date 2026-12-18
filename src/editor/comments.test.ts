@@ -683,7 +683,7 @@ describe('markers glued in front of block syntax (#457)', () => {
     });
   it('is one change, past the marker filter, that Undo does not take back', () => {
     const view = editor(`- one\n${MARKER}- two\n`);
-    moveGluedMarkers(view);
+    expect(moveGluedMarkers(view, 5000)).toBe(true);
     expect(view.state.doc.toString()).toBe(`- one\n- ${MARKER}two\n`);
     expect(undo(view)).toBe(false);
     view.destroy();
@@ -691,7 +691,7 @@ describe('markers glued in front of block syntax (#457)', () => {
   it('leaves code the scan for fences cannot see: indented, or a fence left open', () => {
     for (const doc of [`Intro\n\n    ${MARKER}- example\n`, `\`\`\`md\n${MARKER}- example\n`]) {
       const view = editor(doc);
-      moveGluedMarkers(view);
+      expect(moveGluedMarkers(view, 5000)).toBe(true);
       expect(view.state.doc.toString()).toBe(doc);
       view.destroy();
     }
@@ -699,7 +699,7 @@ describe('markers glued in front of block syntax (#457)', () => {
   it('keeps both markers when a damaged file holds one id twice', () => {
     const other = MARKER.replace('"text":"t"', '"text":"other"');
     const view = editor(`${MARKER}first\n\n${other}- second\n`);
-    moveGluedMarkers(view);
+    expect(moveGluedMarkers(view, 5000)).toBe(true);
     expect(view.state.doc.toString()).toBe(`${MARKER}first\n\n- ${other}second\n`);
     view.destroy();
   });
