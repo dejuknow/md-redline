@@ -509,17 +509,25 @@ const THEMATIC_BREAK = /^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 
 /** What a move must leave as it was: the text the reading view draws, the
  *  comments in it, and the passage each one marks. */
-function commentsKept(before: string, after: string, move: ChangeSet): boolean {
-  const a = parseComments(before);
-  const b = parseComments(after);
-  if (a.cleanMarkdown !== b.cleanMarkdown) return false;
-  const ids = (cs: typeof a.comments) => cs.map((c) => c.id).join('\n');
-  if (a.comments.length !== b.comments.length || ids(a.comments) !== ids(b.comments)) return false;
-  const was = commentAnchorRanges(before);
-  const now = commentAnchorRanges(after);
-  if (was.size !== now.size) return false;
-  for (const [id, span] of was) {
-    const to = now.get(id);
+interface CommentsView {
+  clean: string;
+  ids: string;
+  anchors: Map<string, Span>;
+}
+function commentsView(text: string): CommentsView {
+  const { comments, cleanMarkdown } = parseComments(text);
+  return {
+    clean: cleanMarkdown,
+    ids: comments.map((c) => c.id).join('\n'),
+    anchors: commentAnchorRanges(text),
+  };
+}
+function commentsKept(was: CommentsView, after: string, move: ChangeSet): boolean {
+  const now = commentsView(after);
+  if (was.clean !== now.clean || was.ids !== now.ids) return false;
+  if (was.anchors.size !== now.anchors.size) return false;
+  for (const [id, span] of was.anchors) {
+    const to = now.anchors.get(id);
     if (!to || move.mapPos(span.from, 1) !== to.from || move.mapPos(span.to, -1) !== to.to)
       return false;
   }
@@ -554,6 +562,7 @@ export function gluedMarkerMoves(
   const fm = getFrontmatterRange(text);
   const code = getCodeBlockRanges(text);
   const changes: ChangeSpec[] = [];
+  let before: CommentsView | null = null;
   let from = 0;
   for (const line of text.split('\n')) {
     const at = from;
@@ -579,7 +588,8 @@ export function gluedMarkerMoves(
       ],
       doc.length,
     );
-    if (commentsKept(text, move.apply(doc).toString(), move)) changes.push(move);
+    before ??= commentsView(text);
+    if (commentsKept(before, move.apply(doc).toString(), move)) changes.push(move);
   }
   if (changes.length === 0) return null;
   // Moves on different lines touch different text, so they apply together.
@@ -596,16 +606,15 @@ function codeAt(tree: Tree): (pos: number) => boolean {
 }
 
 /** Moves the markers glued in front of block syntax (gluedMarkerMoves).
- *  Kept out of the undo history, and saved as any edit is. Read-only, the
- *  editor drops it; it runs again when the editor takes typing. Not before
- *  the parser has read the whole document: until then, which lines are code
- *  is not known. */
-export function moveGluedMarkers(view: EditorView): void {
+ *  Kept out of the undo history, and saved as any edit is. False, with
+ *  nothing done, while the parser has yet to read the whole document: until
+ *  then, which lines are code is not known. */
+export function moveGluedMarkers(view: EditorView): boolean {
   const { state } = view;
   const tree = ensureSyntaxTree(state, state.doc.length, 200);
-  if (!tree) return;
+  if (!tree) return false;
   const changes = gluedMarkerMoves(state.doc.toString(), codeAt(tree));
-  if (!changes) return;
+  if (!changes) return true;
   view.dispatch({
     changes,
     annotations: [
@@ -614,6 +623,7 @@ export function moveGluedMarkers(view: EditorView): void {
       Transaction.addToHistory.of(false),
     ],
   });
+  return true;
 }
 
 /** A marker this filter writes somewhere new, escaped as serializeComment

@@ -4343,8 +4343,9 @@ in its paragraph: CommonMark otherwise lets the HTML comment start an HTML
 block there, which split the paragraph and drew the rest of the line as raw
 HTML. Not when the text after the marker starts a block (a list item glued
 to a marker line by Backspace): the reading view reads that as the block.
-mdr never writes that shape, so the editor repairs it as it opens, or when a
-read-only editor starts taking typing (`moveGluedMarkers` in `comments.ts`):
+mdr never writes that shape, so the editor repairs it once as it opens:
+after a loading tab's text arrives, and not while it is read-only
+(`moveGluedMarkers` in `comments.ts`, run by `LiveEditor`):
 markers glued in front of a list item's dash, a heading's hashes, a quote's
 `>` or a table row's `|` move past them, where `restorePoint` puts one
 (escaped, as any moved marker is). Each line's move is checked first and
@@ -4352,11 +4353,13 @@ left out if it changes the clean text, the comments `parseComments` reads,
 or the passage any of them marks (a `|` that opens prose is not a table).
 Markers glued to a fence or a thematic break (`* * *`) stay, as do lines in
 frontmatter or code, including indented code and a fence left open, which
-the editor's parse tree finds (the repair waits for a full parse). The move
-is saved like an edit, kept out of Undo, and carries `markerRepair`, so table
-auto-format does not take it for typing and `keepComments` leaves it alone
-(#457). Markers glued after a quote's or list item's own marks
-(`> <marker>- item`) are not repaired.
+the editor's parse tree finds (the repair retries until the parse is
+done). The move is saved like an edit, kept out of Undo, and carries
+`markerRepair`, so table auto-format does not take it for typing and
+`keepComments` leaves it alone (#457). Not repaired: markers glued after a
+quote's or list item's own marks (`> <marker>- item`), and the shape
+arriving from disk while the editor is open (an agent's rewrite or a
+Reload), until the editor next opens.
 A marker alone on a line inside a paragraph still splits it (the reading
 view, which strips the whole line, does not). A list that follows a
 paragraph line with no blank line between gets the paragraph gap on its

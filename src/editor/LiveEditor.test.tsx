@@ -409,6 +409,52 @@ describe('LiveEditor', () => {
     });
   });
 
+  describe('a marker glued in front of a list item (#457)', () => {
+    const MARKER =
+      '<!-- @comment{"id":"a","anchor":"two","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+    const GLUED = `- one\n${MARKER}- two\n`;
+    const FIXED = `- one\n- ${MARKER}two\n`;
+    const mount = (rawMarkdown: string, readOnly = false) => {
+      const onChange = vi.fn();
+      const el = (p: { rawMarkdown: string; readOnly: boolean }) => (
+        <LiveEditor
+          rawMarkdown={p.rawMarkdown}
+          readOnly={p.readOnly}
+          onChange={onChange}
+          activeCommentId={null}
+          onHighlightClick={() => {}}
+        />
+      );
+      const r = render(el({ rawMarkdown, readOnly }));
+      return {
+        onChange,
+        view: () => viewOf(r.container),
+        rerender: (p: { rawMarkdown: string; readOnly: boolean }) => r.rerender(el(p)),
+      };
+    };
+    it('moves past the dash as the editor opens, and reports it once', () => {
+      const { view, onChange } = mount(GLUED);
+      expect(view().state.doc.toString()).toBe(FIXED);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenLastCalledWith(FIXED);
+    });
+    it('waits for a tab that mounts before its text arrives', () => {
+      const { view, rerender, onChange } = mount('');
+      expect(onChange).not.toHaveBeenCalled();
+      rerender({ rawMarkdown: GLUED, readOnly: false });
+      expect(view().state.doc.toString()).toBe(FIXED);
+      expect(onChange).toHaveBeenLastCalledWith(FIXED);
+    });
+    it('waits while the editor is read-only, then moves once it takes typing', () => {
+      const { view, rerender, onChange } = mount(GLUED, true);
+      expect(view().state.doc.toString()).toBe(GLUED);
+      expect(onChange).not.toHaveBeenCalled();
+      rerender({ rawMarkdown: GLUED, readOnly: false });
+      expect(view().state.doc.toString()).toBe(FIXED);
+      expect(onChange).toHaveBeenLastCalledWith(FIXED);
+    });
+  });
+
   it('handoff settles an open line before capturing', () => {
     const onChange = vi.fn();
     const ref = React.createRef<LiveEditorHandle>();
