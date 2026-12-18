@@ -7,6 +7,14 @@ import { Annotation } from '@codemirror/state';
  */
 export const externalSync = Annotation.define<boolean>();
 
+/**
+ * Marks the editor's own repair of markers glued in front of block syntax
+ * (moveGluedMarkers in comments.ts). Saved like an edit, but no one typed
+ * it, so nothing that reacts to typing (aligning the table the caret is in)
+ * takes it for a user edit.
+ */
+export const markerRepair = Annotation.define<boolean>();
+
 /** Collapses CRLF and lone CR to LF, the same normalisation CodeMirror
  *  applies to a doc string at creation time. */
 function normalizeLineBreaks(s: string): string {

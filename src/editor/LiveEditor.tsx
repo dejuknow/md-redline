@@ -72,6 +72,7 @@ import {
   commentAnchorRanges,
   markerRanges,
   markersIn,
+  moveGluedMarkers,
   rawToCleanOffset,
   type Span,
 } from './comments';
@@ -1096,6 +1097,14 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       }),
     });
     viewRef.current = view;
+    // A marker glued in front of a list item's dash (or a heading's hashes)
+    // turns the line into an HTML comment for the parser; it moves past them
+    // as the editor opens, and the file is saved with it moved (#457). After
+    // this commit: the host's layout effects, which record the tab's text
+    // (and so its line endings) for the save, run after this child's.
+    queueMicrotask(() => {
+      if (viewRef.current === view) moveGluedMarkers(view);
+    });
     pinLineHeightSample(view);
     // The active-comment effect must treat this view's first pass as the
     // mount (no reveal). The ref outlives the view under React's dev-mode
@@ -1217,6 +1226,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     viewRef.current?.dispatch({
       effects: editableCompartment.current.reconfigure(editability(readOnly)),
     });
+    // The repair on open is dropped while the editor is read-only.
+    if (!readOnly && viewRef.current) moveGluedMarkers(viewRef.current);
   }, [readOnly]);
 
   useEffect(() => {

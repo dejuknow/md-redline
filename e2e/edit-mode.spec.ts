@@ -1633,52 +1633,99 @@ test('a slash on an empty line opens the block picker for the keyboard', async (
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('## Overview\n\n## Scope');
 });
 
+/**
+ * Opens the fixture as it is on disk and checks that switching to Edit moves
+ * no block on the page and keeps the page's height.
+ */
+async function expectSwitchMovesNothing(page: Page) {
+  // Tall enough that CodeMirror draws every line, so one pass measures the
+  // whole document with settled heights instead of estimates.
+  await page.setViewportSize({ width: 1440, height: 9000 });
+  await openFixture(page);
+  await expect(page.locator('.mermaid-block .mermaid-svg svg').first()).toBeVisible({
+    timeout: 15_000,
+  });
+  const scroller = page.locator('[data-doc-page]').locator('..');
+  // Measure once the typefaces are in and the page has stopped reflowing.
+  await page.evaluate(() => document.fonts.ready);
+  const settledHeight = async () => {
+    let last = -1;
+    await expect
+      .poll(async () => {
+        const h = await scroller.evaluate((el) => el.scrollHeight);
+        const same = h === last;
+        last = h;
+        return same;
+      })
+      .toBe(true);
+    return last;
+  };
+  const readingHeight = await settledHeight();
+  const reading = await measureReadingBlocks(page);
+  expect(reading.length).toBeGreaterThan(40);
+
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await expect(editor(page).locator('.cm-md-block-mermaid svg').first()).toBeVisible({
+    timeout: 15_000,
+  });
+  expect(await settledHeight(), 'page height').toBe(readingHeight);
+  const editing = await measureEditorBlocks(page);
+  const report = compareBlocks(reading, editing, 0.5);
+  // Every reading block has a counterpart at the same place. The list is
+  // printed whole on failure, so a regression names the block that moved.
+  expect(report.matched, `unmatched blocks: ${report.missing.join(' | ')}`).toBe(reading.length);
+  expect(report.shifted, JSON.stringify(report.shifted, null, 1)).toEqual([]);
+}
+
 // Once per prose size: the editor's spacing is derived from the rendered
 // view's, which mixes rem (headings, tables) and em (paragraphs, lists), and
 // a constant tuned for one size drifts at the others.
 for (const proseSize of ['default', 'large', 'small'] as const) {
   test(`switching modes moves nothing on the page (${proseSize} prose)`, async ({ page }) => {
     await resetTestAppState(page, { enableEditMode: true, proseSize });
-    // Tall enough that CodeMirror draws every line, so one pass measures the
-    // whole document with settled heights instead of estimates.
-    await page.setViewportSize({ width: 1440, height: 9000 });
-    await openFixture(page);
-    await expect(page.locator('.mermaid-block .mermaid-svg svg').first()).toBeVisible({
-      timeout: 15_000,
-    });
-    const scroller = page.locator('[data-doc-page]').locator('..');
-    // Measure once the typefaces are in and the page has stopped reflowing.
-    await page.evaluate(() => document.fonts.ready);
-    const settledHeight = async () => {
-      let last = -1;
-      await expect
-        .poll(async () => {
-          const h = await scroller.evaluate((el) => el.scrollHeight);
-          const same = h === last;
-          last = h;
-          return same;
-        })
-        .toBe(true);
-      return last;
-    };
-    const readingHeight = await settledHeight();
-    const reading = await measureReadingBlocks(page);
-    expect(reading.length).toBeGreaterThan(40);
-
-    await pencil(page).click();
-    await expect(editor(page)).toBeVisible();
-    await expect(editor(page).locator('.cm-md-block-mermaid svg').first()).toBeVisible({
-      timeout: 15_000,
-    });
-    expect(await settledHeight(), 'page height').toBe(readingHeight);
-    const editing = await measureEditorBlocks(page);
-    const report = compareBlocks(reading, editing, 0.5);
-    // Every reading block has a counterpart at the same place. The list is
-    // printed whole on failure, so a regression names the block that moved.
-    expect(report.matched, `unmatched blocks: ${report.missing.join(' | ')}`).toBe(reading.length);
-    expect(report.shifted, JSON.stringify(report.shifted, null, 1)).toEqual([]);
+    await expectSwitchMovesNothing(page);
   });
 }
+
+test('a comment marker glued in front of a list item moves past its dash (#457)', async ({
+  page,
+}) => {
+  // The marker glued to its item, as a Backspace in an early build left it.
+  // A line that starts with `<!--` is an HTML comment to the editor's parser,
+  // so it drew the item as plain text, out of the list, and every block
+  // below it sat higher than in Read. Edit moves the marker past the dash,
+  // where mdr writes one; Read strips markers, so it draws the same.
+  const glued = EDIT_MODE_DOC_BASELINE.replace(
+    ' -->\n- Each link can only',
+    ' -->- Each link can only',
+  );
+  expect(glued).not.toBe(EDIT_MODE_DOC_BASELINE);
+  writeFileSync(FIXTURE, glued);
+  await expectSwitchMovesNothing(page);
+  const item = editor(page).locator('.cm-line', { hasText: 'Each link can only be used once' });
+  await expect(item).toHaveClass(/cm-md-li/);
+  await expect(item.locator('.cm-md-bullet')).toHaveCount(1);
+  // The marker stays hidden and its comment stays drawn on its words.
+  await expect(item).not.toContainText('@comment');
+  await expect(item.locator('mark[data-comment-ids="demo-comment-2"]')).toHaveText(
+    'Each link can only be used once',
+  );
+  // Saved with the marker moved: the dash first, then the marker.
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toMatch(/\n- <!-- @comment\{"id":"demo-comment-2"[^\n]*\} -->Each link can only/);
+  // And the move is not something Undo takes back.
+  await item.click();
+  await page.keyboard.press(withMod('z'));
+  await expect(item).toHaveClass(/cm-md-li/);
+  // Back in Read, the saved file draws the item and its comment as before.
+  await pencil(page).click();
+  await expect(editor(page)).toBeHidden();
+  await expect(
+    page.locator('[data-doc-page] li mark[data-comment-ids="demo-comment-2"]'),
+  ).toHaveText('Each link can only be used once');
+});
 
 test('body text sets at the same width in both views on a dark theme', async ({ page }) => {
   await openFixture(page);
