@@ -8,6 +8,8 @@ import { switchView } from './helpers/strip';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // "Item N" sits on line N; line 3 is a comment marker on its own line.
 const LONG = resolve(__dirname, 'fixtures/local-links/long.md');
+// "Para N." sits on line N; a closed <details> holds line 63.
+const DETAILS = resolve(__dirname, 'fixtures/go-to-line/details.md');
 
 /** Where a jump lands a block: below the floating section breadcrumb
  *  (App.tsx HEADING_JUMP_OFFSET). */
@@ -56,7 +58,7 @@ async function expectLandedOn(page: Page, selector: string, text: string) {
 async function goToLine(page: Page, line: number) {
   await page.keyboard.press('Control+g');
   await expect(paletteInput(page)).toHaveValue(':');
-  await paletteInput(page).press('End');
+  await expect(paletteInput(page)).toBeFocused();
   await page.keyboard.type(String(line));
   await page.keyboard.press('Enter');
   await expect(paletteInput(page)).toBeHidden();
@@ -135,5 +137,20 @@ test.describe('Go to line', () => {
     await expect(find).toBeFocused();
     await page.keyboard.press('Control+g');
     await expect(paletteInput(page)).toBeHidden();
+  });
+
+  test('Back after a jump that opened a <details> returns to where the reader was', async ({
+    page,
+  }) => {
+    await page.goto(`/?file=${DETAILS}`);
+    await expect(page.locator('.prose h1', { hasText: 'Details Document' })).toBeVisible({
+      timeout: 10_000,
+    });
+    await goToLine(page, 101);
+    await expectLandedOn(page, 'p', 'Para 101.');
+    await goToLine(page, 63);
+    await expectLandedOn(page, 'p', 'Inside the details.');
+    await page.keyboard.press('Alt+ArrowLeft');
+    await expectLandedOn(page, 'p', 'Para 101.');
   });
 });

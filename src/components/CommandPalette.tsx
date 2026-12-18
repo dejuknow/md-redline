@@ -20,6 +20,14 @@ function parseLineQuery(query: string): number | null {
   return Number.isSafeInteger(line) && line >= 1 ? line : null;
 }
 
+/** Focuses the input with the caret after its text: WebKit otherwise puts it
+ *  before a prefilled `:`, so typing 80 gives `80:`. */
+function focusAtEnd(input: HTMLInputElement | null) {
+  if (!input) return;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
 interface Props {
   commands: Command[];
   open: boolean;
@@ -80,7 +88,7 @@ export function CommandPalette({ commands, open, onClose, goToLine, queryRequest
     if (open) {
       setQuery(requestedText);
       setSelectedIndex(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
+      requestAnimationFrame(() => focusAtEnd(inputRef.current));
     }
     // The text is read when the token changes, not on every keystroke.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -119,7 +127,7 @@ export function CommandPalette({ commands, open, onClose, goToLine, queryRequest
       if (cmd.fillQuery !== undefined) {
         setQuery(cmd.fillQuery);
         setSelectedIndex(0);
-        inputRef.current?.focus();
+        requestAnimationFrame(() => focusAtEnd(inputRef.current));
         return;
       }
       onClose();

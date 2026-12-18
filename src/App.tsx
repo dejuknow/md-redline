@@ -4790,8 +4790,8 @@ export default function App() {
   const goToLine = useCallback(
     (line: number) => {
       if (readingView === 'raw') {
-        recordNavJump();
-        rawViewRef.current?.goToLine(line);
+        // Recorded only once RawView has the row, before it scrolls.
+        rawViewRef.current?.goToLine(line, recordNavJump);
         return;
       }
       const blocks = getViewerBlocks();
@@ -4803,11 +4803,19 @@ export default function App() {
         cleanMarkdownRef.current,
       );
       if (!el) return;
+      // A block under a display rule hiding it is nowhere to land (the
+      // sanitizer drops `hidden`, so this is a guard, as resolveLinkJump's
+      // box check is). A closed <details> hides by no display rule, so a
+      // block inside one passes, and is opened below.
+      for (let n: Element | null = el; n && n !== blocks; n = n.parentElement) {
+        if (getComputedStyle(n).display === 'none') return;
+      }
+      // Recorded before the <details> open, which moves the text above.
+      recordNavJump();
       // A line inside a closed <details> opens it, as a fragment link does.
       for (let d = el.closest('details'); d; d = d.parentElement?.closest('details') ?? null) {
         d.open = true;
       }
-      recordNavJump();
       scrollRenderedToBlock(el, 'smooth');
       flashLineJumpTarget(el);
     },
@@ -6887,18 +6895,18 @@ export default function App() {
 
       // Ctrl+G (every platform; Cmd+G is the browser's find next) : Go to
       // line. From the palette's own input it switches the palette to `:`.
+      // Where go to line is not offered (the diff), the key still does
+      // nothing, rather than the browser's find next on Windows and Linux.
       if (
         e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
         !e.shiftKey &&
         e.key.toLowerCase() === 'g' &&
-        goToLineAvailable &&
-        !focusDeckOpen &&
         (activeModal === 'commandPalette' || (activeModal === null && !isInput))
       ) {
         e.preventDefault();
-        openCommandPalette(':');
+        if (goToLineAvailable && !focusDeckOpen) openCommandPalette(':');
         return;
       }
 

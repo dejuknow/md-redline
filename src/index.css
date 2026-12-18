@@ -1845,9 +1845,11 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* !important: without the animation, a block's own background (a code
+     block, the frontmatter box) would otherwise win. */
   .line-jump-flash {
     animation: none;
-    background-color: var(--theme-tint);
+    background-color: var(--theme-tint) !important;
   }
 }
 

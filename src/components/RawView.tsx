@@ -88,8 +88,10 @@ export interface RawViewHandle {
    */
   showPlace: (place: Pick<RawPlace, 'line' | 'offset'>) => boolean;
   /** Go to line: scrolls source line `line` (1-based) to the top, as a
-   *  heading jump does, and flashes its row. False when it has no row. */
-  goToLine: (line: number) => boolean;
+   *  heading jump does, and flashes its row, calling `beforeScroll` first
+   *  (App records the Back entry there). False, calling nothing, when the
+   *  line has no row. */
+  goToLine: (line: number, beforeScroll?: () => void) => boolean;
   /** The outline's headings, read from the source (a heading source, as the
    *  editors and the rendered viewer are). */
   getHeadings: () => TocHeading[];
@@ -801,12 +803,13 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
   );
 
   const goToLine = useCallback(
-    (line: number): boolean => {
+    (line: number, beforeScroll?: () => void): boolean => {
       const row = tableRef.current?.querySelector<HTMLElement>(
         `.raw-line[data-source-line="${line - 1}"]`,
       );
       const scrollParent = getScrollParent();
       if (!row || !scrollParent) return false;
+      beforeScroll?.();
       const rowTop = row.getBoundingClientRect().top;
       const parentTop = scrollParent.getBoundingClientRect().top;
       // Below the page notice, while one covers the page's top.

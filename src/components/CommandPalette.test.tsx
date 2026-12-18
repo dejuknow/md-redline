@@ -119,4 +119,15 @@ describe('CommandPalette go-to-line mode', () => {
     expect(screen.queryByText(/Go to line 12/)).toBeNull();
     expect(screen.getByText('No matching commands')).toBeTruthy();
   });
+
+  it('Ctrl+J and Ctrl+K in line mode leave the selection usable', () => {
+    renderPalette();
+    type(':12');
+    fireEvent.keyDown(input(), { key: 'j', ctrlKey: true });
+    fireEvent.keyDown(input(), { key: 'k', ctrlKey: true });
+    type('find');
+    pressEnter();
+    act(() => vi.runAllTimers());
+    expect(other).toHaveBeenCalledTimes(1);
+  });
 });
