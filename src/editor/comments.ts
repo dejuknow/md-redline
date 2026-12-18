@@ -1,12 +1,18 @@
 import {
   Annotation,
+  ChangeSet,
   EditorState,
   Facet,
   StateEffect,
   StateField,
+  Text,
+  Transaction,
+  type ChangeSpec,
   type Extension,
 } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
+import { ensureSyntaxTree } from '@codemirror/language';
+import type { SyntaxNode, Tree } from '@lezer/common';
 import {
   createCommentMarkerRegex,
   escapeMarkerJson,
@@ -17,7 +23,7 @@ import {
   parseComments,
 } from '../lib/comment-parser';
 import { anchorWrapGaps } from './anchorWrapGaps';
-import { externalSync } from './sync';
+import { externalSync, markerRepair } from './sync';
 import { displayAnchor, getEffectiveStatus } from '../types';
 
 export const activeCommentFacet = Facet.define<string | null, string | null>({
@@ -493,6 +499,139 @@ function restorePoint(text: string, at: number): { at: number; lead: string; tai
   return { at, lead: '', tail: '' };
 }
 
+/** A line that opens with mdr's markers: its indent, then the run of them. */
+const LINE_MARKERS = /^([ \t]*)((?:<!-- @comment\{[^\n]*?\} -->)+)/;
+const ONE_MARKER = /<!-- @comment\{[^\n]*?\} -->/g;
+/** A heading's hashes, which may sit up to three spaces in. */
+const HEADING_PREFIX = /^[ \t]{0,3}#{1,6}[ \t]+/;
+/** A thematic break: `* * *` opens like a list item but is not one. */
+const THEMATIC_BREAK = /^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+
+/** What a move must leave as it was: the text the reading view draws, the
+ *  comments in it, and the passage each one marks. */
+interface CommentsView {
+  clean: string;
+  ids: string;
+  anchors: Map<string, Span>;
+}
+function commentsView(text: string): CommentsView {
+  const { comments, cleanMarkdown } = parseComments(text);
+  return {
+    clean: cleanMarkdown,
+    ids: comments.map((c) => c.id).join('\n'),
+    anchors: commentAnchorRanges(text),
+  };
+}
+function commentsKept(was: CommentsView, after: string, move: ChangeSet): boolean {
+  const now = commentsView(after);
+  if (was.clean !== now.clean || was.ids !== now.ids) return false;
+  if (was.anchors.size !== now.anchors.size) return false;
+  for (const [id, span] of was.anchors) {
+    const to = now.anchors.get(id);
+    if (!to || move.mapPos(span.from, 1) !== to.from || move.mapPos(span.to, -1) !== to.to)
+      return false;
+  }
+  return true;
+}
+
+/**
+ * The change that moves markers glued in front of a line's block syntax
+ * (`<!-- @comment… -->- item`) to where restorePoint puts one: after the
+ * `- `, `## `, `> ` or `| `. A line that starts with `<!--` is an HTML
+ * comment to the editor's parser, so the list item, heading, quote or table
+ * it opened was drawn as plain text (#457). mdr never writes that shape; an
+ * old Backspace bug and hand edits did.
+ *
+ * The reading view strips markers before it renders, so such a move changes
+ * nothing it draws. Each line's move is still checked against the parser
+ * and left out if it changes a comment or the passage it marks: a `|` that
+ * opens prose is not a table, and the marker past it would mark the next
+ * `|` instead. A marker glued to a code fence stays: splitting it off would
+ * open a code block the reading view never saw, and a comment inside it
+ * would turn into text. Lines in frontmatter or a code block stay too, with
+ * `inCode` naming the code the scan for fences cannot see (indented code, a
+ * fence left open). Null when there is nothing to move.
+ */
+export function gluedMarkerMoves(
+  text: string,
+  inCode: (pos: number) => boolean = () => false,
+): ChangeSet | null {
+  // Most documents have no line that opens with a marker: no scan for them.
+  if (!/^[ \t]*<!-- @comment\{/m.test(text)) return null;
+  const doc = Text.of(text.split('\n'));
+  const fm = getFrontmatterRange(text);
+  const code = getCodeBlockRanges(text);
+  const changes: ChangeSpec[] = [];
+  let before: CommentsView | null = null;
+  let from = 0;
+  for (const line of text.split('\n')) {
+    const at = from;
+    from += line.length + 1;
+    const m = LINE_MARKERS.exec(line);
+    if (!m || (fm && at < fm.end) || code.some((r) => at >= r.start && at < r.end)) continue;
+    const [, indent, markers] = m;
+    // An indented code block starts after its indent.
+    if (inCode(at + indent.length)) continue;
+    const rest = indent + line.slice(indent.length + markers.length);
+    if (FENCE_LINE.test(rest) || THEMATIC_BREAK.test(rest)) continue;
+    const prefix = Math.max(
+      BLOCK_PREFIX.exec(rest)?.[0].length ?? 0,
+      HEADING_PREFIX.exec(rest)?.[0].length ?? 0,
+    );
+    if (prefix <= indent.length) continue;
+    const start = at + indent.length;
+    const end = start + markers.length;
+    const move = ChangeSet.of(
+      [
+        { from: start, to: end, insert: '' },
+        { from: end + prefix - indent.length, insert: markers.replace(ONE_MARKER, movedMarker) },
+      ],
+      doc.length,
+    );
+    before ??= commentsView(text);
+    if (commentsKept(before, move.apply(doc).toString(), move)) changes.push(move);
+  }
+  if (changes.length === 0) return null;
+  // Moves on different lines touch different text, so they apply together.
+  return ChangeSet.of(changes as ChangeSet[], doc.length);
+}
+
+/** A position inside a code block the editor's parser found. */
+function codeAt(tree: Tree): (pos: number) => boolean {
+  return (pos) => {
+    for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent)
+      if (n.name === 'CodeBlock' || n.name === 'FencedCode') return true;
+    return false;
+  };
+}
+
+/** Moves the markers glued in front of block syntax (gluedMarkerMoves).
+ *  Kept out of the undo history, and saved as any edit is. Which lines are
+ *  code takes the parser's tree up to the last line that opens with a
+ *  marker; false, with nothing done, while it has not got that far in
+ *  `budget` ms. A document with no such line needs no parse. */
+export function moveGluedMarkers(view: EditorView, budget = 20): boolean {
+  const { state } = view;
+  const text = state.doc.toString();
+  let last = -1;
+  for (const m of text.matchAll(/^[ \t]*<!-- @comment\{/gm)) last = m.index;
+  if (last === -1) return true;
+  const lineEnd = text.indexOf('\n', last);
+  const tree = ensureSyntaxTree(state, lineEnd === -1 ? text.length : lineEnd, budget);
+  if (!tree) return false;
+  const changes = gluedMarkerMoves(text, codeAt(tree));
+  if (!changes) return true;
+  view.dispatch({
+    changes,
+    annotations: [
+      anchorRewrite.of(true),
+      markerRepair.of(true),
+      Transaction.addToHistory.of(false),
+    ],
+  });
+  return true;
+}
+
 /** A marker this filter writes somewhere new, escaped as serializeComment
  *  escapes. One written before markers escaped pipes may land in a table row
  *  (a cell that replaced its words, a paste or a drag), where a bare pipe
@@ -504,7 +643,9 @@ function movedMarker(marker: string): string {
 }
 
 const keepComments = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || tr.annotation(externalSync)) return tr;
+  // The editor's own repair (moveGluedMarkers) moves markers it has checked;
+  // it is no paste, and a copy it seems to make is the same marker.
+  if (!tr.docChanged || tr.annotation(externalSync) || tr.annotation(markerRepair)) return tr;
   const old = tr.startState.field(layerField, false)?.markers ?? [];
   const covered: Span[] = [];
   tr.changes.iterChangedRanges((fromA, toA) => {

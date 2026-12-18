@@ -72,6 +72,7 @@ import {
   commentAnchorRanges,
   markerRanges,
   markersIn,
+  moveGluedMarkers,
   rawToCleanOffset,
   type Span,
 } from './comments';
@@ -181,6 +182,9 @@ interface Props {
    *  close and do not open, and no command can change the text: only a sync
    *  from outside (a reload, an agent's write) still lands. */
   readOnly?: boolean;
+  /** The tab's text is still on its way: the editor mounts empty and the
+   *  text arrives as a sync. */
+  textLoading?: boolean;
 }
 
 /**
@@ -819,6 +823,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     onDraftClick,
     onDraftsUnpainted,
     readOnly = false,
+    textLoading = false,
   }: Props,
   ref,
 ) {
@@ -832,6 +837,39 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     destroy: () => void;
   } | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // A marker glued in front of a list item's dash (or a heading's hashes)
+  // turns the line into an HTML comment for the parser; it moves past them
+  // once per editor, and the file is saved with it moved (#457). Once, on the
+  // tab's own text: not before a loading tab's text arrives, and not while
+  // the editor is read-only (it would drop the change). Text that comes in
+  // later (an agent's write, a paste into an empty file) is left as it is.
+  const gluedRepairPendingRef = useRef(true);
+  // The tab's own text, as it stood when it arrived.
+  const ownTextRef = useRef<Text | null>(null);
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const repairGluedMarkers = useCallback(() => {
+    const view = viewRef.current;
+    if (!view || !gluedRepairPendingRef.current) return;
+    gluedRepairPendingRef.current = false;
+    let tries = 0;
+    const attempt = () => {
+      // React's development double mount discards the first view.
+      if (viewRef.current !== view) return;
+      if (readOnlyRef.current) {
+        gluedRepairPendingRef.current = true;
+        return;
+      }
+      // Text that changed since it arrived is no longer the tab's own.
+      if (view.state.doc !== ownTextRef.current) return;
+      // A long document may still be parsing; each try parses a little
+      // more, for up to about five seconds.
+      if (!moveGluedMarkers(view) && ++tries < 100) setTimeout(attempt, 50);
+    };
+    // After this commit: the host's layout effects, which record the tab's
+    // text (and so its line endings) for the save, run after this child's.
+    queueMicrotask(attempt);
+  }, []);
   // The document range under the pointer at the last mouseup inside the
   // editor. Recorded there (not on every selection change) because it must
   // reflect what the mouse selected, not wherever the cursor later ends up.
@@ -1096,6 +1134,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       }),
     });
     viewRef.current = view;
+    gluedRepairPendingRef.current = true;
+    ownTextRef.current = null;
     pinLineHeightSample(view);
     // The active-comment effect must treat this view's first pass as the
     // mount (no reveal). The ref outlives the view under React's dev-mode
@@ -1218,6 +1258,12 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       effects: editableCompartment.current.reconfigure(editability(readOnly)),
     });
   }, [readOnly]);
+  // The glued-marker repair, once the tab's text is in and takes typing.
+  useEffect(() => {
+    if (textLoading) return;
+    if (!ownTextRef.current) ownTextRef.current = viewRef.current?.state.doc ?? null;
+    if (!readOnly) repairGluedMarkers();
+  }, [rawMarkdown, readOnly, textLoading, repairGluedMarkers]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

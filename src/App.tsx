@@ -9008,6 +9008,9 @@ export default function App() {
                                             trashHeldPath !== null &&
                                             trashHeldPath === activeFilePath
                                           }
+                                          textLoading={
+                                            firstLoadInProgress || (error !== null && !rawMarkdown)
+                                          }
                                         />
                                       </div>
                                     ) : (

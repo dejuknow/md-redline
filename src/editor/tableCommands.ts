@@ -9,7 +9,7 @@ import {
 import { type Command, EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
-import { externalSync } from './sync';
+import { externalSync, markerRepair } from './sync';
 import { markerPatternRanges } from './comments';
 
 /**
@@ -424,7 +424,10 @@ class TableAutoFormat {
       };
     }
     const head = u.state.selection.main.head;
-    if (u.docChanged && !u.transactions.some((tr) => tr.annotation(externalSync))) {
+    if (
+      u.docChanged &&
+      !u.transactions.some((tr) => tr.annotation(externalSync) || tr.annotation(markerRepair))
+    ) {
       const t = tableAt(u.state, head);
       if (t) this.dirty = { from: t.from, to: t.to };
     }

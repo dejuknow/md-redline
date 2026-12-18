@@ -62,7 +62,8 @@ const BLOCK_START =
  * wrapped line. The reading view strips markers before it renders, so for it
  * that line is plain paragraph text. Not when the text after the markers
  * starts a block (a marker glued to a list item by a Backspace): the reading
- * view reads that as the block, so the editor keeps the parse it had.
+ * view reads that as the block, and the editor moves such markers past the
+ * block's syntax as it opens (moveGluedMarkers in comments.ts).
  */
 function markerThenText(text: string, pos: number): boolean {
   let at = pos;

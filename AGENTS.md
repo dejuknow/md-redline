@@ -4343,6 +4343,26 @@ in its paragraph: CommonMark otherwise lets the HTML comment start an HTML
 block there, which split the paragraph and drew the rest of the line as raw
 HTML. Not when the text after the marker starts a block (a list item glued
 to a marker line by Backspace): the reading view reads that as the block.
+mdr never writes that shape, so the editor repairs it once as it opens, on
+the tab's own text: after a loading tab's text arrives (`textLoading`, which
+also holds while a failed first load waits on Allow or Retry), never on text
+that changed since, and not while it is read-only (`moveGluedMarkers` in `comments.ts`, run by
+`LiveEditor`):
+markers glued in front of a list item's dash, a heading's hashes, a quote's
+`>` or a table row's `|` move past them, where `restorePoint` puts one
+(escaped, as any moved marker is). Each line's move is checked first and
+left out if it changes the clean text, the comments `parseComments` reads,
+or the passage any of them marks (a `|` that opens prose is not a table).
+Markers glued to a fence or a thematic break (`* * *`) stay, as do lines in
+frontmatter or code, including indented code and a fence left open, which
+the editor's parse tree finds (parsed up to the last line that opens with
+a marker, in small slices for up to about five seconds, and only when
+there is one). The move is saved like an edit, kept out of Undo, and carries
+`markerRepair`, so table auto-format does not take it for typing and
+`keepComments` leaves it alone (#457). Not repaired: markers glued after a
+quote's or list item's own marks (`> <marker>- item`), and the shape
+arriving after the tab's text (an agent's rewrite, a Reload, a paste into
+an empty file), until the editor next opens.
 A marker alone on a line inside a paragraph still splits it (the reading
 view, which strips the whole line, does not). A list that follows a
 paragraph line with no blank line between gets the paragraph gap on its

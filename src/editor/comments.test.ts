@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { EditorState } from '@codemirror/state';
+import { EditorState, Text } from '@codemirror/state';
 import { history, undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import {
   commentGuards,
   commentLayer,
@@ -10,9 +11,11 @@ import {
   markerRanges,
   commentAnchorRanges,
   anchorRange,
+  gluedMarkerMoves,
+  moveGluedMarkers,
 } from './comments';
 import { externalSync } from './sync';
-import { findAnchorSpans, getCommentMarkerRanges } from '../lib/comment-parser';
+import { findAnchorSpans, getCommentMarkerRanges, parseComments } from '../lib/comment-parser';
 
 const MARKER =
   '<!-- @comment{"id":"c1","anchor":"used once","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
@@ -593,6 +596,112 @@ describe('an edit keeps its comments', () => {
       annotations: externalSync.of(true),
     }).state;
     expect(s.doc.toString()).not.toContain('@comment');
+  });
+});
+
+describe('markers glued in front of block syntax (#457)', () => {
+  /** The text with the moves applied. */
+  function moved(doc: string): string {
+    return (
+      gluedMarkerMoves(doc)
+        ?.apply(Text.of(doc.split('\n')))
+        .toString() ?? doc
+    );
+  }
+  it('moves a marker past a list item, heading, quote or table row', () => {
+    expect(moved(`- one\n${MARKER}- Each link can only be used once\n`)).toBe(
+      `- one\n- ${MARKER}Each link can only be used once\n`,
+    );
+    expect(moved(`${MARKER}12. item`)).toBe(`12. ${MARKER}item`);
+    expect(moved(`${MARKER}- [ ] task`)).toBe(`- [ ] ${MARKER}task`);
+    expect(moved(`${MARKER}## Title`)).toBe(`## ${MARKER}Title`);
+    expect(moved(`${MARKER}> quoted`)).toBe(`> ${MARKER}quoted`);
+    expect(moved(`${MARKER}| a | b |\n|---|---|`)).toBe(`| ${MARKER}a | b |\n|---|---|`);
+  });
+  it('keeps the indent of a nested item, and a run of markers together', () => {
+    expect(moved(`- one\n  ${MARKER}- two`)).toBe(`- one\n  - ${MARKER}two`);
+    expect(moved(`${MARKER}${MARKER}- x`)).toBe(`- ${MARKER}${MARKER}x`);
+  });
+  it('moves a heading set up to three spaces in', () => {
+    expect(moved(`  ${MARKER}## Title`)).toBe(`  ## ${MARKER}Title`);
+  });
+  it('escapes a pipe in a marker it moves into a table row', () => {
+    const piped = MARKER.replace('"text":"t"', '"text":"a|b"');
+    const out = moved(`${piped}| a | b |\n|---|---|`);
+    expect(out).toContain('"text":"a\\u007cb"');
+    expect(out.startsWith('| <!-- @comment')).toBe(true);
+  });
+  it('leaves a marker glued to a fence, so no code block opens that Read never saw', () => {
+    const second = MARKER.replace('"id":"c1"', '"id":"c2"');
+    const doc = `${MARKER}~~~md\n${second}- sample\n~~~`;
+    const out = moved(doc);
+    expect(out.startsWith(`${MARKER}~~~md\n`)).toBe(true);
+    const ids = (t: string) => parseComments(t).comments.map((c) => c.id);
+    expect(ids(out)).toEqual(ids(doc));
+  });
+  it('leaves a move out when the passage a comment marks would change', () => {
+    const pipe = MARKER.replace('"anchor":"used once"', '"anchor":"|"');
+    // No delimiter row: these pipes are prose, and past the first the
+    // marker would mark the second.
+    expect(gluedMarkerMoves(`${pipe}| | note`)).toBeNull();
+  });
+  it('keeps the same occurrence of an anchor the document repeats', () => {
+    const doc = `- used once\n${MARKER}- used once\n- used once\n`;
+    const move = gluedMarkerMoves(doc)!;
+    const after = move.apply(Text.of(doc.split('\n'))).toString();
+    const was = commentAnchorRanges(doc).get('c1')!;
+    expect(commentAnchorRanges(after).get('c1')).toEqual({
+      from: move.mapPos(was.from, 1),
+      to: move.mapPos(was.to, -1),
+    });
+  });
+  it('leaves a marker before text, on its own line, or in code alone', () => {
+    for (const doc of [
+      `${MARKER}plain words`,
+      `${MARKER}\n- item`,
+      `- ${MARKER}item`,
+      `\`\`\`\n${MARKER}- in code\n\`\`\``,
+      `${MARKER}\`\`\`js\ncode\n\`\`\``,
+      `${MARKER}---`,
+      `${MARKER}* * *`,
+    ])
+      expect(gluedMarkerMoves(doc)).toBeNull();
+  });
+  it('changes nothing the reading view draws, and the comment keeps its anchor', () => {
+    const doc = `Intro\n\n- Clicking the link\n${MARKER}- Each link can only be used once\n`;
+    const after = moved(doc);
+    const strip = (t: string) => t.replace(/<!-- @comment\{.*?\} -->/g, '');
+    expect(strip(after)).toBe(strip(doc));
+    expect(parseComments(after).comments.map((c) => c.anchor)).toEqual(['used once']);
+  });
+  const editor = (doc: string) =>
+    new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [markdown({ base: markdownLanguage }), commentLayer(), history()],
+      }),
+    });
+  it('is one change, past the marker filter, that Undo does not take back', () => {
+    const view = editor(`- one\n${MARKER}- two\n`);
+    expect(moveGluedMarkers(view, 5000)).toBe(true);
+    expect(view.state.doc.toString()).toBe(`- one\n- ${MARKER}two\n`);
+    expect(undo(view)).toBe(false);
+    view.destroy();
+  });
+  it('leaves code the scan for fences cannot see: indented, or a fence left open', () => {
+    for (const doc of [`Intro\n\n    ${MARKER}- example\n`, `\`\`\`md\n${MARKER}- example\n`]) {
+      const view = editor(doc);
+      expect(moveGluedMarkers(view, 5000)).toBe(true);
+      expect(view.state.doc.toString()).toBe(doc);
+      view.destroy();
+    }
+  });
+  it('keeps both markers when a damaged file holds one id twice', () => {
+    const other = MARKER.replace('"text":"t"', '"text":"other"');
+    const view = editor(`${MARKER}first\n\n${other}- second\n`);
+    expect(moveGluedMarkers(view, 5000)).toBe(true);
+    expect(view.state.doc.toString()).toBe(`${MARKER}first\n\n- ${other}second\n`);
+    view.destroy();
   });
 });
 
