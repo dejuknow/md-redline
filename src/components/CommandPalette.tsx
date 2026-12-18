@@ -7,28 +7,59 @@ export interface Command {
   shortcut?: string;
   section: string;
   onExecute: () => void;
+  /** Choosing the command puts this in the input, keeping the palette open,
+   *  instead of running onExecute ("Go to line…" fills `:`). */
+  fillQuery?: string;
+}
+
+/** A `:N` query: the line it names, or null for `:` with no usable number. */
+function parseLineQuery(query: string): number | null {
+  const match = /^:\s*(\d+)\s*$/.exec(query);
+  if (!match) return null;
+  const line = Number(match[1]);
+  return Number.isSafeInteger(line) && line >= 1 ? line : null;
 }
 
 interface Props {
   commands: Command[];
   open: boolean;
   onClose: () => void;
+  /** Turns a query starting with `:` into a jump to that line of the
+   *  document, `total` lines long. Without it, `:` is ordinary text. */
+  goToLine?: { total: number; onGo: (line: number) => void } | null;
+  /** What the input holds on open, and again whenever `token` changes while
+   *  open (Ctrl+G with the palette already up). */
+  queryRequest?: { text: string; token: number };
 }
 
-export function CommandPalette({ commands, open, onClose }: Props) {
+export function CommandPalette({ commands, open, onClose, goToLine, queryRequest }: Props) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isKeyboardNav, setIsKeyboardNav] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
+  const lineMode = !!goToLine && query.startsWith(':');
+  const requestedLine = lineMode ? parseLineQuery(query) : null;
+  const lineReachable =
+    goToLine != null && requestedLine !== null && requestedLine <= goToLine.total;
+  let lineRowText = '';
+  if (goToLine && lineMode) {
+    if (requestedLine === null) lineRowText = `Type a line number (1–${goToLine.total})`;
+    else if (!lineReachable)
+      lineRowText = `Line ${requestedLine} is past the end (${goToLine.total} lines)`;
+    else lineRowText = `Go to line ${requestedLine} of ${goToLine.total}`;
+  }
+
   // Filter commands by fuzzy match
-  const filtered = query
-    ? commands.filter((c) => {
-        const q = query.toLowerCase();
-        return c.label.toLowerCase().includes(q) || c.section.toLowerCase().includes(q);
-      })
-    : commands;
+  const filtered = lineMode
+    ? []
+    : query
+      ? commands.filter((c) => {
+          const q = query.toLowerCase();
+          return c.label.toLowerCase().includes(q) || c.section.toLowerCase().includes(q);
+        })
+      : commands;
 
   // Group by section
   const sections = new Map<string, Command[]>();
@@ -41,14 +72,19 @@ export function CommandPalette({ commands, open, onClose }: Props) {
   // Flat list for keyboard navigation — must match visual (grouped) render order
   const flatList = Array.from(sections.values()).flat();
 
-  // Reset on open
+  // Reset on open, to the requested query if there is one. A new request
+  // while open replaces whatever was typed.
+  const requestedText = queryRequest?.text ?? '';
+  const requestToken = queryRequest?.token;
   useEffect(() => {
     if (open) {
-      setQuery('');
+      setQuery(requestedText);
       setSelectedIndex(0);
       requestAnimationFrame(() => inputRef.current?.focus());
     }
-  }, [open]);
+    // The text is read when the token changes, not on every keystroke.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, requestToken]);
 
   // Close on Escape even if focus has not settled on the input yet.
   useEffect(() => {
@@ -80,6 +116,12 @@ export function CommandPalette({ commands, open, onClose }: Props) {
 
   const execute = useCallback(
     (cmd: Command) => {
+      if (cmd.fillQuery !== undefined) {
+        setQuery(cmd.fillQuery);
+        setSelectedIndex(0);
+        inputRef.current?.focus();
+        return;
+      }
       onClose();
       // Defer execution so the palette closes first
       requestAnimationFrame(() => cmd.onExecute());
@@ -87,7 +129,25 @@ export function CommandPalette({ commands, open, onClose }: Props) {
     [onClose],
   );
 
+  const goToRequestedLine = () => {
+    if (!goToLine || !lineReachable || requestedLine === null) return;
+    const { onGo } = goToLine;
+    onClose();
+    requestAnimationFrame(() => onGo(requestedLine));
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (lineMode) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        goToRequestedLine();
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        return;
+      }
+    }
     if (e.key === 'ArrowDown' || (e.key === 'j' && e.ctrlKey)) {
       e.preventDefault();
       setIsKeyboardNav(true);
@@ -158,7 +218,20 @@ export function CommandPalette({ commands, open, onClose }: Props) {
 
         {/* Command list */}
         <div ref={listRef} className="max-h-72 overflow-y-auto py-1">
-          {flatList.length === 0 && (
+          {lineMode && (
+            <button
+              data-go-to-line
+              data-selected={lineReachable}
+              disabled={!lineReachable}
+              onClick={goToRequestedLine}
+              className={`w-full text-left px-4 py-2 flex items-center justify-between text-sm transition-colors ${
+                lineReachable ? 'bg-primary-bg text-primary-text' : 'text-content-muted'
+              }`}
+            >
+              <span>{lineRowText}</span>
+            </button>
+          )}
+          {!lineMode && flatList.length === 0 && (
             <div className="px-4 py-6 text-center text-sm text-content-muted">
               No matching commands
             </div>
