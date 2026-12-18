@@ -21,6 +21,7 @@ import {
 } from '../lib/comment-parser';
 import { uniqueSlugs } from '../lib/heading-slugs';
 import { smoothScrollTo } from '../lib/smooth-scroll';
+import { flashLineJumpTarget } from '../lib/jump-flash';
 import { pageCoverFor } from '../lib/pageCover';
 import { type DiffLine } from '../lib/diff';
 import type { RawPlace } from './RawSheet';
@@ -86,6 +87,9 @@ export interface RawViewHandle {
    * panel), so the caller can fall back to a scroll offset.
    */
   showPlace: (place: Pick<RawPlace, 'line' | 'offset'>) => boolean;
+  /** Go to line: scrolls source line `line` (1-based) to the top, as a
+   *  heading jump does, and flashes its row. False when it has no row. */
+  goToLine: (line: number) => boolean;
   /** The outline's headings, read from the source (a heading source, as the
    *  editors and the rendered viewer are). */
   getHeadings: () => TocHeading[];
@@ -796,6 +800,26 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
     [getScrollParent],
   );
 
+  const goToLine = useCallback(
+    (line: number): boolean => {
+      const row = tableRef.current?.querySelector<HTMLElement>(
+        `.raw-line[data-source-line="${line - 1}"]`,
+      );
+      const scrollParent = getScrollParent();
+      if (!row || !scrollParent) return false;
+      const rowTop = row.getBoundingClientRect().top;
+      const parentTop = scrollParent.getBoundingClientRect().top;
+      // Below the page notice, while one covers the page's top.
+      smoothScrollTo(
+        scrollParent,
+        scrollParent.scrollTop + rowTop - parentTop - pageCoverFor(scrollParent),
+      );
+      flashLineJumpTarget(row);
+      return true;
+    },
+    [getScrollParent],
+  );
+
   const scrollToHeading = useCallback(
     (headingId: string) => {
       if (!tableRef.current) return;
@@ -885,6 +909,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
       diffGoTo: handleDiffGoTo,
       topPlace,
       showPlace,
+      goToLine,
       getHeadings,
       activeHeadingId,
     }),
@@ -896,6 +921,7 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
       handleDiffGoTo,
       topPlace,
       showPlace,
+      goToLine,
       getHeadings,
       activeHeadingId,
     ],

@@ -1832,6 +1832,25 @@ body {
   background: color-mix(in srgb, var(--theme-accent) 22%, transparent) !important;
 }
 
+/* The block or raw row a go-to-line jump landed on: a tint that fades, so
+   the eye finds it. Reduced motion gets the same tint with no fade, taken
+   away when the flash ends (LINE_JUMP_FLASH_MS in lib/jump-flash.ts). */
+@keyframes line-jump-flash {
+  from { background-color: var(--theme-tint); }
+  to { background-color: transparent; }
+}
+
+.line-jump-flash {
+  animation: line-jump-flash 1.6s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .line-jump-flash {
+    animation: none;
+    background-color: var(--theme-tint);
+  }
+}
+
 /* A duplicated file's row in the explorer: a tint that fades. Reduced motion
    gets the same tint with no fade. */
 @keyframes explorer-row-flash {

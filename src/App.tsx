@@ -55,6 +55,7 @@ import {
   isTopFragment,
   type LocalLinkTarget,
 } from './lib/source-jump';
+import { flashLineJumpTarget } from './lib/jump-flash';
 import { findHiddenHtmlComments } from './markdown/pipeline';
 import { getEffectiveStatus, decisionVerdict, isDecision, verdictNeedsNote } from './types';
 import type { CommentDraft, DecisionSpec, MdComment, SelectionInfo } from './types';
@@ -2235,10 +2236,17 @@ export default function App() {
   const [paletteSelectionMarkdown, setPaletteSelectionMarkdown] = useState<string | null>(null);
   // Every way of opening the palette (the shortcut, the header's chip) goes
   // through here, so each reads the selection the same way first.
-  const openCommandPalette = useCallback(() => {
-    setPaletteSelectionMarkdown(selectionAsMarkdown());
-    setActiveModal('commandPalette');
-  }, [selectionAsMarkdown, setActiveModal]);
+  // What the palette's input starts with: empty, or `:` for go to line. A
+  // new token sets it again, even while the palette is already open.
+  const [paletteQueryRequest, setPaletteQueryRequest] = useState({ text: '', token: 0 });
+  const openCommandPalette = useCallback(
+    (query = '') => {
+      if (activeModal !== 'commandPalette') setPaletteSelectionMarkdown(selectionAsMarkdown());
+      setPaletteQueryRequest((r) => ({ text: query, token: r.token + 1 }));
+      setActiveModal('commandPalette');
+    },
+    [activeModal, selectionAsMarkdown, setActiveModal],
+  );
   const requestCommentFocus = useCallback(
     (commentId: string, origin: CommentFocusOrigin = 'jump') =>
       setRequestedCommentFocus({ commentId, token: Date.now(), origin }),
@@ -4768,6 +4776,48 @@ export default function App() {
     },
     [railCapable],
   );
+  // Go to line (Ctrl+G, or `:N` in the palette): the line counts the file as
+  // saved, comment markers included, as an agent citing a line does. Offered
+  // in either reading view once the body is on screen, not in the diff
+  // (readingView null) nor while editing.
+  const goToLineAvailable =
+    !!activeFilePath && readingView !== null && !editMode && activeBodyShown;
+  const lineTotal = useMemo(() => {
+    const raw = rawMarkdown ?? '';
+    const count = raw.split('\n').length;
+    return raw.endsWith('\n') ? count - 1 : count;
+  }, [rawMarkdown]);
+  const goToLine = useCallback(
+    (line: number) => {
+      if (readingView === 'raw') {
+        recordNavJump();
+        rawViewRef.current?.goToLine(line);
+        return;
+      }
+      const blocks = getViewerBlocks();
+      if (!blocks) return;
+      const el = findLinkJumpBlock(
+        blocks,
+        { line },
+        rawMarkdownRef.current ?? '',
+        cleanMarkdownRef.current,
+      );
+      if (!el) return;
+      // A line inside a closed <details> opens it, as a fragment link does.
+      for (let d = el.closest('details'); d; d = d.parentElement?.closest('details') ?? null) {
+        d.open = true;
+      }
+      recordNavJump();
+      scrollRenderedToBlock(el, 'smooth');
+      flashLineJumpTarget(el);
+    },
+    [readingView, recordNavJump, getViewerBlocks, scrollRenderedToBlock],
+  );
+  const paletteGoToLine = useMemo(
+    () => (goToLineAvailable ? { total: lineTotal, onGo: goToLine } : null),
+    [goToLineAvailable, lineTotal, goToLine],
+  );
+
   // A background-opened tab's first arrival, in the rendered view, lands on
   // the place its link named. Spent either way; in the raw view, or when the
   // restore yields, the tab opens as any other would.
@@ -6835,6 +6885,23 @@ export default function App() {
         return;
       }
 
+      // Ctrl+G (every platform; Cmd+G is the browser's find next) : Go to
+      // line. From the palette's own input it switches the palette to `:`.
+      if (
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'g' &&
+        goToLineAvailable &&
+        !focusDeckOpen &&
+        (activeModal === 'commandPalette' || (activeModal === null && !isInput))
+      ) {
+        e.preventDefault();
+        openCommandPalette(':');
+        return;
+      }
+
       // Cmd+, : Open settings (works even in inputs)
       if (mod && e.key === ',') {
         e.preventDefault();
@@ -7122,6 +7189,7 @@ export default function App() {
     setActiveCommentId,
     viewerCtxMenu.isOpen,
     focusDeckOpen,
+    goToLineAvailable,
   ]);
 
   useEffect(() => {
@@ -7215,6 +7283,18 @@ export default function App() {
         section: 'Navigation',
         onExecute: () => navigateHistory(1),
       },
+      ...(goToLineAvailable
+        ? [
+            {
+              id: 'go-to-line',
+              label: 'Go to line…',
+              shortcut: isMac ? '\u2303+G' : 'Ctrl+G',
+              section: 'Navigation',
+              fillQuery: ':',
+              onExecute: () => openCommandPalette(':'),
+            },
+          ]
+        : []),
       {
         id: 'find',
         label: 'Find in document',
@@ -7289,6 +7369,8 @@ export default function App() {
     canReopenClosedTab,
     reopenClosedTab,
     navigateHistory,
+    goToLineAvailable,
+    openCommandPalette,
   ]);
 
   const viewCommands = useMemo((): Command[] => {
@@ -8713,7 +8795,7 @@ export default function App() {
                               onOpenRecent={handleOpenFile}
                               onRemoveRecent={removeRecentFile}
                               onClearRecent={clearRecentWithUndo}
-                              onOpenPalette={openCommandPalette}
+                              onOpenPalette={() => openCommandPalette()}
                               onOpenShortcuts={() => setActiveModal('shortcuts')}
                             />
                           )}
@@ -9301,6 +9383,8 @@ export default function App() {
             commands={paletteCommands}
             open={activeModal === 'commandPalette'}
             onClose={() => setActiveModal(null)}
+            goToLine={paletteGoToLine}
+            queryRequest={paletteQueryRequest}
           />
 
           {/* File opener */}
