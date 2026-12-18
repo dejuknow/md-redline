@@ -5349,7 +5349,13 @@ view mounts, restores it: `applyRenderedAnchor` (`src/lib/scroll-anchor.ts`)
 for the rendered view, and the editor's own mount effect (`initialAnchor` prop)
 for edit mode. Both first compare page heights: the two views lay the
 document out identically, so when the heights match the captured scroll
-offset is exact by construction and is applied as is. The block-based
+offset is exact by construction. It is restored to the fraction of a pixel
+by `restoreScrollTop`: under a page zoom (the desktop app runs at 125%) a
+trackpad leaves the container between whole CSS pixels, and `scrollTop`
+reads that rounded and writes only whole pixels snapped to the zoom grid,
+which moved every line a device pixel on the switch (#460). The anchor also
+records the page's top (`pageTop`, from `pageTopOf`), and the restore scrolls
+to the offset that puts it back there. The block-based
 correction only runs when they differ (a document past the edit-mode walk's
 cap), because a block's measured top can differ by a fraction between a
 rendered wrapper and an editor widget, and correcting for that would move
