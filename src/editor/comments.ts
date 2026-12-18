@@ -606,14 +606,20 @@ function codeAt(tree: Tree): (pos: number) => boolean {
 }
 
 /** Moves the markers glued in front of block syntax (gluedMarkerMoves).
- *  Kept out of the undo history, and saved as any edit is. False, with
- *  nothing done, while the parser has yet to read the whole document: until
- *  then, which lines are code is not known. */
-export function moveGluedMarkers(view: EditorView): boolean {
+ *  Kept out of the undo history, and saved as any edit is. Which lines are
+ *  code takes the parser's tree up to the last line that opens with a
+ *  marker; false, with nothing done, while it has not got that far in
+ *  `budget` ms. A document with no such line needs no parse. */
+export function moveGluedMarkers(view: EditorView, budget = 20): boolean {
   const { state } = view;
-  const tree = ensureSyntaxTree(state, state.doc.length, 200);
+  const text = state.doc.toString();
+  let last = -1;
+  for (const m of text.matchAll(/^[ \t]*<!-- @comment\{/gm)) last = m.index;
+  if (last === -1) return true;
+  const lineEnd = text.indexOf('\n', last);
+  const tree = ensureSyntaxTree(state, lineEnd === -1 ? text.length : lineEnd, budget);
   if (!tree) return false;
-  const changes = gluedMarkerMoves(state.doc.toString(), codeAt(tree));
+  const changes = gluedMarkerMoves(text, codeAt(tree));
   if (!changes) return true;
   view.dispatch({
     changes,

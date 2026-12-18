@@ -10,6 +10,23 @@ import { blockWidgetsField } from './blockWidgets';
 import { extractHeadings } from './headings';
 import { setFocus } from './richMarkdown';
 
+// The glued-marker repair's parse can be made to lag (slowParses), to drive
+// its retries.
+const parse = vi.hoisted(() => ({ slowParses: 0 }));
+vi.mock('./comments', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./comments')>();
+  return {
+    ...actual,
+    moveGluedMarkers: vi.fn((view: EditorView) => {
+      if (parse.slowParses > 0) {
+        parse.slowParses--;
+        return false;
+      }
+      return actual.moveGluedMarkers(view);
+    }),
+  };
+});
+
 vi.mock('./headings', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./headings')>();
   return { ...actual, extractHeadings: vi.fn(actual.extractHeadings) };
@@ -414,44 +431,71 @@ describe('LiveEditor', () => {
       '<!-- @comment{"id":"a","anchor":"two","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
     const GLUED = `- one\n${MARKER}- two\n`;
     const FIXED = `- one\n- ${MARKER}two\n`;
-    const mount = (rawMarkdown: string, readOnly = false) => {
+    type P = { rawMarkdown: string; readOnly?: boolean; textLoading?: boolean };
+    /** Lets the repair's deferred attempt, and any retry, run. */
+    const settle = (ms = 0) => act(() => new Promise((r) => setTimeout(r, ms)));
+    const mount = (p: P) => {
       const onChange = vi.fn();
-      const el = (p: { rawMarkdown: string; readOnly: boolean }) => (
+      const el = (q: P) => (
         <LiveEditor
-          rawMarkdown={p.rawMarkdown}
-          readOnly={p.readOnly}
+          rawMarkdown={q.rawMarkdown}
+          readOnly={q.readOnly}
+          textLoading={q.textLoading}
           onChange={onChange}
           activeCommentId={null}
           onHighlightClick={() => {}}
         />
       );
-      const r = render(el({ rawMarkdown, readOnly }));
+      const r = render(el(p));
       return {
         onChange,
-        view: () => viewOf(r.container),
-        rerender: (p: { rawMarkdown: string; readOnly: boolean }) => r.rerender(el(p)),
+        text: () => viewOf(r.container).state.doc.toString(),
+        rerender: (q: P) => r.rerender(el(q)),
       };
     };
-    it('moves past the dash as the editor opens, and reports it once', () => {
-      const { view, onChange } = mount(GLUED);
-      expect(view().state.doc.toString()).toBe(FIXED);
+    it('moves past the dash as the editor opens, and reports it once', async () => {
+      const { text, onChange } = mount({ rawMarkdown: GLUED });
+      await settle();
+      expect(text()).toBe(FIXED);
       expect(onChange).toHaveBeenCalledTimes(1);
       expect(onChange).toHaveBeenLastCalledWith(FIXED);
     });
-    it('waits for a tab that mounts before its text arrives', () => {
-      const { view, rerender, onChange } = mount('');
-      expect(onChange).not.toHaveBeenCalled();
-      rerender({ rawMarkdown: GLUED, readOnly: false });
-      expect(view().state.doc.toString()).toBe(FIXED);
+    it("waits for a loading tab's text", async () => {
+      const { text, rerender, onChange } = mount({ rawMarkdown: '', textLoading: true });
+      await settle();
+      rerender({ rawMarkdown: GLUED });
+      await settle();
+      expect(text()).toBe(FIXED);
       expect(onChange).toHaveBeenLastCalledWith(FIXED);
     });
-    it('waits while the editor is read-only, then moves once it takes typing', () => {
-      const { view, rerender, onChange } = mount(GLUED, true);
-      expect(view().state.doc.toString()).toBe(GLUED);
+    it('leaves text that reaches a loaded empty file later', async () => {
+      const { text, rerender, onChange } = mount({ rawMarkdown: '' });
+      await settle();
+      rerender({ rawMarkdown: GLUED });
+      await settle();
+      expect(text()).toBe(GLUED);
+      expect(onChange).not.toHaveBeenCalled();
+    });
+    it('waits while the editor is read-only, then moves once it takes typing', async () => {
+      const { text, rerender, onChange } = mount({ rawMarkdown: '', textLoading: true });
+      // The text arrives in the same render that makes the editor read-only.
+      rerender({ rawMarkdown: GLUED, readOnly: true });
+      await settle();
+      expect(text()).toBe(GLUED);
       expect(onChange).not.toHaveBeenCalled();
       rerender({ rawMarkdown: GLUED, readOnly: false });
-      expect(view().state.doc.toString()).toBe(FIXED);
+      await settle();
+      expect(text()).toBe(FIXED);
       expect(onChange).toHaveBeenLastCalledWith(FIXED);
+    });
+    it('tries again while the parse is still under way', async () => {
+      parse.slowParses = 2;
+      const { text } = mount({ rawMarkdown: GLUED });
+      await settle();
+      expect(text()).toBe(GLUED);
+      await settle(200);
+      expect(parse.slowParses).toBe(0);
+      expect(text()).toBe(FIXED);
     });
   });
 

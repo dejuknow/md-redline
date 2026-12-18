@@ -182,6 +182,9 @@ interface Props {
    *  close and do not open, and no command can change the text: only a sync
    *  from outside (a reload, an agent's write) still lands. */
   readOnly?: boolean;
+  /** The tab's text is still on its way: the editor mounts empty and the
+   *  text arrives as a sync. */
+  textLoading?: boolean;
 }
 
 /**
@@ -820,6 +823,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     onDraftClick,
     onDraftsUnpainted,
     readOnly = false,
+    textLoading = false,
   }: Props,
   ref,
 ) {
@@ -835,25 +839,36 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   const viewRef = useRef<EditorView | null>(null);
   // A marker glued in front of a list item's dash (or a heading's hashes)
   // turns the line into an HTML comment for the parser; it moves past them
-  // once per editor, and the file is saved with it moved (#457). It waits
-  // for the tab's text (a tab still loading mounts empty) and for an editor
-  // that takes typing (a read-only one drops the change).
+  // once per editor, and the file is saved with it moved (#457). Once, on the
+  // tab's own text: not before a loading tab's text arrives, and not while
+  // the editor is read-only (it would drop the change). Text that comes in
+  // later (an agent's write, a paste into an empty file) is left as it is.
   const gluedRepairPendingRef = useRef(true);
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const textLoadingRef = useRef(textLoading);
+  textLoadingRef.current = textLoading;
   const repairGluedMarkers = useCallback(() => {
     const view = viewRef.current;
-    if (!view || !gluedRepairPendingRef.current || view.state.doc.length === 0) return;
+    if (!view || !gluedRepairPendingRef.current) return;
     gluedRepairPendingRef.current = false;
-    let tries = 0;
+    let start: Text | null = null;
     const attempt = () => {
+      // React's development double mount discards the first view.
       if (viewRef.current !== view) return;
-      if (view.state.readOnly) {
+      if (readOnlyRef.current || textLoadingRef.current) {
         gluedRepairPendingRef.current = true;
         return;
       }
-      // A long document may still be parsing: each try parses a little more.
-      if (!moveGluedMarkers(view) && ++tries < 40) setTimeout(attempt, 50);
+      // A long document may still be parsing; each try parses a little
+      // more. If the text changes meanwhile, it is no longer the tab's own.
+      if (start && view.state.doc !== start) return;
+      start = view.state.doc;
+      if (!moveGluedMarkers(view)) setTimeout(attempt, 50);
     };
-    attempt();
+    // After this commit: the host's layout effects, which record the tab's
+    // text (and so its line endings) for the save, run after this child's.
+    queueMicrotask(attempt);
   }, []);
   // The document range under the pointer at the last mouseup inside the
   // editor. Recorded there (not on every selection change) because it must
@@ -1212,13 +1227,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
     });
   }, []);
-  // In effects, not here at mount: the host's layout effects, which record
-  // the tab's text (and so its line endings) for the save, run after this
-  // child's. The first sync brings a loading tab's text.
-  useEffect(() => {
-    syncText(rawMarkdown);
-    repairGluedMarkers();
-  }, [rawMarkdown, syncText, repairGluedMarkers]);
+  useEffect(() => syncText(rawMarkdown), [rawMarkdown, syncText]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -1247,9 +1256,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     viewRef.current?.dispatch({
       effects: editableCompartment.current.reconfigure(editability(readOnly)),
     });
-    // The repair on open waits while the editor is read-only.
-    if (!readOnly) repairGluedMarkers();
-  }, [readOnly, repairGluedMarkers]);
+  }, [readOnly]);
+  // The glued-marker repair, once the tab's text is in and takes typing.
+  useEffect(() => {
+    if (!readOnly && !textLoading) repairGluedMarkers();
+  }, [rawMarkdown, readOnly, textLoading, repairGluedMarkers]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
