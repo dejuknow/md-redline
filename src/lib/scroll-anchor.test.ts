@@ -72,17 +72,21 @@ describe('restoreScrollTop', () => {
     expect(pageTopOf(s.el)).toBeCloseTo(anchor.pageTop!, 6);
   });
 
-  it('lands on every offset a trackpad can reach', () => {
-    const s = webkitScroller();
-    for (let point = 0; point <= 4000; point += 1) {
-      const at = point / 1.25;
-      s.wheelTo(at);
-      const anchor = captured(s.el);
-      s.el.scrollTop = 0;
-      restoreScrollTop(s.el, anchor);
-      expect(s.offset(), `offset ${at}`).toBeCloseTo(at, 6);
-    }
-  });
+  // At 125% on a 1x screen the grid is a zoomed pixel (0.8 CSS px); on a
+  // retina screen it can be a device pixel (0.4 CSS px).
+  for (const grid of [1.25, 2.5]) {
+    it(`lands on every offset a trackpad can reach (grid 1/${grid} CSS px)`, () => {
+      const s = webkitScroller(grid);
+      for (let step = 0; step <= 4000; step += 1) {
+        const at = step / grid;
+        s.wheelTo(at);
+        const anchor = captured(s.el);
+        s.el.scrollTop = 0;
+        restoreScrollTop(s.el, anchor);
+        expect(s.offset(), `offset ${at}`).toBeCloseTo(at, 6);
+      }
+    });
+  }
 
   it('writes scrollTop when the anchor has no page top', () => {
     const s = webkitScroller();
