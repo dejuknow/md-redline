@@ -100,7 +100,7 @@ import {
   parseComments,
   rawToCleanOffset as rawToCleanPos,
 } from '../lib/comment-parser';
-import { pageHeightOf, type ScrollAnchor } from '../lib/scroll-anchor';
+import { pageHeightOf, pageTopOf, restoreScrollTop, type ScrollAnchor } from '../lib/scroll-anchor';
 import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownViewer';
 import type { RawPlace } from '../components/RawSheet';
 import { isSecondaryClick } from '../lib/platform';
@@ -690,7 +690,10 @@ function restoreAnchor(
   // diff overlay, which draws removed text the editor draws elsewhere).
   if (host) host.style.minHeight = '';
   const exact = Math.abs(pageHeightOf(scrollEl) - anchor.pageHeight) < 0.5;
-  scrollEl.scrollTop = anchor.scrollTop;
+  // To the fraction of a pixel only when the page is the same: otherwise
+  // the block-based correction below places it.
+  if (exact) restoreScrollTop(scrollEl, anchor);
+  else scrollEl.scrollTop = anchor.scrollTop;
   measure();
   if (!exact) {
     for (let i = 0; i < 6; i++) {
@@ -1404,6 +1407,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
         scrollTop: scrollEl.scrollTop,
         contentHeight: view.contentDOM.getBoundingClientRect().height,
         pageHeight: pageHeightOf(scrollEl),
+        pageTop: pageTopOf(scrollEl) ?? undefined,
       };
     },
     anchorTops: (pageEl) => {
