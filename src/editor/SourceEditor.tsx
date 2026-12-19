@@ -145,9 +145,9 @@ function firstLineInView(view: EditorView, scrollEl: HTMLElement): number {
  * Puts the place the read-only raw view had back in this editor, before the
  * first paint. The offset is kept exactly, to the fraction of a pixel, when
  * the walk measured the whole document and the raw view had no diff rows;
- * otherwise the place's line is
- * put at its offset with LiveEditor's correction loop, and a few frames then
- * absorb any residual as later measurements settle. With `row` (a handed
+ * otherwise the place's line is put at its offset with LiveEditor's
+ * correction loop, and a few frames then absorb any residual as later
+ * measurements settle. With `row` (a handed
  * caret), that position's own row is put at the offset instead of its
  * line's top.
  */
@@ -169,7 +169,7 @@ function restorePlace(
     top(v, Math.min(pos, v.state.doc.length)) - scrollEl.getBoundingClientRect().top;
   const delta = (v: EditorView) => placed(v) - place.offset;
   // Exact to the fraction of a pixel: the raw view's scrollTop reads rounded
-  // (#462). A line that sits a pixel or more from it keeps the offset.
+  // (#462). A line that sits a pixel or more off falls back to scrollTop.
   if (exact) scrollToExact(scrollEl, () => placed(view), place.offset, place.scrollTop, 1);
   else scrollEl.scrollTop = place.scrollTop;
   measure(view);

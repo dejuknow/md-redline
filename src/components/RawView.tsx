@@ -870,9 +870,10 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
       );
       if (!scroller || !row) return false;
       // To the fraction of a pixel: a `scrollTop` write rounds, which moved
-      // the page a device pixel at a page zoom (#462).
+      // the page a device pixel at a page zoom (#462). The row is real, so
+      // its place is always trusted (no gap check, no fallback needed).
       const topOf = () => row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-      scrollToExact(scroller, topOf, offset, scroller.scrollTop + topOf() - offset);
+      scrollToExact(scroller, topOf, offset, scroller.scrollTop);
       return true;
     },
     [scrollRef],
