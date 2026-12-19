@@ -65,18 +65,45 @@ export function pageTopOf(scrollEl: HTMLElement): number | null {
  * then. Scrolls here are instant whatever the container's own behavior.
  */
 export function restoreScrollTop(scrollEl: HTMLElement, anchor: ScrollAnchor): void {
+  const { pageTop } = anchor;
+  if (pageTop === undefined) {
+    const prev = scrollEl.style.scrollBehavior;
+    scrollEl.style.scrollBehavior = 'auto';
+    scrollEl.scrollTop = anchor.scrollTop;
+    scrollEl.style.scrollBehavior = prev;
+  } else {
+    scrollToExact(scrollEl, () => pageTopOf(scrollEl), pageTop, anchor.scrollTop, 1);
+  }
+}
+
+/**
+ * Scrolls the container so that the top `topOf` measures (something in the
+ * content, relative to the container's top edge) comes out at `want`, to the
+ * fraction of a pixel, as `restoreScrollTop` does for the page: at offset 0
+ * (always exact) `topOf` gives its place in the content, and `scrollTo` is
+ * aimed a hair past that less `want`. `fallback` is the offset written when
+ * there is nothing to measure, or when the exact offset is `maxGap` or more
+ * away from it (the place sits differently in this view). Scrolls here are
+ * instant whatever the container's own behavior. True when it scrolled to the
+ * exact offset.
+ */
+export function scrollToExact(
+  scrollEl: HTMLElement,
+  topOf: () => number | null,
+  want: number,
+  fallback: number,
+  maxGap = Infinity,
+): boolean {
   const prev = scrollEl.style.scrollBehavior;
   scrollEl.style.scrollBehavior = 'auto';
-  if (anchor.pageTop === undefined) {
-    scrollEl.scrollTop = anchor.scrollTop;
-  } else {
-    scrollEl.scrollTop = 0;
-    const origin = pageTopOf(scrollEl);
-    const exact = origin === null ? NaN : origin - anchor.pageTop;
-    if (Math.abs(exact - anchor.scrollTop) < 1) scrollEl.scrollTo(0, exact + 0.01);
-    else scrollEl.scrollTop = anchor.scrollTop;
-  }
+  scrollEl.scrollTop = 0;
+  const origin = topOf();
+  const exact = origin === null ? NaN : origin - want;
+  const ok = Math.abs(exact - fallback) < maxGap;
+  if (ok) scrollEl.scrollTo(0, exact + 0.01);
+  else scrollEl.scrollTop = fallback;
   scrollEl.style.scrollBehavior = prev;
+  return ok;
 }
 
 /** The rendered block straddling the container's top edge, or the first one

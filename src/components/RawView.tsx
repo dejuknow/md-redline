@@ -23,6 +23,7 @@ import { uniqueSlugs } from '../lib/heading-slugs';
 import { smoothScrollTo } from '../lib/smooth-scroll';
 import { flashLineJumpTarget } from '../lib/jump-flash';
 import { pageCoverFor } from '../lib/pageCover';
+import { scrollToExact } from '../lib/scroll-anchor';
 import { type DiffLine } from '../lib/diff';
 import type { RawPlace } from './RawSheet';
 
@@ -868,8 +869,10 @@ export const RawView = forwardRef<RawViewHandle, Props>(function RawView(
         `.raw-line[data-source-line="${line - 1}"]`,
       );
       if (!scroller || !row) return false;
-      scroller.scrollTop +=
-        row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset;
+      // To the fraction of a pixel: a `scrollTop` write rounds, which moved
+      // the page a device pixel at a page zoom (#462).
+      const topOf = () => row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      scrollToExact(scroller, topOf, offset, scroller.scrollTop + topOf() - offset);
       return true;
     },
     [scrollRef],

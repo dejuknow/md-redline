@@ -27,6 +27,7 @@ import type { RawPlace } from '../components/RawSheet';
 import type { TocHeading } from '../components/MarkdownViewer';
 import { smoothScrollTo } from '../lib/smooth-scroll';
 import { pageCoverFor } from '../lib/pageCover';
+import { scrollToExact } from '../lib/scroll-anchor';
 import {
   captureHandoff,
   handoffFits,
@@ -142,8 +143,9 @@ function firstLineInView(view: EditorView, scrollEl: HTMLElement): number {
 
 /**
  * Puts the place the read-only raw view had back in this editor, before the
- * first paint. The offset is kept exactly when the walk measured the whole
- * document and the raw view had no diff rows; otherwise the place's line is
+ * first paint. The offset is kept exactly, to the fraction of a pixel, when
+ * the walk measured the whole document and the raw view had no diff rows;
+ * otherwise the place's line is
  * put at its offset with LiveEditor's correction loop, and a few frames then
  * absorb any residual as later measurements settle. With `row` (a handed
  * caret), that position's own row is put at the offset instead of its
@@ -163,9 +165,13 @@ function restorePlace(
   // A glyph's box starts below its line's top (the line height's leading),
   // so only a handed caret is measured by its row.
   const top = row === undefined ? lineTop : rowTop;
-  const delta = (v: EditorView) =>
-    top(v, Math.min(pos, v.state.doc.length)) - scrollEl.getBoundingClientRect().top - place.offset;
-  scrollEl.scrollTop = place.scrollTop;
+  const placed = (v: EditorView) =>
+    top(v, Math.min(pos, v.state.doc.length)) - scrollEl.getBoundingClientRect().top;
+  const delta = (v: EditorView) => placed(v) - place.offset;
+  // Exact to the fraction of a pixel: the raw view's scrollTop reads rounded
+  // (#462). A line that sits a pixel or more from it keeps the offset.
+  if (exact) scrollToExact(scrollEl, () => placed(view), place.offset, place.scrollTop, 1);
+  else scrollEl.scrollTop = place.scrollTop;
   measure(view);
   if (!exact) {
     for (let i = 0; i < 6; i++) {
