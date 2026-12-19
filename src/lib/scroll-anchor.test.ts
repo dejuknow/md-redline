@@ -3,6 +3,7 @@ import {
   applyRenderedAnchor,
   pageTopOf,
   restoreScrollTop,
+  scrollToExact,
   type ScrollAnchor,
 } from './scroll-anchor';
 
@@ -104,6 +105,66 @@ describe('restoreScrollTop', () => {
     s.el.scrollTop = 0;
     restoreScrollTop(s.el, anchor);
     expect(s.offset()).toBe(400);
+  });
+});
+
+// A source line in the raw view or the source editor (#462): its top sits
+// at a fraction of a pixel in the content, and the place the switch carries
+// is how far it was below the container's top.
+const LINE_IN_CONTENT = 517.35;
+const lineTopIn = (s: ReturnType<typeof webkitScroller>) => LINE_IN_CONTENT - s.offset();
+
+describe('scrollToExact', () => {
+  it('puts a line back exactly where it was, where a scrollTop correction rounds', () => {
+    const s = webkitScroller();
+    s.wheelTo(59.2);
+    const want = lineTopIn(s);
+    // What RawView.showPlace used to do: correct by the line's distance
+    // from its place, through scrollTop, which rounds.
+    s.el.scrollTop = 900;
+    s.el.scrollTop += lineTopIn(s) - want;
+    expect(lineTopIn(s)).not.toBeCloseTo(want, 3);
+    expect(scrollToExact(s.el, () => lineTopIn(s), want, 0)).toBe(true);
+    expect(s.offset()).toBeCloseTo(59.2, 6);
+    expect(lineTopIn(s)).toBeCloseTo(want, 6);
+  });
+
+  for (const grid of [1.25, 2.5]) {
+    it(`lands on every offset a trackpad can reach (grid 1/${grid} CSS px)`, () => {
+      const s = webkitScroller(grid);
+      for (let step = 0; step <= 4000; step += 1) {
+        const at = step / grid;
+        s.wheelTo(at);
+        const want = lineTopIn(s);
+        const fallback = s.el.scrollTop;
+        s.el.scrollTop = 900;
+        scrollToExact(s.el, () => lineTopIn(s), want, fallback, 1);
+        expect(s.offset(), `offset ${at}`).toBeCloseTo(at, 6);
+      }
+    });
+  }
+
+  it('writes the fallback when there is nothing to measure', () => {
+    const s = webkitScroller();
+    expect(scrollToExact(s.el, () => null, 20, 300)).toBe(false);
+    expect(s.offset()).toBe(300);
+  });
+
+  it('writes the fallback when the line sits a pixel or more from it', () => {
+    const s = webkitScroller();
+    s.wheelTo(59.2);
+    const want = lineTopIn(s) + 1.2;
+    expect(scrollToExact(s.el, () => lineTopIn(s), want, 60, 1)).toBe(false);
+    expect(s.offset()).toBe(60);
+  });
+
+  it('scrolls instantly and leaves the container its own behavior', () => {
+    const s = webkitScroller();
+    s.el.style.scrollBehavior = 'smooth';
+    const seen: string[] = [];
+    scrollToExact(s.el, () => (seen.push(s.el.style.scrollBehavior), 40), 10, 30);
+    expect(seen).toEqual(['auto']);
+    expect(s.el.style.scrollBehavior).toBe('smooth');
   });
 });
 

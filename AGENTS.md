@@ -5429,11 +5429,14 @@ offset from the scroller top, and `exact`.
   Mark reviewed (no prev/next, no reference label), diff marks and jumps are
   off, and switching to the raw view while editing does not auto-open the
   diff.
-- **Keeping the place.** Edit in the raw view keeps `scrollTop` exactly
+- **Keeping the place.** Edit in the raw view keeps the scroll offset exactly
   (`exact`), by the measuring walk the rich editor's restore uses, so nothing
-  moves. With the diff drawn the two views differ in height (removed text is
-  drawn), so Edit places the top source line at the same offset instead
-  (`exact: false`). Done puts the editor's top source line back at its
+  moves. Both directions place the top source line to the fraction of a pixel
+  with `scrollToExact` (`src/lib/scroll-anchor.ts`, the helper behind
+  `restoreScrollTop`), since a `scrollTop` write rounds and moved every line a
+  device pixel at the desktop app's zoom (#462). With the diff drawn the two
+  views differ in height (removed text is drawn), so Edit places the top
+  source line at the same offset instead (`exact: false`). Done puts the editor's top source line back at its
   offset in RawView by its `data-source-line` row (`RawViewHandle.showPlace`;
   `scrollTop` only when that row is missing), because the editor's offsets
   rest on estimated heights for lines it never drew (past the walk's cap, or
