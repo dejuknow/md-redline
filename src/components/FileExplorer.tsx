@@ -46,6 +46,17 @@ const INDENT_PX = 12;
 /** The chevron's column on a folder row; files beside folders leave it blank. */
 const CHEVRON_PX = 16;
 const BASE_PAD_PX = 6;
+/** A row's icon and the gap after it: where a file's name starts. */
+const ICON_COLUMN_PX = 22;
+
+/** The "N other files" line: plain words in the file-name column, no chevron,
+ *  so it never reads as a folder. */
+const OTHER_LINE_CLASS =
+  'w-full text-left pr-3 py-1.5 text-[11px] truncate text-content-muted hover:text-content-secondary hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40';
+
+function otherFilesLabel(open: boolean, count: number): string {
+  return `${open ? 'Hide' : 'Show'} ${count} other ${count === 1 ? 'file' : 'files'}`;
+}
 
 /** Left padding of a row `depth` levels below the folder on screen. */
 function rowPad(depth: number, withGutter: boolean): number {
@@ -1749,6 +1760,8 @@ export function FileExplorer({
     ? rootFirst - 1 + data.directories.length + data.files.length + (otherCount > 0 ? 1 : 0)
     : 0;
   const rootOtherKey = otherLineKey(data?.dir ?? '');
+  // The other files line up with the markdown files above them.
+  const rootPad = rowPad(0, (data?.directories.length ?? 0) > 0);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -1981,24 +1994,15 @@ export function FileExplorer({
                   setOtherOpen(next);
                   writeOtherFilesOpen(next);
                 }}
-                className="w-full text-left mt-1 px-3 py-1.5 text-[11px] flex items-center gap-2 text-content-muted hover:text-content-secondary hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+                style={{ paddingLeft: rootPad + ICON_COLUMN_PX }}
+                className={`${OTHER_LINE_CLASS} mt-1`}
               >
-                <svg
-                  className={`w-3.5 h-3.5 shrink-0 transition-transform ${otherOpen ? 'rotate-90' : ''}`}
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                  aria-hidden
-                >
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-                </svg>
-                {otherCount} other {otherCount === 1 ? 'file' : 'files'}
+                {otherFilesLabel(otherOpen, otherCount)}
               </button>
               {otherOpen && (
                 <div role="group">
                   {data.otherFiles!.map((f, i) =>
-                    renderOtherRow(f, i === 0, rootOtherKey, 2, i + 1, otherCount),
+                    renderOtherRow(f, i === 0, rootOtherKey, 2, i + 1, otherCount, rootPad),
                   )}
                 </div>
               )}
@@ -2280,20 +2284,10 @@ export function FileExplorer({
                   return next;
                 });
               }}
-              style={{ paddingLeft: rowPad(depth, true) }}
-              className="w-full text-left pr-3 py-1.5 text-[11px] flex items-center gap-2 text-content-muted hover:text-content-secondary hover:bg-tint transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+              style={{ paddingLeft: rowPad(depth, true) + ICON_COLUMN_PX }}
+              className={OTHER_LINE_CLASS}
             >
-              <svg
-                className={`w-3.5 h-3.5 shrink-0 transition-transform ${othersOpen ? 'rotate-90' : ''}`}
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-                aria-hidden
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-              </svg>
-              {otherFiles.length} other {otherFiles.length === 1 ? 'file' : 'files'}
+              {otherFilesLabel(othersOpen, otherFiles.length)}
             </button>
             {othersOpen && (
               <div role="group">
@@ -2305,7 +2299,7 @@ export function FileExplorer({
                     level + 1,
                     i + 1,
                     otherFiles.length,
-                    depth,
+                    rowPad(depth, true),
                     i === 0 ? dir : undefined,
                   ),
                 )}
@@ -2445,7 +2439,7 @@ export function FileExplorer({
     level: number,
     pos: number,
     size: number,
-    depth?: number,
+    pad: number,
     firstOf?: string,
   ) {
     return (
@@ -2490,8 +2484,8 @@ export function FileExplorer({
             y: e.clientY,
           });
         }}
-        style={depth === undefined ? undefined : { paddingLeft: rowPad(depth, true) }}
-        className={`w-full text-left pr-3 ${depth === undefined ? 'pl-3' : ''} py-1.5 text-xs flex items-center gap-2 text-content-muted hover:bg-tint hover:text-content-secondary focus-visible:bg-tint focus-visible:text-content-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 transition-colors`}
+        style={{ paddingLeft: pad }}
+        className={`w-full text-left pr-3 py-1.5 text-xs flex items-center gap-2 text-content-muted hover:bg-tint hover:text-content-secondary focus-visible:bg-tint focus-visible:text-content-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 transition-colors`}
         title={file.path}
         aria-label={otherFileHint ? `${file.name}, ${otherFileHint}` : file.name}
       >

@@ -5581,7 +5581,7 @@ click's toggle, and so does the folder menu's Open in Explorer. The chevron
 (`[data-chevron]`) only ever opens and closes, however fast it is clicked; the row's title
 says "Double-click to open <name>" and the row is `select-none` so the
 double-click selects no text. An open folder shows its subfolders, its markdown
-files and its own `N other files` line (closed by default, scrolls its first
+files and its own other files line (closed by default, scrolls its first
 row into view when opened by click), or "Empty folder", "No access to this
 folder" (403) or the server's message; "Loading…" only once that folder's own
 first listing has taken 300ms (each loading listing carries `since`). Rows indent 12px per level (`INDENT_PX`); folder rows carry a
@@ -5591,7 +5591,7 @@ plain 12px). Any number of folders can be open, nested to any depth. The root
 listing drops "No markdown files" when the folder has other files.
 
 **Tree keys.** The listing is a tree (`role="tree"`, "Files in <folder>"):
-every row (`..`, folders, files, each `N other files` line, other files) is a
+every row (`..`, folders, files, each other files line, other files) is a
 `treeitem` that keeps its `<button>`, carrying `aria-level`, `aria-posinset`
 and `aria-setsize`, with an open folder's rows (and an open line's files) in a
 `role="group"` after its row. Each row has a tree key (`data-tree-key`: its
@@ -5691,9 +5691,11 @@ first row shows, and not when the list scrolled between the measure and the
 render (the reader is moving it).
 
 **Other files.** `/api/browse` returns `otherFiles`, and the listing ends with
-a quiet `N other files` disclosure line (a chevron, `aria-expanded`; the label
-keeps the count in both states) with the rows below it, after every markdown
-file so showing them never moves a review file. The open state lives in
+a quiet disclosure line, "Show N other files" / "Hide N other files"
+(`aria-expanded`, no chevron so it never reads as a folder), with the rows below
+it, after every markdown file so showing them never moves a review file. The
+line's text starts in the file-name column and the rows line up with the
+markdown files at their level (the root's gutter included). The open state lives in
 localStorage under `md-redline-explorer-other-files-open`, so it survives the
 panel unmounting; opening it by click scrolls the first row into view, a
 remembered open does not. Rows are muted, carry a type icon (image, table, code,
