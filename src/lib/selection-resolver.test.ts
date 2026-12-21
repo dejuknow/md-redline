@@ -234,4 +234,27 @@ describe('resolveSelection', () => {
 
     expect(resolveSelection(container)!.text).toBe('one\nStep');
   });
+
+  it("leaves a loose item's spacing strut out, whichever marker the item has", () => {
+    // The strut holds a zero-width space, which is not in the file: kept in
+    // the anchor, a selection reaching into a loose item was refused.
+    const strut = '<span class="cm-md-loose-strut"><span>\u200b</span></span>';
+    document.body.innerHTML =
+      '<div id="root"><div class="cm-content">' +
+      `<div class="cm-line">${strut}<span class="cm-md-num">1.</span>Step one</div>` +
+      '<div class="cm-line"><br></div>' +
+      `<div class="cm-line">${strut}<span class="cm-md-bullet"></span>Item two</div>` +
+      '</div></div>';
+    const container = document.getElementById('root')!;
+    const lines = container.querySelectorAll('.cm-line');
+    const range = document.createRange();
+    range.setStart(lines[0].lastChild!, 5);
+    range.setEnd(lines[2].lastChild!, 4);
+    mockSelection({ text: 'one\n\n\u200bItem', range });
+
+    const result = resolveSelection(container)!;
+    expect(result.text).toBe('one\n\nItem');
+    expect(result.offset).toBe(5);
+    expect(result.contextBefore).toBe('Step ');
+  });
 });

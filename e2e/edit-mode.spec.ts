@@ -840,9 +840,20 @@ test('a draft parked on a table cell is drawn in the grid beside its card', asyn
  * an update the editor runs before it has read that range writes its caret
  * back over it, and the pill on the selection goes (#362). A drag goes
  * through the editor's mouse handling, so the editor and the page agree.
+ * With `through`, the drag ends on that text; both have to be on screen.
  */
-async function dragSelectInEditor(page: Page, text: string) {
-  const ends = await page.evaluate((target) => {
+async function dragSelectInEditor(page: Page, text: string, through = text) {
+  const from = await textEndsInEditor(page, text);
+  const to = through === text ? from : await textEndsInEditor(page, through);
+  await page.mouse.move(from.from.x, from.from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.to.x, to.to.y, { steps: 5 });
+  await page.mouse.up();
+}
+
+/** Points just inside the first and last characters of `text` in the editor. */
+function textEndsInEditor(page: Page, text: string) {
+  return page.evaluate((target) => {
     const root = document.querySelector('[data-live-editor] .cm-content')!;
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
@@ -864,10 +875,6 @@ async function dragSelectInEditor(page: Page, text: string) {
     }
     throw new Error(`"${target}" is not in the editor`);
   }, text);
-  await page.mouse.move(ends.from.x, ends.from.y);
-  await page.mouse.down();
-  await page.mouse.move(ends.to.x, ends.to.y, { steps: 5 });
-  await page.mouse.up();
 }
 
 test('a comment added in edit mode lands on disk with an aligned card', async ({ page }) => {
@@ -1539,6 +1546,48 @@ test('a selection across numbered items comments without their numbers', async (
   await expect(
     editor(page).locator('mark[data-comment-ids]', { hasText: 'Server validates' }),
   ).toBeVisible();
+});
+
+// Blank lines between the items make a list loose, and the editor spaces a
+// loose item with a strut holding a zero-width space.
+const LOOSE_LIST = resolve(__dirname, 'fixtures/loose-list-selection-tmp.md');
+
+test.describe('a selection across the items of a loose list', () => {
+  test.afterEach(() => rmSync(LOOSE_LIST, { force: true }));
+
+  for (const [kind, first, second] of [
+    ['numbered', '1.', '3.'],
+    ['bulleted', '-', '-'],
+  ]) {
+    test(`takes a comment when the list is ${kind}`, async ({ page }) => {
+      writeFileSync(
+        LOOSE_LIST,
+        `Before the list\n\n${first} Alpha question\n\n${second} Bravo question\n\nAfter the list\n`,
+      );
+      await page.goto(`/?file=${LOOSE_LIST}`);
+      await expect(page.getByText('Alpha question')).toBeVisible({ timeout: 10_000 });
+      await pencil(page).click();
+      // A selection made before the entry caret lands would be replaced by it.
+      await expect(editor(page)).toBeFocused();
+      await dragSelectInEditor(page, 'Before the list', 'Bravo question');
+      await expect(page.getByTestId('pending-selection-commit')).toBeVisible();
+      await page.getByTestId('pending-selection-commit').click();
+      await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
+      // The selection stays drawn while the comment box has the keyboard.
+      await expect(
+        editor(page).locator('mark.selection-highlight', { hasText: 'Bravo question' }),
+      ).toBeVisible();
+      await page.getByPlaceholder('Add your comment...').fill('Across the items');
+      await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+      await expect
+        .poll(() => readFileSync(LOOSE_LIST, 'utf-8'))
+        .toMatch(/"anchor":"Before the list\\n\\nAlpha question\\n\\nBravo question"/);
+      const painted = (text: string) => page.locator('mark[data-comment-ids]', { hasText: text });
+      await expect(painted('Bravo question')).toBeVisible();
+      await toReading(page);
+      await expect(painted('Bravo question')).toBeVisible();
+    });
+  }
 });
 
 test('typing over a cell holding a comment keeps the comment', async ({ page }) => {
