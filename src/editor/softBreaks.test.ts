@@ -238,6 +238,30 @@ describe("Enter on a list item's later line", () => {
       `1. Alpha\n   Beta\n2. \n${MARKER}\n3. Tail\n4. End\n`,
     );
   });
+  it('stops numbering at an item that does not count up, or a list with another delimiter', () => {
+    expect(enter('1. a  \n   b\n1. c\n1. d\n', 'b').doc).toBe('1. a  \n   b\n2. \n1. c\n1. d\n');
+    expect(enter('3. a  \n   b\n7. c\n8. d\n', 'b').doc).toBe('3. a  \n   b\n4. \n7. c\n8. d\n');
+    expect(enter('1) a  \n   b\n2) c\n', 'b').doc).toBe('1) a  \n   b\n2) \n3) c\n');
+    const doc = `1. Alpha\n   Beta\n${MARKER}\n2) Tail\n`;
+    expect(enter(doc, 'Beta', true).doc).toBe(`1. Alpha\n   Beta\n2. \n${MARKER}\n2) Tail\n`);
+  });
+  it('does nothing in a read-only editor', () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: ITEMS,
+        extensions: [
+          support,
+          richContext.of({ keepLineBreaks: false }),
+          EditorState.readOnly.of(true),
+        ],
+      }),
+      parent: document.body,
+    });
+    view.dispatch({ selection: { anchor: ITEMS.indexOf('celebrate?') + 10 } });
+    expect(continueListItem(view)).toBe(false);
+    expect(view.state.doc.toString()).toBe(ITEMS);
+    view.destroy();
+  });
   it("opens a task item's paragraph at its text column, not past its box", () => {
     expect(enter('- [ ] one  \n  two\n\n  para\n', 'two').doc).toBe(
       '- [ ] one  \n  two\n\n  \n\n  para\n',
@@ -318,6 +342,20 @@ describe("Enter on a list item's later line", () => {
     expect(continueListItem(view)).toBe(true);
     expect(view.state.doc.toString()).toBe(doc.replace('celebrate?\n2.', 'celebrate?\n2. \n3.'));
     undo(view);
+    expect(view.state.doc.toString()).toBe(doc);
+    view.destroy();
+  });
+  it('swallows Enter when the comment layer refuses to cut half a marker', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","text":"t","author":"U","timestamp":"2026-01-01T00:00:00.000Z","anchor":"would you","contextBefore":"","contextAfter":""} -->';
+    const doc = `1. Proud?  \n   What ${marker}would you celebrate?\n2. Next\n`;
+    const view = new EditorView({
+      state: state(doc, false, [commentLayer()]),
+      parent: document.body,
+    });
+    const from = doc.indexOf('What') + 2;
+    view.dispatch({ selection: { anchor: from, head: doc.indexOf(marker) + 10 } });
+    expect(continueListItem(view)).toBe(true);
     expect(view.state.doc.toString()).toBe(doc);
     view.destroy();
   });
