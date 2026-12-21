@@ -2062,6 +2062,109 @@ test('a line Shift+Enter opens in a loose list item moves nothing below when typ
   expect(await top('The last paragraph.')).toBe(last);
 });
 
+/**
+ * Where each of `texts` starts, in CSS px from the top of the document's
+ * scroller: the first text node holding it, inside `root`.
+ */
+async function phraseTops(page: Page, root: string, texts: string[]) {
+  return page.evaluate(
+    ({ root, texts }) => {
+      const top0 = document
+        .querySelector('[data-doc-page]')!
+        .parentElement!.getBoundingClientRect().top;
+      const out: Record<string, number> = {};
+      const walker = document.createTreeWalker(document.querySelector(root)!, NodeFilter.SHOW_TEXT);
+      let n: Node | null;
+      while ((n = walker.nextNode())) {
+        for (const t of texts) {
+          const i = n.textContent!.indexOf(t);
+          if (i < 0 || t in out) continue;
+          const r = document.createRange();
+          r.setStart(n, i);
+          r.setEnd(n, i + 1);
+          out[t] = r.getBoundingClientRect().top - top0;
+        }
+      }
+      return out;
+    },
+    { root, texts },
+  );
+}
+
+// The page's first block loses its top margin in the reading view, but a
+// list loses only its own: its first item's margin, and the paragraph or
+// heading that item opens with, still sit above it. The editor drew the
+// first line flush, so every line moved up by that much on the switch, or
+// by what was left of it when the page was scrolled a little (#465).
+for (const keepLineBreaks of [false, true]) {
+  for (const [name, doc] of [
+    ['a tight list', '1. Alpha one  \n   Alpha two\n2. Bravo\n\nAfter.\n'],
+    ['a task list', '- [ ] Alpha one\n- [x] Bravo\n\nAfter.\n'],
+    ['a loose list', '1. Alpha one\n\n2. Bravo\n\nAfter.\n'],
+    ['a list opening with a heading', '- ## Alpha one\n- Bravo\n\nAfter.\n'],
+  ] as const) {
+    test(`${name} that opens the document moves nothing on the switch (keep line breaks ${keepLineBreaks ? 'on' : 'off'})`, async ({
+      page,
+    }) => {
+      await resetTestAppState(page, { enableEditMode: true, keepLineBreaks });
+      writeFileSync(FIXTURE, doc);
+      await page.goto(`/?file=${FIXTURE}`);
+      await expect(page.locator('[data-doc-page] li').first()).toBeVisible({ timeout: 10_000 });
+      await page.evaluate(() => document.fonts.ready);
+      const texts = ['Alpha one', 'Bravo', 'After.'];
+      const reading = await phraseTops(page, '[data-doc-page]', texts);
+      expect(Object.keys(reading)).toEqual(texts);
+      await pencil(page).click();
+      await expect(editor(page)).toBeVisible();
+      const editing = await phraseTops(page, '[data-live-editor]', texts);
+      for (const t of texts) expect(editing[t] - reading[t], t).toBeCloseTo(0, 1);
+    });
+  }
+}
+
+// Enter at the end of a list item's later line (after a line break, or any
+// newline with Keep line breaks on) wrote only the item's indent: a blank
+// line in markdown, so the list turned loose and every item's spacing
+// changed, moving the lines above. It also numbered the items below on as if
+// it had added one, with no number on the new line. It starts the next item
+// now, as Enter at the end of the item's first line does (#465).
+for (const keepLineBreaks of [false, true]) {
+  test(`Enter on a list item's second line starts the next item and moves nothing above (keep line breaks ${keepLineBreaks ? 'on' : 'off'})`, async ({
+    page,
+  }) => {
+    await resetTestAppState(page, { enableEditMode: true, keepLineBreaks });
+    const doc =
+      '1. What are you most proud of this year?' +
+      (keepLineBreaks ? '' : '  ') +
+      '\n   What achievements would you like to celebrate?\n2. What could have gone better?\n';
+    writeFileSync(FIXTURE, doc);
+    await page.goto(`/?file=${FIXTURE}`);
+    await expect(page.locator('[data-doc-page] li').first()).toBeVisible({ timeout: 10_000 });
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const texts = ['What are you', 'What achievements'];
+    await editor(page).locator('.cm-line', { hasText: 'What achievements' }).click();
+    await page.keyboard.press('End');
+    const before = await phraseTops(page, '[data-live-editor]', texts);
+    await page.keyboard.press('Enter');
+    await expect
+      .poll(() => readFileSync(FIXTURE, 'utf-8'))
+      .toBe(doc.replace('celebrate?\n2.', 'celebrate?\n2. \n3.'));
+    const after = await phraseTops(page, '[data-live-editor]', texts);
+    for (const t of texts) expect(after[t], t).toBeCloseTo(before[t], 1);
+    // The new line is the second item, numbered as such.
+    const caretLine = await page.evaluate(() => {
+      const n = getSelection()!.anchorNode;
+      const line = (n instanceof Element ? n : n?.parentElement)?.closest('.cm-line');
+      return { cls: line?.className ?? '', text: line?.textContent ?? '' };
+    });
+    expect(caretLine.cls).toMatch(/\bcm-md-li\b/);
+    expect(caretLine.text).toContain('2.');
+    await expect(editor(page).locator('.cm-line', { hasText: 'What could' })).toContainText('3.');
+  });
+}
+
 test('moving through blank lines already in the file never changes it', async ({ page }) => {
   // A code line ending in a backslash and a loose list item ending in a line
   // break both sit above a blank line that is the file's own, not one a key

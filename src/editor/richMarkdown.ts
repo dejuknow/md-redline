@@ -2779,16 +2779,23 @@ function addContextClasses(
         // A list that opens a quote draws the quote's edge above it.
         const quoteTop = k.quote && !inQuote(n, -1);
         if (quoteTop) addLineClass(line.from, 'cm-md-quote-first');
+        // A list that opens the document: the page's first block loses its
+        // top margin, but only the list's own. Its first item's margin, and
+        // the paragraph or heading that item opens with, still collapse into
+        // a gap above it, where elsewhere a blank line would draw the gap.
+        const docTop = prev.t === 'edge' && !k.quote;
         // Next to a loose list's item: the gap above as one length (a blank
         // line above draws it instead). Tight lists keep their classes.
-        if (k.loose || k.h || (prev.t === 'li' && (prev.loose || prev.h)) || quoteTop) {
+        if (k.loose || k.h || (prev.t === 'li' && (prev.loose || prev.h)) || quoteTop || docTop) {
           const gap =
             listGap(prev, k) ??
             (afterText
               ? widest([S('text'), itemEdge(k, 'top', false)])
               : prev.t === 'li'
                 ? ITEM_GAP
-                : '0px');
+                : docTop
+                  ? widest([ITEM_GAP, itemEdge(k, 'top', false)])
+                  : '0px');
           addLineStyle(line.from, `padding-top: ${quoteTop ? `calc(${gap} + 0.35 * ${P})` : gap}`);
         }
       }

@@ -10,6 +10,7 @@ import {
   softBreakRanges,
   insertParagraphBreak,
   insertLineBreak,
+  continueListItem,
   deleteSoftBreak,
   softBreaks,
 } from './softBreaks';
@@ -172,6 +173,159 @@ describe('Enter in a paragraph', () => {
     expect(after).toContain('"anchor":"al\\n\\npha beta"');
     undo(view);
     expect(view.state.doc.toString()).toBe(doc);
+    view.destroy();
+  });
+});
+
+describe("Enter on a list item's later line", () => {
+  /** Enter with the caret at the end of the line holding `after`, or at `at`. */
+  function enter(doc: string, after: string, keep = false, at?: number) {
+    const view = new EditorView({ state: state(doc, keep), parent: document.body });
+    view.dispatch({ selection: { anchor: at ?? doc.indexOf(after) + after.length } });
+    const handled = continueListItem(view);
+    const out = { handled, doc: view.state.doc.toString(), head: view.state.selection.main.head };
+    view.destroy();
+    return out;
+  }
+  const ITEMS =
+    '1. What are you most proud of?  \n   What would you celebrate?\n2. What could have gone better?\n';
+  it('starts the next item after a line break, numbering the rest on', () => {
+    const r = enter(ITEMS, 'celebrate?');
+    expect(r.handled).toBe(true);
+    expect(r.doc).toBe(
+      '1. What are you most proud of?  \n   What would you celebrate?\n2. \n3. What could have gone better?\n',
+    );
+    expect(r.head).toBe(r.doc.indexOf('2. \n') + 3);
+  });
+  it('does the same with Keep line breaks on, where any newline breaks the line', () => {
+    const doc = ITEMS.replace('?  \n', '?\n');
+    expect(enter(doc, 'celebrate?', true).doc).toBe(
+      doc.replace('celebrate?\n', 'celebrate?\n2. \n').replace('2. What', '3. What'),
+    );
+  });
+  it('carries the text after the caret into the new item', () => {
+    const r = enter(ITEMS, 'What would');
+    expect(r.doc).toContain('   What would\n2. you celebrate?\n3. What');
+    expect(r.head).toBe(r.doc.indexOf('2. you') + 3);
+  });
+  it('cuts a join at the caret first, so the joined text goes with the new item', () => {
+    // `b` and `c` are one row (a hard-wrapped line drawn joined).
+    const doc = '1. a  \n   b\n   c\n2. d\n';
+    expect(enter(doc, 'b').doc).toBe('1. a  \n   b\n2. c\n3. d\n');
+    expect(enter(doc, '', false, doc.indexOf('c')).doc).toBe('1. a  \n   b\n2. c\n3. d\n');
+  });
+  it('starts a task item from a line indented less than its text', () => {
+    expect(enter('- [ ] one  \n  two\n- b\n', 'two').doc).toBe('- [ ] one  \n  two\n- [ ] \n- b\n');
+  });
+  it('drops a backslash break at the caret, and keeps escaped backslashes', () => {
+    expect(enter('1. one\\\n   two\\\n   three\n', 'two\\').doc).toBe(
+      '1. one\\\n   two\n2. \n   three\n',
+    );
+    expect(enter('1. one  \n   two\\\\\n', 'two\\\\').doc).toBe('1. one  \n   two\\\\\n2. \n');
+  });
+  it('opens a paragraph in an item that goes on after a blank line, numbering nothing', () => {
+    for (const keep of [false, true])
+      expect(enter('1. a  \n   b\n\n   para\n2. c\n', 'b', keep).doc).toBe(
+        '1. a  \n   b\n\n   \n\n   para\n2. c\n',
+      );
+  });
+  it('keeps a backslash that ends the paragraph: it is text there, not a break', () => {
+    expect(enter('1. Alpha\n   path\\', 'path\\', true).doc).toBe('1. Alpha\n   path\\\n2. ');
+  });
+  it('numbers on past a standalone comment marker, which the reading view strips', () => {
+    const doc = `1. Alpha\n   Beta\n${MARKER}\n2. Tail\n3. End\n`;
+    expect(enter(doc, 'Beta', true).doc).toBe(
+      `1. Alpha\n   Beta\n2. \n${MARKER}\n3. Tail\n4. End\n`,
+    );
+  });
+  it("opens a task item's paragraph at its text column, not past its box", () => {
+    expect(enter('- [ ] one  \n  two\n\n  para\n', 'two').doc).toBe(
+      '- [ ] one  \n  two\n\n  \n\n  para\n',
+    );
+  });
+  it('leaves Enter alone where a wider number would push lines out of an item', () => {
+    expect(enter('9. Alpha  \n   Beta\n   - Nested\n', 'Beta').handled).toBe(false);
+    expect(enter('9. Alpha\n   Beta\n   Gamma\n', 'Beta', true).handled).toBe(false);
+    expect(enter('8. a  \n   b\n9. c\n   - nested\n', 'b').handled).toBe(false);
+    expect(enter('8. a  \n   b\n9. c\n', 'b').doc).toBe('8. a  \n   b\n9. \n10. c\n');
+    expect(enter('9. Alpha  \n   Beta\n   Gamma\n', 'Beta').doc).toBe(
+      '9. Alpha  \n   Beta\n10. Gamma\n',
+    );
+  });
+  it('leaves a selection outside a list item to the other commands, untouched', () => {
+    const view = new EditorView({ state: state('# Heading text\n'), parent: document.body });
+    view.dispatch({ selection: { anchor: 2, head: 6 } });
+    expect(continueListItem(view)).toBe(false);
+    expect(view.state.doc.toString()).toBe('# Heading text\n');
+    view.destroy();
+  });
+  it('leaves frontmatter to the other commands', () => {
+    const fm = '---\nauthors:\n  - name: A\n    email: a@x\n---\n\nBody\n';
+    expect(enter(fm, 'a@x').handled).toBe(false);
+  });
+  it('replaces a selection first', () => {
+    expect(enter('1. a  \n   bcd\n2. e\n', 'bcd').doc).toBe('1. a  \n   bcd\n2. \n3. e\n');
+    const view = new EditorView({ state: state('1. a  \n   bcd\n2. e\n'), parent: document.body });
+    view.dispatch({ selection: { anchor: 11, head: 13 } });
+    expect(continueListItem(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe('1. a  \n   b\n2. \n3. e\n');
+    view.destroy();
+  });
+  it("starts an inner item that shares its first line with its parent's marker", () => {
+    expect(enter('- 1. a  \n     b\n  2. c\n', 'b').doc).toBe('- 1. a  \n     b\n  2. \n  3. c\n');
+  });
+  it('keeps leading zeros, and stops past nine digits', () => {
+    expect(enter('07. a  \n    b\n08. c\n', 'b').doc).toBe('07. a  \n    b\n08. \n09. c\n');
+    expect(enter('999999999. a  \n           b\n', 'b').handled).toBe(false);
+  });
+  it("takes what follows in the item along, as Enter on the item's first line does", () => {
+    expect(enter('1. a  \n   b\n   - nested\n2. c\n', 'b').doc).toBe(
+      '1. a  \n   b\n2. \n   - nested\n3. c\n',
+    );
+  });
+  it('keeps bullets, task boxes (unchecked) and nesting', () => {
+    expect(enter('- one  \n  two\n- three\n', 'two').doc).toBe('- one  \n  two\n- \n- three\n');
+    expect(enter('- [x] one  \n      two\n', 'two').doc).toBe('- [x] one  \n      two\n- [ ] \n');
+    expect(enter('- a\n  - one  \n    two\n- b\n', 'two').doc).toBe(
+      '- a\n  - one  \n    two\n  - \n- b\n',
+    );
+  });
+  it('keeps the quote around a list', () => {
+    expect(enter('> 1. one  \n>    two\n', 'two').doc).toBe('> 1. one  \n>    two\n> 2. \n');
+  });
+  it('keeps a loose list loose', () => {
+    expect(enter('1. one  \n   two\n\n2. three\n', 'two').doc).toBe(
+      '1. one  \n   two\n\n2. \n\n3. three\n',
+    );
+  });
+  it("leaves the item's first line, later paragraphs and blank lines to the other commands", () => {
+    expect(enter(ITEMS, 'proud of?').handled).toBe(false);
+    expect(enter('1. one\n\n   two\n', 'two').handled).toBe(false);
+    expect(enter('1. one  \n   \n', '', false, 12).handled).toBe(false);
+    expect(enter('1. one  \n   two\n', '', false, 12).handled).toBe(false);
+    expect(enter('Some text\nmore\n', 'more').handled).toBe(false);
+    expect(enter('- a\n\n  ```\n  code\n  ```\n', 'code').handled).toBe(false);
+  });
+  it('is one undo step that restores the file, comment marker and all', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","text":"t","author":"U","timestamp":"2026-01-01T00:00:00.000Z","anchor":"would you","contextBefore":"","contextAfter":""} -->';
+    const doc = `1. Proud?  \n   What ${marker}would you celebrate?\n2. Next\n`;
+    const view = new EditorView({
+      state: state(doc, false, [commentLayer(), history()]),
+      parent: document.body,
+    });
+    view.dispatch({ selection: { anchor: doc.indexOf('celebrate?') + 10 } });
+    expect(continueListItem(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(doc.replace('celebrate?\n2.', 'celebrate?\n2. \n3.'));
+    undo(view);
+    expect(view.state.doc.toString()).toBe(doc);
+    view.destroy();
+  });
+  it('wins over the other Enter commands in the keymap', () => {
+    const view = new EditorView({ state: state(ITEMS), parent: document.body });
+    view.dispatch({ selection: { anchor: ITEMS.indexOf('celebrate?') + 10 } });
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(view.state.doc.toString()).toContain('celebrate?\n2. \n3. What');
     view.destroy();
   });
 });

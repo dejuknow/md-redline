@@ -345,6 +345,204 @@ export const insertParagraphBreak: Command = (view) => {
 };
 
 /**
+ * Enter after text on a later source line of a list item's first paragraph
+ * (after a line break, a hard-wrapped line drawn joined to the one above, or
+ * with "Keep line breaks" on any newline) starts the next item, as Enter on
+ * the item's first line does, carrying the text after the caret into it and
+ * numbering the items below on. The markdown keymap there wrote the line's
+ * indent alone and still renumbered the items below as if it had added one:
+ * a line of only spaces is a blank line in markdown, so the list turned
+ * loose (every item's spacing changed and the lines above moved) and the new
+ * line had no number (#465). When the item goes on past this paragraph
+ * after a blank line, Enter opens a new paragraph in the item instead, so
+ * the rest stays in it. A selection, or a join at the caret, is cut first,
+ * as `insertParagraphBreak` does. Anywhere else it returns false, leaving
+ * Enter to the commands after it.
+ */
+export const continueListItem: Command = (view) => {
+  const start = view.state;
+  if (start.readOnly) return false;
+  const sel = start.selection.main;
+  if (start.selection.ranges.length > 1) return false;
+  let state = start;
+  let changes = ChangeSet.empty(start.doc.length);
+  const step = (tr: Transaction) => {
+    changes = changes.compose(tr.changes);
+    state = tr.state;
+  };
+  const fm = frontmatterLines(start.doc);
+  if (fm && sel.from <= start.doc.line(fm.to).to) return false;
+  // Only in a list item's text, checked before anything is cut.
+  if (!itemText(start, sel.from)) return false;
+  // A selection, or a join at the caret, goes first.
+  const cut = sel.empty ? joinAt(start, sel.head) : sel;
+  if (cut) {
+    const tr = start.update({
+      changes: { from: cut.from, to: cut.to },
+      selection: { anchor: cut.from },
+    });
+    // A cut the comment filters refuse (half a marker): Enter does nothing.
+    if (!tr.docChanged) return true;
+    step(tr);
+  }
+  const { doc } = state;
+  const pos = state.selection.main.head;
+  const line = doc.lineAt(pos);
+  const before = state.sliceDoc(line.from, pos);
+  if (!/[^ \t>]/.test(before)) return false;
+  const found = itemText(state, pos);
+  if (!found) return false;
+  const { block, item } = found;
+  const first = doc.lineAt(item.from);
+  // The item's first paragraph only, and not its first line.
+  if (doc.lineAt(block.from).number !== first.number || line.number === first.number) return false;
+  // More of the item after a blank line (a later paragraph): an empty new
+  // item would end at that blank line, putting the rest outside the list.
+  // A new paragraph in the item instead (the list is loose already, so
+  // nothing moves), with nothing renumbered.
+  const rest = block.nextSibling;
+  const laterParagraph = !!rest && doc.lineAt(rest.from).number > doc.lineAt(block.to).number + 1;
+  const mark = item.getChild('ListMark');
+  if (!mark) return false;
+  // What stands before the marker on the item's first line (its indent, a
+  // quote's marks, a parent item's marker, which becomes spaces) and the
+  // marker as that line spells it, with the space after it and a task's
+  // box: `1. `, `- `, `- [x] `.
+  const outer = state.sliceDoc(first.from, mark.from).replace(/[^ \t>]/g, ' ');
+  const own = /^(\S+)([ \t]+(?:\[[ xX]\][ \t]+)?)/.exec(state.sliceDoc(mark.from, first.to));
+  if (!own) return false;
+  const number = /^\d+/.exec(own[1]);
+  // The next number, as wide as this one when it has leading zeros; past
+  // nine digits it would not be a list marker.
+  const following = number ? String(Number(number[0]) + 1).padStart(number[0].length, '0') : '';
+  if (following.length > 9) return false;
+  // A wider number (9. to 10.) moves an item's text a column right: lines
+  // below it in the item (the rest of the paragraph, a nested list) would
+  // no longer be indented enough to stay in it.
+  const lastLine = doc.lineAt(block.to).number;
+  if (
+    !laterParagraph &&
+    number &&
+    following.length > number[0].length &&
+    (rest || line.number < lastLine)
+  )
+    return false;
+  const marker =
+    outer +
+    (number ? following + own[1].slice(number[0].length) : own[1]) +
+    own[2].replace(/\[[xX]\]/, '[ ]');
+  // A loose list keeps a blank line between items, in the quote if any:
+  // read as the markdown keymap reads it, from the list's first two items.
+  const one = item.parent?.getChild('ListItem');
+  const two = one?.nextSibling;
+  let loose = false;
+  if (one && two?.name === 'ListItem') {
+    const end = doc.lineAt(one.to);
+    loose = end.number + (/^[\s>]*$/.test(end.text) ? 0 : 1) < doc.lineAt(two.from).number;
+  }
+  const blank = outer.replace(/[ \t]+$/, '');
+  const insert = laterParagraph
+    ? // The item's text column: its marker and the space after it (a
+      // task's box is text).
+      '\n' + blank + '\n' + outer + ' '.repeat(own[1].length + /^[ \t]*/.exec(own[2])![0].length)
+    : '\n' + (loose ? blank + '\n' : '') + marker;
+  const after = state.sliceDoc(pos, line.to);
+  // The line's own break goes: trailing spaces, and at the line's end a
+  // backslash break (on the paragraph's last line a backslash is text).
+  let from = pos - /[ \t]*$/.exec(before)![0].length;
+  // An odd run of backslashes ends in a break; an even one is escaped text.
+  const slashes = /\\*$/.exec(state.sliceDoc(line.from, from))![0].length;
+  if (!after.trim() && slashes % 2 && line.number < lastLine) from -= 1;
+  const to = pos + /^[ \t]*/.exec(after)![0].length;
+  const edits = [{ from, to, insert }];
+  // The items below, numbered on from the new one while they count up,
+  // past standalone comment markers, which split one list in the parse
+  // tree and none in the reading view, which strips them.
+  if (number && !laterParagraph) {
+    let prev = Number(number[0]);
+    const delimiter = own[1].slice(number[0].length);
+    let list: SyntaxNode | null = item.parent;
+    let sib: SyntaxNode | null = item.nextSibling;
+    renumber: for (;;) {
+      for (; sib; sib = sib.nextSibling) {
+        if (sib.name !== 'ListItem') continue;
+        const m = /^(\s*)(\d+)([.)])/.exec(doc.sliceString(sib.from, sib.from + 12));
+        if (!m || Number(m[2]) !== prev + 1 || m[3] !== delimiter) break renumber;
+        prev = Number(m[2]);
+        const at = sib.from + m[1].length;
+        const renumbered = String(prev + 1).padStart(m[2].length, '0');
+        if (renumbered.length > 9) break renumber;
+        // Wider, as above: only an item on one line can take it.
+        if (
+          renumbered.length > m[2].length &&
+          doc.lineAt(sib.from).number !== doc.lineAt(contentTo(doc, sib)).number
+        )
+          return false;
+        edits.push({ from: at, to: at + m[2].length, insert: renumbered });
+      }
+      let next = list?.nextSibling ?? null;
+      let marker = false;
+      while (next && markerOnlyBlock(doc, next)) {
+        marker = true;
+        next = next.nextSibling;
+      }
+      if (!marker || !next || next.name !== list?.name) break;
+      list = next;
+      sib = next.firstChild;
+    }
+  }
+  step(state.update({ changes: edits, selection: { anchor: from + insert.length } }));
+  view.dispatch({
+    changes,
+    selection: state.selection,
+    // A paragraph opened in the item is an empty line the next keys fill.
+    effects: laterParagraph ? markOpenLine.of({ afterBreak: false }) : [],
+    filter: false,
+    scrollIntoView: true,
+    userEvent: 'input',
+  });
+  return true;
+};
+
+/**
+ * The paragraph (or task text) and list item around `pos`, when `pos` is in
+ * the text of a list item rather than in code inside one.
+ */
+function itemText(state: EditorState, pos: number): { block: SyntaxNode; item: SyntaxNode } | null {
+  // Parsed to the end: the item's later blocks and the items below are read.
+  const tree = ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
+  let block: SyntaxNode | null = null;
+  for (let n: SyntaxNode | null = tree.resolveInner(pos, -1); n; n = n.parent) {
+    if (n.name === 'FencedCode' || n.name === 'CodeBlock') return null;
+    if (n.name === 'ListItem')
+      return block && (block.name === 'Paragraph' || block.name === 'Task')
+        ? { block, item: n }
+        : null;
+    block = n;
+  }
+  return null;
+}
+
+/** Where an item's content ends, before blank lines that close it. */
+function contentTo(doc: EditorState['doc'], item: SyntaxNode): number {
+  let to = item.to;
+  while (to > item.from && /^[\s>]*$/.test(doc.lineAt(to).text)) to = doc.lineAt(to).from - 1;
+  return to;
+}
+
+/** A block of only mdr's own markers (and blank lines), which the reading
+ *  view strips. */
+function markerOnlyBlock(doc: EditorState['doc'], node: SyntaxNode): boolean {
+  if (node.name !== 'CommentBlock') return false;
+  const last = doc.lineAt(node.to).number;
+  for (let n = doc.lineAt(node.from).number; n <= last; n++) {
+    const text = doc.line(n).text.trim();
+    if (text && !onlyMarkers(text)) return false;
+  }
+  return true;
+}
+
+/**
  * Backspace or Delete at a join removes the join, the space it draws as,
  * joining the words around it. Backward, that is also so from right after
  * comment markers at the start of the joined line: the markers stay. Run
@@ -497,6 +695,7 @@ export function softBreaks(): Extension {
     separateTyping,
     Prec.highest(
       keymap.of([
+        { key: 'Enter', run: continueListItem },
         { key: 'Enter', run: enterKey },
         { key: 'Enter', run: insertParagraphBreak },
         { key: 'Shift-Enter', run: insertLineBreak },
