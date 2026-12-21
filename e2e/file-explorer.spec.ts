@@ -448,7 +448,7 @@ test.describe('Other files', () => {
     await openOtherFolder(page);
 
     const header = page.getByRole('treeitem', { name: /other files?$/ });
-    await expect(header).toHaveText('2 other files');
+    await expect(header).toHaveText('Show 2 other files');
     await expect(header).toHaveAttribute('aria-expanded', 'false');
     await expect(rowFor(page, 'mock.png')).toHaveCount(0);
     await expect(rowFor(page, 'data.csv')).toHaveCount(0);
@@ -466,7 +466,9 @@ test.describe('Other files', () => {
     await openOtherFolder(page);
 
     // Still two other files: the .markdown file is not one of them.
-    await expect(page.getByRole('treeitem', { name: /other files?$/ })).toHaveText('2 other files');
+    await expect(page.getByRole('treeitem', { name: /other files?$/ })).toHaveText(
+      'Show 2 other files',
+    );
     await rowFor(page, 'notes.markdown').click();
 
     await expect(page.locator('.prose h1', { hasText: 'Markdown extension notes' })).toBeVisible();

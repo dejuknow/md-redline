@@ -656,10 +656,10 @@ describe('FileExplorer: other files', () => {
     return header;
   }
 
-  it('shows a collapsed "3 other files" line and no rows by default', async () => {
+  it('shows a collapsed "Show 3 other files" line and no rows by default', async () => {
     renderOthers();
     const header = await screen.findByRole('treeitem', { name: /other files?$/ });
-    expect(header.textContent).toBe('3 other files');
+    expect(header.textContent).toBe('Show 3 other files');
     expect(header.getAttribute('aria-expanded')).toBe('false');
     for (const f of OTHERS) {
       expect(screen.queryByTitle(f.path)).toBeNull();
@@ -678,16 +678,16 @@ describe('FileExplorer: other files', () => {
     renderOthers();
     const again = await screen.findByRole('treeitem', { name: /other files?$/ });
     expect(again.getAttribute('aria-expanded')).toBe('true');
-    // The label keeps the count when open; the chevron shows the state.
-    expect(again.textContent).toBe('3 other files');
+    // The label keeps the count when open and says what a click does.
+    expect(again.textContent).toBe('Hide 3 other files');
     expect(await screen.findByTitle('/docs/photo.png')).toBeTruthy();
   });
 
-  it('says "1 other file" for a single file', async () => {
+  it('says "Show 1 other file" for a single file', async () => {
     vi.stubGlobal('fetch', mockFetchResolving(browseResult({ otherFiles: [OTHERS[0]] })));
     renderOthers();
     const header = await screen.findByRole('treeitem', { name: /other files?$/ });
-    expect(header.textContent).toBe('1 other file');
+    expect(header.textContent).toBe('Show 1 other file');
   });
 
   it('lists the other files after every markdown file, in their own order', async () => {
@@ -715,6 +715,22 @@ describe('FileExplorer: other files', () => {
       '/docs/a-mock.png',
       '/docs/z.csv',
     ]);
+  });
+
+  it('lines the other files up with the markdown files, and the line with their names', async () => {
+    // A root with folders gives its files a chevron gutter; the other files take it too.
+    for (const directories of [[], [{ name: 'sub', path: '/docs/sub' }]]) {
+      vi.stubGlobal('fetch', mockFetchResolving(browseResult({ directories, otherFiles: OTHERS })));
+      const view = renderOthers();
+      const header = await openGroup();
+      const mdPad = parseFloat(screen.getByTitle('/docs/a.md').style.paddingLeft);
+      expect(parseFloat(screen.getByTitle('/docs/photo.png').style.paddingLeft)).toBe(mdPad);
+      // The icon (14px) and its gap (8px) come before a file's name.
+      expect(parseFloat(header.style.paddingLeft)).toBe(mdPad + 22);
+      expect(header.querySelector('svg')).toBeNull();
+      view.unmount();
+      localStorage.removeItem(KEY);
+    }
   });
 
   it('scrolls the first other file into view when opened, not on a remembered open', async () => {
@@ -1610,7 +1626,7 @@ describe('FileExplorer: folders expanded in place', () => {
     setup();
     await screen.findByText('a.md');
     click(folder('/docs/sub'));
-    const line = await screen.findByRole('treeitem', { name: '1 other file' });
+    const line = await screen.findByRole('treeitem', { name: 'Show 1 other file' });
     expect(screen.queryByText('pic.png')).toBeNull();
     fireEvent.click(line);
     expect(await screen.findByText('pic.png')).toBeTruthy();
@@ -2501,7 +2517,7 @@ describe('FileExplorer: folders expanded in place', () => {
       expect(item('a.md').getAttribute('aria-setsize')).toBe('6');
       expect(item('x.md').getAttribute('aria-posinset')).toBe('2');
       expect(item('x.md').getAttribute('aria-setsize')).toBe('3');
-      expect(item('1 other file').getAttribute('aria-expanded')).toBe('false');
+      expect(item('Show 1 other file').getAttribute('aria-expanded')).toBe('false');
       // A file has no open state.
       expect(item('a.md').hasAttribute('aria-expanded')).toBe(false);
       // An open folder's rows sit in a group.
@@ -2536,7 +2552,7 @@ describe('FileExplorer: folders expanded in place', () => {
         'sub',
         'deep',
         'x.md',
-        '1 other file',
+        'Show 1 other file',
         'empty',
         'a.md',
         'b.md',
@@ -2615,17 +2631,17 @@ describe('FileExplorer: folders expanded in place', () => {
       await screen.findByText('a.md');
       click(folder('/docs/sub'));
       await screen.findByText('x.md');
-      item('1 other file').focus();
+      item('Show 1 other file').focus();
       press('ArrowRight');
       expect(await screen.findByText('pic.png')).toBeTruthy();
-      expect(focused()).toBe('1 other file');
+      expect(focused()).toBe('Hide 1 other file');
       press('ArrowRight');
       expect(focused()).toBe('pic.png');
       expect(item('pic.png').getAttribute('aria-level')).toBe('3');
       press('ArrowRight');
       expect(focused()).toBe('pic.png');
       press('ArrowLeft');
-      expect(focused()).toBe('1 other file');
+      expect(focused()).toBe('Hide 1 other file');
       press('ArrowLeft');
       expect(screen.queryByText('pic.png')).toBeNull();
       press('ArrowLeft');
