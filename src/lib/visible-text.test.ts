@@ -37,6 +37,14 @@ describe('visible-text helpers', () => {
     expect(getVisibleTextOffset(root, item, 0)).toBe(5);
   });
 
+  it("skips the strut that spaces the editor's loose list items", () => {
+    document.body.innerHTML = `<div id="root"><div class="cm-line"><span class="cm-md-loose-strut"><span>\u200b</span></span>One</div><div class="cm-line"><span class="cm-md-loose-strut"><span>\u200b</span></span>Two</div></div>`;
+    const root = document.getElementById('root')!;
+    expect(getVisibleTextContent(root)).toBe('OneTwo');
+    const two = root.querySelectorAll('.cm-line')[1].lastChild!;
+    expect(getVisibleTextOffset(root, two, 0)).toBe(3);
+  });
+
   it('collects only visible text nodes', () => {
     document.body.innerHTML = `
       <div id="root">

@@ -962,6 +962,8 @@ class IndentWidget extends WidgetType {
  * it lays out its own reading view, so the line grows by the same amounts,
  * rounded by the same font metrics. For an item that opens with a fence
  * (`code`), the copy's text is a code line, where the rendered marker sits.
+ * Its zero-width space is no part of the file, so a selection's text leaves
+ * the strut out by class (EDITOR_MARGIN_MARK_SELECTOR).
  */
 class LooseItemStrut extends WidgetType {
   readonly code: boolean;

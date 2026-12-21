@@ -57,8 +57,9 @@ export const SELECTION_CONTEXT_LENGTH = 40;
  * the range holds none. A whole-line selection in edit mode (a triple-click)
  * takes in the heading's hashes or the bullet's dash drawn in the margin, and
  * both the browser's strings keep them: an anchor of "#Title" is in neither
- * the rendered view nor the file. Editor lines join with a single newline,
- * the way Selection.toString reports them.
+ * the rendered view nor the file. The strut that spaces a loose list item goes
+ * with them: its zero-width space is not in the file. Editor lines join with a
+ * single newline, the way Selection.toString reports them.
  */
 function textWithoutMarginMarks(range: Range): string | null {
   const fragment = range.cloneContents();
