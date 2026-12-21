@@ -4219,7 +4219,18 @@ item or quote ends where its visual line does. Enter inside a paragraph
 (`insertParagraphBreak`, above the markdown keymap) adds a blank line of the
 same prefix when the plain Enter would leave the caret on a line that
 continues the paragraph, so it starts a new paragraph instead of an
-invisible soft break; lists keep the markdown keymap's Enter. Enter at a
+invisible soft break; lists keep the markdown keymap's Enter, except on a
+later source line of an item's first paragraph (after a line break, a
+hard-wrapped line drawn joined, or any newline with Keep line breaks on):
+there `continueListItem` starts the next item, as Enter does on the item's
+first line, carrying the text after the caret, keeping a loose list's blank
+line and numbering the items below on (past standalone comment markers,
+which split the parsed list but not the rendered one). When the item goes on
+after a blank line (a later paragraph), it opens a new paragraph in the item
+instead. It steps aside where a wider number (9. to 10.) would leave an
+item's later lines under-indented. The keymap wrote only the indent, a blank
+line in markdown, which made the list loose and renumbered the items below
+for an item that never got its marker (#465). Enter at a
 join splits there, and Enter over a selection takes it out first. Each step
 is built as its own transaction without dispatching, so the comment filters
 see it as typed (a comment anchor the edit lands in is rewritten), and the
@@ -4366,7 +4377,12 @@ an empty file), until the editor next opens.
 A marker alone on a line inside a paragraph still splits it (the reading
 view, which strips the whole line, does not). A list that follows a
 paragraph line with no blank line between gets the paragraph gap on its
-first item (`cm-md-li-after-text`).
+first item (`cm-md-li-after-text`). A list that opens the document keeps
+its first item's margin above it (and that item's paragraph or heading
+margin, collapsed with it), since the reading view drops only the list's
+own top margin as the page's first block (#465). Not matched yet (#469): a
+quote, frontmatter or leading blank lines at the very top, and an empty
+item holding a nested list.
 
 The code and revealed-table slabs (`cm-md-code`, `cm-md-source`) paint their
 background on a `::before` pseudo-element at `z-index: -3`, not on the line:
