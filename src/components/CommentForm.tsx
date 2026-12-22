@@ -722,9 +722,13 @@ export function CommentForm({
     viewportPadding,
     Math.max(viewportPadding, viewportHeight - formHeight - viewportPadding),
   );
+  // A selection that starts in the scrolled-off part of a code block has its
+  // left edge outside the page: the form stays off whatever is beside it.
+  const pageLeft =
+    document.querySelector('[data-doc-page]')?.getBoundingClientRect().left ?? viewportPadding;
   const left = clamp(
     anchorRect.left,
-    viewportPadding,
+    Math.max(viewportPadding, pageLeft),
     Math.max(viewportPadding, viewportWidth - formWidth - viewportPadding),
   );
   // Hide the pill (do not unmount it) while the selection is scrolled out of

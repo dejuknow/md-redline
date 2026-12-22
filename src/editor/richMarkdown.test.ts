@@ -97,6 +97,61 @@ describe('richMarkdown', () => {
     expect(frontmatterLines(doc('# H\n---\n'))).toBeNull();
     expect(frontmatterLines(doc('---\nnever closed'))).toBeNull();
   });
+  it('draws frontmatter as the reading view box, its fences shown only from inside', () => {
+    const v = make('---\ntitle: x\n---\n\n# Title');
+    const line = (n: number) => v.contentDOM.querySelectorAll<HTMLElement>('.cm-line')[n];
+    const shown = () => !line(0).classList.contains('cm-md-frontmatter-fence-hidden');
+    expect(line(1).querySelector('.cm-md-frontmatter-key')?.textContent).toBe('title');
+    expect(line(3).style.getPropertyValue('--mdr-gap')).toContain('--mdr-space-frontmatter');
+    expect(shown()).toBe(false);
+    // Not for the caret edit mode opens with, only once the reader moves it.
+    v.dispatch({
+      effects: [setFocus.of(true), quietReveal()],
+      selection: { anchor: 5 },
+    });
+    expect(shown()).toBe(false);
+    v.dispatch({ selection: { anchor: 6 }, userEvent: 'select' });
+    expect(shown()).toBe(true);
+    v.dispatch({ selection: { anchor: v.state.doc.length }, userEvent: 'select' });
+    expect(shown()).toBe(false);
+    v.destroy();
+  });
+  it('keeps room below frontmatter with no blank line after it', () => {
+    const v = make('---\ntitle: x\n---\ntext');
+    const close = v.contentDOM.querySelector<HTMLElement>('.cm-md-frontmatter-close');
+    expect(close?.style.getPropertyValue('--mdr-frontmatter-gap')).toContain(
+      '--mdr-space-frontmatter',
+    );
+    v.destroy();
+  });
+  it('shows an empty frontmatter block as source, as the reading view draws nothing', () => {
+    const v = make('---\n---\n\n# Title');
+    expect(v.contentDOM.querySelectorAll('.cm-md-frontmatter-source')).toHaveLength(2);
+    expect(v.contentDOM.querySelector('.cm-md-frontmatter')).toBeNull();
+    v.destroy();
+  });
+  it('keeps code fences hidden for the caret edit mode opens with', () => {
+    const v = make('```\ncode\n```');
+    const hidden = () => v.contentDOM.querySelectorAll('.cm-md-fence-hidden').length;
+    v.dispatch({ effects: [setFocus.of(true), quietReveal()], selection: { anchor: 5 } });
+    expect(hidden()).toBe(2);
+    v.dispatch({ selection: { anchor: 6 }, userEvent: 'select' });
+    expect(hidden()).toBe(0);
+    v.destroy();
+  });
+  it('puts the code lines of a fence, not its fences, in one scroll box', () => {
+    const v = make('```\none\ntwo\n```\n\n> ```\n> quoted\n> ```\n\n```\nthree\n```\n\n```\n```');
+    const boxes = [...v.contentDOM.querySelectorAll('.cm-md-code-scroll')];
+    // Not in a quote, whose rule and margin marks a scroll box would cut off.
+    expect(boxes.map((b) => [...b.children].map((l) => l.textContent))).toEqual([
+      ['one', 'two'],
+      ['three'],
+    ]);
+    // A line typed at the end joins the box.
+    v.dispatch({ changes: { from: 11, insert: '\nmore' } });
+    expect(v.contentDOM.querySelector('.cm-md-code-scroll')?.children).toHaveLength(3);
+    v.destroy();
+  });
 });
 
 describe('editing block markers', () => {

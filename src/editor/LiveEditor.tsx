@@ -556,8 +556,17 @@ function entryCaretOn(
 ): { from: number; to: number } | number | null {
   const skip = skipsCaret(line, covered);
   if (typeof skip === 'object') return skip;
-  if (skip) return null;
+  if (skip || isFence(view.state, line)) return null;
   return caretOffSpans(view.state, line, line.from, atomicOnLine(view, line));
+}
+
+/** A code block's or the frontmatter's fence line. The opening caret reveals
+ *  no fence, so on one it would stand in the box's empty padding. */
+function isFence(state: EditorState, line: Line): boolean {
+  const fm = frontmatterLines(state.doc);
+  if (fm && line.number <= fm.to) return line.number === fm.from || line.number === fm.to;
+  const mark = syntaxTree(state).resolveInner(line.from + line.text.search(/[^\s>]|$/), 1);
+  return mark.name === 'CodeMark' && mark.parent?.name === 'FencedCode';
 }
 
 /** The view's atomic ranges (review markers, hidden marker spaces, joins)

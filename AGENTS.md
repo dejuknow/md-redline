@@ -153,6 +153,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/components/DiffBar.tsx`: row under the tab strip with the change count, Show/Hide diff, diff reference label, prev/next change and Mark reviewed
 - `src/editor/LiveEditor.tsx`: the whole-document CodeMirror 6 editor edit mode swaps in for the rendered view
 - `src/editor/inlineImages.ts`: draws images inside a line in edit mode (a markdown image anywhere, an HTML `<img>` tag) as the reading view's own `<img>` (see Edit mode)
+- `src/editor/codeScroll.ts`: scrolls a fenced block with a long line sideways in edit mode, as the reading view does (see Edit mode)
 - `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble
 - `src/editor/anchorWrapGaps.ts`: keeps a comment highlight off the space its words wrap at in edit mode (see Edit mode)
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
@@ -3969,7 +3970,9 @@ tool it is content: a skill file's `description` is the text an agent reads to
 decide whether to load the skill, an ADR's `status` is a claim worth arguing
 with. `remark-rehype` has no handler for `yaml` / `toml` nodes, so
 `pipeline.ts` supplies one; keys get a `.doc-frontmatter__key` span for
-styling and everything else passes through as text.
+styling and everything else passes through as text. `frontmatterKeys`
+(`src/lib/frontmatter-keys.ts`) says which part of a line is a key; edit mode
+asks it too.
 
 The emitted text is byte-identical to the source, fences excluded, and that is
 a correctness requirement rather than a style choice. Comments anchor by
@@ -4006,6 +4009,14 @@ on repeated text inside one code fence.
 The plain-text offset drift is a red herring here: the two `---` fences stay in
 plain space and are absent from the DOM, and the creation path resolves
 correctly either way.
+
+Edit mode draws the same box, line for line, so the switch moves nothing.
+`richMarkdown.ts` classes the lines (`cm-md-frontmatter`, its `-open`,
+`-close`, `-fence` and `-key`) and the fences are lines of a fixed height that
+stand in for the box's padding: their `---` is transparent
+(`cm-md-frontmatter-fence-hidden`) until the caret is inside, so showing it
+moves nothing either. An empty block is left as source
+(`cm-md-frontmatter-source`), where the reading view draws nothing.
 
 ### HTML comments
 
@@ -4129,12 +4140,15 @@ holds focus. The caret goes at the line's start, or, when the start
 touches an inline span (a line that opens with `**Bold**`), at the first
 position past the spans and outside any hidden atomic range such as a
 review marker (`caretOffSpans` in richMarkdown.ts); a line with no such
-position is skipped. When no line qualifies at all, the caret goes past
+position is skipped, and so is a code block's or frontmatter's fence line.
+When no line qualifies at all, the caret goes past
 the start line's hidden opening marks (`visibleTextStart`: after a link's
 `[`, a `**`, an escape's backslash), so it sits at visible text. The caret
-also enters quiet (`quietReveal`): no inline span reveals until the
-reader's first selection move or edit, so even a caret the fallbacks put
-on a span (a file that is one link) draws no syntax. The first key ends
+also enters quiet (`quietReveal`): no inline span, code fence or
+frontmatter fence reveals until the reader's first selection move or edit,
+so even a caret the fallbacks put on a span (a file that is one link) draws
+no syntax, and one that lands in a code block does not push the page down by
+its fences. The first key ends
 quiet before its command runs, so a deletion never takes syntax the
 reader cannot see: a plain Backspace or Delete that would remove a hidden
 character (Backspace right after a link's hidden `[`) only reveals and is
@@ -5090,6 +5104,15 @@ Architecture, all under `src/editor/`:
   pills, no rich layer); `rawMarkers.ts`: its pills, fold facets and
   line-number gutter; `handoff.ts`: caret, place and undo history carried
   between it and `LiveEditor` on a view switch. See "Editing in the raw view".
+- `codeScroll.ts`: a fence's code lines sit in one element
+  (`.cm-md-code-scroll`, a CodeMirror `BlockWrapper`) that scrolls sideways
+  when a line is longer than the column, as the rendered `pre` does; they do
+  not wrap. The fences stay outside it, and code in a quote still wraps (the
+  box would cut off the quote's rule). CodeMirror never scrolls a box inside
+  its own content, so this brings the caret, a search hit or a jump target
+  into view itself, redraws the caret and selection as the box scrolls, and
+  gives Home and End the ends of the whole line, not of its visible part.
+  Not handled: dragging a selection past the box's edge does not scroll it.
 - `richMarkdown.ts`: reveals syntax on the cursor's line only and assigns
   per-construct line classes (`cm-md-h1`, `cm-md-quote`, `cm-md-source`, ...)
   plus the spacing classes that depend on a line's neighbours
@@ -5125,7 +5148,9 @@ Architecture, all under `src/editor/`:
   and its line starts with the marker strut below, holding the heading's
   size and line height, since the rendered marker grows the heading's line.
   Nested items are indented in prose ems (`IndentWidget`), a heading's
-  too. A loose list (a blank line
+  too, and every item's wrapped lines hang under its text, not its bullet, at
+  any depth (`--mdr-nest` plus `--mdr-hang`, a padding taken back by a
+  negative first-line indent). A loose list (a blank line
   between two of its items, or between two blocks in one item; `listSpacing`
   reads it from the tree the decoration pass walks (`richTree`), counting the lists a
   standalone comment marker splits as one, since the reading view strips
@@ -5375,8 +5400,8 @@ reads that rounded and writes only whole pixels snapped to the zoom grid,
 which moved every line a device pixel on the switch (#460). The anchor also
 records the page's top (`pageTop`, from `pageTopOf`), and the restore scrolls
 to the offset that puts it back there. The block-based
-correction only runs when they differ (frontmatter, which the reading view
-draws as a box and the editor as lines, or a document past the edit-mode
+correction only runs when they differ (a construct the two lay out
+differently, such as code in a list item, or a document past the edit-mode
 walk's cap), because a block's measured top can differ by a fraction between a
 rendered wrapper and an editor widget, and correcting for that would move
 the reader off the offset they had. That correction places the block with

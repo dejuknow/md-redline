@@ -5,6 +5,7 @@ import {
   type Line,
   Prec,
   type Range,
+  RangeSet,
   StateEffect,
   StateField,
   type Text,
@@ -12,6 +13,7 @@ import {
   findClusterBreak,
 } from '@codemirror/state';
 import {
+  type BlockWrapper,
   Decoration,
   type DecorationSet,
   EditorView,
@@ -35,9 +37,11 @@ import {
   referenceDefinitions,
 } from './inlineImages';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
+import { frontmatterKeys } from '../lib/frontmatter-keys';
 import { isUndefinedReference, linkTail } from './linkRefs';
 import { markersIn } from './comments';
 import { frontmatterLines } from './frontmatter';
+import { codeScroll, codeScrollWrapper } from './codeScroll';
 import {
   commentVisibility,
   type HiddenComment,
@@ -1117,6 +1121,8 @@ export interface RichDecorations {
   /** The spaces hidden after drawn images (atomic): Backspace from past one
    *  goes to the image rather than deleting what the reader cannot see. */
   imageGaps: Span[];
+  /** The boxes around each fence's code lines (codeScroll.ts). */
+  wrappers: RangeSet<BlockWrapper>;
 }
 
 export function buildRichDecorations(view: EditorView): RichDecorations {
@@ -1125,10 +1131,14 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // unfocused document reads as pure prose.
   const focused = state.field(focusField);
   const active = focused ? selectionLines(state) : new Set<number>();
+  // The caret edit mode opens with shows no fences, until the reader moves it.
+  const { quiet } = state.field(revealField);
 
   const decos: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const blockMarks: BlockMark[] = [];
+  // The boxes fenced code scrolls sideways in.
+  const wrappers: Range<BlockWrapper>[] = [];
   // Images at a top-level block's edge whose margin the gap takes over.
   const imageEdges: ImageEdge[] = [];
   // The hidden spaces after drawn images.
@@ -1187,9 +1197,41 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
 
   const fm = frontmatterLines(state.doc);
   const fmRange = fm ? { from: state.doc.line(fm.from).from, to: state.doc.line(fm.to).to } : null;
-  if (fm)
-    for (let n = fm.from; n <= fm.to; n++)
-      addLineClass(state.doc.line(n).from, 'cm-md-frontmatter');
+  if (fm) {
+    const body: Line[] = [];
+    for (let n = fm.from + 1; n < fm.to; n++) body.push(state.doc.line(n));
+    // The reading view draws no box for an empty block, so its fences show as
+    // source, the only sign of it.
+    if (!body.some((l) => l.text.trim())) {
+      for (let n = fm.from; n <= fm.to; n++)
+        addLineClass(state.doc.line(n).from, 'cm-md-frontmatter-source');
+    } else {
+      // The fences are the box's top and bottom padding, at that height
+      // whether or not they show, so the caret going in moves nothing. They
+      // show while it is inside, but not for the caret edit mode opens with.
+      const open = state.doc.line(fm.from);
+      const close = state.doc.line(fm.to);
+      const inside = focused && !quiet && state.selection.ranges.some((r) => r.from <= close.to);
+      for (const line of [open, close]) {
+        addLineClass(line.from, 'cm-md-frontmatter');
+        addLineClass(line.from, 'cm-md-frontmatter-fence');
+        if (!inside) addLineClass(line.from, 'cm-md-frontmatter-fence-hidden');
+      }
+      addLineClass(open.from, 'cm-md-frontmatter-open');
+      addLineClass(close.from, 'cm-md-frontmatter-close');
+      frontmatterKeys(body.map((l) => l.text)).forEach((key, i) => {
+        const { from } = body[i];
+        addLineClass(from, 'cm-md-frontmatter');
+        if (key)
+          decos.push(
+            Decoration.mark({ class: 'cm-md-frontmatter-key' }).range(
+              from + key.from,
+              from + key.to,
+            ),
+          );
+      });
+    }
+  }
 
   // The whole document, not the viewport. CodeMirror drops a line's measured
   // height when the decorations on it change, and a window that follows
@@ -1253,15 +1295,22 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               if (line.to >= codeText.to) break;
               pos = line.to + 1;
             }
+            // A long line scrolls, as in the rendered pre. Not in a quote,
+            // whose lines carry its rule and its margin marks: there it wraps.
+            const first = state.doc.lineAt(codeText.from);
+            if (!lineDecos.get(first.from)?.includes('cm-md-quote'))
+              wrappers.push(codeScrollWrapper(wrappers.length).range(first.from, codeText.to));
           }
           addLineClass(n.from, 'cm-md-fence');
           addLineClass(n.from, 'cm-md-fence-open');
           addLineClass(n.to, 'cm-md-fence');
           addLineClass(n.to, 'cm-md-fence-close');
           // The rendered view never shows the fences. They collapse to the
-          // code slab's padding until the cursor is inside the block.
+          // code slab's padding until the cursor is inside the block, bar the
+          // caret edit mode opens with: showing them there would move the page
+          // on the switch.
           const inside = state.selection.ranges.some((r) => r.from <= n.to && r.to >= n.from);
-          if (!(state.field(focusField) && inside)) {
+          if (!(focused && !quiet && inside)) {
             addLineClass(n.from, 'cm-md-fence-hidden');
             addLineClass(n.to, 'cm-md-fence-hidden');
           }
@@ -1714,6 +1763,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     atomic: Decoration.set(atomic, true),
     blockMarks,
     imageGaps,
+    wrappers: RangeSet.of(wrappers, true),
   };
 }
 
@@ -2041,7 +2091,7 @@ function listGap(prev: LineKind, next: LineKind): string | null {
 /**
  * A block's rendered top and bottom margins, from the spacing table the
  * reading view shares (index.css), or null for a block whose spacing the
- * editor leaves alone (frontmatter, raw HTML, the document's edges).
+ * editor leaves alone (raw HTML, the document's edges).
  */
 function blockMargins(k: LineKind): { top: string; bottom: string } | null {
   switch (k.t) {
@@ -2070,6 +2120,8 @@ function blockMargins(k: LineKind): { top: string; bottom: string } | null {
       return { top: S('table'), bottom: S('table') };
     case 'mermaid':
       return { top: S('mermaid'), bottom: S('mermaid') };
+    case 'frontmatter':
+      return { top: '0px', bottom: S('frontmatter') };
     case 'hr':
       return { top: S('hr'), bottom: S('hr') };
     case 'htmlimg':
@@ -2139,7 +2191,7 @@ function edgeExtra(k: LineKind, classes: readonly string[], side: 'top' | 'botto
  * The height of a blank line between two blocks: the rendered gap between
  * them (adjacent margins collapse, so the larger one), less what the two
  * edge lines already draw. Null leaves the blank line at its default, a
- * paragraph gap: next to frontmatter, raw HTML, an edge of the document or
+ * paragraph gap: next to raw HTML, an edge of the document or
  * another blank line.
  */
 function blankGap(
@@ -2177,7 +2229,8 @@ function imageMargins(prev: LineKind, next: LineKind): string[] {
  * The gap between two blocks with no blank line between them, as a style
  * for one of the two edge lines: padding below the block above when that is
  * text, a heading or a rule (nothing drawn at its edge), the transparent
- * border below a hidden closing fence, else padding above the block below
+ * border below a hidden closing fence, the room the frontmatter box keeps
+ * below its last line, else padding above the block below
  * when that is text, a heading or a comment. Null within one block (a
  * paragraph's lines, a quote's, a fence's), after a list other than before
  * a comment, between text and a list (their own classes space them) and for
@@ -2206,6 +2259,9 @@ function tightGap(
   const rest = `max(0px, calc(${gap} - ${extraBelow}))`;
   if (prev.t === 'text' || prev.t === 'h' || prev.t === 'hr')
     return { side: 'above', style: `padding-bottom: ${rest}` };
+  // Below the box, room on its last line that the tint leaves out. Not a
+  // border: browsers round those to whole pixels.
+  if (prev.t === 'frontmatter') return { side: 'above', style: `--mdr-frontmatter-gap: ${rest}` };
   // A hidden closing fence's transparent border is outside the code slab.
   if (prev.t === 'code' && prevClasses.includes('cm-md-fence-hidden'))
     // The line's height is fixed (border-box): 0.75P of slab plus the border.
@@ -2630,6 +2686,7 @@ function addContextClasses(
     else if (classes.includes('cm-md-code')) kind = { t: 'code' };
     else if (classes.includes('cm-md-source')) kind = { t: 'table' };
     else if (classes.includes('cm-md-frontmatter')) kind = { t: 'frontmatter' };
+    else if (classes.includes('cm-md-frontmatter-source')) kind = { t: 'block' };
     else if (classes.includes('cm-md-hr-line')) kind = { t: 'hr' };
     else if (classes.includes('cm-md-html-image')) kind = { t: 'htmlimg' };
     // A marker line as the reading view gets it: gone, or a blank line.
@@ -2933,6 +2990,8 @@ export function richMarkdown(): Extension {
     keepHiddenComments,
     richPlugin,
     EditorView.atomicRanges.of((view) => view.plugin(richPlugin)?.atomic ?? Decoration.none),
+    EditorView.blockWrappers.of((view) => view.plugin(richPlugin)?.wrappers ?? RangeSet.empty),
+    codeScroll(),
     markerKeymap,
     hashInput,
   ];
@@ -2951,6 +3010,7 @@ const richPlugin = ViewPlugin.fromClass(
     atomic: DecorationSet;
     blockMarks: BlockMark[];
     imageGaps: Span[];
+    wrappers: RangeSet<BlockWrapper>;
     key: string;
     constructor(view: EditorView) {
       ({
@@ -2958,6 +3018,7 @@ const richPlugin = ViewPlugin.fromClass(
         atomic: this.atomic,
         blockMarks: this.blockMarks,
         imageGaps: this.imageGaps,
+        wrappers: this.wrappers,
       } = buildRichDecorations(view));
       this.key = richKey(view.state);
     }
@@ -2982,6 +3043,7 @@ const richPlugin = ViewPlugin.fromClass(
           atomic: this.atomic,
           blockMarks: this.blockMarks,
           imageGaps: this.imageGaps,
+          wrappers: this.wrappers,
         } = buildRichDecorations(u.view));
         this.key = key;
       }

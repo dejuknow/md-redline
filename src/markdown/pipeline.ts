@@ -13,6 +13,7 @@ import { phrasing } from 'hast-util-phrasing';
 import { whitespace } from 'hast-util-whitespace';
 import type { Root, Element, ElementContent, Comment } from 'hast';
 import { rewriteLocalUrls } from './rewriteLocalUrls';
+import { frontmatterKeys } from '../lib/frontmatter-keys';
 import { MDR_MARKER_PREFIX } from '../lib/comment-parser';
 
 // Allow mark elements (used for comment highlights) and the data-mdr-* attrs
@@ -308,34 +309,19 @@ function frontmatterHandler(_state: unknown, node: { value: string }): Element |
   const children: (Element | { type: 'text'; value: string })[] = [];
   const lines = node.value.split('\n');
 
-  // A folded value continues on deeper-indented lines, and those lines
-  // routinely contain a colon of their own: a URL, a ratio, a time, a wrapped
-  // "Note: ...". Matching key shape alone paints `http` and `3` as keys. A
-  // continuation is a deeper-indented line following a key that already had a
-  // value on it; a deeper-indented line under a key with NO inline value is a
-  // nested key or a list item, which is a different thing. Presentation only:
-  // either way the emitted text is unchanged.
-  let lastKeyIndent = -1;
-  let lastKeyHadValue = false;
+  const keys = frontmatterKeys(lines);
 
   lines.forEach((line, index) => {
-    // `key:` for YAML, `key =` for TOML. Anything else (list items, nested
-    // maps, folded continuation lines) passes through untouched.
-    const keyed = /^([ \t]*)([A-Za-z0-9_.-]+)([ \t]*[:=])(.*)$/.exec(line);
-    const indent = /^[ \t]*/.exec(line)?.[0].length ?? 0;
-    const isContinuation = lastKeyHadValue && indent > lastKeyIndent;
-    if (keyed && !isContinuation) {
-      const [, leading, key, delimiter, rest] = keyed;
-      lastKeyIndent = indent;
-      lastKeyHadValue = rest.trim().length > 0;
-      if (leading) children.push({ type: 'text', value: leading });
+    const key = keys[index];
+    if (key) {
+      if (key.from) children.push({ type: 'text', value: line.slice(0, key.from) });
       children.push({
         type: 'element',
         tagName: 'span',
         properties: { className: ['doc-frontmatter__key'] },
-        children: [{ type: 'text', value: key }],
+        children: [{ type: 'text', value: line.slice(key.from, key.to) }],
       });
-      children.push({ type: 'text', value: delimiter + rest });
+      children.push({ type: 'text', value: line.slice(key.to) });
     } else if (line) {
       children.push({ type: 'text', value: line });
     }

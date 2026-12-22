@@ -91,7 +91,11 @@ export async function measureEditorBlocks(page: Page): Promise<BlockPosition[]> 
     const out: { key: string; top: number; height: number; y: number }[] = [];
     let prevClass: string | null = null;
     let prevBlank = true;
-    for (const el of [...root.children] as HTMLElement[]) {
+    // A fence's code lines sit in the box they scroll sideways in.
+    const lines = [...root.children].flatMap((el) =>
+      el.classList.contains('cm-md-code-scroll') ? [...el.children] : [el],
+    ) as HTMLElement[];
+    for (const el of lines) {
       const r = el.getBoundingClientRect();
       const pt = el.classList.contains('cm-line') ? parseFloat(getComputedStyle(el).paddingTop) : 0;
       const rec = (key: string) =>

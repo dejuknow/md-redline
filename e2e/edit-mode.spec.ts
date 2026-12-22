@@ -2214,11 +2214,9 @@ for (const keepLineBreaks of [false, true]) {
   });
 }
 
-// The reading view draws frontmatter as a box and the editor as lines, so
-// the two pages differ in height and the place travels by the block at the
-// top. A frontmatter line at the editor's top has no block in the reading
-// view: the switch back put the first heading there, and the page jumped
-// down past the frontmatter. Every line keeps its place both ways now.
+// A frontmatter line at the editor's top has no block in the reading view:
+// the switch back once put the first heading there, and the page jumped down
+// past the frontmatter. Every line keeps its place both ways.
 test('a document with frontmatter keeps its place on the switch and back', async ({ page }) => {
   await resetTestAppState(page, { enableEditMode: true });
   const front = Array.from({ length: 12 }, (_, i) => `key${i}: value ${i}`).join('\n');
@@ -2875,7 +2873,9 @@ async function taggedRuns(page: Page, root: string) {
         const range = document.createRange();
         range.setStart(n, m.index);
         range.setEnd(n, m.index + 1);
-        const r = range.getBoundingClientRect();
+        // The last: WebKit also gives a word that starts a wrapped line an
+        // empty box at the end of the line above.
+        const r = [...range.getClientRects()].at(-1) ?? range.getBoundingClientRect();
         const cs = getComputedStyle(n.parentElement!);
         out[m[0]] = {
           top: r.top - base.top,
@@ -3238,6 +3238,175 @@ for (const { name, doc, comments, settings, hidden } of [
     }
   });
 }
+
+// The four causes behind most of the shifting on real documents: the
+// frontmatter box, the wrapped lines of nested list items, code lines longer
+// than the column, and inline code in a quote. A tag sits at the start and
+// the end of each long run, so a line that wraps elsewhere shows.
+const RUN_ON =
+  'and it runs on past the end of the column, so that it has to wrap onto another line, where the words should hang under the text above them and not under the bullet at all';
+const LONG_CODE = `const result = await fetchEverything({ ${Array.from({ length: 16 }, (_, i) => `option${i}: 'value ${i}'`).join(', ')} });`;
+const LAYOUT_DOC = [
+  '---',
+  'name: k01',
+  `description: Words k02 ${RUN_ON}, ${RUN_ON} k03`,
+  'tags:',
+  '  - k04',
+  '',
+  'owner: k05',
+  '---',
+  '',
+  '# Notes',
+  '',
+  `- Top k06 ${RUN_ON} k07`,
+  `  - Second k08 ${RUN_ON} k09`,
+  `    - Third k10 ${RUN_ON} k11`,
+  `      - Fourth k12 ${RUN_ON} k13`,
+  `  - Back k14 ${RUN_ON} k15`,
+  '',
+  '1. One k16',
+  `   1. Inner k17 ${RUN_ON} k18`,
+  '2. Two',
+  `   - [ ] Task k19 ${RUN_ON} k20`,
+  '',
+  `> - Quoted k21 ${RUN_ON} k22`,
+  `>   - Nested k23 ${RUN_ON} k24`,
+  '',
+  `- Loose k25 ${RUN_ON} k26`,
+  '',
+  `  - Inside k27 ${RUN_ON} k28`,
+  '',
+  '```js',
+  '// k29',
+  LONG_CODE,
+  '',
+  '// k30',
+  '```',
+  '',
+  `> A \`quoted\` chip k31 ${RUN_ON} k32`,
+  '',
+  '#### Heading with `code` k33',
+  '',
+  'Last k34.',
+  '',
+].join('\n');
+
+for (const proseSize of ['small', 'default', 'large'] as const) {
+  test(`frontmatter, nested lists, long code and code in a quote move nothing (${proseSize} prose)`, async ({
+    page,
+    browserName,
+  }) => {
+    writeFileSync(FIXTURE, LAYOUT_DOC);
+    await resetTestAppState(page, { enableEditMode: true, proseSize });
+    await page.setViewportSize({ width: 1280, height: 4000 });
+    await page.goto(`/?file=${FIXTURE}`);
+    await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const reading = await taggedRuns(page, '[data-doc-page]');
+    expect(Object.keys(reading)).toHaveLength(34);
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    await page.waitForTimeout(500);
+    const editing = await taggedRuns(page, '[data-live-editor]');
+    // WebKit snaps a rendered list item's box before placing its text.
+    const leftTolerance = browserName === 'webkit' ? 1 : 0.5;
+    const moved = Object.keys(reading).flatMap((k) => {
+      if (!editing[k]) return [`${k} missing`];
+      const down = editing[k].top - reading[k].top;
+      const right = editing[k].left - reading[k].left;
+      return Math.abs(down) > 0.5 || Math.abs(right) > leftTolerance
+        ? [`${k} down ${down.toFixed(2)} right ${right.toFixed(2)}`]
+        : [];
+    });
+    expect(moved).toEqual([]);
+    for (const k of ['k01', 'k03', 'k05']) expect(editing[k].type, k).toEqual(reading[k].type);
+  });
+}
+
+test('a caret put in frontmatter shows its fences and moves nothing', async ({ page }) => {
+  writeFileSync(FIXTURE, '---\ntitle: One\nstatus: draft\n---\n\n# Notes\n\nText.\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  const fence = editor(page).locator('.cm-md-frontmatter-open');
+  await expect(fence).toHaveClass(/cm-md-frontmatter-fence-hidden/);
+  // The opening caret is on the first field, not on the hidden fence.
+  const caretOnFirstField = () =>
+    page.evaluate(() => {
+      const c = document.querySelector('.cm-cursor-primary')!.getBoundingClientRect();
+      const l = document.querySelectorAll('.cm-line')[1].getBoundingClientRect();
+      return c.top >= l.top - 3 && c.bottom <= l.bottom + 3;
+    });
+  await expect.poll(caretOnFirstField).toBe(true);
+  const tops = () =>
+    editor(page)
+      .locator('.cm-line')
+      .evaluateAll((ls) => ls.map((l) => l.getBoundingClientRect().top));
+  const before = await tops();
+  await editor(page).locator('.cm-line', { hasText: 'status: draft' }).click();
+  await expect(fence).not.toHaveClass(/cm-md-frontmatter-fence-hidden/);
+  expect(await tops()).toEqual(before);
+  await page.keyboard.press('End');
+  await page.keyboard.type('ed');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('owner: me');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toContain('---\ntitle: One\nstatus: drafted\nowner: me\n---\n\n# Notes');
+});
+
+test('a code line longer than the column scrolls in edit mode, and the caret stays in view', async ({
+  page,
+}) => {
+  writeFileSync(
+    FIXTURE,
+    `# Notes\n\n\`\`\`js\nshort();\n  ${LONG_CODE}\n\`\`\`\n\nBetween.\n\n\`\`\`js\n${LONG_CODE}\n\`\`\`\n`,
+  );
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  const boxes = editor(page).locator('.cm-md-code-scroll');
+  await expect(boxes).toHaveCount(2);
+  const at = () =>
+    page.evaluate(() => {
+      const [a, b] = document.querySelectorAll('.cm-md-code-scroll');
+      const caret = document.querySelector('.cm-cursor-primary')?.getBoundingClientRect();
+      const box = a.getBoundingClientRect();
+      return {
+        first: a.scrollLeft,
+        second: b.scrollLeft,
+        caret: caret?.left ?? NaN,
+        inView: !!caret && caret.left >= box.left && caret.left <= box.right + 1,
+      };
+    });
+  await editor(page).locator('.cm-line', { hasText: 'short();' }).click();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('End');
+  await expect.poll(async () => (await at()).first).toBeGreaterThan(100);
+  await expect.poll(async () => (await at()).inView).toBe(true);
+  expect((await at()).second).toBe(0);
+  await page.keyboard.type('//end');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain(`${LONG_CODE}//end\n`);
+  await expect.poll(async () => (await at()).inView).toBe(true);
+  // A scroll by hand carries the drawn caret with the text.
+  const before = await at();
+  await boxes.first().evaluate((el) => (el.scrollLeft -= 60));
+  await expect.poll(async () => Math.round((await at()).caret - before.caret)).toBe(60);
+  // Selected from the start, now scrolled out of sight: the comment form
+  // stays on the page, not over the sidebar.
+  await page.keyboard.press('Shift+Home');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Home');
+  await expect.poll(async () => (await at()).first).toBe(0);
+  await page.keyboard.press('Shift+End');
+  const form = page.locator('[data-comment-form]');
+  await expect(form).toBeVisible();
+  const page0 = await page.locator('[data-doc-page]').boundingBox();
+  await expect.poll(async () => (await form.boundingBox())!.x).toBeGreaterThanOrEqual(page0!.x);
+  // Home went to the indent's end first, so the two spaces are not selected.
+  expect(await page.evaluate(() => getSelection()!.toString())).toBe(`${LONG_CODE}//end`);
+});
 
 const HIDDEN_DOC = [
   '# Notes',
