@@ -726,14 +726,17 @@ function restoreAnchor(
     // place and every line moves on the switch. Placed to the fraction last,
     // measured from the document's top: at scroll 0 the target line is not
     // drawn, but its height-map place is exact once every line is measured.
-    // A target still pixels away was not placed by the passes above (they
-    // ran out); it is left where they put it rather than moved again.
+    // Last, so it also undoes the scroll request's own placement, which
+    // aligns the caret's rect rather than the line's top. With nothing to
+    // compare against (no gap limit) it never writes a rounded fallback.
     const pos = Math.min(raw, view.state.doc.length);
     const fromDocTop = targetTop(view, pos) - view.documentTop;
-    const topOf = () => view.documentTop + fromDocTop - scrollEl.getBoundingClientRect().top;
-    if (Math.abs(topOf() - anchor.offset) < 2) {
-      scrollToExact(scrollEl, topOf, anchor.offset, scrollEl.scrollTop);
-    }
+    scrollToExact(
+      scrollEl,
+      () => view.documentTop + fromDocTop - scrollEl.getBoundingClientRect().top,
+      anchor.offset,
+      scrollEl.scrollTop,
+    );
   }
   let passes = 0;
   let settled = 0;
@@ -1416,7 +1419,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       // is drawn there too, but as a box with no source of its own, so a
       // line in it would anchor on whatever block follows and put that at
       // this line's place: the page jumped down past the frontmatter.
-      const fm = frontmatterLines(view.state.doc);
+      // Read draws frontmatter of any length, so the scan is not capped
+      // here as it is for the decorations rebuilt on every change.
+      const fm = frontmatterLines(view.state.doc, Infinity);
       const skipsAnchor = (line: Line) =>
         line.text.trim() === '' ||
         (!!fm && line.number <= fm.to) ||

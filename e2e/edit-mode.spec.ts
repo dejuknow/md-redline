@@ -2263,6 +2263,21 @@ test('a table in Edit breaks its lines as the reading view does', async ({ page 
   );
   await page.goto(`/?file=${FIXTURE}`);
   await expect(page.locator('[data-doc-page] table')).toBeVisible({ timeout: 10_000 });
+  // The long last cell wraps in both views, and neither scrolls sideways.
+  const cell = (root: string) =>
+    page
+      .locator(`${root} td`)
+      .last()
+      .evaluate((td) => {
+        const v = td.closest('.table-scroll__viewport')!;
+        const r = document.createRange();
+        r.selectNodeContents(td);
+        const tops = new Set([...r.getClientRects()].map((x) => Math.round(x.top)));
+        return { lines: tops.size, overflow: v.scrollWidth - v.clientWidth };
+      });
+  const readCell = await cell('[data-doc-page]');
+  expect(readCell.lines).toBeGreaterThan(1);
+  expect(readCell.overflow).toBe(0);
   const cellBreak = (root: string) =>
     page
       .locator(`${root} td`)
@@ -2272,10 +2287,7 @@ test('a table in Edit breaks its lines as the reading view does', async ({ page 
   await pencil(page).click();
   await expect(editor(page)).toBeVisible();
   expect(await cellBreak('[data-live-editor]')).toBe(reading);
-  const overflow = await page
-    .locator('[data-live-editor] .table-scroll__viewport')
-    .evaluate((v) => v.scrollWidth - v.clientWidth);
-  expect(overflow).toBe(0);
+  expect(await cell('[data-live-editor]')).toEqual(readCell);
 });
 
 test('moving through blank lines already in the file never changes it', async ({ page }) => {
