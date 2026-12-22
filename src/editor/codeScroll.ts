@@ -1,6 +1,13 @@
 import { deleteToLineEnd, deleteToLineStart } from '@codemirror/commands';
-import { EditorSelection, type Extension, Prec } from '@codemirror/state';
-import { BlockWrapper, EditorView, keymap, ViewPlugin } from '@codemirror/view';
+import { countColumn, EditorSelection, type Extension, Prec, type Text } from '@codemirror/state';
+import {
+  BlockWrapper,
+  Decoration,
+  EditorView,
+  keymap,
+  ViewPlugin,
+  type ViewUpdate,
+} from '@codemirror/view';
 
 const SCROLL_CLASS = 'cm-md-code-scroll';
 
@@ -20,6 +27,42 @@ export const codeScrollWrapper = (index: number): BlockWrapper =>
     tagName: 'div',
     attributes: { class: SCROLL_CLASS, 'data-code-block': String(index) },
   });
+
+/** A line this long is one CodeMirror may leave most of out of the DOM, with a
+ *  spacer in its place sized for a wrapped line, not a scrolling one. */
+const LONGEST_SCROLLED = 20_000;
+
+/** The columns of the longest of a block's lines, or null when one is too
+ *  long to scroll: that block wraps. */
+export const codeWidth = (
+  doc: Text,
+  first: number,
+  last: number,
+  tabSize: number,
+): number | null => {
+  let longest = 0;
+  for (let n = first; n <= last; n++) {
+    const { text } = doc.line(n);
+    if (text.length >= LONGEST_SCROLLED) return null;
+    longest = Math.max(longest, countColumn(text, tabSize));
+  }
+  return longest;
+};
+
+/**
+ * A block's width in characters, set on each of its lines; the CSS turns it
+ * into a minimum width. CodeMirror keeps only the lines near the screen in the
+ * DOM, so once the longest had left it the box would narrow under the reader
+ * and lose its place sideways. In steps of eight, and never more than the
+ * longest line has, so typing seldom changes it and it never makes room for
+ * text that is not there.
+ */
+export const codeColumns = (longest: number): Decoration | null => {
+  const columns = Math.floor(longest / 8) * 8;
+  return columns
+    ? Decoration.line({ attributes: { style: `--mdr-code-columns: ${columns}` } })
+    : null;
+};
 
 /** The scroll box a position's line is in, or null outside fenced code. */
 const scrollBoxAt = (view: EditorView, pos: number): HTMLElement | null => {
@@ -50,7 +93,10 @@ const revealInCode = EditorView.scrollHandler.of((view, range) => {
   caret.setStart(node, offset);
   const at = caret.getClientRects()[0];
   // An empty line: the caret is at the block's start.
-  if (!at) return false;
+  if (!at) {
+    view.plugin(keepScroll)?.keep(box);
+    return false;
+  }
   const lineEl = box.querySelector('.cm-line');
   const pad = lineEl ? parseFloat(getComputedStyle(lineEl).paddingLeft) : 0;
   const edge = box.getBoundingClientRect();
@@ -60,27 +106,112 @@ const revealInCode = EditorView.scrollHandler.of((view, range) => {
   const right = edge.left + (box.clientWidth - pad) * scale;
   if (at.left < left) box.scrollLeft -= (left - at.left) / scale;
   else if (at.right > right) box.scrollLeft += (at.right - right) / scale;
+  view.plugin(keepScroll)?.keep(box);
   return false;
 });
 
+/** Where the code of the block in `box` starts, though its first lines may
+ *  not be in the DOM. */
+const blockStart = (view: EditorView, box: HTMLElement): number => {
+  const at = view.posAtDOM(box, 0);
+  let start = at;
+  for (const source of view.state.facet(EditorView.blockWrappers))
+    (typeof source === 'function' ? source(view) : source).between(at, at, (from) => {
+      start = from;
+    });
+  return start;
+};
+
 /**
+ * What a block scrolling sideways needs beyond the browser's own scroll.
+ *
  * The caret and the selection are drawn on layers of their own, placed when
  * the text or the selection changes, so they would stay behind while a code
  * block scrolls under them. Setting the same selection again places them.
+ *
+ * What has scrolled off a block's left edge would be drawn over the page's
+ * margin, so the scroller is marked while the selection is in such a block
+ * and the CSS cuts the layers there. Only then: a heading's hashes sit in
+ * that margin, and take the caret too.
+ *
+ * CodeMirror drops a block's element once it is far off screen, and hands it
+ * to another block when one is added above, so each block's scroll position
+ * is kept here, by its place in the text, and put back.
  */
-const redrawOnScroll = ViewPlugin.define((view) => {
-  const onScroll = (e: Event) => {
+class CodeScroll {
+  /** Scroll positions by where the block starts. */
+  private lefts = new Map<number, number>();
+  /** The block each element last stood for. */
+  private blocks = new Map<HTMLElement, number>();
+  private readonly view: EditorView;
+
+  constructor(view: EditorView) {
+    this.view = view;
+    // Capture: a scroll event does not bubble.
+    view.contentDOM.addEventListener('scroll', this.onScroll, true);
+    view.requestMeasure(this.measure);
+  }
+
+  destroy() {
+    this.view.contentDOM.removeEventListener('scroll', this.onScroll, true);
+  }
+
+  update(u: ViewUpdate) {
+    if (u.docChanged) {
+      const mapped = (at: number) => u.changes.mapPos(at, -1);
+      this.lefts = new Map([...this.lefts].map(([at, left]) => [mapped(at), left]));
+      this.blocks = new Map([...this.blocks].map(([box, at]) => [box, mapped(at)]));
+    }
+    if (u.docChanged || u.selectionSet || u.viewportChanged) this.view.requestMeasure(this.measure);
+  }
+
+  /** Takes a block's scroll position as the one to keep. */
+  keep(box: HTMLElement) {
+    const at = blockStart(this.view, box);
+    this.blocks.set(box, at);
+    this.lefts.set(at, box.scrollLeft);
+  }
+
+  private onScroll = (e: Event) => {
     const box = e.target;
     if (!(box instanceof HTMLElement) || !box.classList.contains(SCROLL_CLASS)) return;
+    const { view } = this;
+    // An element just handed to another block still has the old one's.
+    if (this.blocks.get(box) !== blockStart(view, box)) return;
+    this.keep(box);
     const { selection } = view.state;
     if (view.composing) return;
     if (selection.main.empty && scrollBoxAt(view, selection.main.head) !== box) return;
     view.dispatch({ selection });
   };
-  // Capture: a scroll event does not bubble.
-  view.contentDOM.addEventListener('scroll', onScroll, true);
-  return { destroy: () => view.contentDOM.removeEventListener('scroll', onScroll, true) };
-});
+
+  private readonly measure = {
+    key: this,
+    read: () => {
+      const { view } = this;
+      const boxes = [...view.contentDOM.querySelectorAll<HTMLElement>(`.${SCROLL_CLASS}`)].map(
+        (box) => {
+          const from = blockStart(view, box);
+          const known = this.blocks.get(box) === from;
+          const left = known ? box.scrollLeft : (this.lefts.get(from) ?? 0);
+          return { box, from, left, to: view.posAtDOM(box, box.childNodes.length) };
+        },
+      );
+      this.blocks = new Map(boxes.map(({ box, from }) => [box, from]));
+      const cut = boxes.some(
+        ({ from, to, left }) =>
+          left > 0 && view.state.selection.ranges.some((r) => r.from <= to && r.to >= from),
+      );
+      return { boxes, cut };
+    },
+    write: ({ boxes, cut }: { boxes: { box: HTMLElement; left: number }[]; cut: boolean }) => {
+      for (const { box, left } of boxes) if (box.scrollLeft !== left) box.scrollLeft = left;
+      this.view.scrollDOM.toggleAttribute('data-code-scrolled', cut);
+    },
+  };
+}
+
+const keepScroll = ViewPlugin.fromClass(CodeScroll);
 
 /**
  * Home and End go to the ends of the line the reader sees, which CodeMirror
@@ -118,4 +249,4 @@ const lineEdgeKeys = Prec.high(
   ]),
 );
 
-export const codeScroll = (): Extension => [revealInCode, redrawOnScroll, lineEdgeKeys];
+export const codeScroll = (): Extension => [revealInCode, keepScroll, lineEdgeKeys];

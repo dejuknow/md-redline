@@ -3262,6 +3262,10 @@ const LAYOUT_DOC = [
   `  - Second k08 ${RUN_ON} k09`,
   `    - Third k10 ${RUN_ON} k11`,
   `      - Fourth k12 ${RUN_ON} k13`,
+  `        - Level 5`,
+  `          - Level 6`,
+  `            - Level 7`,
+  `              - Level 8 k35 ${RUN_ON} k36`,
   `  - Back k14 ${RUN_ON} k15`,
   '',
   '1. One k16',
@@ -3303,7 +3307,7 @@ for (const proseSize of ['small', 'default', 'large'] as const) {
     await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     const reading = await taggedRuns(page, '[data-doc-page]');
-    expect(Object.keys(reading)).toHaveLength(34);
+    expect(Object.keys(reading)).toHaveLength(36);
     await pencil(page).click();
     await expect(editor(page)).toBeVisible();
     await page.waitForTimeout(500);
@@ -3353,6 +3357,32 @@ test('a caret put in frontmatter shows its fences and moves nothing', async ({ p
   await expect
     .poll(() => readFileSync(FIXTURE, 'utf-8'))
     .toContain('---\ntitle: One\nstatus: drafted\nowner: me\n---\n\n# Notes');
+});
+
+test('deleting back from text under the frontmatter shows its hidden fence and saves nothing', async ({
+  page,
+}) => {
+  const doc = '---\ntitle: One\n---\nBody text.\n\n# Notes\n';
+  writeFileSync(FIXTURE, doc);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  const fence = editor(page).locator('.cm-md-frontmatter-close');
+  const body = editor(page).locator('.cm-line', { hasText: 'Body text.' });
+  await body.click();
+  await page.keyboard.press('Home');
+  // Backspace joins nothing onto frontmatter; a word delete goes to the fence.
+  await page.keyboard.press('Backspace');
+  await expect(fence).toHaveClass(/cm-md-frontmatter-fence-hidden/);
+  await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Backspace' : 'Control+Backspace');
+  await expect(fence).not.toHaveClass(/cm-md-frontmatter-fence-hidden/);
+  // Something to save: the only change that reaches the file.
+  await body.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' More.');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toBe(doc.replace('Body text.', 'Body text. More.'));
 });
 
 test('a code line longer than the column scrolls in edit mode, and the caret stays in view', async ({
@@ -3406,6 +3436,85 @@ test('a code line longer than the column scrolls in edit mode, and the caret sta
   await expect.poll(async () => (await form.boundingBox())!.x).toBeGreaterThanOrEqual(page0!.x);
   // Home went to the indent's end first, so the two spaces are not selected.
   expect(await page.evaluate(() => getSelection()!.toString())).toBe(`${LONG_CODE}//end`);
+});
+
+test('a tall code block keeps its sideways scroll once its longest line is far away', async ({
+  page,
+}) => {
+  const tabbed = `\t${LONG_CODE.replaceAll(' ', '\t')}`;
+  const short = Array.from({ length: 300 }, (_, i) => `line${i}();`);
+  writeFileSync(FIXTURE, ['# Notes', '', '```js', tabbed, ...short, '```', ''].join('\n'));
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  const box = editor(page).locator('.cm-md-code-scroll');
+  await box.evaluate((el) => (el.scrollLeft = 300));
+  await expect(editor(page)).toContainText('option0');
+  await box.evaluate((el) => {
+    let up = el.parentElement!;
+    while (up.scrollHeight <= up.clientHeight || getComputedStyle(up).overflowY === 'visible')
+      up = up.parentElement!;
+    up.scrollTop = 5000;
+  });
+  await expect(editor(page)).not.toContainText('option0');
+  await expect.poll(() => box.evaluate((el) => el.scrollLeft)).toBe(300);
+});
+
+test("the caret shows in the margin after a new heading's hashes, and not there from scrolled-off code", async ({
+  page,
+}) => {
+  writeFileSync(FIXTURE, `# Notes\n\n## Part\n\n\`\`\`js\n${LONG_CODE}\n\`\`\`\n`);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  // How far left of its column the caret's layer draws, and where the caret is.
+  const layer = () =>
+    page.evaluate(() => {
+      const caret = document.querySelector('.cm-cursor-primary')!;
+      const clip = getComputedStyle(caret.parentElement!).clipPath.match(/-?[\d.]+/g)!;
+      const column = document.querySelector('.cm-content')!.getBoundingClientRect().left;
+      const offset = caret.getBoundingClientRect().left - column;
+      return { offset, shown: offset >= Number(clip.at(-1)) };
+    });
+  await editor(page).locator('.cm-line', { hasText: 'Part' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('##');
+  await expect.poll(async () => (await layer()).offset).toBeLessThan(-5);
+  expect((await layer()).shown).toBe(true);
+  // The code's start scrolled off to the left: the caret there is cut.
+  await editor(page)
+    .locator('.cm-line', { hasText: 'option0' })
+    .click({ position: { x: 30, y: 8 } });
+  await editor(page)
+    .locator('.cm-md-code-scroll')
+    .evaluate((el) => (el.scrollLeft = 200));
+  await expect.poll(async () => (await layer()).offset).toBeLessThan(-50);
+  await expect.poll(async () => (await layer()).shown).toBe(false);
+});
+
+test('a changed code line shows its diff bar and does not make the block scroll', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  // The helper that takes the snapshot comments on "OAuth 2.0".
+  writeFileSync(FIXTURE, '# Notes\n\nOAuth 2.0\n\n```js\none();\ntwo();\n```\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await takeSnapshotViaHandoff(page, context, browserName);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'two();' });
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' // more');
+  await page.locator('button[title="Show diff"]').click();
+  await expect(line).toHaveClass(/cm-diff-modified/);
+  const box = await editor(page)
+    .locator('.cm-md-code-scroll')
+    .evaluate((el) => ({ over: el.scrollWidth - el.clientWidth, left: el.scrollLeft }));
+  expect(box).toEqual({ over: 0, left: 0 });
+  expect(await line.evaluate((el) => getComputedStyle(el, '::after').left)).toBe('0px');
 });
 
 const HIDDEN_DOC = [

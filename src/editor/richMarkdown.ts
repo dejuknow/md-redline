@@ -41,7 +41,7 @@ import { frontmatterKeys } from '../lib/frontmatter-keys';
 import { isUndefinedReference, linkTail } from './linkRefs';
 import { markersIn } from './comments';
 import { frontmatterLines } from './frontmatter';
-import { codeScroll, codeScrollWrapper } from './codeScroll';
+import { codeColumns, codeScroll, codeScrollWrapper, codeWidth } from './codeScroll';
 import {
   commentVisibility,
   type HiddenComment,
@@ -396,6 +396,84 @@ function deletionTarget(state: EditorState, forward: boolean): Span | null {
   return { from: line.from + findClusterBreak(line.text, head - line.from, false), to: head };
 }
 
+/** Whether `line` is the frontmatter's fence line, or holds a code block's
+ *  (a list item can open with one). */
+export function isFenceLine(state: EditorState, line: Line): boolean {
+  const fm = frontmatterLines(state.doc);
+  if (fm && line.number <= fm.to) return line.number === fm.from || line.number === fm.to;
+  let fence = false;
+  richTree(state).iterate({
+    from: line.from,
+    to: line.to,
+    enter: (n) => {
+      if (n.name === 'CodeMark' && n.node.parent?.name === 'FencedCode' && n.from >= line.from)
+        fence = true;
+      return !fence;
+    },
+  });
+  return fence;
+}
+
+/** Whether a delete from the caret would take part of a fence line, or join
+ *  the caret's line onto one. */
+function deletesFence(state: EditorState, way: 'back' | 'forward'): boolean {
+  const { head } = state.selection.main;
+  const line = state.doc.lineAt(head);
+  if (isFenceLine(state, line)) return true;
+  if (way === 'back')
+    return (
+      head === line.from && line.number > 1 && isFenceLine(state, state.doc.line(line.number - 1))
+    );
+  return (
+    head === line.to &&
+    line.number < state.doc.lines &&
+    isFenceLine(state, state.doc.line(line.number + 1))
+  );
+}
+
+/**
+ * A deletion from a caret outside a block that would change one of its hidden
+ * fence lines (Backspace, or a word or line delete, in text straight below
+ * it; a forward one straight above) goes to the fence instead, which shows
+ * it, as keepHiddenComments does for a comment.
+ */
+const keepHiddenFences = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || !tr.isUserEvent('delete') || tr.effects.length) return tr;
+  const { startState: start } = tr;
+  const { main, ranges } = start.selection;
+  if (ranges.length > 1 || !main.empty) return tr;
+  const { head } = main;
+  const focused = start.field(focusField) && !start.field(revealField).quiet;
+  const fences: Line[] = [];
+  const add = (from: number, to: number, lines: Line[]) => {
+    if (!(focused && head >= from && head <= to)) fences.push(...lines);
+  };
+  const { doc } = start;
+  const fm = frontmatterLines(doc);
+  if (fm) add(0, doc.line(fm.to).to, [doc.line(fm.from), doc.line(fm.to)]);
+  tr.changes.iterChangedRanges((fromA, toA) => {
+    richTree(start).iterate({
+      from: fromA,
+      to: toA,
+      enter: (n) => {
+        if (n.name !== 'FencedCode') return;
+        const marks = n.node.getChildren('CodeMark').map((m) => doc.lineAt(m.from));
+        add(n.from, n.to, marks);
+        return false;
+      },
+    });
+  });
+  const hit = fences.find(
+    (line) => tr.newDoc.lineAt(tr.changes.mapPos(line.from, 1)).text !== line.text,
+  );
+  if (!hit) return tr;
+  return {
+    selection: { anchor: head > hit.from ? hit.to : hit.from },
+    scrollIntoView: true,
+    userEvent: 'select',
+  };
+});
+
 /** Whether `range` lies in syntax the decorations hide per span. */
 function hidesInline(state: EditorState, range: Span): boolean {
   const tree = richTree(state);
@@ -515,6 +593,14 @@ class RevealGuard {
         )
       )
         return true;
+      // The same at a fence, where keepHiddenFences left the first press.
+      if (
+        ranges.length === 1 &&
+        main.empty &&
+        at === (way === 'back' ? line.to : line.from) &&
+        isFenceLine(view.state, line)
+      )
+        return true;
     }
     if (!view.dom.isConnected || !view.state.field(revealField).quiet) return false;
     // A modifier on its own at a hidden comment's edge is the start of a key,
@@ -525,6 +611,12 @@ class RevealGuard {
     const single = view.state.selection.ranges.length === 1 && main.empty;
     const comments = single ? hiddenComments(view.state).filter(atComment) : [];
     if (comments.length && MODIFIER_KEYS.has(e.key)) return false;
+    // Quiet entry hides the fences, so a delete that would break one only
+    // shows it.
+    if (way && single && deletesFence(view.state, way)) {
+      view.dispatch({ effects: setRevealFreeze.of({ quiet: false }) });
+      return true;
+    }
     const charWay = charDeleteWay(e);
     const del = charWay !== null;
     const target = del ? deletionTarget(view.state, charWay === 'forward') : null;
@@ -1284,8 +1376,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // The rendered pre sets its strut at 0.875em but the code inside
           // at text-sm (0.875rem, 1.25rem line height). The line carries the
           // strut; this mark gives the text the code element's own metrics.
-          const codeText = node.getChild('CodeText');
-          if (codeText) {
+          // One node, or one a line where the lines are indented (in a list
+          // item) or quoted.
+          const codeTexts = node.getChildren('CodeText');
+          for (const codeText of codeTexts) {
             for (let pos = codeText.from; pos <= codeText.to; ) {
               const line = state.doc.lineAt(pos);
               const from = Math.max(line.from, codeText.from);
@@ -1295,16 +1389,31 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               if (line.to >= codeText.to) break;
               pos = line.to + 1;
             }
+          }
+          if (codeTexts.length) {
             // A long line scrolls, as in the rendered pre. Not in a quote,
             // whose lines carry its rule and its margin marks: there it wraps.
-            const first = state.doc.lineAt(codeText.from);
-            if (!lineDecos.get(first.from)?.includes('cm-md-quote'))
-              wrappers.push(codeScrollWrapper(wrappers.length).range(first.from, codeText.to));
+            const first = state.doc.lineAt(codeTexts[0].from);
+            const last = state.doc.lineAt(codeTexts[codeTexts.length - 1].to);
+            const longest = lineDecos.get(first.from)?.includes('cm-md-quote')
+              ? null
+              : codeWidth(state.doc, first.number, last.number, state.tabSize);
+            if (longest !== null) {
+              wrappers.push(codeScrollWrapper(wrappers.length).range(first.from, last.to));
+              const width = codeColumns(longest);
+              if (width)
+                for (let i = first.number; i <= last.number; i++)
+                  decos.push(width.range(state.doc.line(i).from));
+            }
           }
           addLineClass(n.from, 'cm-md-fence');
           addLineClass(n.from, 'cm-md-fence-open');
-          addLineClass(n.to, 'cm-md-fence');
-          addLineClass(n.to, 'cm-md-fence-close');
+          // A fence left open has no closing line, only code to its end.
+          const closed = node.getChildren('CodeMark').length > 1;
+          if (closed) {
+            addLineClass(n.to, 'cm-md-fence');
+            addLineClass(n.to, 'cm-md-fence-close');
+          }
           // The rendered view never shows the fences. They collapse to the
           // code slab's padding until the cursor is inside the block, bar the
           // caret edit mode opens with: showing them there would move the page
@@ -1312,7 +1421,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           const inside = state.selection.ranges.some((r) => r.from <= n.to && r.to >= n.from);
           if (!(focused && !quiet && inside)) {
             addLineClass(n.from, 'cm-md-fence-hidden');
-            addLineClass(n.to, 'cm-md-fence-hidden');
+            if (closed) addLineClass(n.to, 'cm-md-fence-hidden');
           }
           return true;
         }
@@ -1385,7 +1494,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             // number of spaces, which is what the rendered view indents by.
             let depth = 0;
             for (let p = node.parent; p; p = p.parent) if (p.name === 'ListItem') depth++;
-            addLineClass(n.from, `cm-md-indent-${Math.min(depth, 6)}`);
+            addLineClass(n.from, `cm-md-indent-${Math.min(depth, 9)}`);
             const lineStart = state.doc.lineAt(mark.from).from;
             if (depth > 0 && mark.from > lineStart) {
               // The leading spaces become one spacer the width of the rendered
@@ -1414,7 +1523,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               ) {
                 const cont = state.doc.line(ln);
                 addLineClass(cont.from, 'cm-md-li-cont');
-                addLineClass(cont.from, `cm-md-indent-${Math.min(depth, 6)}`);
+                addLineClass(cont.from, `cm-md-indent-${Math.min(depth, 9)}`);
                 // In a quote, past its parsed `>` marks (not a `>` in the
                 // text) and the space the last one hides.
                 let quote = 0;
@@ -2988,6 +3097,7 @@ export function richMarkdown(): Extension {
     revealField,
     revealGuard,
     keepHiddenComments,
+    keepHiddenFences,
     richPlugin,
     EditorView.atomicRanges.of((view) => view.plugin(richPlugin)?.atomic ?? Decoration.none),
     EditorView.blockWrappers.of((view) => view.plugin(richPlugin)?.wrappers ?? RangeSet.empty),

@@ -4152,7 +4152,8 @@ its fences. The first key ends
 quiet before its command runs, so a deletion never takes syntax the
 reader cannot see: a plain Backspace or Delete that would remove a hidden
 character (Backspace right after a link's hidden `[`) only reveals and is
-swallowed, one that removes a visible character ends quiet in its own
+swallowed (so is a delete that would break or join a hidden fence line,
+`deletesFence`), one that removes a visible character ends quiet in its own
 edit, and any other key ends it in the keydown (`RevealGuard`). The page
 does not move.
 Coming back to a tab left in edit mode does not take focus (a keystroke
@@ -5112,7 +5113,22 @@ Architecture, all under `src/editor/`:
   its own content, so this brings the caret, a search hit or a jump target
   into view itself, redraws the caret and selection as the box scrolls, and
   gives Home and End the ends of the whole line, not of its visible part.
-  Not handled: dragging a selection past the box's edge does not scroll it.
+  CodeMirror also drops a box's element far off screen, and reuses it for
+  another block when one is added above, so each block's sideways position is
+  kept by its place in the text and put back; `--mdr-code-columns` holds the
+  box's width while its longest line is out of the DOM. The caret and
+  selection layers are cut at the column's sides, on the left only while the
+  selection is in a block scrolled sideways (`data-code-scrolled`): a heading's
+  hashes sit in that margin and the caret goes there as they are typed.
+  A block with a line of 20,000 characters or more wraps, since CodeMirror
+  leaves most of such a line out of the DOM and sizes its spacer for wrapped
+  text. Not handled: dragging a selection past the box's edge does not scroll
+  it, and a changed line's diff bar scrolls away with its line (the tint
+  stays).
+- `keepHiddenFences` (richMarkdown.ts): a delete from a caret outside a code
+  block or the frontmatter that would change one of its hidden fence lines
+  (text straight below it, Backspace or a word or line delete) moves the caret
+  to the fence, which shows it, and deletes nothing.
 - `richMarkdown.ts`: reveals syntax on the cursor's line only and assigns
   per-construct line classes (`cm-md-h1`, `cm-md-quote`, `cm-md-source`, ...)
   plus the spacing classes that depend on a line's neighbours

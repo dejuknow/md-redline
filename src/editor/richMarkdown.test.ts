@@ -10,6 +10,7 @@ import {
   richMarkdown,
   setFocus,
   frontmatterLines,
+  isFenceLine,
   listSpacing,
   buildRichDecorations,
   markOpenLine,
@@ -137,6 +138,62 @@ describe('richMarkdown', () => {
     expect(hidden()).toBe(2);
     v.dispatch({ selection: { anchor: 6 }, userEvent: 'select' });
     expect(hidden()).toBe(0);
+    v.destroy();
+  });
+  it.each([
+    ['Backspace', '---\ntitle: x\n---\n\ntext', 4],
+    ['Delete', '---\ntitle: x\n---\n\ntext', 12],
+    ['Backspace', '```js\ncode\n```', 6],
+    ['Delete', '```js\ncode\n```', 10],
+    // A caret carried in from the raw view can be on the fence itself.
+    ['Backspace', '```js\ncode\n```', 14],
+    ['Backspace', '- ```js\n  code\n  ```', 8],
+  ])('a first %s that would break a hidden fence only shows it (%j at %i)', (key, doc, at) => {
+    const v = make(doc);
+    v.dispatch({ effects: [setFocus.of(true), quietReveal()], selection: { anchor: at } });
+    const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    v.contentDOM.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    expect(v.state.doc.toString()).toBe(doc);
+    expect(
+      v.contentDOM.querySelector('.cm-md-fence-hidden, .cm-md-frontmatter-fence-hidden'),
+    ).toBeNull();
+    v.destroy();
+  });
+  it('knows a fence line from any other', () => {
+    const v = make('---\na: b\n---\n\n- ```js\n  x\n  ```\n\nA `chip`.\n\n> ~~~\n> y\n> ~~~');
+    const fences = [];
+    for (let n = 1; n <= v.state.doc.lines; n++)
+      if (isFenceLine(v.state, v.state.doc.line(n))) fences.push(n);
+    expect(fences).toEqual([1, 3, 5, 7, 11, 13]);
+    v.destroy();
+  });
+  it('leaves a fence left open without a closing line', () => {
+    const v = make('```\none\ntwo');
+    expect(v.contentDOM.querySelectorAll('.cm-md-fence-hidden')).toHaveLength(1);
+    expect(v.contentDOM.querySelectorAll('.cm-md-code-scroll > .cm-line')).toHaveLength(2);
+    v.destroy();
+  });
+  it('wraps a code block with a line too long for CodeMirror to keep whole', () => {
+    const v = make(`\`\`\`\nshort\n${'x '.repeat(10_000)}\n\`\`\``);
+    expect(v.contentDOM.querySelector('.cm-md-code-scroll')).toBeNull();
+    v.destroy();
+  });
+  it('puts every line of a fence in a list item in its scroll box', () => {
+    const v = make('- item\n\n  ```js\n  one\n  two\n\n  three\n  ```');
+    const box = v.contentDOM.querySelector('.cm-md-code-scroll')!;
+    expect([...box.children].map((l) => l.textContent!.trim())).toEqual([
+      'one',
+      'two',
+      '',
+      'three',
+    ]);
+    v.destroy();
+  });
+  it("sets a code block's width on its lines, so it outlives its longest line", () => {
+    const v = make(`\`\`\`\n${'y'.repeat(100)}\nx\n\`\`\``);
+    const lines = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-md-code-scroll > .cm-line')];
+    expect(lines.map((l) => l.style.getPropertyValue('--mdr-code-columns'))).toEqual(['96', '96']);
     v.destroy();
   });
   it('puts the code lines of a fence, not its fences, in one scroll box', () => {

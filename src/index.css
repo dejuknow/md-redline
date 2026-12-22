@@ -2089,6 +2089,9 @@ body {
 .mdr-live-editor .cm-md-indent-4 { --mdr-nest: 4; }
 .mdr-live-editor .cm-md-indent-5 { --mdr-nest: 5; }
 .mdr-live-editor .cm-md-indent-6 { --mdr-nest: 6; }
+.mdr-live-editor .cm-md-indent-7 { --mdr-nest: 7; }
+.mdr-live-editor .cm-md-indent-8 { --mdr-nest: 8; }
+.mdr-live-editor .cm-md-indent-9 { --mdr-nest: 9; }
 .mdr-live-editor .cm-md-bullet {
   display: inline-block;
   width: 2em;
@@ -2205,10 +2208,22 @@ body {
 /* The code text's box (.cm-md-code-text) makes a line of small prose a pixel
    taller than its line height. A blank line has no text, so it is set. */
 [data-prose-size='small'] .mdr-live-editor .cm-md-code-scroll > .cm-line { min-height: 1.375rem; }
+/* A block keeps its longest line's width when CodeMirror has that line
+   out of the DOM (codeColumns): 0.6em is the mono font's advance, at the code
+   text's size. */
+.mdr-live-editor .cm-md-code-scroll > .cm-line {
+  min-width: calc(var(--mdr-code-columns, 0) * 0.6 * 0.875rem + 2 * 1.143em);
+}
+/* A changed line's diff bar and tint stay inside the box: past its sides the
+   bar would be cut off and the tint would make every block scroll. */
+.mdr-live-editor .cm-md-code-scroll > :is(.cm-diff-added, .cm-diff-modified)::after { left: 0; right: 0; }
 /* The caret and the selection are drawn on layers over the whole page, at
    the text's own place: past a scrolled block's edge they would run over the
-   page's margin. Cut at the column's sides only (the 3px is the caret's). */
-.mdr-live-editor .cm-layer { width: 100%; clip-path: inset(-100000px -3px); }
+   page's margin. Cut at the column's sides only (the 3px is the caret's),
+   and on the left only while the selection is in a block scrolled away from
+   there: a heading's hashes, in that margin, take the caret too. */
+.mdr-live-editor .cm-layer { width: 100%; clip-path: inset(-10000000px -3px -10000000px -10000px); }
+.mdr-live-editor [data-code-scrolled] > .cm-layer { clip-path: inset(-10000000px -3px); }
 /* The code element inside the rendered pre is text-sm; the line above keeps
    the pre's 0.875em strut so the line boxes still match. */
 .mdr-live-editor .cm-md-code-text {
@@ -2419,7 +2434,7 @@ body {
    lines already draw (a heading's top padding, a quote's 0.35em, a hidden
    fence's border, a rule's padding). richMarkdown.ts computes it per line
    (blankGap) and sets --mdr-gap inline; the default above is a paragraph
-   gap, for a blank line next to frontmatter, raw HTML or another blank. */
+   gap, for a blank line next to raw HTML or another blank. */
 /* The typography plugin's `h2 + *`, `h3 + *` and `h4 + *` rule: a heading
    (h3 and smaller) right after one of those takes no top margin. */
 .mdr-live-editor .cm-md-h-flush { padding-top: 0; }
@@ -2448,6 +2463,9 @@ body {
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-4 { padding-left: 10em; }
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-5 { padding-left: 12em; }
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-6 { padding-left: 14em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-7 { padding-left: 16em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-8 { padding-left: 18em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-9 { padding-left: 20em; }
 /* A list in a quote: the quote's own inset (1em and its rule) comes first. */
 .mdr-live-editor .cm-md-quote.cm-md-li { padding-left: calc((1 + var(--mdr-hang)) * 1em + 0.25rem); }
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-0 { padding-left: calc(3em + 0.25rem); }
@@ -2457,6 +2475,9 @@ body {
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-4 { padding-left: calc(11em + 0.25rem); }
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-5 { padding-left: calc(13em + 0.25rem); }
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-6 { padding-left: calc(15em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-7 { padding-left: calc(17em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-8 { padding-left: calc(19em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-9 { padding-left: calc(21em + 0.25rem); }
 /* A loose list (a blank line between items, or between two blocks in one)
    sets every item's text as a paragraph, at the paragraph's line height;
    richMarkdown.ts gives each item its gap above (the paragraphs' margins)
