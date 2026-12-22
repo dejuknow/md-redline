@@ -2405,22 +2405,27 @@ body {
   background-color: color-mix(in srgb, var(--theme-comment-underline) 22%, transparent);
 }
 /* The typography plugin gives every img a 2em margin; CodeMirror's zero-width
-   widget buffers are imgs, so they inflated each decorated line. */
-.mdr-live-editor img.cm-widgetBuffer { margin: 0; display: inline; vertical-align: top; height: 0; }
-/* A drawn image is a block, as every image is on the page (preflight), so it
-   splits its line. The empty bits CodeMirror puts beside a widget (its caret
-   buffers, a hidden mark's empty span) would then each hold a line box of
-   their own, the line's height, where the reading view has nothing. Out of
-   the flow they keep their place for the caret and take no room. The join a
-   soft break draws as a space would open the line after the image with it;
-   the reading view drops that space. */
-.mdr-live-editor .cm-line:has(img.cm-md-image) img.cm-widgetBuffer { position: absolute; }
+   widget buffers are imgs, so they inflated each decorated line. In the flow
+   they also let a line break beside every hidden mark, where the reading view
+   has none: the ")" after a bold word could wrap alone. Out of it they keep
+   their place for the caret (which needs the inline display) and the text on
+   either side joins up. */
+.mdr-live-editor img.cm-widgetBuffer { position: absolute; margin: 0; display: inline; vertical-align: top; height: 0; }
+/* They were also all that gave a line of nothing but hidden marks its height
+   ("# " or "> " just typed, a quote's blank line). The empty span that stands
+   for each hidden mark does it now: an empty inline box holds a line open only
+   if it has an edge, so it gets one, of no width in sum and too thin to move
+   the caret, which is drawn at that edge. Not on a line holding a drawn image,
+   a block that splits its line: there each would hold an empty row of its own. */
+.mdr-live-editor .cm-line:not(:has(img.cm-md-image)) span[contenteditable='false']:not([class]):empty { padding-right: 0.1px; margin-right: -0.1px; }
 /* An image at the edge of a block, beside a blank line: the gap there takes
    over its margin (imageEdgeFlush), as the page collapses the two. */
 .mdr-live-editor img.cm-md-image-flush-top,
 .mdr-live-editor .cm-md-block-image.cm-md-image-flush-top img { margin-top: 0; }
 .mdr-live-editor img.cm-md-image-flush-bottom,
 .mdr-live-editor .cm-md-block-image.cm-md-image-flush-bottom img { margin-bottom: 0; }
+/* The join a soft break draws as a space would open the row after a drawn
+   image; the reading view drops that space. */
 .mdr-live-editor img.cm-md-image + .cm-md-soft-break,
 .mdr-live-editor img.cm-md-image + img.cm-widgetBuffer + .cm-md-soft-break { display: none; }
 /* An empty source line between blocks is a paragraph gap, not a full line
