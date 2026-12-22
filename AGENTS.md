@@ -154,6 +154,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/editor/LiveEditor.tsx`: the whole-document CodeMirror 6 editor edit mode swaps in for the rendered view
 - `src/editor/inlineImages.ts`: draws images inside a line in edit mode (a markdown image anywhere, an HTML `<img>` tag) as the reading view's own `<img>` (see Edit mode)
 - `src/editor/codeScroll.ts`: scrolls a fenced block with a long line sideways in edit mode, as the reading view does (see Edit mode)
+- `src/editor/readBlock.ts`: which rendered block an editor line belongs to, for keeping the reader's place on the switch back to reading (see Edit mode)
 - `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble
 - `src/editor/anchorWrapGaps.ts`: keeps a comment highlight off the space its words wrap at in edit mode (see Edit mode)
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
@@ -5404,7 +5405,7 @@ the pin.
 
 Toggling keeps the reader's place: `setEditMode` captures the block at the top
 of the viewport (rendered blocks carry `data-src-start`, clean-markdown offsets;
-the editor maps its top line through `rawToCleanOffset`) together with the
+the editor names the block its top line is in with `readBlockAt`) together with the
 container's scroll offset and the document page's height, and, once the other
 view mounts, restores it: `applyRenderedAnchor` (`src/lib/scroll-anchor.ts`)
 for the rendered view, and the editor's own mount effect (`initialAnchor` prop)
@@ -5427,7 +5428,13 @@ line up to a pixel off at the desktop app's zoom. Its offset is then
 wherever the other view's longer page puts it, usually between two steps of
 the zoom's scroll grid, so `scrollToExact` lands on the nearer step (it aims
 again past a short first landing and keeps the nearer of the two, which also
-suits an engine that snaps to the nearest step). The editor never anchors on
+suits an engine that snaps to the nearest step). The rendered view knows a place
+by its block (a list item or a quote is one block however much it holds), so
+the editor anchors on that block and its own top, not on the top line: a line
+far inside a nested list once put the list's first line at its place.
+`src/editor/readBlock.ts` works the block out from the marker-free text, by
+the same rules as the pipeline's `rehypeAnnotateSource`, so a change to what
+that annotates belongs there too. The editor never anchors on
 a frontmatter line: the box has no source of its own, so the switch back put
 the following heading at that line's place and the page jumped past the
 frontmatter. The editor reserves the reading view's height, walks the
