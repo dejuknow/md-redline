@@ -2246,6 +2246,120 @@ test('a document with frontmatter keeps its place on the switch and back', async
   }
 });
 
+// When the two pages differ in height the switch back goes by the block at the
+// top. The editor knows that place by its line, the reading view by its block:
+// the start of a list item once went where a line far inside it had been, and
+// an HTML block, which has no place there, gave its own to the next heading.
+// The long quote and code block start too far up for the editor to have drawn.
+test('the switch back keeps the place from inside every kind of block', async ({ page }) => {
+  test.setTimeout(120_000);
+  await resetTestAppState(page, { enableEditMode: true });
+  const lines = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i));
+  const filler = (name: string) => lines(5, (i) => `Filler ${name}${i} text.`).join('\n\n');
+  const marker = (id: string, anchor: string) =>
+    `<!-- @comment${JSON.stringify({ id, anchor, text: 'Hi', author: 'A', timestamp: '2026-01-01T00:00:00.000Z' })} -->`;
+  const parts = [
+    '# Title',
+    // Each marker's line is gone from the text the reading view has: enough of
+    // them that a place counted with their line breaks is in the next block.
+    lines(20, (i) => `${marker(`k${i}`, `Noted ${i}`)}\nNoted ${i}.`).join('\n\n'),
+    ['- Top item', ...lines(6, (i) => `  - Nested n${i}\n    - Deeper d${i}`)].join('\n'),
+    ['1. Loose item', ...lines(5, (i) => `   Loose para l${i}.`)].join('\n\n'),
+    ['> Quote start', ...lines(48, (i) => `> Quote para q${i}.`)].join('\n>\n'),
+    ['> - Quoted item', ...lines(5, (i) => `> - Quoted item u${i}`)].join('\n'),
+    ['```js', ...lines(76, (i) => `const c${i} = ${i};`), '```'].join('\n'),
+    lines(5, (i) => `Broken line b${i}`).join('  \n'),
+    ['| Head | Col |', '|---|---|', ...lines(6, (i) => `| Cell t${i} | x |`)].join('\n'),
+    '<div>\n' + lines(4, (i) => `<div>Html line h${i}</div>`).join('\n') + '\n</div>',
+    '## Heading after html',
+    '<table>\n' + lines(6, (i) => `<tr><td>Raw row r${i}</td></tr>`).join('\n') + '\n</table>',
+    ['- Marked item', marker('m', 'Marked m0'), ...lines(6, (i) => `  - Marked m${i}`)].join('\n'),
+    '```mermaid\nnot a diagram\n```',
+    ' - Indented one\n - Indented two\n   - Indented child',
+    '***',
+  ];
+  writeFileSync(
+    FIXTURE,
+    [
+      ...parts.map((p, i) => `${p}\n\n${filler(`f${i}x`)}`),
+      ...lines(30, (i) => `Tail ${i} text.`),
+    ].join('\n\n') + '\n',
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] h1')).toBeVisible({ timeout: 10_000 });
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator('.mermaid-error')).toBeVisible({ timeout: 15_000 });
+  await page.addStyleTag({
+    content:
+      '[data-doc-page]:not(:has([data-live-editor]))::after{content:"";display:block;height:40px}',
+  });
+  const scroller = page.locator('[data-doc-scroller]');
+  const moved: string[] = [];
+  for (const at of [
+    'Nested n4',
+    'Deeper d4',
+    'Loose para l3.',
+    'Quote para q3.',
+    'Quote para q45.',
+    'Quoted item u3',
+    'const c6 = 6;',
+    'const c72 = 72;',
+    'Broken line b3',
+    'Cell t3',
+    'Html line h2',
+    'Heading after html',
+    'Raw row r4',
+    'Marked m4',
+    'Indented two',
+    'Indented child',
+    'Mermaid error',
+    'Filler f15x0 text.',
+  ]) {
+    // The line's middle at the top edge: it straddles it in both views.
+    const place = () =>
+      page.evaluate(
+        (text) => {
+          const root = document.querySelector('[data-doc-page]')!;
+          const range = document.createRange();
+          const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          const own = [...text];
+          for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+            const host = n.parentElement!.closest('.cm-line, td, code, li, p, h2, div')!;
+            if (!host.textContent!.includes(text) || !n.textContent!.trim()) continue;
+            // Code is split into coloured pieces: its last one ends the line.
+            const at = n.textContent!.indexOf(text);
+            if (at < 0) continue;
+            range.setStart(n, at);
+            range.setEnd(n, at + own.length);
+            const r = range.getBoundingClientRect();
+            return (
+              (r.top + r.bottom) / 2 -
+              document.querySelector('[data-doc-scroller]')!.getBoundingClientRect().top
+            );
+          }
+          return null;
+        },
+        at.startsWith('const') ? at.split(' ')[1] + ' ' : at,
+      );
+    const y = await place();
+    expect(y, at).not.toBeNull();
+    await scroller.evaluate((el, by) => el.scrollBy({ top: by, behavior: 'instant' }), y!);
+    const reading = (await place())!;
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    const editing = (await place()) ?? NaN;
+    await pencil(page).click();
+    await expect(editor(page)).not.toBeVisible();
+    const back = (await place())!;
+    // Edit shows an HTML block as its source, which is another height, draws a
+    // comment's own line in a list, and words a diagram's error its own way.
+    if (!/^(Html|Raw|Marked|Mermaid)/.test(at) && !(Math.abs(editing - reading) < 1))
+      moved.push(`${at}: into Edit ${editing - reading}`);
+    if (!(Math.abs(back - reading) < 1)) moved.push(`${at}: back ${back - reading}`);
+  }
+  expect(moved).toEqual([]);
+});
+
 // The browser gives editable content line-break: after-white-space, and a
 // table widget in the editor inherited it: a wrapped line kept its last
 // space, the cell measured a few pixels wider than its column, and the table

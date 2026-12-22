@@ -72,9 +72,7 @@ import {
   anchorRange,
   commentAnchorRanges,
   markerRanges,
-  markersIn,
   moveGluedMarkers,
-  rawToCleanOffset,
   type Span,
 } from './comments';
 import { searchExtension, searchConfig, searchField } from './search';
@@ -93,6 +91,7 @@ import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import { keepMarkerLinesInParagraphs, softBreaks } from './softBreaks';
 import { tidyOpenLine } from './blockGaps';
+import { readBlockAt } from './readBlock';
 import { commentVisibility } from './hiddenComments';
 import type { HtmlCommentVisibility } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
@@ -318,19 +317,31 @@ const codeHighlight = HighlightStyle.define([
   { tag: [t.propertyName, t.attributeName], class: 'cm-tok-property' },
 ]);
 
+/** CodeMirror's synchronous layout pass: not in the public typings, but it is
+ *  what requestMeasure schedules. */
+function layoutPass(view: EditorView): void {
+  (view as unknown as { measure?: () => void }).measure?.();
+}
+
 /**
- * Screen y of the text on the line holding `pos`: the line block's top plus
- * the line's own top padding once it is rendered (headings and the first item
- * of a nested list pad above their text, and the rendered view measures the
- * text, not the padding).
+ * How far the text of the line holding `pos` sits below its line block's top:
+ * headings and the first item of a nested list pad above their text, and a
+ * hidden code fence stands in for its block's margin with a transparent
+ * border. The rendered view measures neither. Null while CodeMirror has the
+ * line out of the DOM.
  */
-function lineTextTop(view: EditorView, pos: number): number {
-  const block = view.lineBlockAt(pos);
-  let pad = 0;
-  const at = view.domAtPos(block.from).node;
+function lineInset(view: EditorView, pos: number): number | null {
+  const at = view.domAtPos(view.lineBlockAt(pos).from).node;
   const lineEl = (at instanceof Element ? at : at.parentElement)?.closest('.cm-line');
-  if (lineEl) pad = parseFloat(getComputedStyle(lineEl).paddingTop) || 0;
-  return view.documentTop + block.top + pad;
+  if (!lineEl) return null;
+  const style = getComputedStyle(lineEl);
+  return (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0);
+}
+
+/** Screen y of the text on the line holding `pos`. `undrawn` is the line's
+ *  inset for when it is out of the DOM. */
+function lineTextTop(view: EditorView, pos: number, undrawn = 0): number {
+  return view.documentTop + view.lineBlockAt(pos).top + (lineInset(view, pos) ?? undrawn);
 }
 
 // A line's leading block syntax, so the caret lands on the content when the
@@ -656,19 +667,20 @@ function restoreAnchor(
 ): void {
   const { cleanToRawOffset } = parseComments(view.state.doc.toString());
   const raw = Math.min(cleanToRawOffset(anchor.cleanPos), view.state.doc.length);
+  // The target's inset, read while the walk below has it drawn: the start of
+  // a long block is out of the DOM again once the reader is deep inside it.
+  let inset = 0;
   // A handed caret (caretRow) puts its own row at the offset, not its line's
   // top: a wrapped line can start above the viewport. Until that row is
   // drawn, the line's top stands in for it.
   const targetTop = (v: EditorView, pos: number) =>
-    (caretRow ? v.coordsAtPos(pos)?.top : undefined) ?? lineTextTop(v, pos);
+    (caretRow ? v.coordsAtPos(pos)?.top : undefined) ?? lineTextTop(v, pos, inset);
   const prev = scrollEl.style.scrollBehavior;
   scrollEl.style.scrollBehavior = 'auto';
   if (host) host.style.minHeight = `${anchor.contentHeight}px`;
-  // `measure` is CodeMirror's synchronous layout pass: not in the public
-  // typings, but it is what requestMeasure schedules. Each pass renders the
-  // lines at the current estimate and replaces their estimates, so a few
-  // passes converge before anything is painted.
-  const measure = () => (view as unknown as { measure?: () => void }).measure?.();
+  // Each pass renders the lines at the current estimate and replaces their
+  // estimates, so a few passes converge before anything is painted.
+  const measure = () => layoutPass(view);
   // CodeMirror guesses the height of every line it has never drawn, so the
   // document above the target is only an estimate, and correcting for it
   // leaves the target up to a pixel off where the rendered view had it (a
@@ -687,6 +699,7 @@ function restoreAnchor(
     scrollEl.scrollTop = y;
     measure();
     recordAnchorOffsets(view, anchors);
+    inset = lineInset(view, raw) ?? inset;
     if (y >= scrollEl.scrollHeight - scrollEl.clientHeight) break;
   }
   // With every line measured, the page comes out the height the reading
@@ -1415,32 +1428,55 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       const view = viewRef.current;
       if (!view) return null;
       const top = scrollEl.getBoundingClientRect().top;
-      let block = view.lineBlockAtHeight(top - view.documentTop);
-      // A blank or marker-only line straddling the edge has no counterpart
-      // in the rendered view; anchor on the first line below it that does.
-      // A marker in a code block is code, drawn in both views. Frontmatter
-      // is drawn there too, but as a box with no source of its own, so a
-      // line in it would anchor on whatever block follows and put that at
-      // this line's place: the page jumped down past the frontmatter.
-      // Read draws frontmatter of any length, so the scan is not capped
-      // here as it is for the decorations rebuilt on every change.
-      const fm = frontmatterLines(view.state.doc, Infinity);
-      const skipsAnchor = (line: Line) =>
-        line.text.trim() === '' ||
-        (!!fm && line.number <= fm.to) ||
-        (MARKER_ONLY_LINE.test(line.text) && !!markersIn(view.state, line.from, line.to)?.length);
-      while (block.to < view.state.doc.length && skipsAnchor(view.state.doc.lineAt(block.from))) {
-        block = view.lineBlockAt(block.to + 1);
-      }
-      const markers = markerRanges(view.state.doc.toString());
-      return {
-        cleanPos: rawToCleanOffset(block.from, markers),
-        offset: lineTextTop(view, block.from) - top,
+      const { doc } = view.state;
+      const edge = view.lineBlockAtHeight(top - view.documentTop);
+      // The rendered view knows a place by its block, not its line, so the
+      // anchor is the block the line is in, from the block's own top: a line
+      // far inside a list item once put the item's first line at its place.
+      // A blank line or a comment's own line has no block, and frontmatter is
+      // drawn as a box with no source of its own (of any length, so the scan
+      // is not capped here as it is for the decorations rebuilt on every
+      // change): there it is the first block below.
+      const raw = doc.toString();
+      const { cleanMarkdown, cleanToRawOffset } = parseComments(raw);
+      const fm = frontmatterLines(doc, Infinity);
+      const edgePos = rawToCleanPos(raw, edge.from);
+      const cleanPos =
+        readBlockAt(cleanMarkdown, edgePos, fm ? rawToCleanPos(raw, doc.line(fm.to).to) : 0) ??
+        edgePos;
+      const at = Math.min(cleanToRawOffset(cleanPos), doc.length);
+      const anchor: ScrollAnchor = {
+        cleanPos,
+        offset: lineTextTop(view, at) - top,
         scrollTop: scrollEl.scrollTop,
         contentHeight: view.contentDOM.getBoundingClientRect().height,
         pageHeight: pageHeightOf(scrollEl),
         pageTop: pageTopOf(scrollEl) ?? undefined,
       };
+      // The block's start can be out of the DOM (a long block, or one below a
+      // tall stretch of raw HTML), and so can the lines between it and the
+      // edge: drawn for a moment, with nothing painted in between, for the
+      // inset the offset lacks and the heights it only had estimates of.
+      const first = Math.min(at, edge.from);
+      const last = Math.max(at, edge.from);
+      if (first < view.viewport.from || last > view.viewport.to) {
+        const edgeTop = view.documentTop + edge.top - top;
+        const prev = scrollEl.style.scrollBehavior;
+        scrollEl.style.scrollBehavior = 'auto';
+        scrollEl.scrollTop += view.documentTop + view.lineBlockAt(first).top - top;
+        let inset = 0;
+        for (let passes = 0; passes < 40; passes += 1) {
+          layoutPass(view);
+          inset = lineInset(view, at) ?? inset;
+          if (view.viewport.to >= last) break;
+          scrollEl.scrollTop += Math.max(scrollEl.clientHeight, 200);
+        }
+        anchor.offset =
+          edgeTop + view.lineBlockAt(at).top - view.lineBlockAt(edge.from).top + inset;
+        scrollEl.style.scrollBehavior = prev;
+        restoreScrollTop(scrollEl, anchor);
+      }
+      return anchor;
     },
     anchorTops: (pageEl) => {
       const view = viewRef.current;

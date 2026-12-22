@@ -120,6 +120,19 @@ export function scrollToExact(
   return ok;
 }
 
+/** Every rendered block with a place in the source, and that place. A
+ *  diagram's error box keeps its own under another name (keepJumpRange). */
+function placedBlocks(proseEl: HTMLElement): { el: HTMLElement; start: number; end: number }[] {
+  return Array.from(
+    proseEl.querySelectorAll<HTMLElement>('[data-src-start], [data-jump-start]'),
+    (el) => ({
+      el,
+      start: Number(el.dataset.srcStart ?? el.dataset.jumpStart),
+      end: Number(el.dataset.srcEnd ?? el.dataset.jumpEnd),
+    }),
+  );
+}
+
 /** The rendered block straddling the container's top edge, or the first one
  *  below it. Nested blocks (a list item inside its list) win over their
  *  containers because they start later in the source. */
@@ -130,9 +143,8 @@ export function captureRenderedAnchor(
   const top = scrollEl.getBoundingClientRect().top;
   let straddling: { el: HTMLElement; start: number; top: number } | null = null;
   let below: { el: HTMLElement; start: number; top: number } | null = null;
-  for (const el of proseEl.querySelectorAll<HTMLElement>('[data-src-start]')) {
+  for (const { el, start } of placedBlocks(proseEl)) {
     const r = el.getBoundingClientRect();
-    const start = Number(el.dataset.srcStart);
     if (r.bottom <= top) continue;
     if (r.top <= top + 1) {
       if (!straddling || start > straddling.start) straddling = { el, start, top: r.top };
@@ -164,9 +176,7 @@ export function applyRenderedAnchor(
   let best: HTMLElement | null = null;
   let bestSpan = Infinity;
   let fallback: HTMLElement | null = null;
-  for (const el of proseEl.querySelectorAll<HTMLElement>('[data-src-start]')) {
-    const s = Number(el.dataset.srcStart);
-    const e = Number(el.dataset.srcEnd);
+  for (const { el, start: s, end: e } of placedBlocks(proseEl)) {
     if (s <= anchor.cleanPos && anchor.cleanPos < e && e - s < bestSpan) {
       best = el;
       bestSpan = e - s;
