@@ -1,4 +1,5 @@
 import { deleteToLineEnd, deleteToLineStart } from '@codemirror/commands';
+import { syntaxTree } from '@codemirror/language';
 import { countColumn, EditorSelection, type Extension, Prec, type Text } from '@codemirror/state';
 import {
   BlockWrapper,
@@ -162,7 +163,10 @@ class CodeScroll {
       this.lefts = new Map([...this.lefts].map(([at, left]) => [mapped(at), left]));
       this.blocks = new Map([...this.blocks].map(([box, at]) => [box, mapped(at)]));
     }
-    if (u.docChanged || u.selectionSet || u.viewportChanged) this.view.requestMeasure(this.measure);
+    // A parse finishing in the background can add boxes with none of these.
+    const parsed = syntaxTree(u.startState) !== syntaxTree(u.state);
+    if (u.docChanged || u.selectionSet || u.viewportChanged || parsed)
+      this.view.requestMeasure(this.measure);
   }
 
   /** Takes a block's scroll position as the one to keep. */
@@ -172,13 +176,21 @@ class CodeScroll {
     this.lefts.set(at, box.scrollLeft);
   }
 
+  /** Whether the block sits short of its kept position only because the box
+   *  is too narrow for it now, its longest line being out of the DOM. */
+  private narrowed(box: HTMLElement, at: number) {
+    const atEnd = box.scrollLeft + box.clientWidth >= box.scrollWidth - 1;
+    return atEnd && (this.lefts.get(at) ?? 0) > box.scrollLeft;
+  }
+
   private onScroll = (e: Event) => {
     const box = e.target;
     if (!(box instanceof HTMLElement) || !box.classList.contains(SCROLL_CLASS)) return;
     const { view } = this;
     // An element just handed to another block still has the old one's.
-    if (this.blocks.get(box) !== blockStart(view, box)) return;
-    this.keep(box);
+    const at = blockStart(view, box);
+    if (this.blocks.get(box) !== at) return;
+    if (!this.narrowed(box, at)) this.keep(box);
     const { selection } = view.state;
     if (view.composing) return;
     if (selection.main.empty && scrollBoxAt(view, selection.main.head) !== box) return;
@@ -192,7 +204,7 @@ class CodeScroll {
       const boxes = [...view.contentDOM.querySelectorAll<HTMLElement>(`.${SCROLL_CLASS}`)].map(
         (box) => {
           const from = blockStart(view, box);
-          const known = this.blocks.get(box) === from;
+          const known = this.blocks.get(box) === from && !this.narrowed(box, from);
           const left = known ? box.scrollLeft : (this.lefts.get(from) ?? 0);
           return { box, from, left, to: view.posAtDOM(box, box.childNodes.length) };
         },

@@ -1,4 +1,5 @@
 import {
+  Annotation,
   type ChangeSet,
   EditorState,
   type Extension,
@@ -431,11 +432,15 @@ function deletesFence(state: EditorState, way: 'back' | 'forward'): boolean {
   );
 }
 
+/** Marks the caret move that stood in for a delete at a hidden fence, so a
+ *  held key stops there (RevealGuard). */
+const stoppedAtFence = Annotation.define<boolean>();
+
 /**
- * A deletion from a caret outside a block that would change one of its hidden
- * fence lines (Backspace, or a word or line delete, in text straight below
- * it; a forward one straight above) goes to the fence instead, which shows
- * it, as keepHiddenComments does for a comment.
+ * A deletion from a caret that would change a hidden fence line (Backspace,
+ * or a word or line delete, in text straight below it; a forward one straight
+ * above; either from inside the block while quiet entry hides it) goes to the
+ * fence instead, which shows it, as keepHiddenComments does for a comment.
  */
 const keepHiddenFences = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || !tr.isUserEvent('delete') || tr.effects.length) return tr;
@@ -443,32 +448,39 @@ const keepHiddenFences = EditorState.transactionFilter.of((tr) => {
   const { main, ranges } = start.selection;
   if (ranges.length > 1 || !main.empty) return tr;
   const { head } = main;
-  const focused = start.field(focusField) && !start.field(revealField).quiet;
-  const fences: Line[] = [];
-  const add = (from: number, to: number, lines: Line[]) => {
-    if (!(focused && head >= from && head <= to)) fences.push(...lines);
-  };
   const { doc } = start;
+  const focused = start.field(focusField) && !start.field(revealField).quiet;
+  // Each fence line, and where its mark starts, past any indent.
+  const fences: { line: Line; mark: number }[] = [];
+  const add = (from: number, to: number, marks: number[]) => {
+    if (focused && head >= from && head <= to) return;
+    fences.push(...marks.map((mark) => ({ line: doc.lineAt(mark), mark })));
+  };
   const fm = frontmatterLines(doc);
-  if (fm) add(0, doc.line(fm.to).to, [doc.line(fm.from), doc.line(fm.to)]);
+  if (fm) add(0, doc.line(fm.to).to, [0, doc.line(fm.to).from]);
   tr.changes.iterChangedRanges((fromA, toA) => {
     richTree(start).iterate({
-      from: fromA,
-      to: toA,
+      // Whole lines: an indented fence starts past its line's start.
+      from: doc.lineAt(fromA).from,
+      to: doc.lineAt(toA).to,
       enter: (n) => {
         if (n.name !== 'FencedCode') return;
-        const marks = n.node.getChildren('CodeMark').map((m) => doc.lineAt(m.from));
-        add(n.from, n.to, marks);
+        add(
+          n.from,
+          n.to,
+          n.node.getChildren('CodeMark').map((m) => m.from),
+        );
         return false;
       },
     });
   });
   const hit = fences.find(
-    (line) => tr.newDoc.lineAt(tr.changes.mapPos(line.from, 1)).text !== line.text,
+    ({ line }) => tr.newDoc.lineAt(tr.changes.mapPos(line.from, 1)).text !== line.text,
   );
   if (!hit) return tr;
   return {
-    selection: { anchor: head > hit.from ? hit.to : hit.from },
+    selection: { anchor: head > hit.mark ? hit.line.to : hit.mark },
+    annotations: stoppedAtFence.of(true),
     scrollIntoView: true,
     userEvent: 'select',
   };
@@ -523,6 +535,7 @@ class RevealGuard {
   private cleanup: (() => void) | null = null;
   private pending = false;
   private reset = false;
+  private atFence = false;
   private readonly view: EditorView;
   constructor(view: EditorView) {
     this.view = view;
@@ -593,15 +606,9 @@ class RevealGuard {
         )
       )
         return true;
-      // The same at a fence, where keepHiddenFences left the first press.
-      if (
-        ranges.length === 1 &&
-        main.empty &&
-        at === (way === 'back' ? line.to : line.from) &&
-        isFenceLine(view.state, line)
-      )
-        return true;
-    }
+      // The same at a fence, when keepHiddenFences stopped this hold there.
+      if (this.atFence) return true;
+    } else if (!e.repeat) this.atFence = false;
     if (!view.dom.isConnected || !view.state.field(revealField).quiet) return false;
     // A modifier on its own at a hidden comment's edge is the start of a key,
     // not one: ending quiet on it would show the comment the key that follows
@@ -610,12 +617,18 @@ class RevealGuard {
     const atComment = (h: HiddenComment) => h.span.from <= main.head && main.head <= h.span.to;
     const single = view.state.selection.ranges.length === 1 && main.empty;
     const comments = single ? hiddenComments(view.state).filter(atComment) : [];
-    if (comments.length && MODIFIER_KEYS.has(e.key)) return false;
-    // Quiet entry hides the fences, so a delete that would break one only
-    // shows it.
-    if (way && single && deletesFence(view.state, way)) {
-      view.dispatch({ effects: setRevealFreeze.of({ quiet: false }) });
-      return true;
+    const byFence = (d: 'back' | 'forward') => single && deletesFence(view.state, d);
+    if (MODIFIER_KEYS.has(e.key) && (comments.length || byFence('back') || byFence('forward')))
+      return false;
+    // Nor on a delete that would take part of a fence quiet entry hides:
+    // keepHiddenFences, which goes by what shows, moves the caret to it.
+    // Where the key does nothing there, the fence it stopped at still shows.
+    if (way && byFence(way)) {
+      setTimeout(() => {
+        if (view.dom.isConnected && view.state.field(revealField).quiet)
+          view.dispatch({ effects: setRevealFreeze.of({ quiet: false }) });
+      });
+      return false;
     }
     const charWay = charDeleteWay(e);
     const del = charWay !== null;
@@ -641,6 +654,7 @@ class RevealGuard {
 
   update(u: ViewUpdate) {
     const v = u.state.field(revealField);
+    if (u.transactions.some((tr) => tr.annotation(stoppedAtFence))) this.atFence = true;
     // However the drag ended (a keyboard selection, an edit), its window
     // listeners go with it.
     if (!v.drag && this.cleanup) {
@@ -1376,6 +1390,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // The rendered pre sets its strut at 0.875em but the code inside
           // at text-sm (0.875rem, 1.25rem line height). The line carries the
           // strut; this mark gives the text the code element's own metrics.
+          // A fence left open has no closing line, only code to its end,
+          // whose last line draws the slab's bottom.
+          const closed = node.getChildren('CodeMark').length > 1;
           // One node, or one a line where the lines are indented (in a list
           // item) or quoted.
           const codeTexts = node.getChildren('CodeText');
@@ -1395,6 +1412,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             // whose lines carry its rule and its margin marks: there it wraps.
             const first = state.doc.lineAt(codeTexts[0].from);
             const last = state.doc.lineAt(codeTexts[codeTexts.length - 1].to);
+            if (!closed) addLineClass(last.from, 'cm-md-code-unclosed');
             const longest = lineDecos.get(first.from)?.includes('cm-md-quote')
               ? null
               : codeWidth(state.doc, first.number, last.number, state.tabSize);
@@ -1408,8 +1426,6 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           }
           addLineClass(n.from, 'cm-md-fence');
           addLineClass(n.from, 'cm-md-fence-open');
-          // A fence left open has no closing line, only code to its end.
-          const closed = node.getChildren('CodeMark').length > 1;
           if (closed) {
             addLineClass(n.to, 'cm-md-fence');
             addLineClass(n.to, 'cm-md-fence-close');

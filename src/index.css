@@ -2235,6 +2235,7 @@ body {
 .mdr-live-editor .cm-md-fence { color: var(--theme-text-muted); }
 .mdr-live-editor .cm-md-fence-open { border-radius: 0.375rem 0.375rem 0 0; }
 .mdr-live-editor .cm-md-fence-close { border-radius: 0 0 0.375rem 0.375rem; }
+.mdr-live-editor .cm-md-code-unclosed { padding-bottom: calc(0.75 * var(--mdr-prose)); border-radius: 0 0 0.375rem 0.375rem; }
 /* Off-cursor, a fence line is only the slab's vertical padding (the rendered
    pre has 0.857em of its 0.875em text), plus a transparent border standing in
    for the pre's 1.714em margin beyond the blank source line's 1.25em. */

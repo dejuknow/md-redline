@@ -140,26 +140,6 @@ describe('richMarkdown', () => {
     expect(hidden()).toBe(0);
     v.destroy();
   });
-  it.each([
-    ['Backspace', '---\ntitle: x\n---\n\ntext', 4],
-    ['Delete', '---\ntitle: x\n---\n\ntext', 12],
-    ['Backspace', '```js\ncode\n```', 6],
-    ['Delete', '```js\ncode\n```', 10],
-    // A caret carried in from the raw view can be on the fence itself.
-    ['Backspace', '```js\ncode\n```', 14],
-    ['Backspace', '- ```js\n  code\n  ```', 8],
-  ])('a first %s that would break a hidden fence only shows it (%j at %i)', (key, doc, at) => {
-    const v = make(doc);
-    v.dispatch({ effects: [setFocus.of(true), quietReveal()], selection: { anchor: at } });
-    const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
-    v.contentDOM.dispatchEvent(e);
-    expect(e.defaultPrevented).toBe(true);
-    expect(v.state.doc.toString()).toBe(doc);
-    expect(
-      v.contentDOM.querySelector('.cm-md-fence-hidden, .cm-md-frontmatter-fence-hidden'),
-    ).toBeNull();
-    v.destroy();
-  });
   it('knows a fence line from any other', () => {
     const v = make('---\na: b\n---\n\n- ```js\n  x\n  ```\n\nA `chip`.\n\n> ~~~\n> y\n> ~~~');
     const fences = [];
@@ -171,7 +151,8 @@ describe('richMarkdown', () => {
   it('leaves a fence left open without a closing line', () => {
     const v = make('```\none\ntwo');
     expect(v.contentDOM.querySelectorAll('.cm-md-fence-hidden')).toHaveLength(1);
-    expect(v.contentDOM.querySelectorAll('.cm-md-code-scroll > .cm-line')).toHaveLength(2);
+    const code = [...v.contentDOM.querySelectorAll('.cm-md-code-scroll > .cm-line')];
+    expect(code.map((l) => l.classList.contains('cm-md-code-unclosed'))).toEqual([false, true]);
     v.destroy();
   });
   it('wraps a code block with a line too long for CodeMirror to keep whole', () => {

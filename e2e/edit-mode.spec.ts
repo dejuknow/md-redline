@@ -3448,16 +3448,23 @@ test('a tall code block keeps its sideways scroll once its longest line is far a
   await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
   await pencil(page).click();
   const box = editor(page).locator('.cm-md-code-scroll');
-  await box.evaluate((el) => (el.scrollLeft = 300));
+  // To the far right, past what the box's own width holds without that line.
+  const left = await box.evaluate((el) => ((el.scrollLeft = 1e6), el.scrollLeft));
+  expect(left).toBeGreaterThan(300);
   await expect(editor(page)).toContainText('option0');
-  await box.evaluate((el) => {
-    let up = el.parentElement!;
-    while (up.scrollHeight <= up.clientHeight || getComputedStyle(up).overflowY === 'visible')
-      up = up.parentElement!;
-    up.scrollTop = 5000;
-  });
+  const scrollPage = (to: number) =>
+    box.evaluate((el, top) => {
+      let up = el.parentElement!;
+      while (up.scrollHeight <= up.clientHeight || getComputedStyle(up).overflowY === 'visible')
+        up = up.parentElement!;
+      up.scrollTop = top;
+    }, to);
+  await scrollPage(5000);
   await expect(editor(page)).not.toContainText('option0');
-  await expect.poll(() => box.evaluate((el) => el.scrollLeft)).toBe(300);
+  await expect.poll(() => box.evaluate((el) => el.scrollLeft)).toBeGreaterThan(left - 80);
+  await scrollPage(0);
+  await expect(editor(page)).toContainText('option0');
+  await expect.poll(() => box.evaluate((el) => el.scrollLeft)).toBe(left);
 });
 
 test("the caret shows in the margin after a new heading's hashes, and not there from scrolled-off code", async ({

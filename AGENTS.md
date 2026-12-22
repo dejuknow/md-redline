@@ -4152,8 +4152,8 @@ its fences. The first key ends
 quiet before its command runs, so a deletion never takes syntax the
 reader cannot see: a plain Backspace or Delete that would remove a hidden
 character (Backspace right after a link's hidden `[`) only reveals and is
-swallowed (so is a delete that would break or join a hidden fence line,
-`deletesFence`), one that removes a visible character ends quiet in its own
+swallowed (one that would break or join a hidden fence line goes to the
+fence, `keepHiddenFences`), one that removes a visible character ends quiet in its own
 edit, and any other key ends it in the keydown (`RevealGuard`). The page
 does not move.
 Coming back to a tab left in edit mode does not take focus (a keystroke
@@ -5125,10 +5125,11 @@ Architecture, all under `src/editor/`:
   text. Not handled: dragging a selection past the box's edge does not scroll
   it, and a changed line's diff bar scrolls away with its line (the tint
   stays).
-- `keepHiddenFences` (richMarkdown.ts): a delete from a caret outside a code
-  block or the frontmatter that would change one of its hidden fence lines
-  (text straight below it, Backspace or a word or line delete) moves the caret
-  to the fence, which shows it, and deletes nothing.
+- `keepHiddenFences` (richMarkdown.ts): a delete from a caret that would
+  change a hidden fence line of a code block or the frontmatter (Backspace or
+  a word or line delete in text straight below it, a forward one straight
+  above, or either from inside while quiet entry hides it) moves the caret to
+  the fence, which shows it, and deletes nothing. A held key stops there.
 - `richMarkdown.ts`: reveals syntax on the cursor's line only and assigns
   per-construct line classes (`cm-md-h1`, `cm-md-quote`, `cm-md-source`, ...)
   plus the spacing classes that depend on a line's neighbours
