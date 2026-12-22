@@ -100,7 +100,13 @@ import {
   parseComments,
   rawToCleanOffset as rawToCleanPos,
 } from '../lib/comment-parser';
-import { pageHeightOf, pageTopOf, restoreScrollTop, type ScrollAnchor } from '../lib/scroll-anchor';
+import {
+  pageHeightOf,
+  pageTopOf,
+  restoreScrollTop,
+  scrollToExact,
+  type ScrollAnchor,
+} from '../lib/scroll-anchor';
 import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownViewer';
 import type { RawPlace } from '../components/RawSheet';
 import { isSecondaryClick } from '../lib/platform';
@@ -715,6 +721,20 @@ function restoreAnchor(
       });
       measure();
     }
+    // Every correction above writes whole pixels, which a page zoom snaps
+    // to its grid, so the target can sit up to a pixel off the reader's
+    // place and every line moves on the switch. Placed to the fraction last,
+    // measured from the document's top: at scroll 0 the target line is not
+    // drawn, but its height-map place is exact once every line is measured.
+    const pos = Math.min(raw, view.state.doc.length);
+    const fromDocTop = targetTop(view, pos) - view.documentTop;
+    scrollToExact(
+      scrollEl,
+      () => view.documentTop + fromDocTop - scrollEl.getBoundingClientRect().top,
+      anchor.offset,
+      scrollEl.scrollTop,
+      2,
+    );
   }
   let passes = 0;
   let settled = 0;
@@ -1393,9 +1413,14 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       let block = view.lineBlockAtHeight(top - view.documentTop);
       // A blank or marker-only line straddling the edge has no counterpart
       // in the rendered view; anchor on the first line below it that does.
-      // A marker in a code block is code, drawn in both views.
+      // A marker in a code block is code, drawn in both views. Frontmatter
+      // is drawn there too, but as a box with no source of its own, so a
+      // line in it would anchor on whatever block follows and put that at
+      // this line's place: the page jumped down past the frontmatter.
+      const fm = frontmatterLines(view.state.doc);
       const skipsAnchor = (line: Line) =>
         line.text.trim() === '' ||
+        (!!fm && line.number <= fm.to) ||
         (MARKER_ONLY_LINE.test(line.text) && !!markersIn(view.state, line.from, line.to)?.length);
       while (block.to < view.state.doc.length && skipsAnchor(view.state.doc.lineAt(block.from))) {
         block = view.lineBlockAt(block.to + 1);

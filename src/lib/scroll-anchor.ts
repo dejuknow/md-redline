@@ -86,6 +86,12 @@ export function restoreScrollTop(scrollEl: HTMLElement, anchor: ScrollAnchor): v
  * away from it (the place sits differently in this view). Scrolls here are
  * instant whatever the container's own behavior. True when it scrolled to the
  * exact offset.
+ *
+ * An offset between two grid steps cannot be reached, and snapping down can
+ * leave the page most of a step short (a device pixel or two). The step is
+ * not known here, but the shortfall is: aimed again that far past the
+ * offset, a container that snaps down lands on the next step only when that
+ * one is nearer, and the nearer of the two landings is kept.
  */
 export function scrollToExact(
   scrollEl: HTMLElement,
@@ -100,8 +106,16 @@ export function scrollToExact(
   const origin = topOf();
   const exact = origin === null ? NaN : origin - want;
   const ok = Math.abs(exact - fallback) < maxGap;
-  if (ok) scrollEl.scrollTo(0, exact + 0.01);
-  else scrollEl.scrollTop = fallback;
+  if (ok) {
+    scrollEl.scrollTo(0, exact + 0.01);
+    const short = (topOf() ?? want) - want;
+    if (short > 0.02 && short < 2) {
+      scrollEl.scrollTo(0, exact + short + 0.01);
+      // An engine that snaps to the nearest step (Chromium) was already
+      // there, and the second aim overshoots: the first landing stands.
+      if (Math.abs((topOf() ?? want) - want) > short) scrollEl.scrollTo(0, exact + 0.01);
+    }
+  } else scrollEl.scrollTop = fallback;
   scrollEl.style.scrollBehavior = prev;
   return ok;
 }
@@ -162,9 +176,8 @@ export function applyRenderedAnchor(
   }
   const target = best ?? fallback;
   if (!target) return;
-  const prev = scrollEl.style.scrollBehavior;
-  scrollEl.style.scrollBehavior = 'auto';
-  scrollEl.scrollTop +=
-    target.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - anchor.offset;
-  scrollEl.style.scrollBehavior = prev;
+  // To the fraction of a pixel: a whole-pixel write snaps to a page zoom's
+  // grid and moved every line on the switch.
+  const topOf = () => target.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
+  scrollToExact(scrollEl, topOf, anchor.offset, scrollEl.scrollTop + topOf() - anchor.offset);
 }

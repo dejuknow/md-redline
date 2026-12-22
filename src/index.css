@@ -2199,8 +2199,16 @@ body {
 }
 /* Blocks drawn through the app's markdown pipeline (tables, images, mermaid).
    white-space: normal because cm-content is pre-wrap; pipeline HTML carries
-   newlines that must collapse. */
-.mdr-live-editor .cm-md-block { cursor: text; padding: 0; white-space: normal; }
+   newlines that must collapse. line-break: auto because the browser gives
+   editable content after-white-space, which keeps a wrapped line's last
+   space in the line: a table cell then measured a few pixels wider than its
+   column, and the table showed a scrollbar the reading view has not. */
+.mdr-live-editor .cm-md-block {
+  cursor: text;
+  padding: 0;
+  white-space: normal;
+  line-break: auto;
+}
 /* Widgets carry no vertical padding of their own (a fractional pad puts a
    table on a half pixel): the blank lines on either side are the rendered
    table's and the mermaid panel's margins (--mdr-space-*), collapsed with their

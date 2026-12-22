@@ -2214,6 +2214,70 @@ for (const keepLineBreaks of [false, true]) {
   });
 }
 
+// The reading view draws frontmatter as a box and the editor as lines, so
+// the two pages differ in height and the place travels by the block at the
+// top. A frontmatter line at the editor's top has no block in the reading
+// view: the switch back put the first heading there, and the page jumped
+// down past the frontmatter. Every line keeps its place both ways now.
+test('a document with frontmatter keeps its place on the switch and back', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const front = Array.from({ length: 12 }, (_, i) => `key${i}: value ${i}`).join('\n');
+  const body = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} of the body.`).join('\n\n');
+  writeFileSync(FIXTURE, `---\n${front}\n---\n\n# Title\n\n${body}\n`);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] h1')).toBeVisible({ timeout: 10_000 });
+  await page.evaluate(() => document.fonts.ready);
+  const scroller = page.locator('[data-doc-scroller]');
+  for (const [at, texts] of [
+    [0, ['Title', 'Paragraph 0 ', 'Paragraph 1 ']],
+    [400, ['Paragraph 4 ', 'Paragraph 5 ', 'Paragraph 6 ']],
+  ] as const) {
+    await scroller.evaluate((el, y) => (el.scrollTop = y), at);
+    const reading = await phraseTops(page, '[data-doc-page]', [...texts]);
+    expect(Object.keys(reading).sort()).toEqual([...texts].sort());
+    await pencil(page).click();
+    await expect(editor(page)).toBeVisible();
+    const editing = await phraseTops(page, '[data-live-editor]', [...texts]);
+    for (const t of texts)
+      expect(Math.abs(editing[t] - reading[t]), `${t} at ${at}`).toBeLessThan(0.6);
+    await pencil(page).click();
+    await expect(editor(page)).not.toBeVisible();
+    const back = await phraseTops(page, '[data-doc-page]', [...texts]);
+    for (const t of texts)
+      expect(Math.abs(back[t] - reading[t]), `${t} back at ${at}`).toBeLessThan(0.6);
+  }
+});
+
+// The browser gives editable content line-break: after-white-space, and a
+// table widget in the editor inherited it: a wrapped line kept its last
+// space, the cell measured a few pixels wider than its column, and the table
+// showed a scrollbar the reading view has not. Its lines break as the
+// reading view's do.
+test('a table in Edit breaks its lines as the reading view does', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const words = 'Updated automatically on Monday · 3 added · 2 changed · 4 not added';
+  writeFileSync(
+    FIXTURE,
+    `# Table\n\n| ID | Name | Panel text that runs long | Line |\n|---|---|---|---|\n` +
+      `| S05 | Weekly | ${'Updated on a day. Next update on a later day. '.repeat(4)}| ${words} |\n`,
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] table')).toBeVisible({ timeout: 10_000 });
+  const cellBreak = (root: string) =>
+    page
+      .locator(`${root} td`)
+      .last()
+      .evaluate((td) => getComputedStyle(td).lineBreak);
+  const reading = await cellBreak('[data-doc-page]');
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  expect(await cellBreak('[data-live-editor]')).toBe(reading);
+  const overflow = await page
+    .locator('[data-live-editor] .table-scroll__viewport')
+    .evaluate((v) => v.scrollWidth - v.clientWidth);
+  expect(overflow).toBe(0);
+});
+
 test('moving through blank lines already in the file never changes it', async ({ page }) => {
   // A code line ending in a backslash and a loose list item ending in a line
   // break both sit above a blank line that is the file's own, not one a key

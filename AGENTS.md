@@ -4789,7 +4789,10 @@ none can start in the measure cycle. A run inside inline code is left, as
 its padding would move the wrap once split. A table, a Mermaid
 diagram, or a paragraph that is only an image renders as a block widget
 (`cm-md-block-table` / `cm-md-block-mermaid` / `cm-md-block-image`) through
-the app's own markdown pipeline; the selection entering the block's source
+the app's own markdown pipeline (`line-break: auto` on `.cm-md-block`: editable
+content gets `after-white-space` from the browser, which kept a wrapped line's
+last space in a table cell and gave the table a scrollbar the reading view
+has not); the selection entering the block's source
 range, while focused or while an active search hit lands there, opens it as
 plain text (`cm-md-source` marks a table's source lines) and clicking an
 image widget moves the cursor into it. A Mermaid diagram stays drawn on a
@@ -5372,10 +5375,20 @@ reads that rounded and writes only whole pixels snapped to the zoom grid,
 which moved every line a device pixel on the switch (#460). The anchor also
 records the page's top (`pageTop`, from `pageTopOf`), and the restore scrolls
 to the offset that puts it back there. The block-based
-correction only runs when they differ (a document past the edit-mode walk's
-cap), because a block's measured top can differ by a fraction between a
+correction only runs when they differ (frontmatter, which the reading view
+draws as a box and the editor as lines, or a document past the edit-mode
+walk's cap), because a block's measured top can differ by a fraction between a
 rendered wrapper and an editor widget, and correcting for that would move
-the reader off the offset they had. The editor reserves the reading view's height, walks the
+the reader off the offset they had. That correction places the block with
+`scrollToExact` too, both ways: whole-pixel `scrollTop` writes left every
+line up to a pixel off at the desktop app's zoom. Its offset is then
+wherever the other view's longer page puts it, usually between two steps of
+the zoom's scroll grid, so `scrollToExact` lands on the nearer step (it aims
+again past a short first landing and keeps the nearer of the two, which also
+suits an engine that snaps to the nearest step). The editor never anchors on
+a frontmatter line: the box has no source of its own, so the switch back put
+the following heading at that line's place and the page jumped past the
+frontmatter. The editor reserves the reading view's height, walks the
 scroller through the whole document one window at a time running
 CodeMirror's synchronous layout pass at each stop (so every line has a
 measured height rather than CodeMirror's estimate, the reading view's own
