@@ -33,6 +33,7 @@ import {
   MARKER_ONLY_LINE,
   caretOffSpans,
   frontmatterLines,
+  isFenceLine,
   quietReveal,
   visibleTextStart,
   richMarkdown,
@@ -556,7 +557,9 @@ function entryCaretOn(
 ): { from: number; to: number } | number | null {
   const skip = skipsCaret(line, covered);
   if (typeof skip === 'object') return skip;
-  if (skip) return null;
+  // The opening caret shows no fence, so on one it would stand in the box's
+  // empty padding.
+  if (skip || isFenceLine(view.state, line)) return null;
   return caretOffSpans(view.state, line, line.from, atomicOnLine(view, line));
 }
 

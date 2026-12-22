@@ -134,6 +134,7 @@ body {
   --mdr-space-h4-bottom: calc(0.5 * var(--mdr-prose)); /* 0.5em */
   --mdr-space-comment: calc(0.35 * var(--mdr-prose)); /* .doc-html-comment--block 0.4em at 0.875em */
   --mdr-space-comment-pre: calc(1.5 * var(--mdr-prose)); /* --pre 1.7143em at 0.875em */
+  --mdr-space-frontmatter: calc(1.3125 * var(--mdr-prose)); /* .doc-frontmatter 1.75em at 0.75em */
 }
 
 /* ========== Light Theme (default) ========== */
@@ -1910,6 +1911,9 @@ body {
 .mdr-live-editor .cm-content.cm-lineWrapping { white-space: pre-wrap; overflow-wrap: normal; word-break: normal; }
 .mdr-live-editor .cm-content {
   padding: 0;
+  /* A flex item is never narrower than its longest unbreakable line, and a
+     code line does not break: it would stretch the whole column. */
+  min-width: 0;
   caret-color: var(--theme-accent);
 }
 .mdr-live-editor .cm-line {
@@ -1997,10 +2001,15 @@ body {
 .mdr-live-editor .cm-md-em { font-style: italic; }
 .mdr-live-editor .cm-md-strike { text-decoration: line-through; }
 .mdr-live-editor .cm-md-inline-code {
+  /* The rendered chip's own ink, which a quote's lighter text does not set. */
+  color: var(--tw-prose-code);
   font-family: var(--font-mono);
   font-weight: 400;
   font-variant-ligatures: none;
+  /* text-sm, line height included, as the rendered chip: inherited, a quote's
+     or a heading's own line height would make the line taller. */
   font-size: 0.875rem;
+  line-height: 1.25rem;
   background: var(--theme-bg-inset);
   border-radius: 0.25rem;
   padding: 0.125rem 0.25rem;
@@ -2066,8 +2075,23 @@ body {
   font-weight: 500;
   color: var(--tw-prose-quotes);
 }
-/* Wrapped list items hang under their text, not under the bullet. */
-.mdr-live-editor .cm-md-li { padding: 0.5em 0 0 2em; text-indent: -2em; }
+/* Wrapped list items hang under their text, not under the bullet: 2em in, and
+   2em more per nesting level, which the line's spacer (IndentWidget) takes
+   up on the first line. */
+.mdr-live-editor .cm-md-li {
+  --mdr-hang: calc(2 + 2 * var(--mdr-nest, 0));
+  padding: 0.5em 0 0 calc(var(--mdr-hang) * 1em);
+  text-indent: calc(var(--mdr-hang) * -1em);
+}
+.mdr-live-editor .cm-md-indent-1 { --mdr-nest: 1; }
+.mdr-live-editor .cm-md-indent-2 { --mdr-nest: 2; }
+.mdr-live-editor .cm-md-indent-3 { --mdr-nest: 3; }
+.mdr-live-editor .cm-md-indent-4 { --mdr-nest: 4; }
+.mdr-live-editor .cm-md-indent-5 { --mdr-nest: 5; }
+.mdr-live-editor .cm-md-indent-6 { --mdr-nest: 6; }
+.mdr-live-editor .cm-md-indent-7 { --mdr-nest: 7; }
+.mdr-live-editor .cm-md-indent-8 { --mdr-nest: 8; }
+.mdr-live-editor .cm-md-indent-9 { --mdr-nest: 9; }
 .mdr-live-editor .cm-md-bullet {
   display: inline-block;
   width: 2em;
@@ -2175,6 +2199,31 @@ body {
   background: var(--theme-bg-inset);
   border-radius: inherit;
 }
+/* A fence's code lines, in the box they scroll sideways in when one is longer
+   than the column (codeScroll.ts), as the rendered pre does. A grid, so every
+   line is as wide as the longest and the slab behind them reaches as far as
+   the text. */
+.mdr-live-editor .cm-md-code-scroll { display: grid; overflow-x: auto; overflow-y: hidden; }
+.mdr-live-editor .cm-md-code-scroll > .cm-line { white-space: pre; }
+/* The code text's box (.cm-md-code-text) makes a line of small prose a pixel
+   taller than its line height. A blank line has no text, so it is set. */
+[data-prose-size='small'] .mdr-live-editor .cm-md-code-scroll > .cm-line { min-height: 1.375rem; }
+/* A block keeps its longest line's width when CodeMirror has that line
+   out of the DOM (codeColumns): 0.6em is the mono font's advance, at the code
+   text's size. */
+.mdr-live-editor .cm-md-code-scroll > .cm-line {
+  min-width: calc(var(--mdr-code-columns, 0) * 0.6 * 0.875rem + 2 * 1.143em);
+}
+/* A changed line's diff bar and tint stay inside the box: past its sides the
+   bar would be cut off and the tint would make every block scroll. */
+.mdr-live-editor .cm-md-code-scroll > :is(.cm-diff-added, .cm-diff-modified)::after { left: 0; right: 0; }
+/* The caret and the selection are drawn on layers over the whole page, at
+   the text's own place: past a scrolled block's edge they would run over the
+   page's margin. Cut at the column's sides only (the 3px is the caret's),
+   and on the left only while the selection is in a block scrolled away from
+   there: a heading's hashes, in that margin, take the caret too. */
+.mdr-live-editor .cm-layer { width: 100%; clip-path: inset(-10000000px -3px -10000000px -10000px); }
+.mdr-live-editor [data-code-scrolled] > .cm-layer { clip-path: inset(-10000000px -3px); }
 /* The code element inside the rendered pre is text-sm; the line above keeps
    the pre's 0.875em strut so the line boxes still match. */
 .mdr-live-editor .cm-md-code-text {
@@ -2186,6 +2235,7 @@ body {
 .mdr-live-editor .cm-md-fence { color: var(--theme-text-muted); }
 .mdr-live-editor .cm-md-fence-open { border-radius: 0.375rem 0.375rem 0 0; }
 .mdr-live-editor .cm-md-fence-close { border-radius: 0 0 0.375rem 0.375rem; }
+.mdr-live-editor .cm-md-code-unclosed { padding-bottom: calc(0.75 * var(--mdr-prose)); border-radius: 0 0 0.375rem 0.375rem; }
 /* Off-cursor, a fence line is only the slab's vertical padding (the rendered
    pre has 0.857em of its 0.875em text), plus a transparent border standing in
    for the pre's 1.714em margin beyond the blank source line's 1.25em. */
@@ -2385,7 +2435,7 @@ body {
    lines already draw (a heading's top padding, a quote's 0.35em, a hidden
    fence's border, a rule's padding). richMarkdown.ts computes it per line
    (blankGap) and sets --mdr-gap inline; the default above is a paragraph
-   gap, for a blank line next to frontmatter, raw HTML or another blank. */
+   gap, for a blank line next to raw HTML or another blank. */
 /* The typography plugin's `h2 + *`, `h3 + *` and `h4 + *` rule: a heading
    (h3 and smaller) right after one of those takes no top margin. */
 .mdr-live-editor .cm-md-h-flush { padding-top: 0; }
@@ -2414,8 +2464,11 @@ body {
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-4 { padding-left: 10em; }
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-5 { padding-left: 12em; }
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-6 { padding-left: 14em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-7 { padding-left: 16em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-8 { padding-left: 18em; }
+.mdr-live-editor .cm-md-li-cont.cm-md-indent-9 { padding-left: 20em; }
 /* A list in a quote: the quote's own inset (1em and its rule) comes first. */
-.mdr-live-editor .cm-md-quote.cm-md-li,
+.mdr-live-editor .cm-md-quote.cm-md-li { padding-left: calc((1 + var(--mdr-hang)) * 1em + 0.25rem); }
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-0 { padding-left: calc(3em + 0.25rem); }
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-1 { padding-left: calc(5em + 0.25rem); }
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-2 { padding-left: calc(7em + 0.25rem); }
@@ -2423,6 +2476,9 @@ body {
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-4 { padding-left: calc(11em + 0.25rem); }
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-5 { padding-left: calc(13em + 0.25rem); }
 .mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-6 { padding-left: calc(15em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-7 { padding-left: calc(17em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-8 { padding-left: calc(19em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-9 { padding-left: calc(21em + 0.25rem); }
 /* A loose list (a blank line between items, or between two blocks in one)
    sets every item's text as a paragraph, at the paragraph's line height;
    richMarkdown.ts gives each item its gap above (the paragraphs' margins)
@@ -2462,12 +2518,12 @@ body {
 /* A heading as a list item's text: the list's indent and marker stay in
    prose ems, the line keeps the heading's own line height. */
 .mdr-live-editor .cm-line.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
-  padding-left: calc(2 * var(--mdr-prose));
-  text-indent: calc(-2 * var(--mdr-prose));
+  padding-left: calc(var(--mdr-hang) * var(--mdr-prose));
+  text-indent: calc(var(--mdr-hang) * -1 * var(--mdr-prose));
 }
 /* And in a quote, after the quote's inset, in the list's ems too. */
 .mdr-live-editor .cm-line.cm-md-quote.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
-  padding-left: calc(3 * var(--mdr-prose) + 0.25rem);
+  padding-left: calc((1 + var(--mdr-hang)) * var(--mdr-prose) + 0.25rem);
 }
 .mdr-live-editor .cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) .cm-md-bullet {
   font-size: var(--mdr-prose);
@@ -2483,7 +2539,43 @@ body {
 .mdr-live-editor .cm-line.cm-md-li.cm-md-h2 { --mdr-strut-size: 1.25rem; --mdr-strut-leading: calc(1.75 / 1.25); }
 .mdr-live-editor .cm-line.cm-md-li.cm-md-h3 { --mdr-strut-size: 1.125rem; --mdr-strut-leading: calc(1.75 / 1.125); }
 .mdr-live-editor .cm-line.cm-md-li.cm-md-h4 { --mdr-strut-size: var(--mdr-prose); --mdr-strut-leading: 1.5; }
+/* Frontmatter, drawn as the reading view's box (.doc-frontmatter): one line
+   per source line, the two fences standing in for its top and bottom padding
+   (0.6em). Their height is fixed, so showing them moves nothing. The tint is
+   behind the line for the selection's sake, as the code slab's is, and leaves
+   out the gap below the box, which the last line holds when no blank line
+   does. */
 .mdr-live-editor .cm-md-frontmatter {
+  padding: 0 0.85em;
+  color: var(--theme-text-secondary);
+  font-size: 0.75em;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.mdr-live-editor .cm-md-frontmatter::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -3;
+  background: var(--theme-bg-secondary);
+  border-radius: inherit;
+}
+.mdr-live-editor .cm-md-frontmatter-key { color: var(--theme-text); font-weight: 500; }
+.mdr-live-editor .cm-md-frontmatter-fence {
+  box-sizing: content-box;
+  height: 0.6em;
+  line-height: 0.6em;
+  color: var(--theme-text-muted);
+}
+.mdr-live-editor .cm-md-frontmatter-fence-hidden { color: transparent; }
+.mdr-live-editor .cm-md-frontmatter-open { border-radius: 6px 6px 0 0; }
+.mdr-live-editor .cm-md-frontmatter-close {
+  padding-bottom: var(--mdr-frontmatter-gap, 0px);
+  border-radius: 0 0 6px 6px;
+}
+.mdr-live-editor .cm-md-frontmatter-close::before { bottom: var(--mdr-frontmatter-gap, 0px); }
+/* An empty block, which the reading view leaves out: its fences as source. */
+.mdr-live-editor .cm-md-frontmatter-source {
   font-family: var(--font-mono);
   font-size: 0.8125em;
   color: var(--theme-text-muted);
