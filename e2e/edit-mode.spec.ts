@@ -3452,12 +3452,14 @@ test('a tall code block keeps its sideways scroll once its longest line is far a
   const left = await box.evaluate((el) => ((el.scrollLeft = 1e6), el.scrollLeft));
   expect(left).toBeGreaterThan(300);
   await expect(editor(page)).toContainText('option0');
+  // From the editor, not the block: the block's element is redrawn on the way.
   const scrollPage = (to: number) =>
-    box.evaluate((el, top) => {
+    editor(page).evaluate((el, top) => {
       let up = el.parentElement!;
       while (up.scrollHeight <= up.clientHeight || getComputedStyle(up).overflowY === 'visible')
         up = up.parentElement!;
-      up.scrollTop = top;
+      // Not smoothly: WebKit lets an unfinished scroll override the next.
+      up.scrollTo({ top, behavior: 'instant' });
     }, to);
   await scrollPage(5000);
   await expect(editor(page)).not.toContainText('option0');
