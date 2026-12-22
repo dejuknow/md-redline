@@ -242,4 +242,22 @@ describe('applyRenderedAnchor, when the pages differ', () => {
     expect(s.offset()).toBeCloseTo(463.2, 6);
     expect(b.getBoundingClientRect().top - 100).toBeCloseTo(37.1, 6);
   });
+  it('makes the relative correction for a block with no layout', () => {
+    // A block inside a closed element reads the same top at every offset,
+    // so placing it from scroll 0 would put the page near the top.
+    const s = webkitScroller();
+    const hidden = {
+      dataset: { srcStart: '10', srcEnd: '20' },
+      getBoundingClientRect: () => ({ top: 0 }),
+    };
+    const prose = { querySelectorAll: () => [hidden] } as unknown as HTMLElement;
+    s.wheelTo(600);
+    applyRenderedAnchor(s.el, prose, {
+      ...captured(s.el),
+      cleanPos: 12,
+      offset: 20,
+      pageHeight: 1,
+    });
+    expect(s.offset()).toBe(480);
+  });
 });

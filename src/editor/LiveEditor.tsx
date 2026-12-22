@@ -726,15 +726,14 @@ function restoreAnchor(
     // place and every line moves on the switch. Placed to the fraction last,
     // measured from the document's top: at scroll 0 the target line is not
     // drawn, but its height-map place is exact once every line is measured.
+    // A target still pixels away was not placed by the passes above (they
+    // ran out); it is left where they put it rather than moved again.
     const pos = Math.min(raw, view.state.doc.length);
     const fromDocTop = targetTop(view, pos) - view.documentTop;
-    scrollToExact(
-      scrollEl,
-      () => view.documentTop + fromDocTop - scrollEl.getBoundingClientRect().top,
-      anchor.offset,
-      scrollEl.scrollTop,
-      2,
-    );
+    const topOf = () => view.documentTop + fromDocTop - scrollEl.getBoundingClientRect().top;
+    if (Math.abs(topOf() - anchor.offset) < 2) {
+      scrollToExact(scrollEl, topOf, anchor.offset, scrollEl.scrollTop);
+    }
   }
   let passes = 0;
   let settled = 0;

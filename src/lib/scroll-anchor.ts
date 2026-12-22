@@ -177,7 +177,9 @@ export function applyRenderedAnchor(
   const target = best ?? fallback;
   if (!target) return;
   // To the fraction of a pixel: a whole-pixel write snaps to a page zoom's
-  // grid and moved every line on the switch.
+  // grid and moved every line on the switch. The two ways of working out the
+  // offset agree to within rounding; when they do not (a block with no
+  // layout reads the same top at every offset), the relative one stands.
   const topOf = () => target.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
-  scrollToExact(scrollEl, topOf, anchor.offset, scrollEl.scrollTop + topOf() - anchor.offset);
+  scrollToExact(scrollEl, topOf, anchor.offset, scrollEl.scrollTop + topOf() - anchor.offset, 2);
 }
