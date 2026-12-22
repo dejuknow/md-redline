@@ -10,6 +10,15 @@ import { blockWidgetsField } from './blockWidgets';
 import { extractHeadings } from './headings';
 import { setFocus } from './richMarkdown';
 
+// jsdom has no Element.scrollTo, which the place restore uses to reach a
+// fraction of a pixel; every browser the app runs in has it.
+if (!Element.prototype.scrollTo) {
+  Element.prototype.scrollTo = function (this: Element, ...args: unknown[]) {
+    const y = typeof args[0] === 'number' ? (args[1] as number) : (args[0] as ScrollToOptions)?.top;
+    if (typeof y === 'number') this.scrollTop = y;
+  } as Element['scrollTo'];
+}
+
 // The glued-marker repair's parse can be made to lag (slowParses), to drive
 // its retries.
 const parse = vi.hoisted(() => ({ slowParses: 0 }));

@@ -144,6 +144,46 @@ describe('scrollToExact', () => {
     });
   }
 
+  // The editor lays a page out longer than the reading view when it draws
+  // frontmatter as lines, so the place it has to reach is wherever that
+  // puts it, not a step a trackpad left: between two steps, the nearer one.
+  for (const grid of [1.25, 2.5]) {
+    it(`lands on the nearer step when the place falls between two (grid 1/${grid} CSS px)`, () => {
+      const s = webkitScroller(grid);
+      for (let i = 0; i <= 400; i += 1) {
+        const exact = 200 + i * 0.037;
+        s.el.scrollTop = 900;
+        scrollToExact(s.el, () => LINE_IN_CONTENT - s.offset(), LINE_IN_CONTENT - exact, 0);
+        // Half a step, plus the hair scrollToExact aims past at a tie.
+        expect(Math.abs(s.offset() - exact), `place ${exact}`).toBeLessThanOrEqual(
+          0.5 / grid + 0.011,
+        );
+      }
+    });
+  }
+
+  it('keeps the nearer landing on a container that snaps to the nearest pixel', () => {
+    // Chromium at 1x: offsets are whole pixels, rounded to the nearest.
+    let offset = 0;
+    const el = {
+      style: { scrollBehavior: '' },
+      get scrollTop() {
+        return offset;
+      },
+      set scrollTop(v: number) {
+        offset = Math.round(v);
+      },
+      scrollTo(_x: number, y: number) {
+        offset = Math.round(y);
+      },
+    } as unknown as HTMLElement;
+    for (const exact of [57.25, 57.45, 57.55, 57.75]) {
+      el.scrollTop = 900;
+      scrollToExact(el, () => LINE_IN_CONTENT - offset, LINE_IN_CONTENT - exact, 0);
+      expect(offset, `place ${exact}`).toBe(Math.round(exact));
+    }
+  });
+
   it('writes the fallback when there is nothing to measure', () => {
     const s = webkitScroller();
     expect(scrollToExact(s.el, () => null, 20, 300)).toBe(false);
@@ -163,7 +203,8 @@ describe('scrollToExact', () => {
     s.el.style.scrollBehavior = 'smooth';
     const seen: string[] = [];
     scrollToExact(s.el, () => (seen.push(s.el.style.scrollBehavior), 40), 10, 30);
-    expect(seen).toEqual(['auto']);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((b) => b === 'auto')).toBe(true);
     expect(s.el.style.scrollBehavior).toBe('smooth');
   });
 });
@@ -176,5 +217,47 @@ describe('applyRenderedAnchor', () => {
     s.el.scrollTop = 0;
     applyRenderedAnchor(s.el, {} as HTMLElement, anchor);
     expect(s.offset()).toBeCloseTo(139.2, 6);
+  });
+});
+
+describe('applyRenderedAnchor, when the pages differ', () => {
+  // The edit view drew frontmatter as lines, the reading view as a box, so
+  // the page heights differ and the block the editor had at the top is put
+  // back at its offset instead.
+  function block(s: ReturnType<typeof webkitScroller>, inContent: number) {
+    return {
+      dataset: { srcStart: '10', srcEnd: '20' },
+      getBoundingClientRect: () => ({ top: 100 + inContent - s.offset() }),
+    };
+  }
+  it('puts the block at its offset to the nearer grid step, not a scrollTop write', () => {
+    const s = webkitScroller();
+    const b = block(s, 500.3);
+    const prose = { querySelectorAll: () => [b] } as unknown as HTMLElement;
+    const anchor = { ...captured(s.el), cleanPos: 12, offset: 37, pageHeight: 1 };
+    s.el.scrollTop = 0;
+    applyRenderedAnchor(s.el, prose, anchor);
+    // 463.3 is between the steps 463.2 and 464; a scrollTop write would
+    // land on 462.4, the page 0.9px off.
+    expect(s.offset()).toBeCloseTo(463.2, 6);
+    expect(b.getBoundingClientRect().top - 100).toBeCloseTo(37.1, 6);
+  });
+  it('makes the relative correction for a block with no layout', () => {
+    // A block inside a closed element reads the same top at every offset,
+    // so placing it from scroll 0 would put the page near the top.
+    const s = webkitScroller();
+    const hidden = {
+      dataset: { srcStart: '10', srcEnd: '20' },
+      getBoundingClientRect: () => ({ top: 0 }),
+    };
+    const prose = { querySelectorAll: () => [hidden] } as unknown as HTMLElement;
+    s.wheelTo(600);
+    applyRenderedAnchor(s.el, prose, {
+      ...captured(s.el),
+      cleanPos: 12,
+      offset: 20,
+      pageHeight: 1,
+    });
+    expect(s.offset()).toBe(480);
   });
 });
