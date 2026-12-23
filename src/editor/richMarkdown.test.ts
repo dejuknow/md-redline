@@ -1191,6 +1191,38 @@ describe('the spans the caret rules know', () => {
     expect(marks).toBeGreaterThan(20);
     expect([...missing]).toEqual([]);
   });
+  it('a marker alone on its line sits inside a wrapper that holds the line open', () => {
+    for (const mark of ['#', '##', '>']) {
+      const v = make(`First.\n\n${mark}`);
+      v.dispatch({ effects: setFocus.of(true), selection: { anchor: v.state.doc.length } });
+      const holder = v.contentDOM.querySelector('.cm-md-mark-alone');
+      expect(holder?.querySelector('.cm-md-mark-margin')?.textContent, mark).toBe(mark);
+      // With the space typed, its hidden span does that.
+      v.dispatch({ changes: { from: v.state.doc.length, insert: ' ' } });
+      expect(v.contentDOM.querySelector('.cm-md-mark-margin')?.textContent, mark).toBe(mark);
+      expect(v.contentDOM.querySelector('.cm-md-mark-alone'), mark).toBeNull();
+      v.destroy();
+    }
+  });
+  it('a link whose text is an address shows the text and hides only the target', () => {
+    // The parser makes the address in the text a URL node of the link too.
+    for (const [link, text] of [
+      ['[https://a.test/x](https://b.test/y)', 'https://a.test/x'],
+      ['[go to https://a.test now](https://b.test "T")', 'go to https://a.test now'],
+      ['[www.a.test](https://b.test)', 'www.a.test'],
+      ['[me@a.test](mailto:me@b.test)', 'me@a.test'],
+      ['[**https://a.test**](https://b.test)', 'https://a.test'],
+      ['[https://a.test][ref]', 'https://a.test'],
+      ['[https://b.test]', 'https://b.test'],
+    ]) {
+      const v = make(`First.\n\nSee ${link} here.\n\n[ref]: https://b.test\n[https://b.test]: /y`);
+      const line = [...v.contentDOM.querySelectorAll('.cm-line')].find((l) =>
+        l.textContent!.startsWith('See'),
+      )!;
+      expect(line.textContent, link).toBe(`See ${text} here.`);
+      v.destroy();
+    }
+  });
   it("a reference definition's syntax reveals while the caret is on it", () => {
     const doc = 'Text [ref] here.\n\n[ref]: https://r.test "Ref title"';
     const v = make(doc);

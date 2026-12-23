@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { EditorView, keymap, runScopeHandlers } from '@codemirror/view';
+import { defaultKeymap } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import {
   setHeading,
@@ -10,6 +11,7 @@ import {
   formatStateAt,
   runFormat,
   toggleCodeBlock,
+  blockCommands,
 } from './blockCommands';
 
 function view(doc: string, cursor = 0) {
@@ -125,6 +127,40 @@ describe('runFormat', () => {
     expect(v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to)).toBe(
       'http://x',
     );
+  });
+  it('selects where a link points, not an address in its text', () => {
+    const v = viewOf('see [http://text](http://x) now', 8);
+    runFormat(v, 'link');
+    const { from, to } = v.state.selection.main;
+    expect(v.state.sliceDoc(from, to)).toBe('http://x');
+    // Nowhere yet: the caret goes between the parentheses.
+    const empty = viewOf('see [http://text]() now', 8);
+    runFormat(empty, 'link');
+    expect(empty.state.selection.main).toMatchObject({ from: 18, to: 18 });
+  });
+  it('its key never falls through to the default one, which deletes the line', () => {
+    const ref = '\n\n[ref]: http://x';
+    for (const [text, at] of [
+      ['see [docs][ref] now', 6],
+      ['see [http://text][ref] now', 8],
+      ['one,  two', 5],
+    ] as const) {
+      const v = new EditorView({
+        state: EditorState.create({
+          doc: text + ref,
+          selection: { anchor: at },
+          extensions: [
+            markdown({ base: markdownLanguage }),
+            blockCommands(),
+            keymap.of(defaultKeymap),
+          ],
+        }),
+      });
+      const key = { key: 'K', keyCode: 75, shiftKey: true };
+      for (const mod of [{ ctrlKey: true }, { metaKey: true }])
+        runScopeHandlers(v, new KeyboardEvent('keydown', { ...key, ...mod }), 'editor');
+      expect(v.state.doc.toString(), text).toBe(text + ref);
+    }
   });
   it('toggles a quote on the selected lines', () => {
     const v = viewOf('a\nb', 0, 3);

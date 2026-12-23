@@ -4510,7 +4510,10 @@ action; the state is re-read after each command. The editing pill carries
 no template chips and no overflow: the templates show once Comment opens
 the form. Link wraps
 the selection as `[text]()` with the caret between the parentheses, or, on
-a selection already inside a link, selects its URL. The reading view's pill
+a selection already inside a link, selects where it points (not an address in
+its text, which the parser makes a URL node of the link too: `linkTail` tells
+them apart, here and in `inlineMarkSpan`). Its key never falls
+through, as CodeMirror's own Mod-Shift-k deletes the line. The reading view's pill
 is unchanged.
 
 Right-click in the editor opens the same context menu as the reading
@@ -4667,7 +4670,9 @@ would hold an empty row of the line's height. That holds on every line: in the
 flow, a buffer lets the line break beside each hidden mark, so a `)` after a
 bold word could wrap alone where Read keeps it. A line of nothing but hidden
 marks (`# ` just typed, a quote's blank `>`) gets its height from the empty
-span of each hidden mark instead (an edge of no width in sum, CSS). An image's 2em margin
+span of the first hidden mark instead (an edge of no width in sum, CSS). A margin
+marker alone on the caret's line (`#` before its space) has no such span: it
+sits in a `cm-md-mark-alone` wrapper with the same edge. An image's 2em margin
 collapses on the page with the margins of the block it opens or closes and
 of the block beside it; at a top-level paragraph's, heading's or lone
 image's edge next to a blank line the image drops that margin
