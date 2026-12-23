@@ -40,6 +40,9 @@ describe("edit mode's list numbers are the reading view's", () => {
     // Straight under a paragraph only a 1 opens a list; the rest is text.
     ['1. See\n   4. and\n   7. too\n5. b', [1, 2]],
     ['1. See\n   1. and\n   7. too\n5. b', [1, 1, 2, 2]],
+    ['    code\n3. a\n5. b', []],
+    ['    code\n\n3. a\n5. b', []],
+    ['    code\n\n1. a\n5. b', [1, 2]],
     ['1. See\n   01. and\n   07. too\n5. b', [1, 2]],
     ['1. See\n\n   4. and\n   7. too\n5. b', [1, 4, 5, 2]],
     ['M\n1. a\n3. b', [1, 2]],

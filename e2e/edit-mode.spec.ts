@@ -2222,6 +2222,37 @@ test("draws the reading view's list numbers, and the file's on the caret's line"
   expect(readFileSync(FIXTURE, 'utf8')).toBe(doc);
 });
 
+// Deleting an item left a gap in the file: 1, 3, 4.
+test('deleting a numbered item numbers the ones below it on, in one undo step', async ({
+  page,
+}) => {
+  const doc = '1. Alpha\n2. Bravo\n3. Charlie\n4. Delta\n';
+  writeFileSync(FIXTURE, doc);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page] li').first()).toBeVisible({ timeout: 10_000 });
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const bravo = page.locator('[data-live-editor] .cm-line', { hasText: 'Bravo' });
+  const saved = (text: string) =>
+    expect.poll(() => readFileSync(FIXTURE, 'utf8'), { timeout: 5_000 }).toBe(text);
+
+  // The whole line, selected.
+  await bravo.click({ clickCount: 3 });
+  await page.keyboard.press('Backspace');
+  await saved('1. Alpha\n2. Charlie\n3. Delta\n');
+  await page.keyboard.press('ControlOrMeta+z');
+  await saved(doc);
+
+  // One key at a time: the text, the marker, then the line.
+  await bravo.click();
+  await page.keyboard.press('End');
+  for (let i = 0; i < 'Bravo'.length; i++) await page.keyboard.press('Backspace');
+  await saved('1. Alpha\n2. \n3. Charlie\n4. Delta\n');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await saved('1. Alpha\n2. Charlie\n3. Delta\n');
+});
+
 // The page's first block loses its top margin in the reading view, but a
 // list loses only its own: its first item's margin, and the paragraph or
 // heading that item opens with, still sit above it. The editor drew the

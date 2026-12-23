@@ -4702,6 +4702,14 @@ for the reading view), drawn by `NumberWidget` where the file's own differs (a g
 `1. 1. 1.`, `1)`). The caret's line shows the file's number, as text. Both sit
 in the same fixed-width gutter, so a wider or narrower one moves nothing, and
 the file is never renumbered by drawing it.
+Deleting an item does renumber the ones below it, in the same undo step
+(`listRenumber.ts`, a transaction filter on deletes, run when an item's whole
+marker goes). Only the items that counted up from it are touched, so a list
+written `1. 1. 1.` keeps its numbers. It is all or nothing: when a number is
+not certain or would be wider, when the reading view's own parser would show
+anything but new numbers (`onlyNumbers` in `readCheck.ts`, over the blocks
+involved, up to 20,000 characters), or when a comment's highlight would move,
+the delete goes through alone and leaves the gap.
 A slash typed on an empty line (outside a fence, an HTML block or a table)
 opens the block picker at the caret and is swallowed (`LiveEditor`'s
 inputHandler calls `onBlockMenu` with the caret's rect); the picker takes
