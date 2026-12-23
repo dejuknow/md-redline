@@ -2140,6 +2140,88 @@ async function phraseTops(page: Page, root: string, texts: string[]) {
   );
 }
 
+// The reading view counts a list up from its first number, whatever the file
+// has after it; edit mode drew the file's own numbers, so a list with a gap
+// changed its numbers on the switch. The file's number shows on the caret's
+// line only, and a wider or narrower one moves nothing.
+test("draws the reading view's list numbers, and the file's on the caret's line", async ({
+  page,
+}) => {
+  const doc =
+    '1. Alpha\n3. Bravo\n   1. Nested one\n   5. Nested two\n12. Charlie\n\n' +
+    'Between.\n\n8. Delta\n8. Echo\n8. Foxtrot\n\n> 1) Golf\n> 1) Hotel\n\nAfter.\n';
+  writeFileSync(FIXTURE, doc);
+  const texts = ['Alpha', 'Bravo', 'Nested one', 'Nested two', 'Charlie', 'Delta', 'Echo'];
+  texts.push('Foxtrot', 'Golf', 'Hotel', 'After.');
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('[data-doc-page]')).toContainText('Foxtrot');
+  await page.evaluate(() => document.fonts.ready);
+  const places = (root: string) =>
+    page.evaluate(
+      ({ root, texts }) => {
+        const walker = document.createTreeWalker(
+          document.querySelector(root)!,
+          NodeFilter.SHOW_TEXT,
+        );
+        const out: Record<string, { x: number; y: number }> = {};
+        for (let n = walker.nextNode(); n; n = walker.nextNode())
+          for (const t of texts) {
+            const i = n.textContent!.indexOf(t);
+            if (i < 0 || t in out) continue;
+            const r = document.createRange();
+            r.setStart(n, i);
+            r.setEnd(n, i + 1);
+            const box = r.getBoundingClientRect();
+            out[t] = { x: box.left, y: box.top };
+          }
+        return out;
+      },
+      { root, texts },
+    );
+  const expectSame = (
+    now: Record<string, { x: number; y: number }>,
+    then: Record<string, { x: number; y: number }>,
+  ) => {
+    for (const t of texts) {
+      expect(Math.abs(now[t].x - then[t].x), `${t} across`).toBeLessThan(0.5);
+      expect(Math.abs(now[t].y - then[t].y), `${t} down`).toBeLessThan(0.5);
+    }
+  };
+  const readNumbers = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLLIElement>('[data-doc-page] ol > li')].map((li) => {
+      const list = li.parentElement as HTMLOListElement;
+      return `${list.start + [...list.children].indexOf(li)}.`;
+    }),
+  );
+  expect(readNumbers).toEqual(['1.', '2.', '1.', '2.', '3.', '8.', '9.', '10.', '1.', '2.']);
+  const reading = await places('[data-doc-page]');
+
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const nums = page.locator('[data-live-editor] .cm-md-num');
+  // The opening caret is on the first item, whose number is the same.
+  await expect(nums).toHaveText(readNumbers);
+  const editing = await places('[data-live-editor]');
+  expectSame(editing, reading);
+
+  // 3 for 12 and 10 for 8: narrower and wider than the number drawn.
+  for (const [text, index, own] of [
+    ['Bravo', 1, '3.'],
+    ['Charlie', 4, '12.'],
+    ['Foxtrot', 7, '8.'],
+    ['Hotel', 9, '1)'],
+  ] as const) {
+    await page.locator('[data-live-editor] .cm-line', { hasText: text }).click();
+    await expect(nums).toHaveText(readNumbers.map((n, i) => (i === index ? own : n)));
+    expectSame(await places('[data-live-editor]'), editing);
+  }
+  await page.locator('[data-live-editor] .cm-line', { hasText: 'After.' }).click();
+  await expect(nums).toHaveText(readNumbers);
+  expectSame(await places('[data-live-editor]'), editing);
+  // Drawing them writes nothing.
+  expect(readFileSync(FIXTURE, 'utf8')).toBe(doc);
+});
+
 // The page's first block loses its top margin in the reading view, but a
 // list loses only its own: its first item's margin, and the paragraph or
 // heading that item opens with, still sit above it. The editor drew the
