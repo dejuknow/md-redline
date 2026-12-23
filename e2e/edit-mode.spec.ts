@@ -2402,6 +2402,105 @@ test('a table in Edit breaks its lines as the reading view does', async ({ page 
   expect(await cell('[data-live-editor]')).toEqual(readCell);
 });
 
+// CodeMirror sets an invisible image beside every hidden mark, and in the flow
+// a line could break there: the ")" after a bold word wrapped alone, where the
+// reading view keeps it. The filler grows a few pixels at a time, so for each
+// kind of mark the bracket meets the end of a line in some paragraph.
+test('lines beside hidden marks break where the reading view breaks them', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const marker = (n: number) =>
+    `<!-- @comment{"id":"brk-${n}","text":"Check","author":"Reviewer","timestamp":"2026-12-07T10:00:00.000Z","anchor":"noted"} -->`;
+  const kinds: Record<string, (n: number) => string> = {
+    bold: () => '(**bold words**), "**bold**".',
+    code: () => '(`some code`), "`code`".',
+    link: () => '([a link](https://example.com)), "[link](https://example.com)".',
+    struck: () => '(~~old words~~), (*new words*).',
+    escape: () => 'left\\*right, (\\*starred\\*).',
+    marker: (n) => `joined/${marker(n)}noted words.`,
+  };
+  const paragraphs = Object.values(kinds).flatMap((kind, k) =>
+    Array.from({ length: 16 }, (_, n) =>
+      [0, 1, 2]
+        .map((i) => `Filler ${'i'.repeat(n + 1)} ${kind(k * 100 + n * 3 + i)}`)
+        .concat('Then enough plain words to fill the rest of the line.')
+        .join(' and some more words before '),
+    ),
+  );
+  writeFileSync(FIXTURE, `# Product Specification\n\n${paragraphs.join('\n\n')}\n`);
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await openFixture(page);
+  // The text of every row of every paragraph, in order.
+  const rows = (root: string) =>
+    page.locator(root).evaluate((el) => {
+      const range = document.createRange();
+      return [...el.querySelectorAll('p, .cm-line')]
+        .filter((p) => p.textContent!.startsWith('Filler'))
+        .map((p) => {
+          const out: string[] = [];
+          let bottom = -Infinity;
+          const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+          for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+            for (let i = 0; i < n.textContent!.length; i += 1) {
+              range.setStart(n, i);
+              range.setEnd(n, i + 1);
+              const r = range.getBoundingClientRect();
+              if (!n.textContent![i].trim() || !r.width) continue;
+              // Code is smaller than the text beside it, so a row is told by
+              // where the last one ended, not by an equal top.
+              if ((r.top + r.bottom) / 2 > bottom) out.push('');
+              if ((r.top + r.bottom) / 2 > bottom) bottom = r.bottom;
+              out[out.length - 1] += n.textContent![i];
+            }
+          }
+          return out;
+        });
+    });
+  const reading = await rows('[data-doc-page] .prose');
+  expect(reading).toHaveLength(paragraphs.length);
+  expect(Math.min(...reading.map((r) => r.length))).toBeGreaterThan(1);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  // Tall enough that the editor draws every paragraph.
+  await page.setViewportSize({ width: 1200, height: 12_000 });
+  await expect(editor(page).locator('.cm-line', { hasText: /^Filler/ })).toHaveCount(
+    paragraphs.length,
+  );
+  expect(await rows('[data-live-editor]')).toEqual(reading);
+});
+
+// A line of nothing but hidden marks has no text to give it a height: the thin
+// edge on each hidden mark's empty span does (index.css), as the invisible
+// images CodeMirror sets beside them are out of the flow.
+test('a line holding only hidden marks keeps its height', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  writeFileSync(FIXTURE, '# Product Specification\n\n> Quote.\n>\n> - item\n>\n> More.\n\nEnd.\n');
+  await openFixture(page);
+  await pencil(page).click();
+  const lines = editor(page).locator('.cm-line');
+  const heights = () =>
+    lines.evaluateAll((all) => all.map((l) => l.getBoundingClientRect().height));
+  // The quote's blank lines, each more than half a line of its text.
+  const quote = await heights();
+  expect(quote[3]).toBeGreaterThan(12);
+  expect(quote[5]).toBeGreaterThan(12);
+  // A heading and a quote just begun: the line and its caret are there to see.
+  await lines.filter({ hasText: 'End.' }).click();
+  await page.keyboard.press('End');
+  for (const mark of ['# ', '> ']) {
+    await page.keyboard.press('Enter');
+    await page.keyboard.type(mark);
+    // The file's last line is the blank one after it.
+    const begun = lines.nth(-2);
+    await expect(begun).toHaveClass(mark === '# ' ? /cm-md-h1/ : /cm-md-quote/);
+    expect((await begun.boundingBox())!.height, mark).toBeGreaterThan(20);
+    await expect
+      .poll(async () => (await page.locator('.cm-cursor-primary').boundingBox())?.height, mark)
+      .toBeGreaterThan(12);
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Backspace');
+  }
+});
+
 test('moving through blank lines already in the file never changes it', async ({ page }) => {
   // A code line ending in a backslash and a loose list item ending in a line
   // break both sit above a blank line that is the file's own, not one a key

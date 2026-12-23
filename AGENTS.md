@@ -4661,9 +4661,13 @@ moves the caret to the image instead of deleting them unseen, as does a
 word delete; a range selection that meets a hidden image at its edge
 reveals it, so the spaces it selects show), drops the
 soft-break join
-right after one (CSS), and takes CodeMirror's zero-size caret buffers out of
-the flow on a line holding a drawn image (`position: absolute`), or each
-would hold an empty row of the line's height. An image's 2em margin
+right after one (CSS), and takes CodeMirror's zero-size caret buffers
+(`img.cm-widgetBuffer`) out of the flow (`position: absolute`), or each
+would hold an empty row of the line's height. That holds on every line: in the
+flow, a buffer lets the line break beside each hidden mark, so a `)` after a
+bold word could wrap alone where Read keeps it. A line of nothing but hidden
+marks (`# ` just typed, a quote's blank `>`) gets its height from the empty
+span of each hidden mark instead (an edge of no width in sum, CSS). An image's 2em margin
 collapses on the page with the margins of the block it opens or closes and
 of the block beside it; at a top-level paragraph's, heading's or lone
 image's edge next to a blank line the image drops that margin
