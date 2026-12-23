@@ -2414,6 +2414,7 @@ test('lines beside hidden marks break where the reading view breaks them', async
     bold: () => '(**bold words**), "**bold**".',
     code: () => '(`some code`), "`code`".',
     link: () => '([a link](https://example.com)), "[link](https://example.com)".',
+    address: () => '([www.example.com](https://example.com)), "[link](https://example.com)".',
     struck: () => '(~~old words~~), (*new words*).',
     escape: () => 'left\\*right, (\\*starred\\*).',
     marker: (n) => `joined/${marker(n)}noted words.`,
@@ -2461,7 +2462,7 @@ test('lines beside hidden marks break where the reading view breaks them', async
   await pencil(page).click();
   await expect(editor(page)).toBeVisible();
   // Tall enough that the editor draws every paragraph.
-  await page.setViewportSize({ width: 1200, height: 12_000 });
+  await page.setViewportSize({ width: 1200, height: 16_000 });
   await expect(editor(page).locator('.cm-line', { hasText: /^Filler/ })).toHaveCount(
     paragraphs.length,
   );
@@ -2473,7 +2474,12 @@ test('lines beside hidden marks break where the reading view breaks them', async
 // images CodeMirror sets beside them are out of the flow.
 test('a line holding only hidden marks keeps its height', async ({ page }) => {
   await resetTestAppState(page, { enableEditMode: true });
-  writeFileSync(FIXTURE, '# Product Specification\n\n> Quote.\n>\n> - item\n>\n> More.\n\nEnd.\n');
+  // Wider than the page, in one piece.
+  const address = `https://example.com/${'a'.repeat(160)}/`;
+  writeFileSync(
+    FIXTURE,
+    `# Product Specification\n\n> Quote.\n>\n> - item\n>\n> More.\n\n[${address}](${address})\n\nEnd.\n`,
+  );
   await openFixture(page);
   await pencil(page).click();
   const lines = editor(page).locator('.cm-line');
@@ -2483,19 +2489,34 @@ test('a line holding only hidden marks keeps its height', async ({ page }) => {
   const quote = await heights();
   expect(quote[3]).toBeGreaterThan(12);
   expect(quote[5]).toBeGreaterThan(12);
-  // A heading and a quote just begun: the line and its caret are there to see.
+  // The mark after a word too long for its row opens no row of its own.
+  const long = lines.filter({ hasText: address });
+  const row = (await lines.filter({ hasText: 'End.' }).boundingBox())!.height;
+  expect((await long.boundingBox())!.height).toBeLessThan(row * 1.5);
+  // A heading and a quote just begun: the line and its caret are there to see,
+  // before the space that makes the mark one and after it.
   await lines.filter({ hasText: 'End.' }).click();
   await page.keyboard.press('End');
-  for (const mark of ['# ', '> ']) {
+  for (const [mark, kind] of [
+    ['#', /cm-md-h1/],
+    ['>', /cm-md-quote/],
+  ] as const) {
     await page.keyboard.press('Enter');
-    await page.keyboard.type(mark);
-    // The file's last line is the blank one after it.
-    const begun = lines.nth(-2);
-    await expect(begun).toHaveClass(mark === '# ' ? /cm-md-h1/ : /cm-md-quote/);
-    expect((await begun.boundingBox())!.height, mark).toBeGreaterThan(20);
-    await expect
-      .poll(async () => (await page.locator('.cm-cursor-primary').boundingBox())?.height, mark)
-      .toBeGreaterThan(12);
+    let alone = 0;
+    for (const key of [mark, ' ']) {
+      await page.keyboard.type(key);
+      // The file's last line is the blank one after it.
+      const begun = lines.nth(-2);
+      await expect(begun).toHaveClass(kind);
+      const height = (await begun.boundingBox())!.height;
+      expect(height, mark).toBeGreaterThan(20);
+      // The space moves nothing below.
+      if (key === mark) alone = height;
+      else expect(Math.abs(height - alone), mark).toBeLessThan(0.5);
+      await expect
+        .poll(async () => (await page.locator('.cm-cursor-primary').boundingBox())?.height, mark)
+        .toBeGreaterThan(12);
+    }
     await page.keyboard.press('Backspace');
     await page.keyboard.press('Backspace');
   }

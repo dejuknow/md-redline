@@ -116,13 +116,20 @@ const SPAN_MARKS = new Set(['EmphasisMark', 'CodeMark', 'StrikethroughMark', 'Li
 export function inlineMarkSpan(node: SyntaxNode, state?: EditorState): SyntaxNode | null {
   if (node.name === 'Escape') return node;
   let span: SyntaxNode | null = null;
-  // Only a link's or image's URL hides; a bare URL on its own (an autolink)
-  // is the whole line's content, and a definition's stays.
+  // Only the URL a link or image points to hides. One in its text (the parser
+  // makes any address there a URL node too) is what the reader sees; a bare
+  // URL on its own (an autolink) is content, and a definition's stays.
   if (node.name === 'URL' || node.name === 'LinkLabel')
-    span = node.parent && LINKS.has(node.parent.name) ? node.parent : null;
+    span = node.parent && LINKS.has(node.parent.name) && inTail(node) ? node.parent : null;
   else if (SPAN_MARKS.has(node.name) || node.name === 'LinkTitle') span = node.parent;
   if (span && state && isUndefinedReference(state, span)) return null;
   return span;
+}
+
+/** Whether `node`, a child of a link or image, sits after its text. */
+function inTail(node: SyntaxNode): boolean {
+  const tail = node.parent && linkTail(node.parent);
+  return !!tail && node.from >= tail.from;
 }
 
 /** Whether `node` sits in the tail of a link or image that has one, which
@@ -130,8 +137,7 @@ export function inlineMarkSpan(node: SyntaxNode, state?: EditorState): SyntaxNod
 function inLinkTail(state: EditorState, node: SyntaxNode): boolean {
   const link = node.parent;
   if (!link || !LINKS.has(link.name) || isUndefinedReference(state, link)) return false;
-  const tail = linkTail(link);
-  return !!tail && node.from >= tail.from;
+  return inTail(node);
 }
 
 type Span = { from: number; to: number };
@@ -1259,6 +1265,15 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     atomic.push(deco);
     return at + 1;
   };
+  // A block marker drawn in the margin, out of the line's flow (CSS). Alone on
+  // its line, before the space that follows it is typed, it leaves the line
+  // nothing to give it a height: a wrapper that stays in the flow does. (Of
+  // two marks over one range CodeMirror nests the first inside the second.)
+  const drawMarginMark = (from: number, to: number, cls: string) => {
+    decos.push(Decoration.mark({ class: cls }).range(from, to));
+    if (to === state.doc.lineAt(to).to)
+      decos.push(Decoration.mark({ class: 'cm-md-mark-alone' }).range(from, to));
+  };
   // Ranges swallowed by a block widget; nothing inside them gets decorated.
   // The widget's kind still matters to the lines around it (see kindOf).
   const replaced: Array<{ from: number; to: number; kind: string }> = [];
@@ -1279,7 +1294,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
       decos.push(Decoration.replace({}).range(from, end));
     } else if (/^\s*$/.test(state.sliceDoc(state.doc.lineAt(from).from, from))) {
       const cls = `cm-md-mark-margin cm-md-mark-quote cm-md-mark-n${to - from}`;
-      decos.push(Decoration.mark({ class: cls }).range(from, to));
+      drawMarginMark(from, to, cls);
       addBlockMark({ from, to, end: hideMarkerSpace(to), kind: 'quote' });
     }
   };
@@ -1804,7 +1819,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // is: only the marker that opens the line moves out.
           // The count class lets the stylesheet tighten a long hash run.
           const cls = `cm-md-mark-margin cm-md-mark-heading cm-md-mark-n${n.to - n.from}`;
-          decos.push(Decoration.mark({ class: cls }).range(n.from, n.to));
+          drawMarginMark(n.from, n.to, cls);
           addBlockMark({ from: n.from, to: n.to, end: hideMarkerSpace(n.to), kind: 'heading' });
         } else if (
           HIDDEN_INLINE_MARKS.has(name) &&

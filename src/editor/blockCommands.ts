@@ -5,7 +5,7 @@ import type { SyntaxNode } from '@lezer/common';
 import { TABLE_COMMANDS, runTableCommand, tableAt, type TableCommand } from './tableCommands';
 import { flushTableGrids } from './tableCells';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
-import { isUndefinedReference } from './linkRefs';
+import { isUndefinedReference, linkTail } from './linkRefs';
 
 /** A line that is only a comment marker: block commands leave it alone, or
  *  the marker would gain a heading's hashes or a bullet in front of it. */
@@ -342,7 +342,9 @@ export const insertLink: Command = (view) => {
   const { state } = view;
   const link = enclosingLink(state);
   if (link) {
-    const url = link.getChild('URL');
+    // The one it points to, not an address in its text.
+    const tail = linkTail(link);
+    const url = link.getChildren('URL').find((u) => tail && u.from >= tail.from);
     if (url) {
       view.dispatch({ selection: { anchor: url.from, head: url.to } });
       return true;
@@ -433,7 +435,9 @@ export function blockCommands(): Extension {
       { key: 'Mod-i', run: toggleInline('italic') },
       { key: 'Mod-Shift-x', run: toggleInline('strike') },
       { key: 'Mod-e', run: toggleInline('code') },
-      { key: 'Mod-Shift-k', run: insertLink },
+      // Never passed on: CodeMirror's own binding for this key deletes the line,
+      // which is what pressing it where no link can be made did.
+      { key: 'Mod-Shift-k', run: (v) => insertLink(v) || true },
     ]),
   );
 }

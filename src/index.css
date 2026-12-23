@@ -2129,6 +2129,9 @@ body {
   transition: color 120ms;
 }
 .mdr-live-editor .cm-md-h1 .cm-md-mark-margin { line-height: 2rem; }
+/* Around a marker alone on its line: an inline box with an edge, of no width
+   in sum, holds the line open (see img.cm-widgetBuffer below). */
+.mdr-live-editor .cm-md-mark-alone { padding-right: 0.1px; margin-right: -0.1px; }
 .mdr-live-editor .cm-md-mark-margin:hover,
 .mdr-live-editor .cm-md-bullet-source:hover { color: var(--theme-accent); }
 /* The hashes must fit inside the sheet's own padding (3rem): the sheet clips
@@ -2415,9 +2418,11 @@ body {
    ("# " or "> " just typed, a quote's blank line). The empty span that stands
    for each hidden mark does it now: an empty inline box holds a line open only
    if it has an edge, so it gets one, of no width in sum and too thin to move
-   the caret, which is drawn at that edge. Not on a line holding a drawn image,
-   a block that splits its line: there each would hold an empty row of its own. */
-.mdr-live-editor .cm-line:not(:has(img.cm-md-image)) span[contenteditable='false']:not([class]):empty { padding-right: 0.1px; margin-right: -0.1px; }
+   the caret, which is drawn at that edge. Only the mark that opens the line (a
+   shown marker and a buffer can precede it): one after a word too long for its
+   row would wrap, and hold an empty row. Nor on a line holding a drawn image,
+   a block that splits its line: there it would hold an empty row too. */
+.mdr-live-editor .cm-line:not(:has(img.cm-md-image)) > span[contenteditable='false']:not([class]):empty:nth-child(-n + 3) { padding-right: 0.1px; margin-right: -0.1px; }
 /* An image at the edge of a block, beside a blank line: the gap there takes
    over its margin (imageEdgeFlush), as the page collapses the two. */
 .mdr-live-editor img.cm-md-image-flush-top,
