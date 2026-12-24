@@ -3348,6 +3348,10 @@ test('Enter at the end of a quote moves nothing below on the first keystroke', a
  * case opened in both views at every prose size, every k## tag at the same
  * place, and each comment's tag set in the same type.
  */
+/** Text that has to wrap, whatever the prose size. */
+const RUN_ON =
+  'and it runs on past the end of the column, so that it has to wrap onto another line, where the words should hang under the text above them and not under the bullet at all';
+
 interface LayoutCase {
   name: string;
   doc: string;
@@ -3544,9 +3548,364 @@ const HIDDEN_COMMENT_CASES: LayoutCase[] = [
   },
 ];
 
+/**
+ * Blocks inside blocks. The reading view nests boxes; the editor has one flat
+ * run of lines, so each line of a nested block is set in to where its box
+ * would be, its source indent hidden, and every gap is worked out from what
+ * the block is in. `comments` are the tags whose type is compared too.
+ */
+const NESTED_BLOCK_CASES: LayoutCase[] = [
+  {
+    name: 'code in list items',
+    doc: [
+      '# Notes',
+      '',
+      '1. Tight k01',
+      '   ```js',
+      '   const k02 = 1;',
+      '',
+      '     indented k03;',
+      '   ```',
+      '2. After k04',
+      '',
+      '- Loose k05',
+      '',
+      '  ```',
+      '  code k06',
+      '  ```',
+      '',
+      '  Later text k07.',
+      '',
+      '- Two k08',
+      '  ```',
+      '  code k09',
+      '  ```',
+      '  ```',
+      '  code k10',
+      '  ```',
+      '',
+      'Between k11.',
+      '',
+      '- Outer k12',
+      '  - Inner k13',
+      '    ```',
+      '    code k14',
+      '    ```',
+      '  - Next k15',
+      '',
+      '1. Last k16',
+      '   ```',
+      '   code k17',
+      '   ```',
+      '',
+      'End k18.',
+      '',
+    ].join('\n'),
+    comments: ['k02', 'k03', 'k06', 'k14'],
+  },
+  {
+    name: 'code in quotes',
+    doc: [
+      '# Notes',
+      '',
+      '> Lead k01.',
+      '>',
+      '> ```js',
+      '> const k02 = 1;',
+      '>',
+      '>   indented k03;',
+      '> ```',
+      '>',
+      '> Tail k04.',
+      '',
+      '> ```',
+      '> only k05',
+      '> ```',
+      '',
+      'Between k06.',
+      '',
+      '> Tight k07.',
+      '> ```',
+      '> code k08',
+      '> ```',
+      '> Under k09.',
+      '',
+      '- Item k10',
+      '',
+      '  > Said k11.',
+      '  >',
+      '  > ```',
+      '  > code k12',
+      '  > ```',
+      '',
+      'End k13.',
+      '',
+    ].join('\n'),
+    comments: ['k02', 'k05', 'k12'],
+  },
+  {
+    name: 'quotes in list items',
+    doc: [
+      '# Notes',
+      '',
+      '- Item k01',
+      `  > Said k02 ${RUN_ON} k03`,
+      '- Next k04',
+      '',
+      '1. Loose k05',
+      '',
+      '   > Said k06.',
+      '   >',
+      '   > More k07.',
+      '',
+      '2. Outer k08',
+      '   - Inner k09',
+      '',
+      '     > Deep k10.',
+      '',
+      '- > Opens k11.',
+      '- Plain k12',
+      '',
+      'End k13.',
+      '',
+    ].join('\n'),
+    comments: ['k02', 'k06', 'k10', 'k11'],
+  },
+  {
+    name: 'lists, headings and rules in quotes',
+    doc: [
+      '# Notes',
+      '',
+      '> Lead k01:',
+      '>',
+      '> - One k02',
+      '> - Two k03',
+      '>   - Inner k04',
+      '>',
+      '> Tail k05.',
+      '',
+      '> Tight k06:',
+      '> - One k07',
+      '> - Two k08',
+      '',
+      '> 1. Loose k09',
+      '>',
+      '> 2. Two k10',
+      '>',
+      '> After **bold k11**.',
+      '',
+      '> ### Head k12',
+      '>',
+      '> Text k13.',
+      '> ## Head k14',
+      '>',
+      '> - One k15',
+      '>',
+      '> ---',
+      '>',
+      '> Text k16.',
+      '',
+      'End k17.',
+      '',
+    ].join('\n'),
+    comments: ['k11', 'k12', 'k14'],
+  },
+  {
+    // The reading view sets an h5 and an h6 as body text with tighter
+    // tracking, and no margins.
+    name: 'level 5 and 6 headings',
+    doc: [
+      '# Notes',
+      '',
+      'Text k01.',
+      '',
+      '##### Five k02',
+      '',
+      'Text k03.',
+      '###### Six k04',
+      'Text k05.',
+      '',
+      '## Two k06',
+      '',
+      `##### Five k07 ${RUN_ON} k08`,
+      '',
+      '- Item k09',
+      '',
+      '###### Six k10',
+      '',
+      '```',
+      'code k11',
+      '```',
+      '##### Five `chip` k12',
+      '###### Six k13',
+      '',
+      '> ##### Five k14',
+      '>',
+      '> Text k15.',
+      '',
+      '- ##### Five k16',
+      '- Item k17',
+      '',
+      'End k18.',
+      '',
+    ].join('\n'),
+    comments: ['k02', 'k04', 'k07', 'k14', 'k16'],
+  },
+  {
+    // The code itself has no tag: WebKit draws its text a pixel off there.
+    name: 'code that opens list items',
+    doc: [
+      '# Notes',
+      '',
+      '#### Head k01',
+      '',
+      '- ```',
+      '  code',
+      '  ```',
+      '- Tight k02',
+      '- ```',
+      '  code',
+      '  ```',
+      '  Under k03.',
+      '- Outer k04',
+      '  - ```',
+      '    code',
+      '    ```',
+      '  - Inner k05',
+      '',
+      '1. Loose k06',
+      '',
+      '2. ```',
+      '   code',
+      '   ```',
+      '',
+      '   Later k07.',
+      '',
+      '> Said k08.',
+      '> - ```',
+      '>   code',
+      '>   ```',
+      '> - ```',
+      '>   code',
+      '>   ```',
+      '',
+      'Text k09.',
+      '- ```',
+      '  code',
+      '  ```',
+      '',
+      '#### Head k10',
+      '',
+      '- > Quote k11',
+      '',
+      'End k12.',
+      '',
+    ].join('\n'),
+    comments: [],
+  },
+  {
+    name: 'blocks touching inside a quote',
+    doc: [
+      '# Notes',
+      '',
+      '> ```',
+      '> code k01',
+      '> ```',
+      '> ```',
+      '> code k02',
+      '> ```',
+      '> ---',
+      '> Text k03.',
+      '',
+      '> ```',
+      '> code k04',
+      '> ```',
+      '> > Deeper.',
+      '>',
+      '> Back k05.',
+      '',
+      '> - Item k06',
+      '>   ```',
+      '>   code k07',
+      '>   ```',
+      '> - Next k08',
+      '> ```',
+      '> code k09',
+      '> ```',
+      '',
+      'End k10.',
+      '',
+    ].join('\n'),
+    comments: ['k01', 'k07'],
+  },
+  {
+    name: 'comments beside other blocks in a quote',
+    doc: [
+      '# Notes',
+      '',
+      '> - Alpha k01',
+      '> <!-- note k02 -->',
+      '>',
+      '> ### Head k03',
+      '> <!-- note k04 -->',
+      '> ```',
+      '> code k05',
+      '> ```',
+      '> <!-- note k06 -->',
+      '> - Item k07',
+      '>',
+      '> <!-- note k08 -->',
+      '>',
+      '> - Item k09',
+      '',
+      'End k10.',
+      '',
+    ].join('\n'),
+    comments: ['k02', 'k04', 'k06', 'k08'],
+  },
+  {
+    name: 'blocks straight under a list',
+    doc: [
+      '# Notes',
+      '',
+      '- One k01',
+      '- Two k02',
+      '## Head k03',
+      '',
+      '- One k04',
+      '```',
+      'code k05',
+      '```',
+      '- One k06',
+      '  - Inner k07',
+      '> Quote k08.',
+      '',
+      '1. One k09',
+      '### Head k10',
+      '',
+      '- One k11',
+      '',
+      '  Later k12.',
+      '#### Head k13',
+      '',
+      '- ```',
+      '  code',
+      '  ```',
+      '',
+      '  Later k14.',
+      '## Head k15',
+      '',
+      'End k16.',
+      '',
+    ].join('\n'),
+    comments: [],
+  },
+];
+
 for (const { name, doc, comments, settings, hidden } of [
   ...COMMENT_QUOTE_CASES,
   ...HIDDEN_COMMENT_CASES,
+  ...NESTED_BLOCK_CASES,
 ]) {
   test(`${name} moves nothing on the switch`, async ({ page, browserName }) => {
     const leftTolerance = browserName === 'webkit' ? 1 : 0.5;
@@ -3590,8 +3949,6 @@ for (const { name, doc, comments, settings, hidden } of [
 // frontmatter box, the wrapped lines of nested list items, code lines longer
 // than the column, and inline code in a quote. A tag sits at the start and
 // the end of each long run, so a line that wraps elsewhere shows.
-const RUN_ON =
-  'and it runs on past the end of the column, so that it has to wrap onto another line, where the words should hang under the text above them and not under the bullet at all';
 const LONG_CODE = `const result = await fetchEverything({ ${Array.from({ length: 16 }, (_, i) => `option${i}: 'value ${i}'`).join(', ')} });`;
 const LAYOUT_DOC = [
   '---',
@@ -4027,6 +4384,280 @@ test('select-all copies hidden comments, and undo brings back one deleted with i
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).not.toContain('vale off');
   await page.keyboard.press(withMod('z'));
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toBe(HIDDEN_DOC);
+});
+
+// The indent of a list's or a quote's code is hidden, so the keys work from
+// where the text starts: Backspace there once took the `> ` the reader could
+// not see and split the block (the file was saved so).
+test('keys in a nested code block keep it in its list or quote', async ({ page }) => {
+  const doc = (item: string[], quote: string[]) =>
+    [
+      '# Notes',
+      '',
+      '- Item',
+      '',
+      ...['```js', ...item, '```'].map((l) => `  ${l}`),
+      '',
+      '> Said',
+      '>',
+      ...['```js', ...quote, '```'].map((l) => `> ${l}`),
+      '',
+      'After.',
+      '',
+    ].join('\n');
+  writeFileSync(FIXTURE, doc(['alpha', 'bravo'], ['charlie', 'delta']));
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const saved = () => readFileSync(FIXTURE, 'utf-8');
+  for (const word of ['bravo', 'delta']) {
+    // A click in the code puts the caret where it was clicked, and Home at
+    // the text's start.
+    await clickInWord(page, word);
+    await page.keyboard.type('_');
+    await expect.poll(saved).toMatch(new RegExp(`${word[0]}${word[1]}?_`));
+    await page.keyboard.press('Backspace');
+    await expect.poll(saved).toBe(doc(['alpha', 'bravo'], ['charlie', 'delta']));
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Backspace');
+    await expect
+      .poll(saved)
+      .toBe(
+        word === 'bravo'
+          ? doc(['alphabravo'], ['charlie', 'delta'])
+          : doc(['alpha', 'bravo'], ['charliedelta']),
+      );
+    await page.keyboard.press('Enter');
+    await expect.poll(saved).toBe(doc(['alpha', 'bravo'], ['charlie', 'delta']));
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Tab');
+    await expect
+      .poll(saved)
+      .toBe(
+        word === 'bravo'
+          ? doc(['alpha', '  bravo'], ['charlie', 'delta'])
+          : doc(['alpha', 'bravo'], ['charlie', '  delta']),
+      );
+    await page.keyboard.press('Shift+Tab');
+    await expect.poll(saved).toBe(doc(['alpha', 'bravo'], ['charlie', 'delta']));
+  }
+});
+
+test("a quote's rule runs unbroken past the code in it", async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Notes',
+      '',
+      '> Said',
+      '>',
+      '> ```',
+      '> one',
+      '> ```',
+      '> ```',
+      '> two',
+      '> ```',
+      '> ---',
+      '> - Item',
+      '>   ```',
+      '>   three',
+      '>   ```',
+      '',
+      '- > ```',
+      '  > four',
+      '  > ```',
+      '  >',
+      '  > Said',
+      '',
+    ].join('\n'),
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  // Where each quote's rule is, from the reading view.
+  const rules = await page.locator('[data-doc-page] .prose blockquote').evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.left, y: r.top, height: r.height };
+    }),
+  );
+  expect(rules).toHaveLength(2);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.waitForTimeout(300);
+  for (const { x, y, height } of rules) {
+    // One pixel wide, down the middle of the rule, clear of its ends.
+    const clip = { x: Math.round(x) + 1, y: Math.ceil(y) + 5, width: 1, height: height - 12 };
+    const shot = (await page.screenshot({ clip })).toString('base64');
+    const spread = await page.evaluate(async (src) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${src}`;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(img, 0, 0);
+      const reds = Array.from(
+        { length: img.height },
+        (_, n) => ctx.getImageData(0, n, 1, 1).data[0],
+      );
+      const rule = [...reds].sort((a, b) => a - b)[reds.length >> 1];
+      return { rule, off: reds.filter((r) => Math.abs(r - rule) > 20).length };
+    }, shot);
+    // The rule's grey, not the page's white, and nowhere anything else.
+    expect(spread.rule).toBeLessThan(240);
+    expect(spread.off).toBe(0);
+  }
+});
+
+// The view, not the test, works out what was typed and where the caret goes.
+test('typing over a triple-clicked line of nested code stays in the block', async ({ page }) => {
+  const doc = (alpha: string, charlie: string) =>
+    [
+      '# Notes',
+      '',
+      '- Item',
+      '',
+      '  ```js',
+      ...alpha.split('\n').map((l) => l && `  ${l}`),
+      '  bravo',
+      '  ```',
+      '',
+      '> ```',
+      ...charlie.split('\n').map((l) => (l ? `> ${l}` : '>')),
+      '> delta',
+      '> ```',
+      '',
+      'End.',
+      '',
+    ].join('\n');
+  writeFileSync(FIXTURE, doc('alpha\n', 'charlie\n'));
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const saved = () => readFileSync(FIXTURE, 'utf-8');
+  for (const [word, want] of [
+    ['alpha', doc('zulu', 'charlie\n')],
+    ['charlie', doc('zulu', 'zulu')],
+  ]) {
+    // The first click shows the fences, which moves the line.
+    await clickInWord(page, word);
+    await page.waitForTimeout(700);
+    const at = await editor(page)
+      .locator('.cm-line', { hasText: word })
+      .evaluate((line) => {
+        const r = line.getBoundingClientRect();
+        return { x: r.left + 40, y: r.top + r.height / 2 };
+      });
+    await page.mouse.click(at.x, at.y, { clickCount: 3 });
+    await page.keyboard.type('zulu');
+    await expect.poll(saved).toBe(want);
+  }
+});
+
+// Not on the code's own lines, where the fences it shows take room, as any
+// code block's do.
+test('the caret beside a nested code block moves nothing', async ({ page }) => {
+  const doc = [
+    '# Notes',
+    '',
+    '- Item k01',
+    '  ```',
+    '  code k02',
+    '  more k03',
+    '  ```',
+    '  > Said k04.',
+    '- Next k05',
+    '',
+    '> Lead k06.',
+    '>',
+    '> ```',
+    '> code k07',
+    '> ```',
+    '>',
+    '> - One k08',
+    '>',
+    '> Tail k09.',
+    '',
+    'End k10.',
+    '',
+  ].join('\n');
+  writeFileSync(FIXTURE, doc);
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const reading = await taggedRuns(page, '[data-doc-page]');
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const tags = Object.keys(reading);
+  expect(tags).toHaveLength(10);
+  for (const tag of tags.filter((k) => !['k02', 'k03', 'k07'].includes(k))) {
+    await clickInWord(page, tag);
+    await page.waitForTimeout(100);
+    const now = await taggedRuns(page, '[data-live-editor]');
+    for (const k of tags)
+      expect(Math.abs(now[k].top - reading[k].top), `${k}, caret in ${tag}`).toBeLessThan(0.6);
+  }
+  expect(readFileSync(FIXTURE, 'utf-8')).toBe(doc);
+});
+
+test("a quote's rule stays put while the long code in it scrolls", async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Notes',
+      '',
+      '> Said',
+      '>',
+      '> ```js',
+      `> ${LONG_CODE}`,
+      '> ```',
+      '',
+      '- Item',
+      '  ```js',
+      `  ${LONG_CODE}`,
+      '  ```',
+      '',
+    ].join('\n'),
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  const boxes = (root: string, sel: string) =>
+    page.locator(`${root} ${sel}`).evaluateAll((els) =>
+      els.map((el) => ({
+        scrolls: el.scrollWidth - el.clientWidth,
+        right: el.getBoundingClientRect().right,
+        height: el.getBoundingClientRect().height,
+      })),
+    );
+  const reading = await boxes('[data-doc-page]', 'pre');
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await page.waitForTimeout(300);
+  const editing = await boxes('[data-live-editor]', '.cm-md-code-scroll');
+  expect(reading).toHaveLength(2);
+  expect(editing).toHaveLength(2);
+  for (const [i, box] of editing.entries()) {
+    expect(box.scrolls).toBeGreaterThan(100);
+    expect(Math.abs(box.right - reading[i].right)).toBeLessThan(1);
+  }
+  // The rule is the box's own background, which does not scroll with it.
+  const rule = () =>
+    page.locator('[data-live-editor] .cm-md-code-scroll-quoted').evaluate((el) => {
+      const style = getComputedStyle(el);
+      return [style.backgroundImage, style.backgroundAttachment, el.scrollLeft] as const;
+    });
+  expect(await rule()).toEqual([expect.stringContaining('linear-gradient'), 'scroll', 0]);
+  await editor(page).locator('.cm-line', { hasText: 'option0' }).first().click();
+  await page.keyboard.press('End');
+  await expect.poll(async () => (await rule())[2]).toBeGreaterThan(100);
+  await page.keyboard.press('Home');
+  await expect.poll(async () => (await rule())[2]).toBe(0);
 });
 
 for (const proseSize of ['small', 'default', 'large'] as const) {

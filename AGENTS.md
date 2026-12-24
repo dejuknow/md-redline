@@ -4396,9 +4396,9 @@ paragraph line with no blank line between gets the paragraph gap on its
 first item (`cm-md-li-after-text`). A list that opens the document keeps
 its first item's margin above it (and that item's paragraph or heading
 margin, collapsed with it), since the reading view drops only the list's
-own top margin as the page's first block (#465). Not matched yet (#469): a
-quote, frontmatter or leading blank lines at the very top, and an empty
-item holding a nested list.
+own top margin as the page's first block (#465), and a quote that opens it
+keeps its paragraph's. Not matched yet (#469): leading blank lines at the very
+top, and an empty item holding a nested list.
 
 The code and revealed-table slabs (`cm-md-code`, `cm-md-source`) paint their
 background on a `::before` pseudo-element at `z-index: -3`, not on the line:
@@ -5133,8 +5133,8 @@ Architecture, all under `src/editor/`:
 - `codeScroll.ts`: a fence's code lines sit in one element
   (`.cm-md-code-scroll`, a CodeMirror `BlockWrapper`) that scrolls sideways
   when a line is longer than the column, as the rendered `pre` does; they do
-  not wrap. The fences stay outside it, and code in a quote still wraps (the
-  box would cut off the quote's rule). CodeMirror never scrolls a box inside
+  not wrap. The fences stay outside it. In a quote the box carries the quote's
+  rule in its own background, so the rule does not scroll. CodeMirror never scrolls a box inside
   its own content, so this brings the caret, a search hit or a jump target
   into view itself, redraws the caret and selection as the box scrolls, and
   gives Home and End the ends of the whole line, not of its visible part.
@@ -5150,6 +5150,33 @@ Architecture, all under `src/editor/`:
   text. Not handled: dragging a selection past the box's edge does not scroll
   it, and a changed line's diff bar scrolls away with its line (the tint
   stays).
+- `nestedBlocks.ts`: where a block inside a list item or a quote sits. The
+  reading view nests boxes; the editor has one flat run of lines, so each line
+  of a nested block is set in by a margin (`cm-md-nested` and `--mdr-in` for
+  code, `cm-md-inset` and `--mdr-inset` for a quote in an item: 2em an item)
+  and the indent it has in the file is hidden (`fenceLeads`: the item's indent,
+  the fence's own, and a quoted code line's `>`). An item inside a quote that
+  is itself in an item counts its depth from the quote.
+- `nestedCodeKeys.ts`: the keys of that code, which all work from where the
+  text starts on screen. `keepIndents`, a transaction filter, holds for every
+  way to delete: a delete back to the line's start stops at the hidden indent,
+  one from the first character joins the line above, one forwards over a line
+  break takes the next line's indent too, and the opening fence joins nothing
+  above it. Enter gives the new line the block's indent (and the `>`), then
+  the code's own; Tab and Shift+Tab move the code past the hidden indent; Left
+  from the first character goes to the line above. `indentInput`, a filter on
+  everything typed, pasted or dragged, gives each new line the block's indent
+  and fills in a blank line that has none (at the first column it would end the
+  item), and keeps the indent under a selection typed over from a line's start;
+  not while an input method is composing. `keepNested` leaves the indents alone
+  when lines around the block are indented or outdented with it, unless its
+  item moves too. `copyClean` leaves the hidden indents out of copied code. The
+  filters run before the comments' (`Prec.lowest`), which read the edit and
+  mark what they return as theirs. They cover any fence with something before
+  it, so one set in by a space or two at the top level too. Not handled: a tab
+  that is part item indent, part code, which is hidden whole. CodeMirror moves
+  the caret of typed text past what was hidden before the edit, so a test that
+  dispatches the change itself does not show what typing does: use the browser.
 - `keepHiddenFences` (richMarkdown.ts): a delete from a caret that would
   change a hidden fence line of a code block or the frontmatter (Backspace or
   a word or line delete in text straight below it, a forward one straight
@@ -5230,9 +5257,18 @@ Architecture, all under `src/editor/`:
   separator). An item's content ends before the markers that close it. An
   item's later lines hide their indent past the quote marks the parser
   reads, and the block above an item's later paragraphs is found once per
-  pass, not once per blank line. Not modelled: code in a list item is not indented to the
-  item's text, and a quote whose last line is a fence's misses its bottom
-  0.35em (the code line's own padding wins). A setext heading's
+  pass, not once per blank line. A block nested in an item, or straight under
+  one with no blank line, takes the collapsed gap on its own first line
+  (`gapAbove`; a fence's as a border outside its slab, `fenceEdge`), and what
+  follows it in the item is spaced from it (`paraStarts` gives a later
+  paragraph's item). An item that opens with a quote or a code block
+  (`opensQuote`, `opensCode`) takes that block's margins. In a quote, the `>` lines beside a list, heading, rule or
+  code are one gap each (`quoteBlanks`: drawn on the caret's line or the
+  first), sized as if the blocks were outside it, and a heading or rule at the
+  quote's edge collapses through it (`inner`). An h5 or h6 has no margins and
+  sets as body text, as the plugin leaves them. Not modelled: a table in a
+  list item or a quote (shown as source), and an empty `>` line at a quote's
+  own top or bottom, and how far a quote inside a quote is set in (it stays at the outer quote's text). A setext heading's
   underline is stepped over like a hidden comment marker and takes no room
   unless the caret is on it. Two or more blank
   lines in a row still each draw a paragraph gap, where the rendered view

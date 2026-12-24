@@ -9,6 +9,7 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from '@codemirror/view';
+import { codeStart, type Lead } from './nestedBlocks';
 
 const SCROLL_CLASS = 'cm-md-code-scroll';
 
@@ -21,30 +22,42 @@ const SCROLL_CLASS = 'cm-md-code-scroll';
  *
  * `index` is the block's order in the document. CodeMirror reuses the element
  * of any wrapper that compares equal, and two blocks sharing one would swap
- * their scroll positions.
+ * their scroll positions. `items` is how many list items the block is in: it
+ * scrolls from their text on, as its fences do (`cm-md-nested`). In a quote
+ * `inset` is how many the quote is in, and the box draws the quote's rule,
+ * which does not scroll.
  */
-export const codeScrollWrapper = (index: number): BlockWrapper =>
+export const codeScrollWrapper = (
+  index: number,
+  { items, inset }: { items: number; inset: number | null },
+): BlockWrapper =>
   BlockWrapper.create({
     tagName: 'div',
-    attributes: { class: SCROLL_CLASS, 'data-code-block': String(index) },
+    attributes: {
+      class: inset === null ? SCROLL_CLASS : `${SCROLL_CLASS} ${SCROLL_CLASS}-quoted`,
+      'data-code-block': String(index),
+      ...(items || inset ? { style: `--mdr-in: ${items}; --mdr-inset: ${inset ?? 0}` } : {}),
+    },
   });
 
 /** A line this long is one CodeMirror may leave most of out of the DOM, with a
  *  spacer in its place sized for a wrapped line, not a scrolling one. */
 const LONGEST_SCROLLED = 20_000;
 
-/** The columns of the longest of a block's lines, or null when one is too
- *  long to scroll: that block wraps. */
+/** The columns of the longest of a block's lines, past the indents hidden at
+ *  their starts, or null when one is too long to scroll: that block wraps. */
 export const codeWidth = (
   doc: Text,
   first: number,
   last: number,
   tabSize: number,
+  leads: ReadonlyMap<number, Lead>,
 ): number | null => {
   let longest = 0;
   for (let n = first; n <= last; n++) {
-    const { text } = doc.line(n);
-    if (text.length >= LONGEST_SCROLLED) return null;
+    const line = doc.line(n);
+    const text = line.text.slice((leads.get(n)?.to ?? line.from) - line.from);
+    if (line.length >= LONGEST_SCROLLED) return null;
     longest = Math.max(longest, countColumn(text, tabSize));
   }
   return longest;
@@ -86,7 +99,7 @@ const revealInCode = EditorView.scrollHandler.of((view, range) => {
   if (!box || box.scrollWidth <= box.clientWidth) return false;
   // Back at the start of a line's text, its indent shows too.
   const line = view.state.doc.lineAt(range.head);
-  if (!view.state.sliceDoc(line.from, range.head).trim()) box.scrollLeft = 0;
+  if (!/[^\s>]/.test(view.state.sliceDoc(line.from, range.head))) box.scrollLeft = 0;
   // From the DOM: this runs while CodeMirror is updating, when it does not
   // allow its own coordinates to be read.
   const { node, offset } = view.domAtPos(range.head);
@@ -229,15 +242,17 @@ const keepScroll = ViewPlugin.fromClass(CodeScroll);
  * Home and End go to the ends of the line the reader sees, which CodeMirror
  * finds at the column's edges since the editor wraps. In a line that scrolls
  * those are the edges of the visible part, so here they take the line's own:
- * Home the end of its indent first, as everywhere, then its start.
+ * Home the end of its indent first, as everywhere, then its start (past what
+ * a line of a list's or a quote's code hides there).
  */
 const toLineEdge = (forward: boolean, extend: boolean) => (view: EditorView) => {
   const { state } = view;
   if (!allInCode(view)) return false;
   const ranges = state.selection.ranges.map((r) => {
     const line = state.doc.lineAt(r.head);
-    const indent = line.from + /^\s*/.exec(line.text)![0].length;
-    const head = forward ? line.to : r.head === indent ? line.from : indent;
+    const start = codeStart(state.doc, syntaxTree(state), line);
+    const indent = start + /^\s*/.exec(state.sliceDoc(start, line.to))![0].length;
+    const head = forward ? line.to : r.head === indent ? start : indent;
     return extend ? EditorSelection.range(r.anchor, head) : EditorSelection.cursor(head);
   });
   view.dispatch({

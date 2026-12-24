@@ -1947,16 +1947,18 @@ body {
 .mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: calc(2 / 1.5); padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
 .mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: calc(1.75 / 1.25); padding-top: calc(var(--mdr-space-h2-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
 .mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: calc(1.75 / 1.125); padding-top: calc(var(--mdr-space-h3-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
-/* line-height as a length, not the scroller's unitless 1.625, on purpose:
-   the margin mark inherits it. A unitless value would re-resolve against the
-   mark's smaller font and float the hashes above the text (h1 to h3 already
-   carry lengths). 1.625em is the same height the line had. */
-.mdr-live-editor .cm-md-h4,
-.mdr-live-editor .cm-md-h5,
 /* Rendered headings are all tracking-tight (prose-headings:tracking-tight). */
-.mdr-live-editor .cm-md-h6 { font-weight: 600; padding-top: 0.25em; line-height: 1.625em; letter-spacing: -0.025em; }
-/* The rendered h4 has the typography plugin's 1.5 line height. */
-.mdr-live-editor .cm-md-h4 { line-height: 1.5em; }
+/* The rendered h4 has the typography plugin's 1.5 line height. A length here
+   and on the h5 and h6, not a unitless ratio: the margin mark inherits it, and
+   a ratio would re-resolve against the mark's smaller font and float the
+   hashes above the text. */
+.mdr-live-editor .cm-md-h4 { font-weight: 600; padding-top: 0.25em; line-height: 1.5em; letter-spacing: -0.025em; }
+/* The plugin leaves the h5 and h6 alone, so on the page they are body text at
+   the prose's own weight and line height, with no margins, only tracked
+   tighter. In a quote or a list item they take its weight, as there. */
+.mdr-live-editor .cm-md-h5,
+.mdr-live-editor .cm-md-h6 { line-height: 1.75em; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-line:is(.cm-md-h5, .cm-md-h6):not(.cm-md-quote, .cm-md-li) { font-weight: 400; }
 /* Ordinary HTML comments set as the rendered view's .doc-html-comment, so
    they keep their font, size and height on the switch. The caret's line too:
    a change of font there would change its width. A top-level comment styles
@@ -1998,6 +2000,8 @@ body {
 /* Revealed syntax on the active line is drawn quiet. */
 .mdr-live-editor .cm-activeLine { background: transparent; }
 .mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
+/* As the rendered quote's, which takes the quote's ink. */
+.mdr-live-editor .cm-md-quote .cm-md-strong { color: inherit; }
 .mdr-live-editor .cm-md-em { font-style: italic; }
 .mdr-live-editor .cm-md-strike { text-decoration: line-through; }
 .mdr-live-editor .cm-md-inline-code {
@@ -2027,8 +2031,8 @@ body {
    before it is often not in the DOM at all. */
 /* The rendered blockquote carries 1.6em margins; the blank source line on
    either side covers 1.25em, so the quote's first and last lines add the rest. */
-.mdr-live-editor .cm-md-quote-first { padding-top: 0.35em; }
-.mdr-live-editor .cm-md-quote-last { padding-bottom: 0.35em; }
+.mdr-live-editor .cm-line.cm-md-quote-first { padding-top: var(--mdr-quote-top, calc(0.35 * var(--mdr-prose))); }
+.mdr-live-editor .cm-line.cm-md-quote-last { padding-bottom: calc(0.35 * var(--mdr-prose)); }
 /* A `>` line between two quoted paragraphs is their margin, not a line of
    text (the height too, as for a blank line, see .cm-md-blank). */
 .mdr-live-editor .cm-line.cm-md-quote-gap {
@@ -2055,8 +2059,8 @@ body {
   width: 0.25rem;
   background: var(--tw-prose-quote-borders);
 }
-.mdr-live-editor .cm-md-quote-first::before { top: 0.35em; }
-.mdr-live-editor .cm-md-quote-last::before { bottom: 0.35em; }
+.mdr-live-editor .cm-md-quote-first::before { top: var(--mdr-quote-top, calc(0.35 * var(--mdr-prose))); }
+.mdr-live-editor .cm-md-quote-last::before { bottom: calc(0.35 * var(--mdr-prose)); }
 /* The typography plugin wraps a quote in curly quotes. They sit on the text
    spans richMarkdown.ts marks, not the lines, so the glyph kerns with the
    text like the rendered p::before does. */
@@ -2245,6 +2249,50 @@ body {
 .mdr-live-editor .cm-md-fence-hidden { font-size: 0; line-height: 0; height: var(--mdr-prose); overflow: hidden; }
 .mdr-live-editor .cm-md-fence-hidden.cm-md-fence-open { border-top: calc(0.25 * var(--mdr-prose)) solid transparent; }
 .mdr-live-editor .cm-md-fence-hidden.cm-md-fence-close { border-bottom: calc(0.25 * var(--mdr-prose)) solid transparent; }
+/* A block in a list item starts at the item's text: 2em in for each item it
+   is in, as a margin, so the slab, or the quote's rule, starts there too. */
+.mdr-live-editor .cm-line.cm-md-nested,
+.mdr-live-editor .cm-md-code-scroll { margin-left: calc(2 * var(--mdr-in, 0) * var(--mdr-prose)); }
+.mdr-live-editor .cm-md-code-scroll > .cm-line.cm-md-nested { margin-left: 0; }
+.mdr-live-editor .cm-line.cm-md-inset { margin-left: calc(2 * var(--mdr-inset) * var(--mdr-prose)); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-nested { text-indent: 0; }
+/* A quote that opens on its item's own line: the text is where the item's
+   classes put it, and the rule moves past the marker. */
+.mdr-live-editor .cm-md-quote-at-mark::before { left: calc(var(--mdr-hang) * 1em); }
+/* Code in a quote: the quote's rule runs down the line's own background (its
+   ::before is the code's slab), and the slab starts past it. */
+.mdr-live-editor .cm-line.cm-md-quote.cm-md-code {
+  --mdr-slab: calc((1 + 2 * var(--mdr-in, 0)) * var(--mdr-prose) + 0.25rem);
+  padding-left: calc(var(--mdr-slab) + 1.143 * 0.875 * var(--mdr-prose));
+  border-radius: 0;
+  background: linear-gradient(var(--tw-prose-quote-borders), var(--tw-prose-quote-borders)) var(--mdr-rule-area, padding-box) left / 0.25rem 100% no-repeat;
+  margin-left: calc(2 * var(--mdr-inset, 0) * var(--mdr-prose));
+}
+/* On its item's own line the rule starts past the marker. */
+.mdr-live-editor .cm-line.cm-md-quote-at-mark.cm-md-code { background-position-x: calc(2 * var(--mdr-in, 0) * var(--mdr-prose)); }
+/* The code lines' box holds the rule, in its border, which does not scroll. */
+.mdr-live-editor .cm-md-code-scroll-quoted {
+  margin-left: calc(2 * var(--mdr-inset, 0) * var(--mdr-prose));
+  border-left: calc((1 + 2 * var(--mdr-in, 0)) * var(--mdr-prose) + 0.25rem) solid transparent;
+  background: linear-gradient(var(--tw-prose-quote-borders), var(--tw-prose-quote-borders)) border-box left / 0.25rem 100% no-repeat;
+}
+.mdr-live-editor .cm-md-code-scroll-quoted > .cm-line.cm-md-quote.cm-md-code { --mdr-slab: 0px; margin-left: 0; background: none; }
+.mdr-live-editor .cm-line.cm-md-quote.cm-md-code::before { inset: 0; left: var(--mdr-slab); width: auto; }
+.mdr-live-editor .cm-line.cm-md-quote.cm-md-fence-hidden { padding: 0; height: calc(0.75 * var(--mdr-prose)); border-width: 0; }
+.mdr-live-editor .cm-md-quote.cm-md-fence-open::before { border-radius: 0.375rem 0.375rem 0 0; }
+.mdr-live-editor .cm-md-quote.cm-md-fence-close::before { border-radius: 0 0 0.375rem 0.375rem; }
+/* The quote's first and last line is a fence: its edge is outside the slab. */
+.mdr-live-editor .cm-line.cm-md-quote-first.cm-md-code {
+  --mdr-edge: var(--mdr-quote-top, calc(0.35 * var(--mdr-prose)));
+  padding-top: 0;
+  border-top: var(--mdr-edge) solid transparent;
+}
+.mdr-live-editor .cm-line.cm-md-quote-last.cm-md-code {
+  --mdr-edge: calc(0.35 * var(--mdr-prose));
+  padding-bottom: 0;
+  border-bottom: var(--mdr-edge) solid transparent;
+}
+.mdr-live-editor .cm-line.cm-md-fence-hidden:is(.cm-md-quote-first, .cm-md-quote-last) { height: calc(0.75 * var(--mdr-prose) + var(--mdr-edge)); }
 .mdr-live-editor .cm-md-source {
   font-family: var(--font-mono);
   font-size: 0.875em;
@@ -2525,6 +2573,17 @@ body {
   font-size: var(--mdr-strut-size, var(--mdr-prose));
   line-height: var(--mdr-strut-leading, 1.625);
 }
+/* A quoted heading has a heading's ink, but for an h5 or h6, as there. */
+.mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4) { color: var(--tw-prose-headings); }
+/* A heading in a quote keeps its own line height, past the quote's inset in
+   prose ems. */
+.mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) { padding-left: calc(var(--mdr-prose) + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-h1 { line-height: calc(2 / 1.5); font-weight: 700; }
+.mdr-live-editor .cm-md-quote.cm-md-h2 { line-height: calc(1.75 / 1.25); font-weight: 600; }
+.mdr-live-editor .cm-md-quote.cm-md-h3 { line-height: calc(1.75 / 1.125); }
+.mdr-live-editor .cm-md-quote.cm-md-h4 { line-height: 1.5em; font-weight: 600; }
+.mdr-live-editor .cm-md-quote:is(.cm-md-h5, .cm-md-h6) { line-height: 1.75em; }
+.mdr-live-editor .cm-line.cm-md-quote-at-mark { line-height: 1.625; }
 /* A heading as a list item's text: the list's indent and marker stay in
    prose ems, the line keeps the heading's own line height. */
 .mdr-live-editor .cm-line.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
