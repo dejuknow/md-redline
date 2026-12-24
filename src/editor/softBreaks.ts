@@ -5,7 +5,8 @@ import {
   StateField,
   type Extension,
   type Range,
-  type Transaction,
+  Transaction,
+  type TransactionSpec,
 } from '@codemirror/state';
 import {
   Decoration,
@@ -43,13 +44,15 @@ import {
  * file reflowed on the switch. Here each such newline, with the continuation
  * line's indent or quote marks, is replaced by one space, which joins the
  * two lines into one visual line. Line breaks that the reading view keeps (a
- * hard break: two trailing spaces or a backslash) are left alone, and with
- * "Keep line breaks" on nothing is joined, since the reading view then draws
- * every newline as a break too.
+ * hard break: two trailing spaces or a backslash) are left alone. With
+ * "Keep line breaks" on the reading view draws every newline as a break too,
+ * except inside inline code, where it is a space either way: only those are
+ * joined then.
  */
 
 /** One of mdr's own markers, whole, on one line. */
 const MARKER = /<!-- @comment\{[^\n]*?\} -->/y;
+const MARKERS = new RegExp(MARKER.source, 'g');
 
 /** Text that starts a block of its own: a list item, heading, quote, fence
  *  or rule. */
@@ -167,7 +170,9 @@ function textStart(
 /** The [from, to) ranges that draw as one space: each soft break's newline,
  *  the spaces before it and the next line's indent or quote marks. */
 export function softBreakRanges(state: EditorState): { from: number; to: number }[] {
-  if (state.facet(richContext).keepLineBreaks) return [];
+  // With them on, only a line break inside inline code joins: remark-breaks
+  // turns newlines in text into breaks, and inline code is not text.
+  const codeOnly = state.facet(richContext).keepLineBreaks;
   const doc = state.doc;
   const tree = ensureSyntaxTree(state, doc.length, 50) ?? syntaxTree(state);
   // Frontmatter is YAML, each line its own key, whatever the parser makes
@@ -190,16 +195,20 @@ export function softBreakRanges(state: EditorState): { from: number; to: number 
       // A hard break can sit inside emphasis or a link, not only directly
       // in the paragraph.
       const hard = new Set<number>();
+      const inCode = new Set<number>();
       tree.iterate({
         from: n.from,
         to: n.to,
         enter: (c) => {
           if (c.name === 'HardBreak') hard.add(doc.lineAt(c.from).number);
+          if (codeOnly && c.name === 'InlineCode')
+            for (let l = doc.lineAt(c.from).number; l < doc.lineAt(c.to).number; l++) inCode.add(l);
         },
       });
+      if (codeOnly && !inCode.size) return false;
       const quoted = inQuote(n.node);
       for (let ln = first.number; ln < last.number; ln++) {
-        if (hard.has(ln)) continue;
+        if (hard.has(ln) || (codeOnly && !inCode.has(ln))) continue;
         const line = doc.line(ln);
         const next = doc.line(ln + 1);
         if (rowStarts?.has(next.from)) continue;
@@ -343,6 +352,156 @@ export const insertParagraphBreak: Command = (view) => {
   });
   return true;
 };
+
+/** The inline code whose text holds all of `from` to `to`, its ends included,
+ *  with that text's own range and line breaks. */
+function codeAround(state: EditorState, from: number, to: number) {
+  const tree = ensureSyntaxTree(state, state.doc.lineAt(to).to, 50) ?? syntaxTree(state);
+  for (let n: SyntaxNode | null = tree.resolveInner(from, 1); n; n = n.parent) {
+    if (n.name !== 'InlineCode') continue;
+    const textFrom = n.firstChild?.to ?? n.from;
+    const textTo = n.lastChild?.from ?? n.to;
+    if (from < textFrom || to > textTo) return null;
+    // Its line breaks: from the spaces before each newline to where the next
+    // line's text starts, past the blocks' own indent and quote marks.
+    const { doc } = state;
+    const quoted = inQuote(n);
+    const breaks: { from: number; newline: number; to: number }[] = [];
+    for (let line = doc.lineAt(textFrom); line.to < textTo; ) {
+      const next = doc.line(line.number + 1);
+      const spaces = /[ \t]*$/.exec(state.sliceDoc(Math.max(line.from, textFrom), line.to))![0];
+      const start = Math.min(textStart(tree, doc, next.from, next.to, quoted), textTo);
+      breaks.push({ from: line.to - spaces.length, newline: line.to, to: start });
+      line = next;
+    }
+    return { from: n.from, to: n.to, textFrom, textTo, breaks };
+  }
+  return null;
+}
+
+function isCode(state: EditorState, from: number, to: number): boolean {
+  const tree = ensureSyntaxTree(state, state.doc.lineAt(to).to, 50) ?? syntaxTree(state);
+  for (let n: SyntaxNode | null = tree.resolveInner(from, 1); n; n = n.parent)
+    if (n.name === 'InlineCode') return n.from === from && n.to === to;
+  return false;
+}
+
+type CodeSpan = NonNullable<ReturnType<typeof codeAround>>;
+
+/**
+ * Inline code split in two, with `from` to `to` taken out: closed before the
+ * split and opened again after it. Worked out from the source alone, never
+ * from what is drawn. `at` is the caret once the edits are made, where the
+ * line break goes: between the halves, or outside the code when the split is
+ * at one of its ends. `opened` is how far past it the second half's text
+ * starts, when there are two; `gone` that none of the code is left.
+ */
+function splitCode(state: EditorState, code: CodeSpan, from: number, to: number) {
+  const { textFrom, textTo, breaks } = code;
+  const mark = state.sliceDoc(code.from, textFrom);
+  // A line break in the code right at the split goes: the split replaces it.
+  const leftTo = breaks.find((b) => from >= b.from && from <= b.to)?.from ?? from;
+  const rightFrom = breaks.find((b) => to >= b.from && to <= b.to)?.to ?? to;
+  // The text as the reading view gets it: without review markers.
+  const text = (a: number, b: number) => state.sliceDoc(a, b).replace(MARKERS, '');
+  const left = text(textFrom, leftTo);
+  const right = text(rightFrom, textTo);
+  const edits = [{ from: leftTo, to: rightFrom, insert: '' }];
+  const both = !!left.trim() && !!right.trim();
+  // A space at both ends of code is not part of it, and keeps a backtick in
+  // the text off the mark. Each half needs a pair of its own.
+  const spaced = (s: string) => /^ [^]* $/.test(s) && !!s.trim();
+  const was = spaced(text(textFrom, textTo));
+  const padded = both && was;
+  const needs = (s: string) => /^`|`$/.test(s) || (!was && spaced(s));
+  const start = !padded && needs(both ? left : left + right) ? ' ' : '';
+  const end = !padded && needs(both ? right : left + right) ? ' ' : '';
+  if (start) edits.push({ from: textFrom, to: textFrom, insert: start });
+  if (end) edits.push({ from: textTo, to: textTo, insert: end });
+  // At the start of a line, three backticks open a code block unless more
+  // follow on that line. So the code after the split goes on one line, its
+  // line breaks the spaces they draw as.
+  if (mark.length > 2 && right.trim())
+    for (const b of breaks)
+      if (b.from >= rightFrom) edits.push({ from: b.newline, to: b.to, insert: ' ' });
+  if (both) {
+    const before = (padded || start ? ' ' : '') + mark;
+    const after = mark + (padded || end ? ' ' : '');
+    edits[0].insert = before + after;
+    const at = leftTo + start.length + before.length;
+    return { edits, at, halves: { opened: after.length }, gone: false };
+  }
+  if (left.trim()) {
+    const at = code.to - (rightFrom - leftTo) + start.length + end.length;
+    return { edits, at, halves: null, gone: false };
+  }
+  if (right.trim()) return { edits, at: code.from, halves: null, gone: false };
+  // All of its text taken out: its marks go too, a review marker stays.
+  const rest = state.sliceDoc(textFrom, leftTo) + state.sliceDoc(rightFrom, textTo);
+  return {
+    edits: [{ from: code.from, to: code.to, insert: (rest.match(MARKERS) ?? []).join('') }],
+    at: code.from,
+    halves: null,
+    gone: true,
+  };
+}
+
+/**
+ * Enter and Shift+Enter in inline code with "Keep line breaks" on. A newline
+ * breaks the line everywhere else in a paragraph then, but inside inline code
+ * both views draw it as a space, so the key would seem to do nothing. The
+ * code is split first (`splitCode`) and the break goes between the halves.
+ * The break itself is the key's own (`commands`, the ones it runs outside
+ * code), so this comes first. Steps as in `insertParagraphBreak`. Where the
+ * result would not read as two pieces of code, the key is left as it was.
+ */
+export function breakInCode(commands: Command[]): Command {
+  return (view) => {
+    const start = view.state;
+    if (start.readOnly || !start.facet(richContext).keepLineBreaks) return false;
+    const sel = start.selection.main;
+    if (start.selection.ranges.length > 1 || !inParagraph(start, sel.head)) return false;
+    const code = codeAround(start, sel.from, sel.to);
+    if (!code) return false;
+    const { edits, at, halves, gone } = splitCode(start, code, sel.from, sel.to);
+    const changes = edits.filter((e) => e.from < e.to || e.insert);
+    const split = start.update({ changes, selection: { anchor: at } });
+    // An edit the comment filters refuse (half a marker): Enter does nothing.
+    if (changes.length && !split.docChanged) return true;
+    let done: Transaction | null = null;
+    const capture = {
+      state: split.state,
+      dispatch: (t: Transaction | TransactionSpec) =>
+        (done = t instanceof Transaction ? t : split.state.update(t)),
+    } as unknown as EditorView;
+    commands.some((run) => run(capture));
+    const broken = done as Transaction | null;
+    if (!broken) return false;
+    const { state } = broken;
+    const total = split.changes.compose(broken.changes);
+    // The code reads as meant: each half (or the whole, when the break is at
+    // one of its ends) from its first mark to its last. Splitting a run of
+    // backticks can leave one that closes the code early.
+    const starts = total.mapPos(code.from, 1);
+    const ends = total.mapPos(code.to, -1);
+    const broke = broken.changes.mapPos(split.state.selection.main.head, -1);
+    let head = state.selection.main.head;
+    if (halves) {
+      if (!isCode(state, starts, broke) || !isCode(state, head, ends)) return false;
+      // Inside the code opened again, so typing goes on in it.
+      head += halves.opened;
+    } else if (starts < ends && !gone && !isCode(state, starts, ends)) return false;
+    view.dispatch({
+      changes: total,
+      selection: { anchor: head },
+      effects: broken.effects,
+      filter: false,
+      scrollIntoView: true,
+      userEvent: 'input',
+    });
+    return true;
+  };
+}
 
 /**
  * Enter after text on a later source line of a list item's first paragraph
@@ -689,15 +848,27 @@ export const insertLineBreak: Command = (view) => {
 };
 
 export function softBreaks(): Extension {
+  // What the keys run outside inline code with "Keep line breaks" on. Listed
+  // here, not at the top level: `enterKey` comes from a module that imports
+  // this one, and may not be there yet while this one loads.
+  const enter = [
+    continueListItem,
+    enterKey,
+    insertNewlineContinueMarkup as Command,
+    insertNewlineAndIndent as Command,
+  ];
+  const shiftEnter = [enterKey, insertNewlineAndIndent as Command];
   return [
     softBreakField,
     blockGapNav(),
     separateTyping,
     Prec.highest(
       keymap.of([
+        { key: 'Enter', run: breakInCode(enter) },
         { key: 'Enter', run: continueListItem },
         { key: 'Enter', run: enterKey },
         { key: 'Enter', run: insertParagraphBreak },
+        { key: 'Shift-Enter', run: breakInCode(shiftEnter) },
         { key: 'Shift-Enter', run: insertLineBreak },
         { key: 'Shift-Enter', run: enterKey },
         { key: 'Shift-Enter', run: insertParagraphBreak },

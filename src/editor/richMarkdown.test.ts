@@ -47,20 +47,15 @@ if (!Range.prototype.getBoundingClientRect) {
 }
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
+import { keepMarkerLinesInParagraphs } from './softBreaks';
 import { parseComments } from '../lib/comment-parser';
 import { renderMarkdown } from '../markdown/pipeline';
 
-function make(doc: string) {
+function make(doc: string, support = markdown({ base: markdownLanguage })) {
   return new EditorView({
     state: EditorState.create({
       doc,
-      extensions: [
-        openLineField,
-        markdown({ base: markdownLanguage }),
-        commentLayer(),
-        blockWidgets(),
-        richMarkdown(),
-      ],
+      extensions: [openLineField, support, commentLayer(), blockWidgets(), richMarkdown()],
     }),
     parent: document.body,
   });
@@ -1459,9 +1454,103 @@ describe('blank lines in a quote', () => {
   });
 });
 
+describe('spacing the source writes in other ways', () => {
+  const lineOf = (v: EditorView, text: string) => {
+    const line = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-line')].find((l) =>
+      l.textContent?.includes(text),
+    )!;
+    return { text: line.textContent, style: line.getAttribute('style') ?? '' };
+  };
+  it('draws a list set in by a space or three at the margin', () => {
+    const v = make('Text.\n\n  - one\n  - two\n\n   1. three\n');
+    expect(lineOf(v, 'one').text).toBe('one');
+    expect(lineOf(v, 'two').text).toBe('two');
+    expect(lineOf(v, 'three').text).not.toMatch(/^ /);
+    v.destroy();
+  });
+  it('gives the first of several blank lines the gap to the block they lead to', () => {
+    const gapOf = (doc: string) => {
+      const v = make(doc);
+      const el = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-md-blank')][0];
+      const gap = /--mdr-gap: [^;]+/.exec(el.getAttribute('style') ?? '')?.[0];
+      v.destroy();
+      return gap;
+    };
+    for (const next of ['## Head', '- item', '```\ncode\n```', '> quote'])
+      expect(gapOf(`Text.\n\n\n\n${next}\n`), next).toBe(gapOf(`Text.\n\n${next}\n`));
+  });
+  it("keeps an item's own gap above its later paragraph, whatever follows the list", () => {
+    const gapOf = (doc: string) => {
+      const v = make(doc);
+      const el = v.contentDOM.querySelector<HTMLElement>('.cm-md-blank')!;
+      const gap = /--mdr-gap: [^;]+/.exec(el.getAttribute('style') ?? '')?.[0];
+      v.destroy();
+      return gap;
+    };
+    const one = gapOf('- a\n\n  b\n\nText.\n');
+    expect(one).toBeTruthy();
+    for (const next of ['## Head', '```\ncode\n```', 'Text.'])
+      expect(gapOf(`- a\n\n\n\n  b\n\n${next}\n`), next).toBe(one);
+  });
+  it('puts a paragraph gap above a list of another kind that touches the last', () => {
+    const v = make('- dash\n1. first\n2. second\n* star\n');
+    expect(lineOf(v, 'first').style).toContain('padding-top: ');
+    expect(lineOf(v, 'star').style).toContain('padding-top: ');
+    expect(lineOf(v, 'second').style).not.toContain('padding-top: ');
+    v.destroy();
+  });
+  it('drops the margin of a small heading any number of blank lines below another', () => {
+    for (const blank of ['\n\n', '\n\n\n\n']) {
+      const v = make(`Text.\n\n## First${blank}### Second\n\n> ## First\n> ### Second\n`);
+      const el = [...v.contentDOM.querySelectorAll('.cm-line')].find((l) =>
+        l.textContent?.includes('Second'),
+      );
+      expect(el?.classList).toContain('cm-md-h-flush');
+      v.destroy();
+    }
+  });
+  it('links the same part of a bare address as the reading view', () => {
+    for (const text of [
+      'See https://example.com/a now',
+      'See https://example.com/a. Now',
+      'See (https://example.com/a_(b)) now',
+      'See https://example.com/a?b=1&c=2, now',
+      'See www.example.com/a now',
+      'See example.com/a now',
+      'Mail me@example.com now',
+      'Mail mailto:me@example.com now',
+      'Chat xmpp:me@example.com/room now',
+      'See https://example.com/**bold** now',
+      'See xhttps://example.com now',
+      'See **https://example.com** now',
+      'See ftp://example.com/a now',
+    ]) {
+      const page = document.createElement('div');
+      page.innerHTML = renderMarkdown(text + '\n');
+      const v = make(text + '\n');
+      const editing = [...v.contentDOM.querySelectorAll('.cm-md-link')].map((e) => e.textContent);
+      v.destroy();
+      expect(editing, text).toEqual([...page.querySelectorAll('a')].map((a) => a.textContent));
+    }
+  });
+  it("draws a bare address as a link, and a link's own address once", () => {
+    const links = (doc: string) => {
+      const v = make(doc);
+      const out = [...v.contentDOM.querySelectorAll('.cm-md-link')].map((e) => e.textContent);
+      v.destroy();
+      return out;
+    };
+    expect(links('See https://example.com/a now\n')).toEqual(['https://example.com/a']);
+    expect(links('See <https://example.com/a> now\n')).toHaveLength(1);
+    expect(links('[https://example.com](https://example.com)\n')).toEqual(['https://example.com']);
+    expect(links('a [https://example.com] b\n')).toEqual(['https://example.com']);
+    expect(links('`https://example.com`\n\n[ref]: https://example.com\n')).toEqual([]);
+  });
+});
+
 describe('quote glyphs', () => {
-  const glyphs = (doc: string) => {
-    const v = make(doc);
+  const glyphs = (doc: string, support?: ReturnType<typeof markdown>) => {
+    const v = make(doc, support);
     const text = (cls: string) =>
       [...v.contentDOM.querySelectorAll(`.${cls}`)].map((e) => e.textContent);
     const out = { open: text('cm-md-quote-open'), close: text('cm-md-quote-close') };
@@ -1469,6 +1558,39 @@ describe('quote glyphs', () => {
     return out;
   };
 
+  it('are drawn once when bold text, a link or code runs over a line break', () => {
+    for (const [inline, last] of [
+      ['`code\n> more`', ' end'],
+      ['**bold\n> more**', ' end'],
+      ['[link\n> more](x)', ' end'],
+      ['**bold `code\n> more` text**', ' end'],
+    ])
+      expect(glyphs(`> Lead ${inline} end`), inline).toEqual({ open: ['Lead '], close: [last] });
+    // The whole paragraph is one piece: the mark goes inside it.
+    expect(glyphs('> **bold\n> more**')).toEqual({ open: ['bold'], close: ['more'] });
+    expect(glyphs('> **bold `code\n> more`**')).toEqual({ open: ['bold '], close: ['more'] });
+    expect(glyphs('> **`code\n> more` text**')).toEqual({ open: ['code'], close: [' text'] });
+    expect(glyphs('> [**bold\n> more**](x)')).toEqual({ open: ['bold'], close: ['more'] });
+    expect(glyphs('> One.\n> Two.')).toEqual({ open: ['One.'], close: ['Two.'] });
+    // Only a comment's marker is beside the piece: nothing is drawn there.
+    const m = '<!-- @comment{"id":"a","anchor":"x","text":"t"} -->';
+    const app = markdown({ base: markdownLanguage });
+    keepMarkerLinesInParagraphs(app.language);
+    expect(glyphs(`> ${m}**bold\n> more** end`, app)).toEqual({
+      open: ['bold'],
+      close: [' end'],
+    });
+    expect(glyphs(`> Lead \`code\n> more\`${m}`)).toEqual({ open: ['Lead '], close: ['more'] });
+    // Code can close on a line of its own.
+    expect(glyphs('> `alpha\n> `')).toEqual({ open: ['alpha'], close: ['alpha'] });
+    expect(glyphs('> > Run `alpha\n> > `').close.join('')).toContain('alpha');
+    // Brackets with no address are plain text.
+    expect(glyphs('> [Note: long\n> text] more')).toEqual({
+      open: ['[Note: long'],
+      close: ['text] more'],
+    });
+    expect(glyphs('> Lead [`code\n> more`]')).toEqual({ open: ['Lead ['], close: [']'] });
+  });
   it('go to the first and last paragraph of a quote, as the reading view selects them', () => {
     expect(glyphs('> <!-- a -->\n>\n> first\n>\n> last\n>\n> <!-- b -->')).toEqual({
       open: ['first'],
