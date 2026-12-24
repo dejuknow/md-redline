@@ -4225,7 +4225,11 @@ comment marker that starts the joined line (the marker stays). Paragraph and
 Task nodes from the syntax tree decide what joins; the continuation's prefix
 ends at its last parsed `QuoteMark`, so a literal `>` in the text stays. A
 hard break (two trailing spaces, a backslash, also inside emphasis) stays a
-break, frontmatter never joins, and with Keep line breaks on nothing joins.
+break, and frontmatter never joins. With Keep line breaks on, only a newline
+inside inline code joins: `remark-breaks` turns newlines in text into breaks,
+and inline code is not text, so the reading view draws a space there either
+way. Enter and Shift+Enter in such code (`breakInCode`) would seem to do
+nothing, so they close the code before the break and open it again after.
 While the diff overlay shows, a line it marks or draws removed text before
 stays a line of its own, since a join would hide both. CodeMirror only takes
 decorations that replace a line break from a field, not a view plugin. A
@@ -5204,10 +5208,14 @@ Architecture, all under `src/editor/`:
   padding, a quote's 0.35em, a hidden fence's border, a rule's padding),
   and `blankGap` sets a blank line's `--mdr-gap` inline to the gap less
   both extras. Blocks with no blank line between them (a heading straight
-  after text, text straight after a fence) get the same gap from `tightGap`
+  after text, text straight after a fence, a list of another kind straight
+  after a list) get the same gap from `tightGap` or the item's own rule
   as padding on whichever edge line draws nothing there, or, below a hidden
   closing fence, as that fence's transparent border (its line has a fixed
-  border-box height, so the style sets the height too). A rule is kind `hr`
+  border-box height, so the style sets the height too). Several blank lines
+  draw as one, so the first of them takes the gap to the block they lead to.
+  The page's first block drops its top margin, except an h2, which keeps it
+  in the reading view too. A rule is kind `hr`
   whether or not its source shows, but only the drawn widget's line
   (`cm-md-hr-drawn`) carries the rule's padding. A heading as a list item's
   text is kind `li` with the heading's level, so its margins collapse with
@@ -5249,7 +5257,8 @@ Architecture, all under `src/editor/`:
   a heading item there keeps the inset in prose ems. Its
   curly quotes go on the first and last paragraph of the quote and of each
   loose item, as the plugin's `p:first-of-type` and `p:last-of-type` rules
-  put them. A comment marker line is read as the reading view gets it once
+  put them, on a piece of the line that nothing splits (`glyphRange`: bold
+  text or code running on to the next line would draw the quote twice). A comment marker line is read as the reading view gets it once
   the comment parser strips it: a marker alone from the first column goes,
   line break and all (transparent, and collapsed by `cm-md-marker-line`),
   while an indented one, or one with other markers or spaces beside it,

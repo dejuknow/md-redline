@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { EditorState, type Extension } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
-import { history, redo, undo } from '@codemirror/commands';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { EditorView, keymap, runScopeHandlers } from '@codemirror/view';
+import { defaultKeymap, history, redo, undo } from '@codemirror/commands';
+import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
 import {
   keepMarkerLinesInParagraphs,
@@ -15,7 +15,7 @@ import {
   softBreaks,
 } from './softBreaks';
 import { blockGaps, deleteEmptyLine, enterKey, joinAcrossGap, tidyOpenLine } from './blockGaps';
-import { markOpenLine, openLine } from './richMarkdown';
+import { markOpenLine, openLine, openLineField } from './richMarkdown';
 import { richContext } from './blockWidgets';
 import { commentLayer } from './comments';
 import { diffConfig } from './diffOverlay';
@@ -99,6 +99,131 @@ describe('softBreakRanges', () => {
     const s = state(doc, false, [diffConfig.of(cfg)]);
     expect(softBreakRanges(s)).toEqual([]);
     expect(joined(doc)).toEqual(['\n  ']);
+  });
+});
+
+describe('softBreakRanges with Keep line breaks on', () => {
+  it('joins a line break inside inline code, which the reading view draws as a space', () => {
+    expect(joined('Run `npm run\ntest` now\nand wait\n', true)).toEqual(['\n']);
+    expect(joined('> Run `npm run\n> test` now\n> and wait\n', true)).toEqual(['\n> ']);
+    expect(joined('- Run `npm run\n  test` now\n  and wait\n', true)).toEqual(['\n  ']);
+    expect(joined('**Run `a\nb\nc`**\nd\n', true)).toEqual(['\n', '\n']);
+  });
+  it('joins nothing else', () => {
+    expect(joined('Run `a`\n`b` now\n**bold\ntext** [a\nlink](x)\n', true)).toEqual([]);
+    expect(joined('```\n`a\nb`\n```\n', true)).toEqual([]);
+  });
+});
+
+describe('Enter in inline code with Keep line breaks on', () => {
+  /** `|` is the caret, or each end of the selection. The whole keymap runs. */
+  function press(text: string, shift = false, keep = true, extra: Extension[] = []) {
+    const at = text.indexOf('|');
+    const end = text.lastIndexOf('|') - (text.lastIndexOf('|') > at ? 1 : 0);
+    const view = new EditorView({
+      state: state(text.replaceAll('|', ''), keep, [
+        history(),
+        openLineField,
+        keymap.of(markdownKeymap),
+        keymap.of(defaultKeymap),
+        ...extra,
+      ]),
+      parent: document.body,
+    });
+    view.dispatch({ selection: { anchor: at, head: end } });
+    const before = view.state.doc.toString();
+    const key = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: shift });
+    runScopeHandlers(view, key, 'editor');
+    const head = view.state.selection.main.head;
+    const after = view.state.doc.toString();
+    undo(view);
+    expect(view.state.doc.toString()).toBe(before);
+    view.destroy();
+    return after.slice(0, head) + '|' + after.slice(head);
+  }
+  it('closes the code before the break and opens it again after', () => {
+    expect(press('Run `ab|cd` now\n')).toBe('Run `ab`\n`|cd` now\n');
+    expect(press('Run `ab|cd` now\n', true)).toBe('Run `ab`\n`|cd` now\n');
+    expect(press('- Run `ab|cd` now\n')).toBe('- Run `ab`\n- `|cd` now\n');
+    expect(press('- Run `ab|cd` now\n', true)).toBe('- Run `ab`\n`|cd` now\n');
+    expect(press('> Run `ab|cd` now\n')).toBe('> Run `ab`\n> `|cd` now\n');
+  });
+  it('spaces each half as code: a space at both ends is not part of it', () => {
+    expect(press('Run `` a`|b `` now\n')).toBe('Run `` a` ``\n`` |b `` now\n');
+    expect(press('Run ` a|b ` now\n')).toBe('Run ` a `\n` |b ` now\n');
+    expect(press('Run ``a`|b`` now\n')).toBe('Run `` a` ``\n``|b`` now\n');
+    expect(press('Run ``a|`b`` now\n')).toBe('Run ``a``\n`` |`b `` now\n');
+  });
+  it('opens no code block with three backticks at the start of a line', () => {
+    expect(press('Run ```a|b\nc\nd``` now\n')).toBe('Run ```a```\n```|b c d``` now\n');
+    expect(press('Run ```a|b  \nc``` now\n')).toBe('Run ```a```\n```|b   c``` now\n');
+    expect(press('Run ```|b\nc``` now\n')).toBe('Run \n|```b c``` now\n');
+    expect(press('> Run ```a|b\n> c``` now\n')).toBe('> Run ```a```\n> ```|b c``` now\n');
+  });
+  it('splits where the text taken out stood between two backticks', () => {
+    expect(press('Run ``alpha`|x|`bravo`` now\n')).toBe('Run `` alpha` ``\n`` |`bravo `` now\n');
+    expect(press('Run ``alpha`|x|`bravo`` now\n', true)).toBe(
+      'Run `` alpha` ``\n`` |`bravo `` now\n',
+    );
+    expect(press('Run ``|x|`bravo`` now\n')).toBe('Run \n|`` `bravo `` now\n');
+    expect(press('Run ``bravo`|x|`` now\n')).toBe('Run `` bravo` ``\n|now\n');
+    expect(press('Run `|all|` now\n')).toBe('Run \n|now\n');
+  });
+  it('sees past a review marker inside the code', () => {
+    expect(press(`Run \`${MARKER}|abcd\` now\n`)).toBe(`Run \n|\`${MARKER}abcd\` now\n`);
+    expect(press(`Run \`abcd|${MARKER}\` now\n`)).toBe(`Run \`abcd${MARKER}\`\n|now\n`);
+    expect(press('Run ``a`' + MARKER + '|b`` now\n')).toBe(
+      'Run `` a`' + MARKER + ' ``\n``|b`` now\n',
+    );
+    expect(press(`Run \`${MARKER}|ab|\` now\n`)).toBe(`Run \n|${MARKER} now\n`);
+  });
+  it('keeps a > that is part of the code', () => {
+    expect(press('Run `cat a|\n      > out` now\n')).toBe('Run `cat a`\n`|> out` now\n');
+    expect(press('Run ```a|b\n      > c``` now\n')).toBe('Run ```a```\n```|b > c``` now\n');
+    expect(press('> Run ```a|b\n>       > c``` now\n')).toBe('> Run ```a```\n> ```|b > c``` now\n');
+  });
+  it('keeps the spaces at the ends of a half', () => {
+    expect(press('Run ` a |b` now\n')).toBe('Run `  a  `\n`|b` now\n');
+    expect(press('Run ` a |x|b ` now\n')).toBe('Run ` a  `\n` |b ` now\n');
+  });
+  it('leaves the key as it was where a half would not read as code', () => {
+    // Splitting the run of four leaves one backtick, which closes the code.
+    expect(press('Run `a ```|` b` now\n')).toBe('Run `a ```\n|` b` now\n');
+  });
+  it('writes the same while the diff shows, which draws no join on a changed line', () => {
+    const diff = diffConfig.of({
+      lines: [
+        { type: 'same' as const, text: 'Run', oldLineNo: 1, newLineNo: 1 },
+        { type: 'removed' as const, text: 'old', oldLineNo: 2 },
+        { type: 'added' as const, text: 'new', newLineNo: 2 },
+      ],
+      newCleanToRawLine: [0, 1],
+    });
+    expect(softBreakRanges(state('Run `a\nb` now\n', true, [diff]))).toEqual([]);
+    for (const text of ['Run ```a|b\nc``` now\n', 'Run `ab|\ncd` now\n'])
+      expect(press(text, false, true, [diff])).toBe(press(text));
+  });
+  it("closes the code on a list item's later lines too", () => {
+    expect(press('- Run `ab\n  c|d` now\n')).toBe('- Run `ab\n  c`\n- `|d` now\n');
+    expect(press('1. a\n   `b|c`\n2. d\n')).toBe('1. a\n   `b`\n2. `|c`\n3. d\n');
+  });
+  it('splits at a join, and takes a selection out first', () => {
+    expect(press('Run `ab|\ncd` now\n')).toBe('Run `ab`\n`|cd` now\n');
+    expect(press('Run `ab\n|cd` now\n')).toBe('Run `ab`\n`|cd` now\n');
+    expect(press('Run `a|b\nc|d` now\n')).toBe('Run `a`\n`|d` now\n');
+  });
+  it("breaks outside the marks at the code's ends", () => {
+    expect(press('Run `|abcd` now\n')).toBe('Run \n|`abcd` now\n');
+    expect(press('Run `abcd|` now\n')).toBe('Run `abcd`\n|now\n');
+    // The start of a paragraph: Enter opens an empty line above it.
+    const plain = press('Text\n\n|abc now\n');
+    expect(press('Text\n\n`|abc` now\n')).toBe(plain.replace('abc', '`abc`'));
+  });
+  it('leaves everything else to the other commands', () => {
+    expect(press('Run |`abcd` now\n')).toBe('Run \n|`abcd` now\n');
+    expect(press('Plain |text\n')).toBe('Plain \n|text\n');
+    expect(press('Run `ab|cd` n|ow\n')).toBe('Run `ab\n|ow\n');
+    expect(press('Run `ab|cd` now\n', false, false)).toBe('Run `ab\n\n|cd` now\n');
   });
 });
 

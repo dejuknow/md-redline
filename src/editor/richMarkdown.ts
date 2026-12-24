@@ -1267,6 +1267,56 @@ export interface RichDecorations {
   wrappers: RangeSet<BlockWrapper>;
 }
 
+/**
+ * The part of a paragraph's first line (or with `last`, its last line) that
+ * can hold a curly quote as one element. A mark that covers only part of some
+ * bold text, a link or code is drawn as two, and the quote with it, so it
+ * stops short of one that runs over the line's end. When nothing is drawn
+ * before (or after) such a piece, only a comment's marker say, the part is
+ * inside it, past its hidden marks. `line` is where the first line ends, or
+ * the last line's text starts.
+ */
+function glyphRange(
+  state: EditorState,
+  hidden: readonly HiddenComment[],
+  paragraph: SyntaxNode,
+  line: number,
+  last: boolean,
+): Span {
+  const draws = (from: number, to: number) => {
+    let at = from;
+    let text = '';
+    for (const h of commentsIn(hidden, from, to)) {
+      text += state.sliceDoc(at, h.from);
+      at = h.to;
+    }
+    return /\S/.test((text + state.sliceDoc(at, to)).replace(MARKERS, ''));
+  };
+  let { from, to } = paragraph;
+  const lineEnd = state.doc.lineAt(line).to;
+  let c = paragraph.firstChild;
+  while (c) {
+    if (c.to <= line) c = c.nextSibling;
+    else if (c.from > line || (c.from === line && !(last && c.to === to && c.to > lineEnd))) break;
+    else if (c.from === line && c.firstChild && !isUndefinedReference(state, c)) {
+      // Code that closes on the next line, alone: inside its marks, as below.
+      line = c.firstChild.to;
+      to = (c.getChildren('LinkMark')[1] ?? c.lastChild)?.from ?? to;
+      c = c.firstChild;
+    } else {
+      // Brackets around plain text are drawn as they are, not as a link.
+      if (!isUndefinedReference(state, c)) {
+        if (last ? draws(c.to, to) : draws(from, c.from))
+          return last ? { from: c.to, to } : { from, to: c.from };
+        from = c.firstChild?.to ?? from;
+        to = (c.getChildren('LinkMark')[1] ?? c.lastChild)?.from ?? to;
+      }
+      c = c.firstChild;
+    }
+  }
+  return last ? { from: line, to } : { from, to: line };
+}
+
 export function buildRichDecorations(view: EditorView): RichDecorations {
   const { state } = view;
   // Syntax is revealed at the cursor only while the editor is focused; an
@@ -1569,7 +1619,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // first and last lines' text (not the lines) puts the CSS glyph in
           // the same text run, so it kerns like the rendered one.
           const textFrom = (line: Line) => {
-            const m = /^\s*>\s?/.exec(line.text);
+            const m = /^(?:\s*>\s?)+/.exec(line.text);
             return line.from + (m ? m[0].length : 0);
           };
           const markEnds = (parent: SyntaxNode) => {
@@ -1585,13 +1635,25 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             }
             if (!loose || !paras.length) return;
             const open = paras[0];
-            const openTo = state.doc.lineAt(open.from).to;
-            if (open.from < openTo)
-              decos.push(Decoration.mark({ class: 'cm-md-quote-open' }).range(open.from, openTo));
+            const o = glyphRange(state, concealed, open, state.doc.lineAt(open.from).to, false);
+            if (o.from < o.to)
+              decos.push(Decoration.mark({ class: 'cm-md-quote-open' }).range(o.from, o.to));
             const close = paras[paras.length - 1];
-            const b = Math.max(textFrom(state.doc.lineAt(close.to)), close.from);
-            if (b < close.to)
-              decos.push(Decoration.mark({ class: 'cm-md-quote-close' }).range(b, close.to));
+            // The last line that draws any of it: code can close on a line of
+            // its own, which joins the one above.
+            let ln = state.doc.lineAt(close.to).number;
+            const openLine = state.doc.lineAt(close.from).number;
+            const range = () => {
+              const text = Math.max(textFrom(state.doc.line(ln)), close.from);
+              return glyphRange(state, concealed, close, text, true);
+            };
+            let e = range();
+            while (ln > openLine && !/\S/.test(state.sliceDoc(e.from, e.to))) {
+              ln--;
+              e = range();
+            }
+            if (e.from < e.to)
+              decos.push(Decoration.mark({ class: 'cm-md-quote-close' }).range(e.from, e.to));
           };
           markEnds(node);
           // The `>` lines inside a list in the quote are listSpacing's
@@ -1633,11 +1695,11 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               decos.push(deco);
               atomic.push(deco);
             } else if (depth === 0) {
-              // In a quote, a list set in by more than the one space its mark
-              // hides is no further in on the page.
+              // A list set in by a space or three is no further in on the
+              // page. In a quote, past the space its mark hides.
               const lead = /[ \t]*$/.exec(state.sliceDoc(lineStart, mark.from))![0].length;
-              if (lead > 1 && lead < mark.from - lineStart)
-                hideLead({ from: mark.from - lead + 1, to: mark.from });
+              const quoted = lead < mark.from - lineStart ? 1 : 0;
+              if (lead > quoted) hideLead({ from: mark.from - lead + quoted, to: mark.from });
             }
             // The item's own text on lines after its first (a line broken
             // with Shift+Enter; a soft-wrapped line is joined) lines up under
@@ -1876,6 +1938,19 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         } else if (name === 'Link' || name === 'Autolink') {
           decos.push(Decoration.mark({ class: 'cm-md-link' }).range(n.from, n.to));
           if (name === 'Link') hideTail();
+        } else if (
+          name === 'URL' &&
+          !node.parent?.type.is('LinkReference') &&
+          node.parent?.name !== 'Autolink' &&
+          (!LINKS.has(node.parent?.name ?? '') || isUndefinedReference(state, node.parent!))
+        ) {
+          // A bare address, a link on the page too. There an email address
+          // is one without the scheme before it or the resource after it.
+          const text = state.sliceDoc(n.from, n.to);
+          const scheme = /^(?:mailto|xmpp):/.exec(text)?.[0].length ?? 0;
+          const slash = scheme ? text.indexOf('/') : -1;
+          const to = slash < 0 ? n.to : n.from + slash;
+          decos.push(Decoration.mark({ class: 'cm-md-link' }).range(n.from + scheme, to));
         } else if (name === 'ListMark') {
           const text = state.sliceDoc(n.from, n.to);
           if (!/\d/.test(text) && !inReplaced(n.from)) {
@@ -2020,6 +2095,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
 
 /** One HTML comment and nothing else. */
 const ONE_HTML_COMMENT = /^<!--(?:(?!-->)[\s\S])*-->$/;
+
+/** Each review marker in a run of text. */
+const MARKERS = /<!-- @comment\{.*?\} -->/g;
 
 /** Each HTML comment in a run of text; a review marker is captured in group 1. */
 const COMMENT_OR_MARKER = /(<!-- @comment\{.*?\} -->)|<!--[\s\S]*?-->/gs;
@@ -3145,6 +3223,12 @@ function addContextClasses(
     );
   };
 
+  // The block above a run of blank lines, which draws as one.
+  const aboveBlanks = (prev: { n: number; kind: LineKind }) => {
+    while (prev.kind.t === 'blank') prev = step(prev.n, -1);
+    return prev;
+  };
+
   // The nearest block above, as step has it, except that an item's later
   // paragraph (blank lines, then lines read as the item's own) stands for the
   // item, wherever its own line is.
@@ -3192,6 +3276,18 @@ function addContextClasses(
         addLineClass(line.from, 'cm-md-blank');
         let prev = above(n);
         let next = step(n, 1);
+        // Several blank lines draw as one, this one (foldExtraBlanks). `end`
+        // is the last of them; a later paragraph of an item right under it is
+        // the block below, though step passes over its lines.
+        let end = n;
+        while (
+          next.kind.t === 'blank' &&
+          prev.kind.t !== 'blank' &&
+          !lists.paraStarts.has(end + 1)
+        ) {
+          end = next.n;
+          next = step(end, 1);
+        }
         // A quote's own blank line between two blocks of a list in it: the
         // blocks are spaced as inside the quote, whose margins and edges lie
         // beyond its first and last lines.
@@ -3201,12 +3297,12 @@ function addContextClasses(
         }
         // Above a later paragraph of an item, that paragraph is the block
         // below (step passes over its lines, which read as the item's own).
-        const item = lists.paraStarts.get(n + 1);
+        const item = lists.paraStarts.get(end + 1);
         if (item !== undefined && prev.kind.t !== 'li') {
           const kind = insideQuote(item, kindOf(item));
           if (kind.t === 'li')
             next = {
-              n: n + 1,
+              n: end + 1,
               kind: { ...kind, h: undefined, opensQuote: false, opensCode: false, cont: true },
             };
         }
@@ -3223,12 +3319,20 @@ function addContextClasses(
                 lineDecos.get(doc.line(Math.min(next.n, doc.lines)).from) ?? [],
               );
         if (gap) addLineStyle(line.from, `--mdr-gap: ${gap}`);
+      } else if (k.t === 'h' && k.level === 2) {
+        // An h2 keeps its margin as the page's first block too: the class that
+        // sets it outweighs the page's rule for that block.
+        if (step(n, -1).kind.t === 'edge') addLineStyle(line.from, `padding-top: ${S('h2-top')}`);
+      } else if (k.t === 'code') {
+        if (step(n, -1).kind.t === 'edge' && classesAt(n).includes('cm-md-fence-hidden'))
+          addLineStyle(line.from, fenceEdge('top', '0px', classesAt(n)));
       } else if ((k.t === 'h' && k.level >= 3) || k.t === 'hr') {
         // The typography plugin's `h2 + *`, `h3 + *` and `h4 + *` rule: no
-        // top margin right after one of those headings (an h2 keeps its own).
+        // top margin right after one of those headings (an h2 keeps its own),
+        // nor on the page's first block.
         const prev = step(n, -1);
-        const before = prev.kind.t === 'blank' ? step(prev.n, -1).kind : prev.kind;
-        if (dropsNextMargin(before))
+        const before = aboveBlanks(prev).kind;
+        if (dropsNextMargin(before) || (k.t === 'h' && prev.kind.t === 'edge'))
           addLineClass(line.from, k.t === 'hr' ? 'cm-md-hr-flush' : 'cm-md-h-flush');
       } else if (k.t === 'quote') {
         // The quote's own first and last lines, whose edges it draws.
@@ -3244,7 +3348,7 @@ function addContextClasses(
         }
         if (last) addLineClass(line.from, 'cm-md-quote-last');
         if (!first && ((inner.t === 'h' && inner.level >= 3) || inner.t === 'hr')) {
-          const before = prev.kind.t === 'blank' ? step(prev.n, -1) : prev;
+          const before = aboveBlanks(prev);
           if (dropsNextMargin(insideQuote(before.n, before.kind)))
             addLineClass(line.from, inner.t === 'hr' ? 'cm-md-hr-flush' : 'cm-md-h-flush');
         }
@@ -3271,6 +3375,14 @@ function addContextClasses(
         // the paragraph or heading that item opens with, still collapse into
         // a gap above it, where elsewhere a blank line would draw the gap.
         const docTop = prev.t === 'edge';
+        // A list of another kind straight under the last one's items: two
+        // lists on the page, with a list's margins between them.
+        const newList =
+          prev.t === 'li' &&
+          k.depth <= prev.depth &&
+          k.list !== undefined &&
+          k.list !== prev.list &&
+          doc.lineAt(k.list).number === n;
         // Next to a loose list's item: the gap above as one length (a blank
         // line above draws it instead). Tight lists keep their classes.
         // The quote or fence nested in the item above, straight above this
@@ -3283,11 +3395,18 @@ function addContextClasses(
             k.opensCode ||
             (prev.t === 'li' && (prev.loose || prev.h || prev.opensQuote)) ||
             quoteTop ||
-            docTop) &&
+            docTop ||
+            newList) &&
           !(underBlock && !quoteTop)
         ) {
           const gap =
-            listGap(prev, k) ??
+            (newList
+              ? widest([
+                  k.depth === 0 ? S('text') : NEST_GAP,
+                  itemEdge(prev, 'bottom', false),
+                  itemEdge(k, 'top', false),
+                ])
+              : listGap(prev, k)) ??
             (afterText
               ? widest([S('text'), itemEdge(k, 'top', false)])
               : prev.t === 'li'

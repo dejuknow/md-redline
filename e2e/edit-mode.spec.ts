@@ -2264,6 +2264,10 @@ for (const keepLineBreaks of [false, true]) {
     ['a task list', '- [ ] Alpha one\n- [x] Bravo\n\nAfter.\n'],
     ['a loose list', '1. Alpha one\n\n2. Bravo\n\nAfter.\n'],
     ['a list opening with a heading', '- ## Alpha one\n- Bravo\n\nAfter.\n'],
+    ['a level 2 heading', '## Alpha one\n\nBravo\n\n- After.\n'],
+    ['a level 3 heading', '### Alpha one\n\nBravo\n\n- After.\n'],
+    ['a level 5 heading', '##### Alpha one\n\nBravo\n\n- After.\n'],
+    ['a code block', '```\nAlpha one\n```\n\nBravo\n\n- After.\n'],
   ] as const) {
     test(`${name} that opens the document moves nothing on the switch (keep line breaks ${keepLineBreaks ? 'on' : 'off'})`, async ({
       page,
@@ -3902,10 +3906,169 @@ const NESTED_BLOCK_CASES: LayoutCase[] = [
   },
 ];
 
+const SOURCE_SPACING_CASES: LayoutCase[] = [
+  {
+    name: 'a list set in by a space or three',
+    doc: [
+      '# Notes',
+      '',
+      ' - One k01',
+      ' - Two k02',
+      '',
+      'Between k03.',
+      '',
+      '  1. One k04',
+      '  2. Two k05',
+      '     - Inner k06',
+      '',
+      '   * Loose k07',
+      '',
+      '   * Loose k08',
+      '',
+      'End k09.',
+      '',
+    ].join('\n'),
+    comments: [],
+  },
+  {
+    name: 'several blank lines in a row',
+    doc: [
+      '# Notes',
+      '',
+      '',
+      'Text k01.',
+      '',
+      '',
+      '',
+      '## Head k02',
+      '',
+      '',
+      'Text k03.',
+      '',
+      '',
+      '- Item k04',
+      '- Item k05',
+      '',
+      '',
+      '### Head k06',
+      '',
+      '',
+      '```',
+      'code k07',
+      '```',
+      '',
+      '',
+      '',
+      '> Quote k08.',
+      '',
+      '',
+      '## Head k09',
+      '',
+      '',
+      '',
+      '### Head k10',
+      '',
+      '',
+      '---',
+      '',
+      '',
+      '#### Head k11',
+      '',
+      'End k12.',
+      '',
+    ].join('\n'),
+    comments: ['k07'],
+  },
+  {
+    name: 'a list of another kind straight under the last one',
+    doc: [
+      '# Notes',
+      '',
+      '- Dash k01',
+      '- Dash k02',
+      '1. First k03',
+      '2. Second k04',
+      '- Dash k05',
+      '* Star k06',
+      '',
+      '- Outer k07',
+      '  - Inner k08',
+      '  1. First k09',
+      '- Outer k10',
+      '',
+      'End k11.',
+      '',
+    ].join('\n'),
+    comments: [],
+  },
+  {
+    name: 'inline code over a line break, with line breaks kept',
+    doc: [
+      '# Notes',
+      '',
+      'Run k01 `npm k02 run',
+      'test k03` and k04 wait',
+      'for it k05.',
+      '',
+      '- Run k06 `npm k07 run',
+      '  test k08` and k09 wait',
+      '',
+      '> Run k10 `npm k11 run',
+      '> test k12` and k13 wait',
+      '',
+      'End k14.',
+      '',
+    ].join('\n'),
+    comments: ['k03', 'k08', 'k12'],
+    settings: { keepLineBreaks: true },
+  },
+  {
+    // The curly quotes are drawn once, at the paragraph's ends.
+    name: 'quoted text whose marks run over a line break',
+    doc: [
+      '# Notes',
+      '',
+      '> Run k01 `npm k02 run',
+      '> test k03` and k04 wait.',
+      '',
+      '> Some k05 **bold k06',
+      '> text k07** and k08 more.',
+      '',
+      '> Code k09 `alone k10',
+      '> `',
+      '',
+      '> See k11 [the k12 link',
+      '> text k13](https://example.com) and k14 more.',
+      '',
+      '> Last k15 quote.',
+      '',
+      'End k16.',
+      '',
+    ].join('\n'),
+    comments: ['k03', 'k07'],
+  },
+  {
+    // An address breaks across rows as a link does, not as a word.
+    name: 'bare web addresses',
+    doc: [
+      '# Notes',
+      '',
+      `See k01 https://example.com/k02/${'long-path/'.repeat(16)}k03 and k04.`,
+      '',
+      `- See k05 www.example.com/k06/${'long-path/'.repeat(16)}k07 and k08.`,
+      '',
+      'Mail someone@example.com k09.',
+      '',
+    ].join('\n'),
+    comments: ['k02', 'k06'],
+  },
+];
+
 for (const { name, doc, comments, settings, hidden } of [
   ...COMMENT_QUOTE_CASES,
   ...HIDDEN_COMMENT_CASES,
   ...NESTED_BLOCK_CASES,
+  ...SOURCE_SPACING_CASES,
 ]) {
   test(`${name} moves nothing on the switch`, async ({ page, browserName }) => {
     const leftTolerance = browserName === 'webkit' ? 1 : 0.5;
@@ -3944,6 +4107,32 @@ for (const { name, doc, comments, settings, hidden } of [
     }
   });
 }
+
+// A newline inside inline code draws as a space in both views, even with
+// line breaks kept, so Enter there has to close the code and open it again.
+test('Enter and Delete in inline code with line breaks kept', async ({ page }) => {
+  writeFileSync(FIXTURE, '# Notes\n\nRun `alphabravo` now.\n\nThen `charlie\ndelta` too.\n');
+  await resetTestAppState(page, { enableEditMode: true, keepLineBreaks: true });
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text }).first();
+  // The line break in the code draws as a space, on one line.
+  await expect(line('charlie')).toContainText('charlie delta');
+  await line('alphabravo').click();
+  await page.keyboard.press('Home');
+  // One press more than the letters: the hidden mark takes one.
+  for (let i = 0; i <= 'Run alpha'.length; i++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('x');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('Run `alpha`\n`xbravo` now.\n');
+  await line('charlie').click();
+  await page.keyboard.press('Home');
+  for (let i = 0; i <= 'Then charlie'.length; i++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Delete');
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('Then `charliedelta` too.\n');
+});
 
 // The four causes behind most of the shifting on real documents: the
 // frontmatter box, the wrapped lines of nested list items, code lines longer
