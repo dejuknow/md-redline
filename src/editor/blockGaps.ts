@@ -5,6 +5,7 @@ import {
   StateField,
   type Line,
   type Range,
+  type Text,
 } from '@codemirror/state';
 import { Decoration, EditorView, type Command, type DecorationSet } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
@@ -20,6 +21,7 @@ import {
   type OpenLineRecord,
 } from './richMarkdown';
 import { anchorRewrite } from './comments';
+import { codeStarts, fenceAt } from './nestedBlocks';
 import { type HiddenComment, hiddenComments } from './hiddenComments';
 
 /** Blocks that take a line typed right after them in (a lazy continuation). */
@@ -416,9 +418,14 @@ const openLineHistory = invertedEffects.of((tr) => {
 /** How far the block marker opening `line` runs (`## `, `- `, `> `, `1. `),
  *  or its indent, for a line of a heading, list or quote; 0 for any other
  *  line. */
-function markerEnd(tree: Tree, line: Line): number {
+function markerEnd(doc: Text, tree: Tree, line: Line): number {
   const block = topBlock(tree, textStart(line), 1);
-  if (!block || !/^(ATXHeading|BulletList|OrderedList|Blockquote)/.test(block)) return 0;
+  if (!block || !/^(ATXHeading|BulletList|OrderedList|Blockquote|FencedCode)/.test(block)) return 0;
+  // Code in a list or a quote starts past the indent it hides, whatever its
+  // own text looks like. The fence that opens an item is after a marker.
+  const fence = fenceAt(tree, line);
+  if (fence && doc.lineAt(fence.from).number < line.number)
+    return (codeStarts(doc, fence).get(line.number) ?? line.from) - line.from;
   // A list item's line after its first starts at its text too, past the
   // indent the editor hides.
   return BLOCK_MARKER.exec(line.text)?.[0].length || /^[ \t]*/.exec(line.text)![0].length;
@@ -457,7 +464,7 @@ export const enterKey: Command = (view) => {
   const heading = HEADING.test(node.name);
   if (!heading && node.name !== 'Paragraph') return false;
   const textStart =
-    line.from + (heading ? markerEnd(tree, line) : /^[ \t]*/.exec(line.text)![0].length);
+    line.from + (heading ? markerEnd(doc, tree, line) : /^[ \t]*/.exec(line.text)![0].length);
   if (r.head === textStart) {
     const prevBlank = line.number === 1 || !doc.line(line.number - 1).text.trim();
     const pre = prevBlank ? '' : '\n';
@@ -579,7 +586,7 @@ export function joinAcrossGap(forward: boolean): Command {
         // them is code, a table or a rule nested in it and the other is not
         // that same block (a fence would take the next line in).
         const x = leafAt(tree, lineEnd(upper), -1);
-        const y = leafAt(tree, lower.from + markerEnd(tree, lower), 1);
+        const y = leafAt(tree, lower.from + markerEnd(doc, tree, lower), 1);
         return !!(x || y) && x?.from !== y?.from;
       }
       gap = { from: upper.to, to: lower.from };
@@ -594,7 +601,7 @@ export function joinAcrossGap(forward: boolean): Command {
     const below = topBlock(tree, textStart(target), 1) ?? '';
     if (!JOINABLE.test(above) || !JOINABLE.test(below)) return true;
     // Nor code, a table or a rule inside a list or quote either side.
-    const marker = markerEnd(tree, target);
+    const marker = markerEnd(doc, tree, target);
     const rest = target.text.slice(marker);
     const textAt = target.from + marker + (rest.length - rest.trimStart().length);
     if (inLeaf(tree, end, -1) || inLeaf(tree, textAt, 1) || inLeaf(tree, lineEnd(target), -1))
@@ -657,7 +664,7 @@ const caretPlacement = EditorState.transactionFilter.of((tr) => {
   const gap = head === doc.length ? gapAt(state, head) : null;
   if (gap && gap.to === doc.length) return [tr, { selection: { anchor: gap.from } }];
   const line = doc.lineAt(head);
-  const end = line.from + markerEnd(syntaxTree(state), line);
+  const end = line.from + markerEnd(doc, syntaxTree(state), line);
   if (head >= end || end === line.from) return tr;
   const prev = state.selection.main.head;
   let anchor = end;

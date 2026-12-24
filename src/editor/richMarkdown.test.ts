@@ -180,9 +180,9 @@ describe('richMarkdown', () => {
   it('puts the code lines of a fence, not its fences, in one scroll box', () => {
     const v = make('```\none\ntwo\n```\n\n> ```\n> quoted\n> ```\n\n```\nthree\n```\n\n```\n```');
     const boxes = [...v.contentDOM.querySelectorAll('.cm-md-code-scroll')];
-    // Not in a quote, whose rule and margin marks a scroll box would cut off.
     expect(boxes.map((b) => [...b.children].map((l) => l.textContent))).toEqual([
       ['one', 'two'],
+      ['quoted'],
       ['three'],
     ]);
     // A line typed at the end joins the box.
@@ -269,7 +269,7 @@ describe('loose lists', () => {
   });
   it('a blank line between two blocks in one item makes the list loose', () => {
     expect(looseness('1. a\n\n   second\n2. b')).toEqual({ 1: true, 4: true });
-    expect(spacing('1. a\n\n   second\n2. b').paraStarts).toEqual(new Set([3]));
+    expect(spacing('1. a\n\n   second\n2. b').paraStarts).toEqual(new Map([[3, 1]]));
   });
   it('a blank line after the last item leaves the list tight', () => {
     expect(looseness('- a\n- b\n\nAfter')).toEqual({ 1: false, 2: false });
@@ -435,7 +435,9 @@ describe('loose lists', () => {
     expect(lineOf(v, 'b').style).toContain('padding-top: var(--mdr-space-text)');
     // The list opens and closes the quote: the quote's edges are on its items.
     expect(lineOf(v, 'a').classes).toContain('cm-md-quote-first');
-    expect(lineOf(v, 'a').style).toContain('padding-top: calc(0px + 0.35 * var(--mdr-prose))');
+    expect(lineOf(v, 'a').style).toContain(
+      'padding-top: var(--mdr-quote-top, calc(0.35 * var(--mdr-prose)))',
+    );
     expect(lineOf(v, 'c').classes).toContain('cm-md-quote-last');
     expect(lineOf(v, 'c').style).toContain('padding-bottom: calc(0.35 * var(--mdr-prose))');
     v.destroy();
