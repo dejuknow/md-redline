@@ -243,6 +243,50 @@ describe('editing block markers', () => {
   });
 });
 
+describe('list numbers', () => {
+  const COMMENT =
+    '<!-- @comment{"id":"c1","anchor":"x","text":"t","author":"A","timestamp":"2026-01-01T00:00:00Z"} -->';
+  const drawn = (v: EditorView) =>
+    [...v.contentDOM.querySelectorAll('.cm-md-num')].map((n) => n.textContent);
+  const numbers = (doc: string) => {
+    const v = make(doc);
+    const out = drawn(v);
+    v.destroy();
+    return out;
+  };
+
+  it('counts up from the first number, whatever the file has', () => {
+    expect(numbers('1. a\n3. b\n4. c')).toEqual(['1.', '2.', '3.']);
+    expect(numbers('1. a\n1. b\n1. c')).toEqual(['1.', '2.', '3.']);
+    expect(numbers('7. a\n7. b')).toEqual(['7.', '8.']);
+    expect(numbers('0. a\n5. b')).toEqual(['0.', '1.']);
+    expect(numbers('01. a\n02. b')).toEqual(['1.', '2.']);
+    expect(numbers('1) a\n3) b')).toEqual(['1.', '2.']);
+  });
+  it('counts each list on its own: nested, quoted, or after other text', () => {
+    expect(numbers('1. a\n   1. x\n   9. y\n5. b')).toEqual(['1.', '1.', '2.', '2.']);
+    expect(numbers('> 1. a\n> 3. b')).toEqual(['1.', '2.']);
+    expect(numbers('1. a\n3. b\n\nText\n\n5. c\n9. d')).toEqual(['1.', '2.', '5.', '6.']);
+    expect(numbers('1. a\n3. b\n\n4) c')).toEqual(['1.', '2.', '4.']);
+  });
+  it('counts on past a comment marker on its own line', () => {
+    expect(numbers(`1. a\n${COMMENT}\n3. b\n4. c`)).toEqual(['1.', '2.', '3.']);
+  });
+  it("shows the file's own number on the caret's line, as editable text", () => {
+    const doc = '1. a\n3. b\n4. c';
+    const v = make(doc);
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('b') } });
+    expect(drawn(v)).toEqual(['1.', '3.', '3.']);
+    v.dispatch({ changes: { from: 5, to: 6, insert: '2' } });
+    expect(v.state.doc.line(2).text).toBe('2. b');
+    v.dispatch({ selection: { anchor: 0 } });
+    expect(drawn(v)).toEqual(['1.', '2.', '3.']);
+    // Only the drawing changes: the last item's number is still the file's.
+    expect(v.state.doc.line(3).text).toBe('4. c');
+    v.destroy();
+  });
+});
+
 describe('loose lists', () => {
   const spacing = (doc: string) => {
     const v = make(doc);

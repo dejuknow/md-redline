@@ -4695,6 +4695,13 @@ quote's chevron sit in the margin (`cm-md-mark-margin`). They are the
 document's own text, only drawn out of the line's flow by CSS, so they can be
 edited directly: the caret walks into them (Left from the content's start),
 clicking them places it, and typing or deleting a hash changes the heading.
+A numbered item off the caret's line shows the number the reading view counts
+to (`listNumbers.ts`: up from the list's first, counted in the text without its
+comment markers, since one on its own line ends a list for the parser but not
+for the reading view), drawn by `NumberWidget` where the file's own differs (a gap,
+`1. 1. 1.`, `1)`). The caret's line shows the file's number, as text. Both sit
+in the same fixed-width gutter, so a wider or narrower one moves nothing, and
+the file is never renumbered by drawing it.
 A slash typed on an empty line (outside a fence, an HTML block or a table)
 opens the block picker at the caret and is swallowed (`LiveEditor`'s
 inputHandler calls `onBlockMenu` with the caret's rect); the picker takes

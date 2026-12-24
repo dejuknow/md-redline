@@ -40,6 +40,7 @@ import {
 import { createCommentMarkerRegex } from '../lib/comment-parser';
 import { frontmatterKeys } from '../lib/frontmatter-keys';
 import { isUndefinedReference, linkTail } from './linkRefs';
+import { listNumbers } from './listNumbers';
 import { markersIn } from './comments';
 import { frontmatterLines } from './frontmatter';
 import { fenceLeads, isFenceMarkLine, itemsAround, type Lead } from './nestedBlocks';
@@ -1001,6 +1002,32 @@ class BulletWidget extends WidgetType {
 }
 
 /**
+ * A list number off the active line, where the file's own is not the one the
+ * reading view counts to (a gap, `1. 1. 1.`, `01.`, `1)`): the counted one,
+ * in the typed number's gutter, whose width is fixed so the text beside it
+ * never moves. On the active line the file's number is real text there.
+ */
+class NumberWidget extends WidgetType {
+  readonly text: string;
+  constructor(text: string) {
+    super();
+    this.text = text;
+  }
+  toDOM() {
+    const s = document.createElement('span');
+    s.className = 'cm-md-num';
+    s.textContent = this.text;
+    return s;
+  }
+  eq(other: NumberWidget) {
+    return other.text === this.text;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+
+/**
  * A block marker revealed on the active line: the hashes of a heading, a
  * quote's chevron, a list's dash or number. `from`..`to` is the marker's own
  * text, editable in place; `end` is where the line's content starts, past
@@ -1865,9 +1892,18 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               addBlockMark({ from: n.from, to: n.to, end: hideMarkerSpace(n.to), kind: 'bullet' });
             }
           } else if (/\d/.test(text)) {
-            // The number stays editable text but sits in the same gutter the
-            // rendered view's counter uses.
-            decos.push(Decoration.mark({ class: 'cm-md-num' }).range(n.from, n.to));
+            // The number sits in the same gutter the rendered view's counter
+            // uses: editable text, or the number the reading view counts to
+            // where the file's differs and the caret is elsewhere.
+            const counted = lists.numbers.get(n.from);
+            if (hidden && counted !== undefined && text !== `${counted}.`) {
+              const deco = Decoration.replace({ widget: new NumberWidget(`${counted}.`) }).range(
+                n.from,
+                n.to,
+              );
+              decos.push(deco);
+              atomic.push(deco);
+            } else decos.push(Decoration.mark({ class: 'cm-md-num' }).range(n.from, n.to));
             const end = hideMarkerSpace(n.to);
             if (!hidden) addBlockMark({ from: n.from, to: n.to, end, kind: 'ordered' });
           }
@@ -2694,6 +2730,9 @@ export interface ListSpacing {
   /** The first code line of a fence that opens a list item on the item's
    *  line: the rendered item's marker sits on it. */
   fenceFirst: Set<number>;
+  /** The number the reading view gives each numbered item, by where its
+   *  marker starts (listNumbers.ts). */
+  numbers: Map<number, number>;
 }
 
 /**
@@ -2733,6 +2772,7 @@ function computeListSpacing(
   const paraStarts = new Map<number, number>();
   const quoteGaps = new Set<number>();
   const fenceFirst = new Set<number>();
+  let numbered = false;
   // The empty line a key just opened is drawn as the line it becomes, so it
   // does not loosen the list it sits in.
   const open = opened?.line.number ?? 0;
@@ -2795,6 +2835,7 @@ function computeListSpacing(
       if (!LIST_WALK.has(n.name)) return false;
       if (!LIST_NODES.has(n.name)) return true;
       const list = n.node;
+      if (n.name === 'OrderedList') numbered = true;
       let group: Group | undefined;
       let before = list.prevSibling;
       let marker = false;
@@ -2858,7 +2899,8 @@ function computeListSpacing(
   // A line Shift+Enter opened in a loose item's text is already a line of
   // that paragraph, so typing into it moves nothing.
   if (opened?.afterBreak && looseText.has(open - 1)) looseText.add(open);
-  return { items, looseText, paraStarts, quoteGaps, fenceFirst };
+  const numbers = numbered ? listNumbers(doc.toString(), tree) : new Map<number, number>();
+  return { items, looseText, paraStarts, quoteGaps, fenceFirst, numbers };
 }
 
 function addContextClasses(

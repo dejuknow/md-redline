@@ -574,6 +574,17 @@ export function getCommentMarkerRanges(rawMarkdown: string): { start: number; en
 }
 
 /**
+ * What parseComments takes out to make `cleanMarkdown`, in order: each marker,
+ * with its line break when it stands on a line of its own.
+ */
+export function getStrippedMarkerRanges(rawMarkdown: string): { start: number; end: number }[] {
+  return collectCommentRegions(rawMarkdown, { warn: false }).map((r) => ({
+    start: r.rawStart,
+    end: r.stripEnd,
+  }));
+}
+
+/**
  * Where a position in the raw document lands in the marker-free text that
  * parseComments returns as `cleanMarkdown` (and that the rendered blocks'
  * `data-src-*` spans index). A position inside a stripped marker lands where
