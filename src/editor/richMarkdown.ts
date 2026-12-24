@@ -41,6 +41,7 @@ import { createCommentMarkerRegex } from '../lib/comment-parser';
 import { frontmatterKeys } from '../lib/frontmatter-keys';
 import { isUndefinedReference, linkTail } from './linkRefs';
 import { listNumbers } from './listNumbers';
+import { renumberOnDelete } from './listRenumber';
 import { markersIn } from './comments';
 import { frontmatterLines } from './frontmatter';
 import { codeColumns, codeScroll, codeScrollWrapper, codeWidth } from './codeScroll';
@@ -3169,6 +3170,9 @@ export function richMarkdown(): Extension {
     focusField,
     revealField,
     revealGuard,
+    // Filters run last to first: this one after those that change or refuse a
+    // delete (the two below, and the comment layer's, registered later still).
+    renumberOnDelete,
     keepHiddenComments,
     keepHiddenFences,
     richPlugin,
