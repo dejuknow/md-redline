@@ -202,6 +202,11 @@ export function softBreakRanges(state: EditorState): { from: number; to: number 
         to: n.to,
         enter: (c) => {
           if (c.name === 'HardBreak') hard.add(doc.lineAt(c.from).number);
+          // A `<br>` that ends its line is the line's break.
+          if (c.name === 'HTMLTag' && /^<br\b/i.test(doc.sliceString(c.from, c.from + 4))) {
+            const line = doc.lineAt(c.to);
+            if (isBlank(line.text.slice(c.to - line.from))) hard.add(line.number);
+          }
           if (codeOnly && c.name === 'InlineCode')
             for (let l = doc.lineAt(c.from).number; l < doc.lineAt(c.to).number; l++) inCode.add(l);
         },

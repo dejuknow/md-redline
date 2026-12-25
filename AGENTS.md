@@ -4645,6 +4645,22 @@ paragraph line that holds only a character markdown does not count as blank
 `trim()`, to ask whether a line is empty. The list is rebuilt on every key, so
 it reads the document as one string rather than line by line.
 
+HTML tags in a line of text (`src/editor/inlineHtml.ts`) hide the same way, and
+the element's look stays: `htmlElements` pairs each block's tags, a mark gives
+the text between them the page's own element (`<kbd>`, `<sub>`, `<b>`), so the
+page's own styles apply, and both tags show while the selection is anywhere in
+the element. A tag the page has no element for (`<name>`, a placeholder, which
+the sanitizer drops) shows nothing in either view, and reveals on its own. A
+`<br>` is a break in the row (`breakAt`: at a line's end the line's own end is
+the break, or with line breaks kept, one of two). Spaces collapse across a
+hidden tag as on the page, and the ones beside it come back with it
+(`InlineText.beside`). Kept as source: a paragraph with a block, table, form or
+raw text element in it (`NOT_TEXT`: on the page it is not one line of text), one
+with a tag that runs over two lines, and a formatting element that is never
+closed, whose style would run on down the page. Known limit: a browser kerns
+only within a run of letters, and a hidden tag or mark splits one, so a pair
+such as `w,` around it sits up to a pixel or so wider than on the page.
+
 The two views parse with different parsers. Where @lezer/markdown does not
 take inline syntax the reading view's does, `readingSyntax.ts` adds it to the
 editor's, giving the node lezer has for the construct so nothing downstream
@@ -5473,6 +5489,8 @@ Architecture, all under `src/editor/`:
   reference's brackets kept), plus the active-heading rule the outline uses.
 - `inlineText.ts`: the text drawn another way than it is written (character
   references, collapsing spaces, a hard break's backslash).
+- `inlineHtml.ts`: HTML elements in a line of text, their tags hidden and their
+  look kept.
 - `readingSyntax.ts`: inline syntax added to the editor's parser to match the
   reading view's.
 - `blank.ts`: `isBlank`, markdown's idea of an empty line.

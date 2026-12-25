@@ -2,7 +2,7 @@ import type { EditorState } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
 import type { EditorView } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
-import { decodeEntity } from './inlineText';
+import { decodeEntity, htmlElements } from './inlineText';
 import { isUndefinedReference, linkTail } from './linkRefs';
 import { uniqueSlugs } from '../lib/heading-slugs';
 import type { TocHeading } from '../components/MarkdownViewer';
@@ -53,6 +53,8 @@ function syntaxRanges(state: EditorState, node: SyntaxNode, out: Swap[]): void {
 function headingText(state: EditorState, node: SyntaxNode): string {
   const skip: Swap[] = [];
   syntaxRanges(state, node, skip);
+  for (const e of htmlElements(state))
+    if (e.from >= node.from && e.to <= node.to) for (const t of e.tags) skip.push([t.from, t.to]);
   skip.sort((a, b) => a[0] - b[0]);
   // A setext heading's underline is a line of its own below the text.
   const underline = node.name.startsWith('Setext') ? node.getChild('HeaderMark') : null;
