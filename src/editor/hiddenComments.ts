@@ -38,8 +38,9 @@ export interface HiddenComment {
   span: { from: number; to: number };
 }
 
-/** Each HTML comment in a run of text; a review marker is captured in group 1. */
-export const COMMENT_OR_MARKER = /(<!-- @comment\{.*?\} -->)|<!--[\s\S]*?-->/gs;
+/** Each HTML comment in a run of text; a review marker is captured in group 1.
+ *  `<!-->` and `<!--->` are whole ones. */
+export const COMMENT_OR_MARKER = /(<!-- @comment\{.*?\} -->)|<!--(?:-?>|[\s\S]*?-->)/gs;
 
 /** Blocks drawn as the reading view draws them (a widget) or kept as source:
  *  their comments are theirs. */

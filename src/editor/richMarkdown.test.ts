@@ -48,6 +48,7 @@ if (!Range.prototype.getBoundingClientRect) {
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
 import { keepMarkerLinesInParagraphs } from './softBreaks';
+import { getVisibleTextContent } from '../lib/visible-text';
 import { parseComments } from '../lib/comment-parser';
 import { renderMarkdown } from '../markdown/pipeline';
 
@@ -1459,7 +1460,7 @@ describe('spacing the source writes in other ways', () => {
     const line = [...v.contentDOM.querySelectorAll<HTMLElement>('.cm-line')].find((l) =>
       l.textContent?.includes(text),
     )!;
-    return { text: line.textContent, style: line.getAttribute('style') ?? '' };
+    return { text: getVisibleTextContent(line), style: line.getAttribute('style') ?? '' };
   };
   it('draws a list set in by a space or three at the margin', () => {
     const v = make('Text.\n\n  - one\n  - two\n\n   1. three\n');
@@ -1731,8 +1732,8 @@ describe('links drawn as the reading view draws them', () => {
   });
   it('matches labels as CommonMark does: case-insensitive, whitespace collapsed', () => {
     const doc = 'A [foo   BAR] and [Straße][] link.\n\n[Foo bar]: /fb\n[STRASSE]: /s';
-    expect(editing(doc)).toBe('A foo   BAR and Straße link.');
-    expect(linked(doc)).toEqual(['foo   BAR', 'Straße']);
+    expect(editing(doc)).toBe('A foo BAR and Straße link.');
+    expect(linked(doc)).toEqual(['foo BAR', 'Straße']);
   });
   it('reads definitions anywhere in the document, but not in code', () => {
     const doc = [
@@ -1816,7 +1817,8 @@ describe('links drawn as the reading view draws them', () => {
       // Line by line (the soft-break field that joins them is not here).
       const lines = [...v.contentDOM.querySelectorAll('.cm-line')].map((l) => l.textContent);
       expect(lines[0], doc).toMatch(/^See \w$/);
-      expect(lines[1], doc).toBe(' end.');
+      // The break is in the hidden part, and joins as the space after it.
+      expect(lines[1], doc).toBe('end.');
       v.dispatch({ effects: setFocus.of(true), selection: { anchor: doc.indexOf('end') } });
       v.destroy();
     }

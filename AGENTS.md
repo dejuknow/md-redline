@@ -4605,10 +4605,9 @@ command wraps it rather than editing it). Definitions are read from the
 block structure only (none in frontmatter; a label over quoted lines without
 its `>` marks), once per state. A footnote call (`[^1]`) counts as defined
 when a `[^1]:` definition opens a line; one without stays literal, and a
-caret label holding whitespace is an ordinary reference, as in GFM. Known
-gap: lezer drops an outer link around an undefined reference
-(`[a [x] b](/u)`), which the reading view draws as a link, so edit mode shows
-that source as text. The rest of the line stays drawn, so a click in plain text
+caret label holding whitespace is an ordinary reference, as in GFM. The parser nests the links of `[a [x] b](/u)`, and which one the page has
+depends on whether `[x]` is defined (a link cannot hold another), so
+`isUndefinedReference` also answers for an outer link that holds one. The rest of the line stays drawn, so a click in plain text
 moves nothing (`INLINE_SPANS`, `inlineMarkSpan` and `touchedSpans` in
 richMarkdown.ts). The marks are hidden, not atomic: a caret arrowing onto a
 span's edge reveals it and then walks through its marks a character at a
@@ -4633,6 +4632,25 @@ caret's lines, a file sync included, except while composing: each
 candidate replaces the last, so the span is only mapped and shows while
 the parse still has a node of its kind there. The reveal reads the same parse the
 decorations are drawn from (`richTree`). Shift+arrow selection reveals as it goes.
+
+Text the reading view draws as other text goes the same way, by the same
+reveal (`src/editor/inlineText.ts`: `inlineTexts`, one list for the document,
+cached per parse, that the decorations, the reveal and the caret helpers all
+read): a character reference as its character (`&amp;`), a run of spaces and
+tabs as one space, or none at the edge of a line or past a mark that hides,
+the backslash of a hard break as nothing. The space that keeps a backtick
+apart from a code span's marks hides with the marks (`codePadding`). A
+paragraph line that holds only a character markdown does not count as blank
+(a non-breaking space, U+2028) is text: use `isBlank` (`blank.ts`), never
+`trim()`, to ask whether a line is empty. The list is rebuilt on every key, so
+it reads the document as one string rather than line by line.
+
+The two views parse with different parsers. Where @lezer/markdown does not
+take inline syntax the reading view's does, `readingSyntax.ts` adds it to the
+editor's, giving the node lezer has for the construct so nothing downstream
+knows: `~one tilde~`, `http://localhost:3000`, `<!---->` and comments with
+`--` in them, `[[1]](url)`. `inlineText.test.ts` compares the text of both
+views' output for each.
 
 Images are drawn as the reading view draws them, wherever they are
 (`src/editor/inlineImages.ts`, used by the walk in richMarkdown.ts): a
@@ -4702,10 +4720,15 @@ clicking them places it, and typing or deleting a hash changes the heading.
 A numbered item off the caret's line shows the number the reading view counts
 to (`listNumbers.ts`: up from the list's first, counted in the text without its
 comment markers, since one on its own line ends a list for the parser but not
-for the reading view), drawn by `NumberWidget` where the file's own differs (a gap,
+for the reading view), drawn by `NumberWidget`: the file's own may differ (a gap,
 `1. 1. 1.`, `1)`). The caret's line shows the file's number, as text. Both sit
 in the same fixed-width gutter, so a wider or narrower one moves nothing, and
-the file is never renumbered by drawing it.
+the file is never renumbered by drawing it. The gutter is an inline block,
+which a line may break after, so an item whose first word is too long for its
+row would leave its marker alone on one: `inGutter` puts a word joiner beside
+the marker. On the caret's line, where the marker is the document's text, the
+joiner is the stylesheet's, which WebKit does not honor: there such a word
+still drops a row.
 Deleting an item does renumber the ones below it, in the same undo step
 (`listRenumber.ts`, a transaction filter on deletes, run when an item's whole
 marker goes). Only the items that counted up from it are touched, so a list
@@ -5363,10 +5386,9 @@ Architecture, all under `src/editor/`:
   search skips hidden comments, those in a table's cells too
   (`hiddenCommentRanges`), as the reading view's cannot find them, and a
   table's widget renders its cells' comments with the same settings. Known
-  gaps against the reading view: the editor reads comments off lezer, so a
-  spelling the two parsers disagree on (`<!---->`, which lezer does not take
-  for a comment; a `>` that a nested quote leaves at a comment body's line
-  start) or a comment inside a raw HTML block can differ, and a hidden
+  gaps against the reading view: the editor reads comments off lezer, so one
+  the two parsers disagree on (a `>` that a nested quote leaves at a comment
+  body's line start) or a comment inside a raw HTML block can differ, and a hidden
   comment that runs over lines inside a paragraph leaves its line breaks. Known limits: a comment whose `<!--` shares its line with a
   multi-line body still shows the delimiters there, where the rendered view
   gives them lines of their own, and a line of several comments
@@ -5443,11 +5465,17 @@ Architecture, all under `src/editor/`:
   the deferred format once the caret leaves an edited table.
 - `diffOverlay.ts`: the diff overlay's line marks and removed-line widgets,
   plus the chunk positions the toolbar's prev/next step through.
-- `search.ts`: case-insensitive match highlighting for find-in-document,
+- `search.ts`: case-insensitive match highlighting for find-in-document, a
+  character reference matched as the character it stands for,
   skipping hits that overlap a hidden marker (one in a code block is text).
 - `headings.ts`: extracts headings from the syntax tree with the same text
   and ids the rendered view produces (no link tail, no image, an undefined
   reference's brackets kept), plus the active-heading rule the outline uses.
+- `inlineText.ts`: the text drawn another way than it is written (character
+  references, collapsing spaces, a hard break's backslash).
+- `readingSyntax.ts`: inline syntax added to the editor's parser to match the
+  reading view's.
+- `blank.ts`: `isBlank`, markdown's idea of an empty line.
 - `linkRefs.ts`: which references the document defines (CommonMark label
   matching, footnote definitions) and a link's tail range, shared by the
   decorations, the reveal, the outline and the link command.

@@ -21,6 +21,7 @@ import type { SyntaxNode, Tree } from '@lezer/common';
 import { tableCellRange, tableSourceField } from './tableCommands';
 import { renderMarkdown, type HtmlCommentVisibility } from '../markdown/pipeline';
 import { commentVisibility } from './hiddenComments';
+import { isUndefinedReference } from './linkRefs';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
 import { searchConfig } from './search';
@@ -593,6 +594,8 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
           img.name === 'Image' &&
           img.from === n.from &&
           img.to === n.to &&
+          // An embed (`![[file]]`) or a label with no definition is text.
+          !isUndefinedReference(state, img) &&
           !shouldReveal(state, n.from, n.to)
         ) {
           const [a, b] = lineSpan(n.from, n.to);

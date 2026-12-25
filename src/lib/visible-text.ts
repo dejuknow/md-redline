@@ -11,10 +11,11 @@ const HIDDEN_TEXT_ANCESTOR_TAGS = new Set([
 
 /** The live editor's margin marks: source text drawn outside the line,
  *  including an ordered item's number, which sits where the rendered view
- *  draws its counter. And the strut that spaces a loose list item, whose
- *  zero-width space is not in the file at all. */
+ *  draws its counter. And the editor's own zero-width characters, which are
+ *  not in the file at all: the strut that spaces a loose list item, and the
+ *  joiner beside a list marker. */
 export const EDITOR_MARGIN_MARK_SELECTOR =
-  '.cm-md-mark-margin, .cm-md-bullet-source, .cm-md-num, .cm-md-loose-strut';
+  '.cm-md-mark-margin, .cm-md-bullet-source, .cm-md-num, .cm-md-gutter, .cm-md-loose-strut';
 
 function isHiddenTextContainer(el: Element): boolean {
   // SVG tag names keep their case (`desc`, `defs`), HTML ones are upper case.

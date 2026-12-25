@@ -90,6 +90,7 @@ import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import { keepMarkerLinesInParagraphs, softBreaks } from './softBreaks';
 import { tidyOpenLine } from './blockGaps';
 import { readBlockAt } from './readBlock';
+import { readingSyntax } from './readingSyntax';
 import { commentVisibility } from './hiddenComments';
 import type { HtmlCommentVisibility } from '../markdown/pipeline';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
@@ -818,7 +819,11 @@ interface DocViewLike {
  *  its own, ends the text run, which moves the letters beside it (in Inter
  *  `20:01:42` is spaced as one run; the parser takes `:01:` for an emoji's
  *  name). The fences' own languages are still parsed: Enter indents by them. */
-const markdownSupport = markdown({ base: markdownLanguage, codeLanguages: languages });
+const markdownSupport = markdown({
+  base: markdownLanguage,
+  codeLanguages: languages,
+  extensions: readingSyntax,
+});
 keepMarkerLinesInParagraphs(markdownSupport.language);
 
 /**

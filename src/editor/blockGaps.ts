@@ -11,6 +11,7 @@ import { Decoration, EditorView, type Command, type DecorationSet } from '@codem
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { invertedEffects } from '@codemirror/commands';
 import type { SyntaxNode, Tree } from '@lezer/common';
+import { isBlank } from './blank';
 import {
   frontmatterLines,
   markOpenLine,
@@ -171,7 +172,7 @@ export function moveOverGap(forward: boolean) {
       if (!gap || (forward ? gap.from !== here.to : gap.to !== here.from)) return false;
     }
     // Below the last block there is no line to go to: stay at its end.
-    if (forward && gap.to === doc.length && !doc.lineAt(gap.to).text.trim()) {
+    if (forward && gap.to === doc.length && isBlank(doc.lineAt(gap.to).text)) {
       if (range.head !== gap.from)
         view.dispatch({
           selection: { anchor: gap.from },
@@ -243,7 +244,7 @@ export function arrowLine(state: EditorState, line: Line, forward: boolean): Lin
   if (n < 1 || n > doc.lines) return null;
   const gap = forward ? gapAt(state, line.to + 1) : gapAt(state, line.from - 1);
   if (gap && (forward ? gap.from === line.to : gap.to === line.from)) {
-    if (forward && gap.to === doc.length && !doc.lineAt(gap.to).text.trim()) return null;
+    if (forward && gap.to === doc.length && isBlank(doc.lineAt(gap.to).text)) return null;
     return doc.lineAt(forward ? gap.to : gap.from);
   }
   return doc.line(n);
@@ -260,7 +261,7 @@ export function arrowLine(state: EditorState, line: Line, forward: boolean): Lin
  */
 function closeGap(state: EditorState, gap: { from: number; to: number }) {
   const doc = state.doc;
-  const last = gap.to === doc.length && !doc.lineAt(gap.to).text.trim();
+  const last = gap.to === doc.length && isBlank(doc.lineAt(gap.to).text);
   const blanks = doc.lineAt(gap.to).number - doc.lineAt(gap.from).number - 1;
   const tree = syntaxTree(state);
   const above = topBlock(tree, gap.from, -1);
@@ -299,12 +300,12 @@ export function deleteEmptyLine(forward: boolean) {
         const doc = undo.changes.apply(state.doc);
         const at = doc.lineAt(anchor);
         const marker = BLOCK_MARKER.exec(at.text)?.[0].length ?? 0;
-        const filled = !!at.text.trim();
+        const filled = !isBlank(at.text);
         const step = forward
           ? !filled || anchor >= at.to
           : filled && anchor <= at.from + Math.min(marker, at.length);
         let n = at.number + (forward ? 1 : -1);
-        while (step && n >= 1 && n <= doc.lines && !doc.line(n).text.trim()) n += forward ? 1 : -1;
+        while (step && n >= 1 && n <= doc.lines && isBlank(doc.line(n).text)) n += forward ? 1 : -1;
         if (step && n >= 1 && n <= doc.lines) {
           const t = doc.line(n);
           anchor = forward
@@ -322,7 +323,7 @@ export function deleteEmptyLine(forward: boolean) {
       });
       return true;
     }
-    if (line.text.trim() || !gap) return false;
+    if (!isBlank(line.text) || !gap) return false;
     const change = closeGap(state, gap);
     let anchor = change.from;
     if (forward && !change.last) {
@@ -457,7 +458,7 @@ export const enterKey: Command = (view) => {
   const doc = state.doc;
   const line = doc.lineAt(r.head);
   if (inFrontmatter(state, line)) return false;
-  if (!line.text.trim()) return !!gapAt(state, r.head);
+  if (isBlank(line.text)) return !!gapAt(state, r.head);
   const tree = syntaxTree(state);
   const node = topNode(tree, line.from, 1);
   if (!node || doc.lineAt(node.from).number !== line.number) return false;
@@ -466,7 +467,7 @@ export const enterKey: Command = (view) => {
   const textStart =
     line.from + (heading ? markerEnd(doc, tree, line) : /^[ \t]*/.exec(line.text)![0].length);
   if (r.head === textStart) {
-    const prevBlank = line.number === 1 || !doc.line(line.number - 1).text.trim();
+    const prevBlank = line.number === 1 || isBlank(doc.line(line.number - 1).text);
     const pre = prevBlank ? '' : '\n';
     view.dispatch({
       changes: { from: line.from, insert: pre + '\n\n' },
@@ -479,7 +480,7 @@ export const enterKey: Command = (view) => {
   }
   if (heading && r.head === line.to && node.name.startsWith('ATX')) {
     const next = line.number < doc.lines ? doc.line(line.number + 1) : null;
-    const post = next && next.text.trim() ? '\n' : '';
+    const post = next && !isBlank(next.text) ? '\n' : '';
     view.dispatch({
       changes: { from: line.to, insert: '\n\n' + post },
       selection: { anchor: line.to + 2 },
@@ -550,13 +551,13 @@ export function joinAcrossGap(forward: boolean): Command {
     if (state.selection.ranges.length > 1 || !r.empty) return false;
     const doc = state.doc;
     const line = doc.lineAt(r.head);
-    if (!line.text.trim()) return false;
+    if (isBlank(line.text)) return false;
     if (forward ? r.head !== line.to : r.head !== line.from || line.number === 1) return false;
     // Frontmatter is not markdown: inside it the keys are a code editor's,
     // but nothing joins onto or across one of its delimiter lines.
     const fm = frontmatterLines(doc);
     let upperNo = forward ? line.number : line.number - 1;
-    while (!forward && upperNo > 1 && !doc.line(upperNo).text.trim()) upperNo--;
+    while (!forward && upperNo > 1 && isBlank(doc.line(upperNo).text)) upperNo--;
     if (fm && upperNo >= fm.from && upperNo <= fm.to) {
       const lowerNo = forward ? line.number + 1 : line.number;
       return (
@@ -575,7 +576,7 @@ export function joinAcrossGap(forward: boolean): Command {
       if (forward && line.number === doc.lines) return false;
       const upper = forward ? line : doc.line(line.number - 1);
       const lower = forward ? doc.line(line.number + 1) : line;
-      if (!upper.text.trim() || !lower.text.trim()) return false;
+      if (isBlank(upper.text) || isBlank(lower.text)) return false;
       const hidden = hiddenBlockOn(state, forward ? lower.number : upper.number);
       if (hidden) return stepToHidden(view, hidden, forward);
       const a = topNode(tree, lineEnd(upper), -1);
@@ -592,7 +593,7 @@ export function joinAcrossGap(forward: boolean): Command {
       gap = { from: upper.to, to: lower.from };
     }
     // Nothing below the last block to join.
-    if (gap.to === doc.length && !doc.lineAt(gap.to).text.trim()) return true;
+    if (gap.to === doc.length && isBlank(doc.lineAt(gap.to).text)) return true;
     const target = doc.lineAt(gap.to);
     const hidden = hiddenBlockOn(state, forward ? target.number : doc.lineAt(gap.from).number);
     if (hidden) return stepToHidden(view, hidden, forward);
@@ -615,7 +616,7 @@ export function joinAcrossGap(forward: boolean): Command {
     const second = list?.firstChild?.nextSibling;
     if (second?.name === 'ListItem') {
       const at = doc.lineAt(second.from);
-      if (doc.line(at.number - 1).text.trim())
+      if (!isBlank(doc.line(at.number - 1).text))
         changes.push({ from: at.from, to: at.from, insert: '\n' });
     }
     view.dispatch({
@@ -670,7 +671,7 @@ const caretPlacement = EditorState.transactionFilter.of((tr) => {
   let anchor = end;
   if (prev === end && head === end - 1 && line.number > 1) {
     const before = doc.lineAt(line.from - 1);
-    anchor = before.text.trim() ? before.to : (gapAt(state, before.from)?.from ?? before.to);
+    anchor = !isBlank(before.text) ? before.to : (gapAt(state, before.from)?.from ?? before.to);
   }
   return [tr, { selection: { anchor }, sequential: true }];
 });
@@ -692,7 +693,7 @@ const foldExtraBlanks = EditorView.decorations.compute(
       if (from < head && head <= to && (head < to || to === doc.length)) return;
       const first = doc.lineAt(from).number + 1;
       const last =
-        to === doc.length && !doc.lineAt(to).text.trim()
+        to === doc.length && isBlank(doc.lineAt(to).text)
           ? doc.lineAt(to).number
           : doc.lineAt(to).number - 1;
       if (last > first)
