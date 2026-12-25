@@ -4720,13 +4720,13 @@ clicking them places it, and typing or deleting a hash changes the heading.
 A numbered item off the caret's line shows the number the reading view counts
 to (`listNumbers.ts`: up from the list's first, counted in the text without its
 comment markers, since one on its own line ends a list for the parser but not
-for the reading view), drawn by `NumberWidget`: the file's own may differ (a gap,
+for the reading view), drawn by `NumberWidget` where the file's own differs (a gap,
 `1. 1. 1.`, `1)`). The caret's line shows the file's number, as text. Both sit
 in the same fixed-width gutter, so a wider or narrower one moves nothing, and
 the file is never renumbered by drawing it. The gutter is an inline block,
 which a line may break after, so an item whose first word is too long for its
-row would leave its marker alone on one: `inGutter` puts a word joiner beside
-the marker. On the caret's line, where the marker is the document's text, the
+row would leave its marker alone on one: before a word of 16 characters or more
+(`LONG_WORD`) `inGutter` puts a word joiner beside the marker. On the caret's line, where the marker is the document's text, the
 joiner is the stylesheet's, which WebKit does not honor: there such a word
 still drops a row.
 Deleting an item does renumber the ones below it, in the same undo step

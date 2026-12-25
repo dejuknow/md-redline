@@ -1019,8 +1019,9 @@ function selectionLines(state: EditorState): Set<number> {
  * text right beside the inline block, so where the marker is the document's
  * own text (the caret's line), whose joiner is the stylesheet's, only Chromium
  * does. Of two marks over one range CodeMirror nests the first inside the
- * second.
+ * second. Only where the first word could be too long for a row (LONG_WORD).
  */
+const LONG_WORD = /^[ \t]*\S{16}/;
 const gutterMark = Decoration.mark({ class: 'cm-md-gutter cm-md-gutter-source' });
 function inGutter(marker: HTMLElement): HTMLElement {
   const gutter = document.createElement('span');
@@ -1037,14 +1038,19 @@ function inGutter(marker: HTMLElement): HTMLElement {
  * caret arrives and the marker itself can be edited.
  */
 class BulletWidget extends WidgetType {
+  readonly joined: boolean;
+  constructor(joined: boolean) {
+    super();
+    this.joined = joined;
+  }
   toDOM() {
     const s = document.createElement('span');
     s.className = 'cm-md-bullet';
     s.setAttribute('aria-hidden', 'true');
-    return inGutter(s);
+    return this.joined ? inGutter(s) : s;
   }
-  eq() {
-    return true;
+  eq(other: BulletWidget) {
+    return other.joined === this.joined;
   }
   ignoreEvent() {
     return false;
@@ -1052,25 +1058,27 @@ class BulletWidget extends WidgetType {
 }
 
 /**
- * A list number off the active line: the one the reading view counts to, which
- * may not be the file's own (a gap, `1. 1. 1.`, `01.`, `1)`), in the typed
- * number's gutter, whose width is fixed so the text beside it
- * never moves. On the active line the file's number is real text there.
+ * A list number off the active line, where the file's own is not the one the
+ * reading view counts to (a gap, `1. 1. 1.`, `01.`, `1)`) or is held to a long
+ * first word: the counted one, in the typed number's gutter, whose width is
+ * fixed so the text beside it never moves. On the active line the file's number is real text there.
  */
 class NumberWidget extends WidgetType {
   readonly text: string;
-  constructor(text: string) {
+  readonly joined: boolean;
+  constructor(text: string, joined: boolean) {
     super();
     this.text = text;
+    this.joined = joined;
   }
   toDOM() {
     const s = document.createElement('span');
     s.className = 'cm-md-num';
     s.textContent = this.text;
-    return inGutter(s);
+    return this.joined ? inGutter(s) : s;
   }
   eq(other: NumberWidget) {
-    return other.text === this.text;
+    return other.text === this.text && other.joined === this.joined;
   }
   ignoreEvent() {
     return false;
@@ -2029,40 +2037,42 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           decos.push(Decoration.mark({ class: 'cm-md-link' }).range(n.from + scheme, to));
         } else if (name === 'ListMark') {
           const text = state.sliceDoc(n.from, n.to);
+          const long = LONG_WORD.test(state.sliceDoc(n.to, state.doc.lineAt(n.to).to));
+          const gutter = long ? [gutterMark.range(n.from, n.to)] : [];
           if (!/\d/.test(text) && !inReplaced(n.from)) {
             if (hidden) {
               // Bullet plus the following space become one glyph.
               const end = state.sliceDoc(n.to, n.to + 1) === ' ' ? n.to + 1 : n.to;
-              const deco = Decoration.replace({ widget: new BulletWidget() }).range(n.from, end);
+              const deco = Decoration.replace({ widget: new BulletWidget(long) }).range(
+                n.from,
+                end,
+              );
               decos.push(deco);
               atomic.push(deco);
             } else {
               // On the active line the dash is real text in the same gutter.
               decos.push(
                 Decoration.mark({ class: 'cm-md-bullet cm-md-bullet-source' }).range(n.from, n.to),
-                gutterMark.range(n.from, n.to),
+                ...gutter,
               );
               const end = hideMarkerSpace(n.to);
               addBlockMark({ from: n.from, to: n.to, end, kind: 'bullet' });
             }
           } else if (/\d/.test(text)) {
             // The number sits in the same gutter the rendered view's counter
-            // uses: editable text on the caret's line, else the number the
-            // reading view counts to.
+            // uses: editable text, or the number the reading view counts to
+            // where the file's differs and the caret is elsewhere.
             const counted = lists.numbers.get(n.from);
-            if (hidden) {
-              const shown = counted === undefined ? text : `${counted}.`;
-              const deco = Decoration.replace({ widget: new NumberWidget(shown) }).range(
+            const shown = counted === undefined ? text : `${counted}.`;
+            if (hidden && (long || shown !== text)) {
+              const deco = Decoration.replace({ widget: new NumberWidget(shown, long) }).range(
                 n.from,
                 n.to,
               );
               decos.push(deco);
               atomic.push(deco);
             } else
-              decos.push(
-                Decoration.mark({ class: 'cm-md-num' }).range(n.from, n.to),
-                gutterMark.range(n.from, n.to),
-              );
+              decos.push(Decoration.mark({ class: 'cm-md-num' }).range(n.from, n.to), ...gutter);
             const end = hideMarkerSpace(n.to);
             if (!hidden) addBlockMark({ from: n.from, to: n.to, end, kind: 'ordered' });
           }
