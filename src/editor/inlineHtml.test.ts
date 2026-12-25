@@ -93,7 +93,6 @@ describe('HTML in a line of text', () => {
       'Dear <name>, your <order id> has shipped to <city/>.',
       'Use the <Foo> and </Bar> tags, or <x-y>both</x-y>',
       'a <name> b  <other>  c<name>',
-      'a <? php ?> b <!DOCTYPE x> c <![CDATA[ d ]]> e',
       '- item <name>\n- <first> one',
     ]);
   });
@@ -109,6 +108,7 @@ describe('HTML in a line of text', () => {
     for (const doc of [
       'write <https://example.com/a> or <me@example.com> or a < b & c > d',
       'the `<name>` tag',
+      'left <name\u00a0> right <a href=https://a.b>link</a>',
     ])
       expect(editing(doc).rows).toBe(reading(doc).rows);
   });
@@ -127,6 +127,8 @@ describe('HTML in a line of text', () => {
       'one<br>\ntwo<br>\n\nthree',
       '- one<br>two\n- three',
     ]);
+    // (The last row is the heading's underline, which the editor hides.)
+    expect(editing('one<br>\ntwo\n===').rows).toBe('one\n\ntwo\n');
   });
   it('reads every name as the page does, or leaves the source', () => {
     const names =
@@ -149,6 +151,14 @@ describe('HTML in a line of text', () => {
       'a <? x\ny ?> b',
       'a <!DOC\nx> b',
       '<q>one\ntwo</q>',
+      // What the page and markdown end in different places.
+      'left <?pi> visible ?> right',
+      'a <? php ?> b <!DOCTYPE x> c <name>',
+      'a <![CDATA[ <br> ]]> b<br>c',
+      'x <!sub<br>y',
+      // Too deep to draw one inside the other.
+      `x ${'<b>'.repeat(60)}word${'</b>'.repeat(60)}`,
+      `x ${'<name>'.repeat(60)}${'</other>'.repeat(60)}`,
     ])
       expect(editing(doc).rows).toBe(doc);
   });

@@ -53,11 +53,16 @@ const ENDED = new Set(['code', 'kbd', 'q']);
 
 const VOID = new Set(['br', 'wbr']);
 
+/** How deep elements may nest. CodeMirror draws one inside the other by
+ *  recursion, and each closing tag looks for its own among the open ones. */
+const MOST = 50;
+
 const TAG = /^<(\/?)([a-z][a-z\d-]*)/i;
 
 /**
  * The elements the tags of one block of text make, in order, or null when the
- * block is not one of text (NOT_TEXT) or a tag in it runs over two lines.
+ * block is not one of text (NOT_TEXT), a tag in it runs over two lines, or
+ * MOST of its elements are open at once.
  * `tags` are its HTML tags in order, an `<img>` left out: that one is drawn as
  * an image (inlineImages.ts). `doc` is the document they are in.
  */
@@ -84,16 +89,15 @@ export function elementsOf(doc: string, tags: ReadonlyArray<Span>): HtmlElement[
     // A plugin's decorations may not replace a line break.
     if (source.includes('\n')) return null;
     const m = TAG.exec(source);
-    // A declaration or processing instruction: nothing on the page.
-    if (!m) {
-      if (/^<[!?]/.test(source)) alone({ from, to }, '');
-      continue;
-    }
+    // A declaration or a processing instruction, which the page ends in
+    // another place than markdown does.
+    if (!m) return null;
     const tag = m[2].toLowerCase();
     if (NOT_TEXT.has(tag)) return null;
     if (VOID.has(tag)) alone({ from, to }, tag);
-    else if (!m[1]) open.push({ from, to, tag });
-    else {
+    else if (!m[1]) {
+      if (open.push({ from, to, tag }) > MOST) return null;
+    } else {
       const at = open.findLastIndex((o) => o.tag === tag);
       if (at < 0) {
         alone({ from, to }, '');

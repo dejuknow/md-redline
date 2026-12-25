@@ -59,6 +59,9 @@ describe('softBreakRanges', () => {
   it('takes trailing spaces before the break with it', () => {
     expect(joined('One line \nnext\n')).toEqual([' \n']);
   });
+  it('takes a `<br>` that ends its line for a hard break, and no other tag', () => {
+    expect(joined('one<br>\ntwo<br/> \nthree<bravo>\nfour\n')).toEqual(['\n']);
+  });
   it('leaves hard breaks and separate paragraphs alone', () => {
     expect(joined('Two spaces  \nnext\n\nBackslash\\\nnext\n\nNew paragraph\n')).toEqual([]);
   });

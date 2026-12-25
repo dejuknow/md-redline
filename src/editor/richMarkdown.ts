@@ -1258,7 +1258,7 @@ function breakAt(state: EditorState, line: Line, pos: number): BreakWidget | nul
   const next = state.doc.line(line.number + 1);
   const block = (at: number, side: -1 | 1) => {
     let n: SyntaxNode | null = richTree(state).resolveInner(at, side);
-    while (n && n.name !== 'Paragraph' && n.name !== 'Task') n = n.parent;
+    while (n && !/^(Paragraph|Task|SetextHeading\d)$/.test(n.name)) n = n.parent;
     return n;
   };
   const here = block(pos, -1);

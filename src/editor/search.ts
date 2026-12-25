@@ -27,8 +27,8 @@ function escapeRegExp(s: string): string {
  * before a match never shifts the reported offsets. A match that overlaps a
  * comment marker at all, not just at its start, is dropped so counts agree
  * with a view that never shows marker bytes. `entities` are the character
- * references: each is matched as the character it stands for, and a match
- * that takes one in covers its whole source.
+ * references and the hidden tags: each is matched as the text it is drawn as
+ * (none for a tag), and a match that takes one in covers its whole source.
  */
 export function findMatches(
   source: string,
@@ -87,15 +87,13 @@ function build(state: EditorState, cfg: SearchConfig): SearchState {
   // empty) so an idle document isn't rescanned on every keystroke.
   if (!cfg.query) return { matches: [], decos: Decoration.none };
   const text = state.doc.toString();
-  // Nor a match in a comment the reading view hides, which it cannot find,
-  // or in a tag, which it does not show.
-  const skip = [
-    ...markerRanges(text),
-    ...hiddenCommentRanges(state),
-    ...htmlElements(state).flatMap((e) => e.tags),
-  ];
+  // Nor a match in a comment the reading view hides, which it cannot find.
+  const skip = [...markerRanges(text), ...hiddenCommentRanges(state)];
   skip.sort((a, b) => a.from - b.from);
-  const matches = findMatches(text, cfg.query, skip, characterReferences(state));
+  // A tag has no text, and the text on its two sides is one: `H<sub>2</sub>O`.
+  const tags = htmlElements(state).flatMap((e) => e.tags.map((t) => ({ ...t, text: '' })));
+  const swaps = [...characterReferences(state), ...tags].sort((a, b) => a.from - b.from);
+  const matches = findMatches(text, cfg.query, skip, swaps);
   const decos = Decoration.set(
     matches.map((s, i) =>
       Decoration.mark(

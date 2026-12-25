@@ -4656,8 +4656,12 @@ the break, or with line breaks kept, one of two). Spaces collapse across a
 hidden tag as on the page, and the ones beside it come back with it
 (`InlineText.beside`). Kept as source: a paragraph with a block, table, form or
 raw text element in it (`NOT_TEXT`: on the page it is not one line of text), one
-with a tag that runs over two lines, and a formatting element that is never
-closed, whose style would run on down the page. Known limit: a browser kerns
+with a tag that runs over two lines or with a `<!...>`, `<?...?>` or CDATA
+section (the page ends those in another place than markdown does), one with
+more than 50 elements open at once, a `<kbd>`, `<code>` or `<q>` over two lines
+(it is drawn with something at each end), and an element with a look of its own
+that is never closed. Find reads the text on the two sides of a hidden tag as
+one, as it does in the reading view. Known limit: a browser kerns
 only within a run of letters, and a hidden tag or mark splits one, so a pair
 such as `w,` around it sits up to a pixel or so wider than on the page.
 
@@ -4665,7 +4669,9 @@ The two views parse with different parsers. Where @lezer/markdown does not
 take inline syntax the reading view's does, `readingSyntax.ts` adds it to the
 editor's, giving the node lezer has for the construct so nothing downstream
 knows: `~one tilde~`, `http://localhost:3000`, `<!---->` and comments with
-`--` in them, `[[1]](url)`. `inlineText.test.ts` compares the text of both
+`--` in them, `[[1]](url)`. And it leaves as text the `<` that lezer takes for a tag and the
+reading view does not (`x < y and z > w`, `<order_id>`): text a reader sees must
+never hide. `inlineText.test.ts` compares the text of both
 views' output for each.
 
 Images are drawn as the reading view draws them, wherever they are

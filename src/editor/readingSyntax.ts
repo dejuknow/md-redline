@@ -113,16 +113,33 @@ function plainAddress(cx: InlineContext, next: number, pos: number): number {
   return end < 0 ? -1 : cx.addElement(cx.elt('URL', pos, end + cx.offset));
 }
 
-/** What CommonMark takes for a tag, or an address in angle brackets. */
-const BRACKETED =
-  /<(?:[!?]|\/[a-z][a-z\d-]*\s*>|[a-z][a-z\d-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>|[a-z][a-z\d+.-]+:[^\s<>]*>|[^\s<>@]+@[^\s<>]+>)/iy;
+/** What the reading view's parser takes for a tag, or may take for an address
+ *  in angle brackets. (Its white space is a space, a tab and a line break, not
+ *  a non-breaking space; and an unquoted value ends at a slash, so
+ *  `<a href=https://a.b>` is text to it.) */
+const BRACKETED = new RegExp(
+  '<(?:!--' +
+    '|/[a-z][a-z\\d-]*[ \\t\\n]*>' +
+    '|[a-z][a-z\\d-]*(?:[ \\t\\n]+[a-z_:][\\w.:-]*' +
+    `(?:[ \\t\\n]*=[ \\t\\n]*(?:[^ \\t\\n"'=<>\`][^ \\t\\n"'=<>\`/]*|'[^']*'|"[^"]*"))?)*` +
+    '[ \\t\\n]*/?>' +
+    '|[a-z][a-z\\d+.-]+:[^\\s<>]*>' +
+    '|[^\\s<>@]+@[^\\s<>]+>)',
+  'iy',
+);
+
+/** A declaration, a processing instruction and a CDATA section. */
+const DECLARED = /<(?:![a-z][^>]*>|\?[^]*?\?>|!\[CDATA\[[^]*?\]\]>)/iy;
 
 /** A `<` that opens none of those is text. Lezer also takes a tag with a space
  *  before its name (`x < y and z > w`) or an underscore in it. */
 function noTag(cx: InlineContext, next: number, pos: number): number {
   if (next !== 60 /* < */) return -1;
-  BRACKETED.lastIndex = pos - cx.offset;
-  return BRACKETED.test(cx.text) ? -1 : pos + 1;
+  BRACKETED.lastIndex = DECLARED.lastIndex = pos - cx.offset;
+  if (BRACKETED.test(cx.text)) return -1;
+  return DECLARED.test(cx.text)
+    ? cx.addElement(cx.elt('ProcessingInstruction', pos, DECLARED.lastIndex + cx.offset))
+    : pos + 1;
 }
 
 function anyComment(cx: InlineContext, next: number, pos: number): number {
