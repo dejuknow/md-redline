@@ -160,6 +160,7 @@ it('marks a reference whole where a comment or a search takes it in', () => {
   for (const [doc, query, cls, whole] of [
     ['A &amp; B', '&', 'search-highlight', '&'],
     ['R&amp;D x', 'r&d', 'search-highlight', 'R&D'],
+    ['Dear <name>, a name', 'name', 'search-highlight', 'name'],
     ['x&#32;y', 'x y', 'search-highlight', 'x y'],
     ['x &lt;b', '<b', 'search-highlight', '<b'],
     [`A ${marker}R&amp;D B`, '', 'comment-highlight', 'R&D'],

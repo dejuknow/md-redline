@@ -50,11 +50,10 @@ function syntaxRanges(state: EditorState, node: SyntaxNode, out: Swap[]): void {
   }
 }
 
-function headingText(state: EditorState, node: SyntaxNode): string {
+function headingText(state: EditorState, node: SyntaxNode, tags: readonly Swap[]): string {
   const skip: Swap[] = [];
   syntaxRanges(state, node, skip);
-  for (const e of htmlElements(state))
-    if (e.from >= node.from && e.to <= node.to) for (const t of e.tags) skip.push([t.from, t.to]);
+  for (const t of tags) if (t[0] >= node.from && t[1] <= node.to) skip.push(t);
   skip.sort((a, b) => a[0] - b[0]);
   // A setext heading's underline is a line of its own below the text.
   const underline = node.name.startsWith('Setext') ? node.getChild('HeaderMark') : null;
@@ -73,11 +72,15 @@ function headingText(state: EditorState, node: SyntaxNode): string {
 /** Headings in document order with the same ids the other views produce. */
 export function extractHeadings(state: EditorState): EditorHeading[] {
   const found: Array<{ text: string; level: number; pos: number }> = [];
-  syntaxTree(state).iterate({
+  const tree = syntaxTree(state);
+  // (Read off the same parse: asking for more of it, once per heading, could
+  // hold up a long document that is still being parsed.)
+  const tags = htmlElements(state, tree).flatMap((e) => e.tags.map((t): Swap => [t.from, t.to]));
+  tree.iterate({
     enter: (n) => {
       const m = HEADING.exec(n.name);
       if (!m) return true;
-      found.push({ text: headingText(state, n.node), level: Number(m[1]), pos: n.from });
+      found.push({ text: headingText(state, n.node, tags), level: Number(m[1]), pos: n.from });
       return false;
     },
   });

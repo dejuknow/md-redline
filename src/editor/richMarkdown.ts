@@ -2198,8 +2198,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // HTML elements: their look always, their tags until touched.
   for (const e of htmlElements(state, tree)) {
     if (inReplaced(e.from)) continue;
-    const style = e.tags.length > 1 ? elementStyle(e.tag) : null;
-    if (style) decos.push(style.range(e.from, e.to));
+    const style = e.text && e.text.to > e.text.from ? elementStyle(e.tag) : null;
+    if (style) decos.push(style.range(e.text!.from, e.text!.to));
     if (revealed.has(spanKey(e))) continue;
     for (const t of e.tags) {
       const widget = e.tag === 'br' ? breakAt(state, state.doc.lineAt(t.to), t.to) : null;

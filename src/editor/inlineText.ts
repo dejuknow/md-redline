@@ -189,7 +189,7 @@ function blockTexts(state: EditorState, doc: string, block: SyntaxNode, all: Fou
   // What is not text: drawn whole, or hidden whole.
   const solid: Array<{ from: number; to: number }> = [];
   const images = new Set<number>();
-  const tags: Array<{ from: number; to: number; source: string }> = [];
+  const tags: Array<{ from: number; to: number }> = [];
   // References to a space, which collapses as one that is typed.
   const blanks: Array<{ from: number; to: number }> = [];
 
@@ -212,8 +212,7 @@ function blockTexts(state: EditorState, doc: string, block: SyntaxNode, all: Fou
       solid.push({ from, to });
       if (name === 'Image') images.add(to);
       if (name === 'HTMLTag' || name === 'ProcessingInstruction') {
-        const source = doc.slice(from, to);
-        if (!/^<img[\s/>]/i.test(source)) tags.push({ from, to, source });
+        if (!/^<img[\s/>]/i.test(doc.slice(from, from + 5))) tags.push({ from, to });
       }
       if (name === 'Comment' && isMarker(doc.slice(from, to))) hide(from, to);
       return false;
@@ -248,7 +247,7 @@ function blockTexts(state: EditorState, doc: string, block: SyntaxNode, all: Fou
   // The page starts a new row after a `<br>`, with no space around it.
   const breaksAt = new Set<number>();
   const tagAt = new Map<number, HtmlElement>();
-  for (const e of (tags.length && elementsOf(tags)) || []) {
+  for (const e of (tags.length && elementsOf(doc, tags)) || []) {
     all.elements.push(e);
     for (const t of e.tags) tagAt.set(t.from, e).set(t.to, e);
     if (e.tag === 'br') breaksAt.add(e.from).add(e.to);

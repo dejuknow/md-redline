@@ -2,7 +2,7 @@ import { Facet, StateField, type EditorState, type Extension } from '@codemirror
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { markerRanges, type Span } from './comments';
 import { commentVisibility, hiddenCommentRanges } from './hiddenComments';
-import { characterReferences } from './inlineText';
+import { characterReferences, htmlElements } from './inlineText';
 import { syntaxTree } from '@codemirror/language';
 
 export interface SearchConfig {
@@ -87,8 +87,13 @@ function build(state: EditorState, cfg: SearchConfig): SearchState {
   // empty) so an idle document isn't rescanned on every keystroke.
   if (!cfg.query) return { matches: [], decos: Decoration.none };
   const text = state.doc.toString();
-  // Nor a match in a comment the reading view hides, which it cannot find.
-  const skip = [...markerRanges(text), ...hiddenCommentRanges(state)];
+  // Nor a match in a comment the reading view hides, which it cannot find,
+  // or in a tag, which it does not show.
+  const skip = [
+    ...markerRanges(text),
+    ...hiddenCommentRanges(state),
+    ...htmlElements(state).flatMap((e) => e.tags),
+  ];
   skip.sort((a, b) => a.from - b.from);
   const matches = findMatches(text, cfg.query, skip, characterReferences(state));
   const decos = Decoration.set(

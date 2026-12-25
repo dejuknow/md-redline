@@ -97,6 +97,28 @@ describe('HTML in a line of text', () => {
       '- item <name>\n- <first> one',
     ]);
   });
+  it('leaves a bracket that opens no tag as text', () => {
+    same([
+      'if x < y and z > w then < b>, </ b> or <order_id>  or <1a>',
+      'an \\<name> and <a b="c>d">e</a>',
+    ]);
+  });
+  it('leaves code and addresses in angle brackets to their own rules', () => {
+    // (The editor's own links and code are not `<a>` and `<code>`, so only the
+    // text compares.)
+    for (const doc of [
+      'write <https://example.com/a> or <me@example.com> or a < b & c > d',
+      'the `<name>` tag',
+    ])
+      expect(editing(doc).rows).toBe(reading(doc).rows);
+  });
+  it('ends an element where the one it is in ends', () => {
+    same([
+      'a <kbd>b <sub>c</kbd> d</sub> e',
+      '<b>x<sub>y</b>z</sub>',
+      '<sub>x <name>y</sub>z</name>',
+    ]);
+  });
   it('breaks the row at a break', () => {
     same([
       'one<br>two <br/> three<br />four',
@@ -119,8 +141,15 @@ describe('HTML in a line of text', () => {
       if (text !== doc) expect(editing(doc), tag).toEqual(reading(doc));
     }
   });
-  it('leaves an element that is not closed, or a tag over two lines, as source', () => {
-    for (const doc of ['a <b>open', 'a <kbd\nclass="x">b</kbd> c'])
+  it('leaves an element that is not closed, or that runs over lines it cannot, as source', () => {
+    for (const doc of [
+      'a <b>open',
+      'H<sub>2 and more',
+      'a <kbd\nclass="x">b</kbd> c',
+      'a <? x\ny ?> b',
+      'a <!DOC\nx> b',
+      '<q>one\ntwo</q>',
+    ])
       expect(editing(doc).rows).toBe(doc);
   });
 
