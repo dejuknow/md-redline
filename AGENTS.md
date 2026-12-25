@@ -5393,7 +5393,10 @@ Architecture, all under `src/editor/`:
   screenshots of the column pixel by pixel ("the switch is pixel-identical
   at a normal window height"), since a line height CodeMirror re-estimates
   off-screen never shows at a viewport tall enough to draw everything. Both
-  run in WebKit too. Playwright's WebKit sets the rendered view's list
+  run in WebKit too. `e2e/edit-parity.spec.ts` compares documents word by word,
+  text styles included. A fence's text carries no syntax highlighting, as
+  the reading view's has none: a span per token would also split its text
+  runs, and with them a letter's place. Playwright's WebKit sets the rendered view's list
   numbers a space further from their text than real Safari (27) and the
   desktop app do (those match Chromium, so the editor draws one space
   everywhere), and snaps its own markers to the pixel grid, so the pixel
@@ -5405,7 +5408,8 @@ Architecture, all under `src/editor/`:
   by a measured margin each round differently from the rendered view and
   drift a line a pixel off at 110% or move a bullet at 125%. So each
   editor gap is one length on one side, as the rendered collapsed margin
-  is, heading line heights repeat Tailwind's ratios, and the bullet is an
+  is, heading line heights take Tailwind's own variables (a build folds a
+  repeated ratio to five digits: `server/editor-line-heights.test.ts`), and the bullet is an
   outside marker like the rendered one. "the switch moves nothing at
   Chrome page zoom" checks this at 110% and 125% in installed Chrome with
   a per-host zoom preference (an emulated scale factor and CSS zoom do not
@@ -7126,6 +7130,7 @@ test files.
 Key E2E specs in `e2e/`:
 
 - `orphan-comments.spec.ts` — orphan detection surface + Re-anchor to selection recovery flow
+- `edit-parity.spec.ts` — documents compared word by word between the two views: the same words, places and text styles, and the same images, rules and check boxes (`helpers/edit-parity.ts`). Add a document to its tables for each difference fixed
 - `edit-mode.spec.ts` — edit mode, including the layout-parity regression test (every block at the same place in both views, at each prose size) and the images' (`fixtures/edit-images/`: local images only, no network)
 
 To exercise the diff/handoff workflow without spinning up a real agent,

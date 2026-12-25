@@ -1943,10 +1943,12 @@ body {
    view in WebKit. Its margin hashes take a length instead (below). The h2
    and h3 take text-xl's and text-lg's ratios for the same reason: at 110%
    page zoom in Chrome, 1.75rem rounds to a layout unit more than the ratio
-   does, and the lines below drift until one lands a pixel lower. */
-.mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: calc(2 / 1.5); padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: calc(1.75 / 1.25); padding-top: calc(var(--mdr-space-h2-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
-.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: calc(1.75 / 1.125); padding-top: calc(var(--mdr-space-h3-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
+   does, and the lines below drift until one lands a pixel lower. They are
+   Tailwind's own variables: written out here, a build folds the division to
+   five digits, and the 1/64px that takes off a heading did the same. */
+.mdr-live-editor .cm-md-h1 { font-size: 1.5rem; font-weight: 700; line-height: var(--text-2xl--line-height); padding-top: 0; padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h2 { font-size: 1.25rem; font-weight: 600; line-height: var(--text-xl--line-height); padding-top: calc(var(--mdr-space-h2-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
+.mdr-live-editor .cm-md-h3 { font-size: 1.125rem; font-weight: 500; line-height: var(--text-lg--line-height); padding-top: calc(var(--mdr-space-h3-top) - var(--mdr-space-text)); padding-bottom: 0; letter-spacing: -0.025em; }
 /* Rendered headings are all tracking-tight (prose-headings:tracking-tight). */
 /* The rendered h4 has the typography plugin's 1.5 line height. A length here
    and on the h5 and h6, not a unitless ratio: the margin mark inherits it, and
@@ -1990,18 +1992,15 @@ body {
   line-height: calc(1.5 * var(--mdr-prose));
   vertical-align: top;
 }
-/* The highlighter's grey italic (cm-tok-comment) is for code; give way to
-   the comment's own look, whichever of the two spans is outside. */
-.mdr-live-editor :is(.cm-md-html-comment, .cm-md-html-comment-text) .cm-tok-comment,
-.mdr-live-editor .cm-tok-comment:is(.cm-md-html-comment-text, :has(.cm-md-html-comment-text)) {
-  color: inherit;
-  font-style: inherit;
-}
 /* Revealed syntax on the active line is drawn quiet. */
 .mdr-live-editor .cm-activeLine { background: transparent; }
 .mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
-/* As the rendered quote's, which takes the quote's ink. */
-.mdr-live-editor .cm-md-quote .cm-md-strong { color: inherit; }
+/* As the rendered ones, which in a quote, a heading or a link take its ink. */
+.mdr-live-editor :is(.cm-md-quote, .cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-link) .cm-md-strong { color: inherit; }
+/* The typography plugin's bold in a heading, a step above the heading. */
+.mdr-live-editor .cm-md-h1 .cm-md-strong { font-weight: 900; }
+.mdr-live-editor .cm-md-h2 .cm-md-strong { font-weight: 800; }
+.mdr-live-editor :is(.cm-md-h3, .cm-md-h4) .cm-md-strong { font-weight: 700; }
 .mdr-live-editor .cm-md-em { font-style: italic; }
 .mdr-live-editor .cm-md-strike { text-decoration: line-through; }
 .mdr-live-editor .cm-md-inline-code {
@@ -2019,6 +2018,8 @@ body {
   padding: 0.125rem 0.25rem;
 }
 .mdr-live-editor .cm-md-link {
+  /* The rendered link's own ink, which a quote's lighter text does not set. */
+  color: var(--tw-prose-links);
   font-weight: 500;
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--theme-accent) 45%, transparent);
@@ -2362,18 +2363,17 @@ body {
 /* Laid out as the rendered ::marker is: tabular figures (the UA's marker
    style; with Inter the tabular 1 is a different, wider glyph), then the
    marker's own trailing space, drawn here so it is the prose font's space
-   whatever that font is, then the li's 0.375em padding. */
-.mdr-live-editor .cm-md-num { display: inline-block; width: 2em; padding-right: 0.375em; box-sizing: border-box; text-align: right; text-indent: 0; vertical-align: baseline; color: var(--tw-prose-counters); font-variant-numeric: tabular-nums; white-space: pre; }
+   whatever that font is, then the li's 0.375em padding. A flex box, since a
+   number too long for the gutter must run out of it on the left, as the
+   marker does: text aligned right runs out of the right side, into the
+   item's text. */
+.mdr-live-editor .cm-md-num { display: inline-flex; justify-content: flex-end; width: 2em; padding-right: 0.375em; box-sizing: border-box; text-indent: 0; vertical-align: baseline; color: var(--tw-prose-counters); font-weight: 400; font-variant-numeric: tabular-nums; white-space: pre; }
 .mdr-live-editor .cm-md-num::after { content: ' '; }
 .mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
 .mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }
 /* A table's row grip comes after the table in its block, so the table is
    the last thing drawn there, not the last child. */
 .mdr-live-editor .cm-md-block > :has(+ [data-table-handle]:last-child) { margin-bottom: 0; }
-/* Code tokens inside fences stay plain so the slab reads like the rendered
-   pre (issue #40 tracks highlighting there); the classes remain for a theme
-   to colour later. */
-.mdr-live-editor .cm-tok-comment { color: var(--theme-text-muted); font-style: italic; }
 /* Comment anchors reuse the rendered view's highlight look. */
 .mdr-live-editor .cm-comment-anchor {
   background-color: var(--theme-comment-bg);
@@ -2578,9 +2578,9 @@ body {
 /* A heading in a quote keeps its own line height, past the quote's inset in
    prose ems. */
 .mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) { padding-left: calc(var(--mdr-prose) + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-h1 { line-height: calc(2 / 1.5); font-weight: 700; }
-.mdr-live-editor .cm-md-quote.cm-md-h2 { line-height: calc(1.75 / 1.25); font-weight: 600; }
-.mdr-live-editor .cm-md-quote.cm-md-h3 { line-height: calc(1.75 / 1.125); }
+.mdr-live-editor .cm-md-quote.cm-md-h1 { line-height: var(--text-2xl--line-height); font-weight: 700; }
+.mdr-live-editor .cm-md-quote.cm-md-h2 { line-height: var(--text-xl--line-height); font-weight: 600; }
+.mdr-live-editor .cm-md-quote.cm-md-h3 { line-height: var(--text-lg--line-height); }
 .mdr-live-editor .cm-md-quote.cm-md-h4 { line-height: 1.5em; font-weight: 600; }
 .mdr-live-editor .cm-md-quote:is(.cm-md-h5, .cm-md-h6) { line-height: 1.75em; }
 .mdr-live-editor .cm-line.cm-md-quote-at-mark { line-height: 1.625; }
@@ -2594,19 +2594,19 @@ body {
 .mdr-live-editor .cm-line.cm-md-quote.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
   padding-left: calc((1 + var(--mdr-hang)) * var(--mdr-prose) + 0.25rem);
 }
-.mdr-live-editor .cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) .cm-md-bullet {
+.mdr-live-editor .cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) :is(.cm-md-bullet, .cm-md-num) {
   font-size: var(--mdr-prose);
   letter-spacing: normal;
 }
-.mdr-live-editor .cm-line.cm-md-li.cm-md-h1 { line-height: calc(2 / 1.5); }
-.mdr-live-editor .cm-line.cm-md-li.cm-md-h2 { line-height: calc(1.75 / 1.25); }
-.mdr-live-editor .cm-line.cm-md-li.cm-md-h3 { line-height: calc(1.75 / 1.125); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h1 { line-height: var(--text-2xl--line-height); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h2 { line-height: var(--text-xl--line-height); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h3 { line-height: var(--text-lg--line-height); }
 .mdr-live-editor .cm-line.cm-md-li.cm-md-h4 { line-height: 1.5em; }
 /* The item's marker strut (above) holds the heading's text, so the marker
    line grows the heading's line box as the rendered item's does. */
-.mdr-live-editor .cm-line.cm-md-li.cm-md-h1 { --mdr-strut-size: 1.5rem; --mdr-strut-leading: calc(2 / 1.5); }
-.mdr-live-editor .cm-line.cm-md-li.cm-md-h2 { --mdr-strut-size: 1.25rem; --mdr-strut-leading: calc(1.75 / 1.25); }
-.mdr-live-editor .cm-line.cm-md-li.cm-md-h3 { --mdr-strut-size: 1.125rem; --mdr-strut-leading: calc(1.75 / 1.125); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h1 { --mdr-strut-size: 1.5rem; --mdr-strut-leading: var(--text-2xl--line-height); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h2 { --mdr-strut-size: 1.25rem; --mdr-strut-leading: var(--text-xl--line-height); }
+.mdr-live-editor .cm-line.cm-md-li.cm-md-h3 { --mdr-strut-size: 1.125rem; --mdr-strut-leading: var(--text-lg--line-height); }
 .mdr-live-editor .cm-line.cm-md-li.cm-md-h4 { --mdr-strut-size: var(--mdr-prose); --mdr-strut-leading: 1.5; }
 /* Frontmatter, drawn as the reading view's box (.doc-frontmatter): one line
    per source line, the two fences standing in for its top and bottom padding
@@ -2617,6 +2617,8 @@ body {
 .mdr-live-editor .cm-md-frontmatter {
   padding: 0 0.85em;
   color: var(--theme-text-secondary);
+  /* No paragraph, so not the body weight dark themes drop to 350. */
+  font-weight: 400;
   font-size: 0.75em;
   line-height: 1.55;
   overflow-wrap: anywhere;
