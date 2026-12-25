@@ -18,10 +18,11 @@ export const commentVisibility = Facet.define<HtmlCommentVisibility, HtmlComment
 /**
  * An HTML comment the reading view does not show: one of the hidden
  * prefixes' directives, an empty `<!-- -->`, or any comment while Render
- * HTML comments is off.
+ * HTML comments is off. Or a link's definition (`[label]: address`), which it
+ * never shows: hidden, spaced and revealed as a comment is.
  */
 export interface HiddenComment {
-  /** The comment, `<!--` to `-->`. */
+  /** The comment, `<!--` to `-->`, or the definition. */
   from: number;
   to: number;
   /** What the editor hides with it: the comment and the space beside it
@@ -82,7 +83,7 @@ function found(state: EditorState, tree?: Tree): Found {
   const t = tree ?? ensureSyntaxTree(state, doc.length, 100) ?? syntaxTree(state);
   const hit = cache.get(t);
   if (hit && hit.doc === doc && hit.visibility === visibility) return hit.value;
-  const value = doc.length && hasComment(doc) ? compute(state, t, visibility) : NONE;
+  const value = doc.length && hasHidden(doc) ? compute(state, t, visibility) : NONE;
   cache.set(t, { doc, visibility, value });
   return value;
 }
@@ -91,10 +92,17 @@ const NONE: Found = { comments: [], ranges: [] };
 
 const cache = new WeakMap<Tree, { doc: Text; visibility: HtmlCommentVisibility; value: Found }>();
 
-function hasComment(doc: Text): boolean {
-  // iter() yields each line on its own, and `<!--` never spans two.
-  for (const iter = doc.iter(); !iter.next().done; ) if (iter.value.includes('<!--')) return true;
+function hasHidden(doc: Text): boolean {
+  // iter() yields each line on its own, and neither spans two.
+  for (const iter = doc.iter(); !iter.next().done; )
+    if (iter.value.includes('<!--') || iter.value.includes(']:')) return true;
   return false;
+}
+
+/** Whether `node` is a link's definition. A footnote's has a `^`, and its
+ *  text shows. */
+export function isDefinition(state: EditorState, node: { name: string; from: number }): boolean {
+  return node.name === 'LinkReference' && state.sliceDoc(node.from, node.from + 2) !== '[^';
 }
 
 /** The comment's text as the reading view's parser gets it: a quote's `>`
@@ -146,6 +154,15 @@ function compute(state: EditorState, tree: Tree, visibility: HtmlCommentVisibili
         return false;
       }
       if (VERBATIM.has(n.name)) return false;
+      if (isDefinition(state, n)) {
+        const first = doc.lineAt(n.from);
+        const last = doc.lineAt(n.to);
+        const lines: number[] = [];
+        for (let l = first.number; l <= last.number; l++) lines.push(l);
+        const span = { from: first.from, to: last.to };
+        out.push({ from: n.from, to: n.to, hideFrom: n.from, hideTo: last.to, lines, span });
+        return false;
+      }
       if (n.name !== 'CommentBlock' && n.name !== 'Comment') return;
       const node = n.node;
       if (n.from < fmEnd) return false;

@@ -14,7 +14,14 @@ import {
   deleteSoftBreak,
   softBreaks,
 } from './softBreaks';
-import { blockGaps, deleteEmptyLine, enterKey, joinAcrossGap, tidyOpenLine } from './blockGaps';
+import {
+  blockGapNav,
+  blockGaps,
+  deleteEmptyLine,
+  enterKey,
+  joinAcrossGap,
+  tidyOpenLine,
+} from './blockGaps';
 import { markOpenLine, openLine, openLineField } from './richMarkdown';
 import { richContext } from './blockWidgets';
 import { commentLayer } from './comments';
@@ -558,6 +565,30 @@ describe('blockGaps', () => {
   it('has no gap between lines that touch', () => {
     expect(gaps('One.\n- item\n')).toEqual(['\n']);
     expect(gaps('One.')).toEqual([]);
+  });
+});
+
+describe('extra blank lines in a list', () => {
+  const linesOf = (doc: string, anchor = 0) => {
+    const v = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor },
+        extensions: [markdown({ base: markdownLanguage }), blockGapNav()],
+      }),
+    });
+    const n = v.contentDOM.querySelectorAll('.cm-line').length;
+    v.destroy();
+    return n;
+  };
+  it('draw as one, until the caret is among them', () => {
+    const doc = '- one\n\n\n\n- two';
+    expect(linesOf(doc)).toBe(3);
+    expect(linesOf(doc, 7)).toBe(5);
+    expect(linesOf('- one\n\n- two')).toBe(3);
+  });
+  it('stay in code, where they are text', () => {
+    expect(linesOf('- one\n\n  ```\n  a\n\n\n  b\n  ```')).toBe(8);
   });
 });
 

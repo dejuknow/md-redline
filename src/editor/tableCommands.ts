@@ -31,6 +31,9 @@ export interface TableAt {
   /** Header row first, then body rows; the delimiter row is not a row. */
   rows: string[][];
   aligns: Align[];
+  /** What every row after the first starts with: the indent that keeps the
+   *  table in its list item, or the few spaces it was written with. */
+  indent: string;
   /** The cell holding the caret (a caret on the delimiter row counts as
    *  the header row). */
   row: number;
@@ -80,19 +83,39 @@ export const tableSourceField = StateField.define<number | null>({
     if (value === null) return null;
     const t = tableAt(tr.state, value);
     const head = tr.state.selection.main.head;
-    if (!t || head < t.from || head > t.to) return null;
+    if (!t || head < tr.state.doc.lineAt(t.from).from || head > t.to) return null;
     return t.from;
   },
 });
 
 function tableNode(state: EditorState, pos: number): SyntaxNode | null {
   const tree = syntaxTree(state);
-  for (const side of [-1, 1] as const) {
-    for (let n: SyntaxNode | null = tree.resolveInner(pos, side); n; n = n.parent) {
-      if (n.name === 'Table') return n;
+  // From the start of an indented table's first line, where its grid is,
+  // the table is past the indent.
+  const line = state.doc.lineAt(pos);
+  const indent = /^[ \t]*/.exec(line.text)![0].length;
+  const at = Math.max(pos, line.from + indent);
+  for (const p of at === pos ? [pos] : [pos, at]) {
+    for (const side of [-1, 1] as const) {
+      for (let n: SyntaxNode | null = tree.resolveInner(p, side); n; n = n.parent) {
+        if (n.name === 'Table') return n;
+      }
     }
   }
   return null;
+}
+
+/** What comes before a table on its first line, as the rows below it need
+ *  it: a list marker there is spaces on them. */
+function tableIndent(state: EditorState, from: number): string {
+  return state.sliceDoc(state.doc.lineAt(from).from, from).replace(/[^ \t]/g, ' ');
+}
+
+/** A table's source without the indent its lines carry, which the renderer
+ *  would take for code or for text above the table. */
+export function tableSource(state: EditorState, from: number, to: number): string {
+  const source = state.sliceDoc(from, to);
+  return tableIndent(state, from) ? source.replace(/\n[ \t]+/g, '\n') : source;
 }
 
 /**
@@ -196,7 +219,7 @@ export function tableAt(state: EditorState, pos = state.selection.main.head): Ta
     }
     if (child.name !== 'TableHeader' && child.name !== 'TableRow') continue;
     const cells = rowCells(state, child);
-    if (pos >= child.from && pos <= child.to) {
+    if (pos >= state.doc.lineAt(child.from).from && pos <= child.to) {
       row = rowIndex;
       col = cells.findIndex((c) => pos <= c.to);
       // Past the last cell (the caret at the row's end): the last column.
@@ -213,15 +236,25 @@ export function tableAt(state: EditorState, pos = state.selection.main.head): Ta
   const cols = Math.max(...rows.map((r) => r.length), aligns.length);
   for (const r of rows) while (r.length < cols) r.push('');
   while (aligns.length < cols) aligns.push('none');
-  return { from: table.from, to: table.to, rows, aligns: aligns.slice(0, cols), row, col };
+  return {
+    from: table.from,
+    to: table.to,
+    rows,
+    aligns: aligns.slice(0, cols),
+    indent: tableIndent(state, table.from),
+    row,
+    col,
+  };
 }
 
 const DELIM_WIDTH = 3;
 
-/** The table as aligned source, plus where each cell's text starts. */
+/** The table as aligned source, its rows after the first set in by `indent`,
+ *  plus where each cell's text starts. */
 export function serializeTable(
   rows: string[][],
   aligns: Align[],
+  indent = '',
 ): { text: string; cellStart: number[][] } {
   const cols = aligns.length;
   const widths = aligns.map((_, c) =>
@@ -232,7 +265,7 @@ export function serializeTable(
   let offset = 0;
   const pushRow = (cells: string[]) => {
     const starts: number[] = [];
-    let line = '|';
+    let line = lines.length ? `${indent}|` : '|';
     for (let c = 0; c < cols; c++) {
       line += ' ';
       starts.push(offset + line.length);
@@ -244,7 +277,7 @@ export function serializeTable(
   };
   pushRow(rows[0] ?? []);
   const delim =
-    '|' +
+    `${indent}|` +
     aligns
       .map((a, c) => {
         const w = widths[c];
@@ -273,7 +306,7 @@ function commit(
   target: { row: number; col: number },
   select = true,
 ): boolean {
-  const { text, cellStart } = serializeTable(rows, aligns);
+  const { text, cellStart } = serializeTable(rows, aligns, table.indent);
   const r = Math.min(target.row, rows.length - 1);
   const c = Math.min(target.col, aligns.length - 1);
   const start = table.from + cellStart[r][c];
@@ -450,7 +483,7 @@ class TableAutoFormat {
     if (!d) return;
     const t = tableAt(this.view.state, Math.min(d.from, this.view.state.doc.length));
     if (!t || t.to < d.from || t.from > d.to) return;
-    const { text } = serializeTable(t.rows, t.aligns);
+    const { text } = serializeTable(t.rows, t.aligns, t.indent);
     if (text === this.view.state.sliceDoc(t.from, t.to)) return;
     this.view.dispatch({
       changes: { from: t.from, to: t.to, insert: text },
@@ -482,7 +515,7 @@ export function rewriteTableAt(
   const rows = clone(t.rows);
   const aligns = [...t.aligns];
   mutate?.(rows, aligns);
-  const { text, cellStart } = serializeTable(rows, aligns);
+  const { text, cellStart } = serializeTable(rows, aligns, t.indent);
   if (text === state.sliceDoc(t.from, t.to)) return t.from;
   // The whole table is replaced, which would map a caret inside it to its
   // start; the caret keeps its cell and its place in that cell's text.

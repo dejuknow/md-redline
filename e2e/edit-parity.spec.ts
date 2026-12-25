@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mkdirSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { drawnDifferences, drawnPage } from './helpers/edit-parity';
@@ -196,7 +196,135 @@ const HTML_IN_TEXT: ParityCase[] = [
   },
 ];
 
-for (const group of [TEXT_STYLES, CHARACTERS, HTML_IN_TEXT])
+// Blocks the source writes in a way of its own, and the space around them.
+const STRUCTURE: ParityCase[] = [
+  {
+    name: 'blank lines at the top and in lists, two-line headings and link definitions',
+    doc: [
+      '',
+      '',
+      'Release plan',
+      'for spring',
+      '----------',
+      '',
+      'See the [board][b].',
+      '',
+      '[b]: https://example.com/board',
+      '[n]: https://example.com/notes',
+      '',
+      '- one',
+      '',
+      '',
+      '- two',
+      '  - nested',
+      '',
+      '',
+      '',
+      '  after',
+      '- three',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+  {
+    name: 'code set in by spaces, and items that hold only a list',
+    doc: [
+      'Run:',
+      '',
+      '    npm run check',
+      '    npm run build',
+      '',
+      '- item',
+      '',
+      '      code in it',
+      '',
+      '- last',
+      '',
+      'Then:',
+      '',
+      '- ',
+      '  - inner',
+      '  - more',
+      '- - a',
+      '  - b',
+      '- ',
+      '  - ',
+      '    - deep',
+      '',
+      '1. ',
+      '   - inner',
+      '2. two',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+  {
+    name: 'tables in lists and set in by spaces',
+    doc: [
+      '- item',
+      '',
+      '  | A | B |',
+      '  | - | - |',
+      '  | c | d |',
+      '',
+      '- two',
+      '  - nested',
+      '',
+      '    | A | B |',
+      '    | - | - |',
+      '    | e | f |',
+      '',
+      '1. item',
+      '   goes on',
+      '   | A | B |',
+      '   | - | - |',
+      '   | g | h |',
+      '2. two',
+      '',
+      'Text.',
+      '',
+      '  | A | B |',
+      '  | - | - |',
+      '  | i | j |',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+  {
+    name: 'a table that opens the page',
+    doc: '\n| A | B |\n| - | - |\n| c | d |\n\nThe end.\n',
+  },
+  {
+    name: 'quotes in quotes, and rules in them',
+    doc: [
+      '> One.',
+      '>',
+      '> > Inner,',
+      '> > and on.',
+      '>',
+      '> Two.',
+      '> > > Deep.',
+      '',
+      'Text.',
+      '',
+      '> ---',
+      '',
+      'Text.',
+      '',
+      '> Above.',
+      '>',
+      '> ---',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+];
+
+for (const group of [TEXT_STYLES, CHARACTERS, HTML_IN_TEXT, STRUCTURE])
   for (const parity of group)
     test(`${parity.name}: both views draw the same page`, async ({ page, browserName }) => {
       for (const proseSize of ['small', 'default', 'large'] as const) {
@@ -237,4 +365,40 @@ test('a list number keeps clear of its text, whatever its length', async ({ page
   expect(gaps).toHaveLength(2);
   expect(gaps[0]).toBeGreaterThan(5);
   expect(gaps[1]).toBe(gaps[0]);
+});
+
+// It is drawn with no height, over the list it holds.
+test('the arrow keys reach an item that holds only a list', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  await openForReading(page, { name: '', doc: 'Text.\n\n- one\n- \n  - inner\n- two\n' });
+  await openForEditing(page);
+  const lines = editor(page).locator('.cm-line');
+  await lines.filter({ hasText: 'inner' }).click();
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.type('up');
+  await expect(lines.nth(3)).toContainText('up');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('End');
+  await page.keyboard.type('!');
+  await expect(lines.nth(4)).toContainText('inner!');
+});
+
+test('a table in a list item is edited in its grid and stays in the item', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  await openForReading(page, {
+    name: '',
+    doc: '- item\n\n  | A | B |\n  | - | - |\n  | c | d |\n\n- two\n',
+  });
+  await openForEditing(page);
+  await editor(page).locator('td', { hasText: 'd' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('one');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('new');
+  await editor(page).locator('.cm-line', { hasText: 'two' }).click();
+  await expect
+    .poll(() => readFileSync(DOC, 'utf8'))
+    .toBe(
+      '- item\n\n  | A   | B    |\n  | --- | ---- |\n  | c   | done |\n  | new |      |\n\n- two\n',
+    );
 });

@@ -43,6 +43,27 @@ describe('blockWidgets', () => {
     expect(replacedSpans(v)).toHaveLength(1);
     v.destroy();
   });
+  it("draws a table in a list item as its grid, set in to the item's text", () => {
+    const v = make('- a\n  - b\n\n    | A | B |\n    |---|---|\n    | c | d |\n\n- two');
+    const grid = v.contentDOM.querySelector<HTMLElement>('.cm-md-block-table')!;
+    expect(grid.classList).toContain('cm-md-nested');
+    expect(grid.style.getPropertyValue('--mdr-in')).toBe('2');
+    expect([...grid.querySelectorAll('td')].map((c) => c.textContent)).toEqual(['c', 'd']);
+    v.destroy();
+  });
+  it('keeps the top margin of a table only where nothing but blank lines is above it', () => {
+    const first = (doc: string) => {
+      const v = make(doc);
+      const out = v.contentDOM
+        .querySelector('.cm-md-block-table')!
+        .classList.contains('cm-md-block-first');
+      v.destroy();
+      return out;
+    };
+    expect(first(`${TABLE}\n\nafter`)).toBe(true);
+    expect(first(`\n\n${TABLE}\n\nafter`)).toBe(true);
+    expect(first(`intro\n\n${TABLE}\n\nafter`)).toBe(false);
+  });
   // A table is edited in its rendered grid, so a caret in a cell keeps it
   // drawn; only a selection reaching into it, or a cell the grid cannot
   // edit (it holds HTML), opens the source.

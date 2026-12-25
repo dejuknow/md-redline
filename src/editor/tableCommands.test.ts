@@ -13,6 +13,7 @@ import {
   tableAutoFormat,
   flushTableFormat,
   tableCellRange,
+  tableSource,
   tableSourceField,
 } from './tableCommands';
 
@@ -82,6 +83,39 @@ describe('serializeTable', () => {
     expect(text).toBe(
       '| Name | Age |\n| :--- | --: |\n| Ann  |   3 |'.replace('|   3 |', '| 3   |'),
     );
+  });
+});
+
+describe('a table set in', () => {
+  const LISTED = '- item\n\n  | A | B |\n  | - | - |\n  | c | d |\n\n- two\n';
+  it('keeps its rows in the list item when a key adds one', () => {
+    const v = viewOf(LISTED, inCell(LISTED, 'd |') - 1);
+    expect(tableNextCell(v)).toBe(true);
+    expect(v.state.doc.toString()).toBe(
+      '- item\n\n  | A   | B   |\n  | --- | --- |\n  | c   | d   |\n  |     |     |\n\n- two\n',
+    );
+    // The caret is in the new row's first cell.
+    const t = tableAt(v.state)!;
+    expect([t.row, t.col]).toEqual([2, 0]);
+  });
+  it('sets the rows in as far as the marker on the first one', () => {
+    const doc = '- | A | B |\n  | - | - |\n  | c | d |\n';
+    const v = viewOf(doc, inCell(doc, 'c'));
+    expect(runTableCommand(v, 'table-format')).toBe(true);
+    expect(v.state.doc.toString()).toBe('- | A   | B   |\n  | --- | --- |\n  | c   | d   |\n');
+  });
+  it('is found from the start of its line, where its grid is', () => {
+    const v = viewOf(LISTED, 0);
+    const line = v.state.doc.line(3).from;
+    expect(tableAt(v.state, line)!.from).toBe(line + 2);
+    const cell = tableCellRange(v.state, line, 1, 1)!;
+    expect(v.state.sliceDoc(cell.from, cell.to)).toBe('d');
+  });
+  it('has a source without the indent, which the page would read as code', () => {
+    const doc = '- a\n  - b\n\n    | A |\n    | - |\n    | c |\n';
+    const v = viewOf(doc, 0);
+    const t = tableAt(v.state, v.state.doc.line(4).from)!;
+    expect(tableSource(v.state, t.from, t.to)).toBe('| A |\n| - |\n| c |');
   });
 });
 

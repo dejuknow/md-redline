@@ -51,7 +51,7 @@ import { isUndefinedReference, linkTail } from './linkRefs';
 import { listNumbers } from './listNumbers';
 import { renumberOnDelete } from './listRenumber';
 import { markersIn } from './comments';
-import { isBlank } from './blank';
+import { isBlank, leadingBlanks } from './blank';
 import { frontmatterLines } from './frontmatter';
 import { fenceLeads, isFenceMarkLine, itemsAround, type Lead } from './nestedBlocks';
 import { nestedCodeKeys } from './nestedCodeKeys';
@@ -62,6 +62,7 @@ import {
   type HiddenComment,
   hiddenComments,
   inHiddenComment,
+  isDefinition,
 } from './hiddenComments';
 
 export { setFocus, focusField };
@@ -1607,6 +1608,40 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // The comments the reading view hides, unless the caret has revealed one.
   const concealed = unrevealedComments(state, tree, revealed);
   const concealedLines = new Set(concealed.flatMap((h) => h.lines));
+  // Hides the ones in a range, and returns them.
+  const hideComments = (from: number, to: number): HiddenComment[] => {
+    const own = commentsIn(concealed, from, to);
+    for (const h of own) {
+      for (let at = h.hideFrom; at < h.hideTo; ) {
+        const line = state.doc.lineAt(at);
+        const end = Math.min(line.to, h.hideTo);
+        if (end > at) decos.push(Decoration.replace({}).range(at, end));
+        at = line.to + 1;
+      }
+      for (const l of h.lines) addLineClass(state.doc.line(l).from, 'cm-md-hidden-line');
+    }
+    return own;
+  };
+  // A long line of code scrolls, as in the rendered pre.
+  const scrollCode = (
+    first: Line,
+    last: Line,
+    leads: ReadonlyMap<number, Lead>,
+    around: { items: number; quoted: boolean },
+  ) => {
+    const longest = codeWidth(state.doc, first.number, last.number, state.tabSize, leads);
+    if (longest === null) return;
+    wrappers.push(
+      codeScrollWrapper(wrappers.length, {
+        items: around.items - (around.quoted ? insetOf(first.from) : 0),
+        inset: around.quoted ? insetOf(first.from) : null,
+      }).range(first.from, last.to),
+    );
+    const width = codeColumns(longest);
+    if (width)
+      for (let i = first.number; i <= last.number; i++)
+        decos.push(width.range(state.doc.line(i).from));
+  };
   // Read from that same tree, so the lists' spacing and this walk agree.
   const lists = listSpacing(state, tree);
 
@@ -1628,6 +1663,47 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
 
         if (name === 'Table') {
           addLineClassRange(n.from, n.to, 'cm-md-source');
+          return true;
+        }
+        if (isDefinition(state, n)) {
+          hideComments(n.from, n.to);
+          return false;
+        }
+        // Code set in by four spaces: the slab a fence's code has. The spaces
+        // show while the selection is in it, as what makes it code.
+        if (name === 'CodeBlock') {
+          addLineClassRange(n.from, n.to, 'cm-md-code');
+          const first = state.doc.lineAt(n.from);
+          const last = state.doc.lineAt(n.to);
+          addLineClass(first.from, 'cm-md-code-opened');
+          addLineClass(last.from, 'cm-md-code-unclosed');
+          const around = itemsAround(node);
+          const texts = node.getChildren('CodeText');
+          const leads = new Map<number, Lead>();
+          const touched =
+            focused && state.selection.ranges.some((r) => r.from <= last.to && r.to >= first.from);
+          for (let ln = first.number; ln <= last.number; ln++) {
+            const line = state.doc.line(ln);
+            if (around.items || around.quoted) {
+              addLineClass(line.from, 'cm-md-nested');
+              addLineStyle(
+                line.from,
+                `--mdr-in: ${around.items - (around.quoted ? insetOf(line.from) : 0)}`,
+              );
+            }
+            const text = texts.find((t) => t.from >= line.from && t.from <= line.to);
+            if (!text) continue;
+            const mark = /^(?:[ \t]*>)*/.exec(state.sliceDoc(line.from, text.from))![0].length;
+            const from = line.from + mark;
+            if (!touched && text.from > from) {
+              decos.push(Decoration.replace({}).range(from, text.from));
+              leads.set(ln, { from, to: text.from });
+            }
+            const to = Math.min(text.to, line.to);
+            if (to > text.from)
+              decos.push(Decoration.mark({ class: 'cm-md-code-text' }).range(text.from, to));
+          }
+          scrollCode(first, last, leads, around);
           return true;
         }
         if (name === 'FencedCode') {
@@ -1670,23 +1746,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             }
           }
           if (codeTexts.length) {
-            // A long line scrolls, as in the rendered pre.
             const first = state.doc.lineAt(codeTexts[0].from);
             const last = state.doc.lineAt(codeTexts[codeTexts.length - 1].to);
             if (!closed) addLineClass(last.from, 'cm-md-code-unclosed');
-            const longest = codeWidth(state.doc, first.number, last.number, state.tabSize, leads);
-            if (longest !== null) {
-              wrappers.push(
-                codeScrollWrapper(wrappers.length, {
-                  items: around.items - (around.quoted ? insetOf(first.from) : 0),
-                  inset: around.quoted ? insetOf(first.from) : null,
-                }).range(first.from, last.to),
-              );
-              const width = codeColumns(longest);
-              if (width)
-                for (let i = first.number; i <= last.number; i++)
-                  decos.push(width.range(state.doc.line(i).from));
-            }
+            scrollCode(first, last, leads, around);
           }
           addLineClass(n.from, 'cm-md-fence');
           addLineClass(n.from, 'cm-md-fence-open');
@@ -1714,6 +1777,12 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         if (h && name.startsWith('Setext')) {
           const under = state.doc.lineAt(n.to);
           if (under.from > n.from) {
+            // Its text may be several lines, one heading.
+            const from = state.doc.lineAt(n.from);
+            for (let ln = from.number + 1; ln < under.number; ln++) {
+              addLineClass(state.doc.line(ln).from, `cm-md-h${h[1]}`);
+              addLineClass(state.doc.line(ln).from, 'cm-md-h-cont');
+            }
             addLineClass(under.from, 'cm-md-setext-under');
             if (!onActiveLine(under.from)) addLineClass(under.from, 'cm-md-marker-line');
           }
@@ -1721,8 +1790,16 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         if (name === 'Blockquote') {
           addLineClassRange(n.from, n.to, 'cm-md-quote');
           const around = itemsAround(node);
-          if (around.quoted) addLineClassRange(n.from, n.to, 'cm-md-quote-nested');
-          else {
+          if (around.quoted) {
+            addLineClassRange(n.from, n.to, 'cm-md-quote-nested');
+            // One rule for each quote it is in. The innermost, visited last,
+            // has the last word.
+            let quotes = 1;
+            for (let p = node.parent; p; p = p.parent) if (p.name === 'Blockquote') quotes++;
+            const end = state.doc.lineAt(n.to).number;
+            for (let ln = state.doc.lineAt(n.from).number; ln <= end; ln++)
+              addLineStyle(state.doc.line(ln).from, `--mdr-quotes: ${quotes}`);
+          } else {
             const first = state.doc.lineAt(n.from);
             const last = state.doc.lineAt(n.to).number;
             for (let ln = first.number; ln <= last; ln++) {
@@ -1967,16 +2044,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // the space beside them, or whole lines with a comment of their own
           // (spaced by addContextClasses and quoteGapLines). The caret
           // reveals one as source, as it reveals a span's marks.
-          const own = commentsIn(concealed, n.from, n.to);
-          for (const h of own) {
-            for (let at = h.hideFrom; at < h.hideTo; ) {
-              const line = state.doc.lineAt(at);
-              const end = Math.min(line.to, h.hideTo);
-              if (end > at) decos.push(Decoration.replace({}).range(at, end));
-              at = line.to + 1;
-            }
-            for (const l of h.lines) addLineClass(state.doc.line(l).from, 'cm-md-hidden-line');
-          }
+          const own = hideComments(n.from, n.to);
           const ownFrom = new Set(own.map((h) => h.from));
           const text = shownText(state, n.from, n.to, own);
           // A review marker on its own is not one, nor a hidden comment.
@@ -2398,6 +2466,13 @@ function quoteGapLines(
   for (let i = 1; i < kids.length; i++) {
     const prev = kids[i - 1];
     const next = kids[i];
+    const pre = prev.pre || next.pre;
+    // Two comments that touch: their own margin.
+    if (prev.drawn && next.drawn && !prev.para && !next.para && next.from === prev.to + 1) {
+      const cls = pre ? 'cm-md-quote-tight-pre' : 'cm-md-quote-tight-comment';
+      out.push({ from: doc.line(next.from).from, cls: [cls] });
+      continue;
+    }
     if (!(prev.para || next.para) || !prev.drawn || !next.drawn) {
       // Blocks this does not space (a heading, a list, a fence) keep their
       // own lines between them, but a hidden comment's are not there in the
@@ -2417,7 +2492,6 @@ function quoteGapLines(
       }
       continue;
     }
-    const pre = prev.pre || next.pre;
     if (next.from === prev.to + 1) {
       // Two paragraphs touch only through the line a key just opened (a
       // Shift+Enter break), which typing keeps in the paragraph above.
@@ -2577,6 +2651,14 @@ function itemEdge(k: LineKind, side: 'top' | 'bottom', inner: boolean): string {
   return k.depth === 0 && !inner ? S('text') : itemParagraph(k);
 }
 
+/** An item line as the line below it meets it: where two items start on it
+ *  (`- - a`), the inner one. */
+function lowerItem(k: LineKind): LineKind {
+  if (k.t !== 'li' || !k.inner) return k;
+  const { deeper, list, loose, para, ulRoot } = k.inner;
+  return { ...k, inner: undefined, depth: k.depth + deeper, list, loose: loose && para, ulRoot };
+}
+
 /**
  * The gap between two list item lines, `prev` above `next`, as the reading
  * view draws it, when it differs from what the item classes give a tight
@@ -2587,6 +2669,7 @@ function itemEdge(k: LineKind, side: 'top' | 'bottom', inner: boolean): string {
  * classes, or for a blank line its default, to it.
  */
 function listGap(prev: LineKind, next: LineKind): string | null {
+  prev = lowerItem(prev);
   if (prev.t !== 'li' || next.t !== 'li') return null;
   if (![prev, next].some((k) => k.loose || k.h || k.opensQuote || k.opensCode)) return null;
   // Into a nested list: its margin, and the paragraph or heading above it.
@@ -2687,13 +2770,20 @@ function topMarginAfter(prev: LineKind, k: LineKind, own: string): string {
   return '0px';
 }
 
+/** The padding above and below a drawn rule, in its line. */
+const RULE_PAD = `calc(1.75 * ${P})`;
+const drawnRule = (k: LineKind | undefined, classes: readonly string[]) =>
+  k?.t === 'hr' && classes.includes('cm-md-hr-drawn');
+
 /** What a block's edge line already adds above or below its text, as
  *  padding or a transparent border, beyond the line itself. */
 function edgeExtra(k: LineKind, classes: readonly string[], side: 'top' | 'bottom'): string {
   switch (k.t) {
     case 'quote':
       // One inside another draws no edge of its own.
-      return k.nested ? '0px' : `calc(0.35 * ${P})`;
+      if (k.nested) return '0px';
+      // A rule at its edge has its own padding there.
+      return drawnRule(k.inner, classes) ? RULE_PAD : `calc(0.35 * ${P})`;
     case 'li':
       // A list at a quote's edge draws the quote's 0.35em there (see
       // addContextClasses); blank lines lie outside a quote's lists.
@@ -2709,7 +2799,7 @@ function edgeExtra(k: LineKind, classes: readonly string[], side: 'top' | 'botto
       // The drawn rule's line carries its margin as padding; the source
       // line, shown while the caret is on it, carries none.
       if (!classes.includes('cm-md-hr-drawn')) return '0px';
-      return side === 'top' && classes.includes('cm-md-hr-flush') ? '0px' : `calc(1.75 * ${P})`;
+      return side === 'top' && classes.includes('cm-md-hr-flush') ? '0px' : RULE_PAD;
     case 'h':
       if (side === 'bottom' || classes.includes('cm-md-h-flush')) return '0px';
       if (k.level === 2) return `calc(${S('h2-top')} - ${S('text')})`;
@@ -2783,9 +2873,14 @@ function tightGap(
   // Text straight before a list has its own class (cm-md-li-after-text), and
   // two items' lines are spaced by theirs.
   if (next.t === 'li' && (prev.t === 'text' || prev.t === 'li')) return null;
-  // The code of a fence that opens an item is on the item's own line, and a
-  // plain line under an item's is the item's.
-  if (prev.t === 'li' && ((!prev.cont && prevClasses.includes('cm-md-code')) || next.t === 'text'))
+  // The code of a fence that opens an item is on the item's own line, as are
+  // the first cells of a table that does (shown as source), and a plain line
+  // under an item's is the item's.
+  if (
+    prev.t === 'li' &&
+    ((!prev.cont && ['cm-md-code', 'cm-md-source'].some((c) => prevClasses.includes(c))) ||
+      next.t === 'text')
+  )
     return null;
   // Two comments on adjacent lines are two blocks, spaced by their margins,
   // and so are two fences.
@@ -2805,7 +2900,13 @@ function tightGap(
   const rest = `max(0px, calc(${gap} - ${extraBelow}))`;
   // Below an item the gap goes on the block under it: the item's last line
   // may be a later one than its own.
-  if (prev.t === 'li') return gapAbove(next, nextClasses, gap, quoted);
+  if (prev.t === 'li')
+    return (
+      gapAbove(next, nextClasses, gap, quoted) ?? {
+        side: 'above',
+        style: `padding-bottom: ${rest}`,
+      }
+    );
   if (prev.t === 'text' || prev.t === 'h' || prev.t === 'hr')
     return { side: 'above', style: `padding-bottom: ${rest}` };
   // Below the box, room on its last line that the tint leaves out. Not a
@@ -2846,7 +2947,9 @@ function gapAbove(
     case 'comment':
       return below(`padding-top: ${gap}`);
     case 'quote':
-      return next.nested ? below(`padding-top: ${gap}`) : below(`--mdr-quote-top: ${gap}`);
+      return next.nested
+        ? below(`padding-top: ${gap}; --mdr-quote-in: ${gap}`)
+        : below(`--mdr-quote-top: ${gap}`);
     case 'code':
       return below(fenceEdge('top', gap, nextClasses, quoted));
     default:
@@ -2885,6 +2988,10 @@ type BlockKind =
       list?: number;
       loose?: boolean;
       ulRoot?: boolean;
+      /** From listSpacing too: the innermost item that starts on the line,
+       *  where it is not this one, and an item that holds only a list. */
+      inner?: ItemLine['inner'];
+      bare?: boolean;
       /** The item sits in a quote. */
       quote?: boolean;
       /** The item opens with a quote, on this line. */
@@ -2962,14 +3069,24 @@ const LIST_NODES = new Set(['BulletList', 'OrderedList']);
 /** The nodes a list can sit in; the walk below enters nothing else. */
 const LIST_WALK = new Set(['Document', 'Blockquote', 'BulletList', 'OrderedList', 'ListItem']);
 
+interface ItemOnLine {
+  list: number;
+  loose: boolean;
+  para: boolean;
+  ulRoot: boolean;
+}
+type ItemLine = ItemOnLine & { inner?: ItemOnLine & { deeper: number }; bare: boolean };
+
 export interface ListSpacing {
   /** Each list item's first line: its list (the start of the list's first
    *  item), whether that list is loose, whether the item's text on that line
    *  is a paragraph (its first block is one, starting there), and whether it
    *  sits in a top-level bullet list (see itemParagraph). Where two items
    *  start on one line (`- - a`), the outer one, whose indent the line
-   *  takes. */
-  items: Map<number, { list: number; loose: boolean; para: boolean; ulRoot: boolean }>;
+   *  takes, with the innermost as `inner`. `bare` is an item with no text of
+   *  its own, only a list on the lines below: the page draws its marker beside
+   *  that list's first item. */
+  items: Map<number, ItemLine>;
   /** The lines of a loose list's item text, set as paragraphs: each item's
    *  first line and the lines of the paragraphs directly in it, and a line
    *  Shift+Enter just opened below one of them. */
@@ -3081,6 +3198,7 @@ function computeListSpacing(
     group: Group;
     ulRoot: boolean;
     para: boolean;
+    bare: boolean;
     text: number[];
   }[] = [];
   tree.iterate({
@@ -3118,6 +3236,7 @@ function computeListSpacing(
         // one, starting there: an empty item, or one that opens with a fence,
         // a quote or a table, has none in the reading view.
         let para = false;
+        let bare = false;
         const text: number[] = [];
         let prevBlock: SyntaxNode | null = null;
         for (let c = item.firstChild; c; c = c.nextSibling) {
@@ -3126,6 +3245,7 @@ function computeListSpacing(
             para = doc.lineAt(c.from).number === first;
             if (para) text.push(first);
           }
+          if (!prevBlock && LIST_NODES.has(c.name)) bare = doc.lineAt(c.from).number > first;
           const code = !prevBlock && c.name === 'FencedCode' && c.getChild('CodeText');
           if (code && doc.lineAt(c.from).number === first)
             fenceFirst.add(doc.lineAt(code.from).number);
@@ -3138,15 +3258,18 @@ function computeListSpacing(
           }
           prevBlock = c;
         }
-        pending.push({ line: first, group, ulRoot, para, text });
+        pending.push({ line: first, group, ulRoot, para, bare, text });
       }
       return true;
     },
   });
   // Outer lists are walked first, so the first item set on a line is the
   // outermost.
-  for (const { line, group, ulRoot, para, text } of pending) {
-    if (!items.has(line)) items.set(line, { list: group.id, loose: group.loose, para, ulRoot });
+  for (const { line, group, ulRoot, para, bare, text } of pending) {
+    const item = { list: group.id, loose: group.loose, para, ulRoot };
+    const outer = items.get(line);
+    if (!outer) items.set(line, { ...item, bare });
+    else outer.inner = { ...item, deeper: (outer.inner?.deeper ?? 0) + 1 };
     if (group.loose) for (const ln of text) looseText.add(ln);
   }
   // A line Shift+Enter opened in a loose item's text is already a line of
@@ -3242,6 +3365,11 @@ function addContextClasses(
       const draws = !edge && (blanks || !inContainer(state, n));
       for (let m = a; m <= b; m++) hiddenRuns.set(m, draws && m === n ? 'gap' : 'fold');
     }
+    // Blank lines above the first block: the page has nothing of them. The
+    // caret is kept off them (caretPlacement), but where it gets there all
+    // the same its line shows.
+    for (let n = 1, last = leadingBlanks(doc); n <= last; n++)
+      if (n !== openText && !onActiveLine(doc.line(n).from)) hiddenRuns.set(n, 'fold');
   }
   const classesAt = (n: number): readonly string[] =>
     n < 1 || n > doc.lines ? [] : (lineDecos.get(doc.line(n).from) ?? []);
@@ -3301,6 +3429,7 @@ function addContextClasses(
     if (
       joined.has(n) ||
       classes.includes('cm-md-setext-under') ||
+      classes.includes('cm-md-h-cont') ||
       classes.includes('cm-md-quote-edge') ||
       quoteBlanks.get(n) === 'fold'
     )
@@ -3337,6 +3466,8 @@ function addContextClasses(
         quote: classes.includes('cm-md-quote') && !classes.includes('cm-md-quote-at-mark'),
         opensQuote: classes.includes('cm-md-quote-at-mark'),
         opensCode: classes.includes('cm-md-code'),
+        inner: item?.inner,
+        bare: !!item?.bare && !onActiveLine(line.from),
       };
     } else if (classes.includes('cm-md-quote')) {
       const inner = insideQuote(n, { t: 'quote' });
@@ -3439,7 +3570,10 @@ function addContextClasses(
           both ? insideQuote(n, k) : k,
           classesAt(n),
         );
-        if (tight?.side === 'above') addLineStyle(doc.line(prev.n).from, tight.style);
+        // An item's text may end on a later line than the one it starts on.
+        let last = prev.kind.t === 'li' ? n - 1 : prev.n;
+        while (joined.has(last)) last--;
+        if (tight?.side === 'above') addLineStyle(doc.line(last).from, tight.style);
         else if (tight) addLineStyle(line.from, tight.style);
       }
       // A loose list's item text is a paragraph: its line height, not the
@@ -3497,6 +3631,9 @@ function addContextClasses(
         // An h2 keeps its margin as the page's first block too: the class that
         // sets it outweighs the page's rule for that block.
         if (step(n, -1).kind.t === 'edge') addLineStyle(line.from, `padding-top: ${S('h2-top')}`);
+      } else if (k.t === 'table' && !replacedByLine.has(n)) {
+        // A table shown as source, where its grid keeps its margin too.
+        if (step(n, -1).kind.t === 'edge') addLineStyle(line.from, `padding-top: ${S('table')}`);
       } else if (k.t === 'code') {
         if (step(n, -1).kind.t === 'edge' && classesAt(n).includes('cm-md-fence-hidden'))
           addLineStyle(line.from, fenceEdge('top', '0px', classesAt(n)));
@@ -3521,6 +3658,11 @@ function addContextClasses(
             addLineStyle(line.from, `--mdr-quote-top: ${blockMargins(inner)?.top ?? S('text')}`);
         }
         if (last) addLineClass(line.from, 'cm-md-quote-last');
+        if (drawnRule(inner, classesAt(n))) {
+          if (first && prev.kind.t !== 'edge')
+            addLineStyle(line.from, `--mdr-quote-top: ${RULE_PAD}`);
+          if (last) addLineStyle(line.from, `--mdr-quote-bottom: ${RULE_PAD}`);
+        }
         if (!first && ((inner.t === 'h' && inner.level >= 3) || inner.t === 'hr')) {
           const before = aboveBlanks(prev);
           if (dropsNextMargin(insideQuote(before.n, before.kind)))
@@ -3529,8 +3671,9 @@ function addContextClasses(
       } else if (k.t === 'li' && !k.cont) {
         const up = above(n);
         const both = isQuoted(n) && isQuoted(up.n);
-        const prev = both ? insideQuote(up.n, up.kind) : up.kind;
-        const next = step(n, 1).kind;
+        const prev = lowerItem(both ? insideQuote(up.n, up.kind) : up.kind);
+        const below = step(n, 1);
+        const next = below.kind;
         if (prev.t !== 'li') addLineClass(line.from, 'cm-md-li-first');
         // A list straight after a paragraph line, with no blank line between
         // (a list may interrupt a paragraph): the rendered view still puts
@@ -3607,6 +3750,19 @@ function addContextClasses(
           else addLineStyle(line.from, `padding-top: ${gap ?? '0px'}`);
           if (k.opensQuote) addLineStyle(line.from, `--mdr-quote-top: ${gap ?? '0px'}`);
         }
+        // An item that holds only a list takes no room but the gap above it,
+        // which is the widest of its own and that list's: its marker is drawn
+        // over the line below.
+        if (k.bare && next.t === 'li' && below.n === n + 1) {
+          addLineClass(line.from, 'cm-md-li-bare');
+          if (prev.t === 'li' || docTop)
+            addLineStyle(
+              line.from,
+              `padding-top: ${prev.t === 'li' && prev.bare ? '0px' : widest([NEST_GAP, itemEdge(k, 'top', false), itemEdge(next, 'top', true)])}`,
+            );
+        }
+        if (prev.t === 'li' && prev.bare && up.n === n - 1)
+          addLineStyle(line.from, 'padding-top: 0px');
       }
       // And below the line that closes it, the item's own or one of its later
       // lines.

@@ -1,7 +1,7 @@
 import type { EditorState } from '@codemirror/state';
 import { type EditorView, WidgetType } from '@codemirror/view';
 import type { SyntaxNode, Tree } from '@lezer/common';
-import { isBlank } from './blank';
+import { isBlank, leadingBlanks } from './blank';
 import { renderMarkdown } from '../markdown/pipeline';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
@@ -182,7 +182,9 @@ export function imageEdgeFlush(
     while (n >= 1 && n <= doc.lines && MARKER_GONE_LINE.test(doc.line(n).text)) n += dir;
     return n >= 1 && n <= doc.lines && isBlank(doc.line(n).text);
   };
-  return { top: top && blank(from - 1, -1), bottom: bottom && blank(to + 1, 1) };
+  // The blank lines a document opens with draw nothing (leadingBlanks).
+  const opens = from - 1 <= leadingBlanks(doc);
+  return { top: top && !opens && blank(from - 1, -1), bottom: bottom && blank(to + 1, 1) };
 }
 
 /**
