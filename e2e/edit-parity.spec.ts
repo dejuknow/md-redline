@@ -1,0 +1,137 @@
+import { expect, test, type Page } from '@playwright/test';
+import { mkdirSync, writeFileSync } from 'fs';
+import { dirname, resolve } from 'path';
+import { fileURLToPath } from 'url';
+import { drawnDifferences, drawnPage } from './helpers/edit-parity';
+import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
+
+/**
+ * Edit mode draws a document as the reading view does: the same words in the
+ * same places and type, so the switch changes nothing on the page. Each case
+ * is one document opened in both views. edit-mode.spec.ts holds the older,
+ * block by block cases, and everything about editing.
+ */
+
+// Wiped with the test home before each run, and inside the folder the server
+// may read.
+const DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '.playwright-home', 'parity');
+const DOC = resolve(DIR, 'doc.md');
+
+interface ParityCase {
+  name: string;
+  doc: string;
+  /** A dark theme draws body text at a weight of its own, so it is where a
+   *  wrong one shows. */
+  theme?: string;
+  settings?: Record<string, unknown>;
+}
+
+const pencil = (page: Page) => page.getByTestId('live-edit-toggle');
+const editor = (page: Page) => page.locator('[data-live-editor] .cm-content');
+
+test.beforeAll(() => mkdirSync(DIR, { recursive: true }));
+test.afterAll(() => clearPersistedPreferences());
+
+async function openForReading(page: Page, { doc, theme }: ParityCase) {
+  writeFileSync(DOC, doc);
+  // Tall enough that the editor draws the whole document.
+  await page.setViewportSize({ width: 1280, height: 3000 });
+  await page.goto(`/?file=${DOC}`);
+  await expect(page.locator('[data-doc-page] .prose > *').first()).toBeAttached();
+  // A link fades into its colours, which reads as one between two themes.
+  await page.addStyleTag({ content: '*, ::before, ::after { transition: none !important; }' });
+  if (theme)
+    await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all([...document.images].map((i) => i.decode().catch(() => {})));
+  });
+}
+
+/** Switches to edit mode with nothing revealed: the drawn page, no caret. */
+async function openForEditing(page: Page) {
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.waitForTimeout(300);
+}
+
+const TEXT_STYLES: ParityCase[] = [
+  {
+    name: 'frontmatter, headings, list numbers and code in a dark theme',
+    theme: 'catppuccin',
+    doc: [
+      '---',
+      'title: The Agent and Today',
+      'description: Use it when someone asks about anything in the notes, or what is waiting.',
+      '---',
+      '',
+      '# A **bold** and *slanted* `chip` title',
+      '',
+      'Body text with **bold**, *slanted*, ~~struck~~ and `chip` text, at 20:01:42 exactly.',
+      '',
+      '## A **bold** heading with [a link](https://example.com)',
+      '',
+      '8. Eight',
+      '9. Nine',
+      '10. Ten, a number of two digits',
+      '11. ## A heading in a list',
+      '',
+      '### A **bold** third heading',
+      '',
+      '> Quoted with [a link](https://example.com), **bold** and `chip` text.',
+      '',
+      '#### A **bold** fourth heading',
+      '',
+      'See [a **bold** link](https://example.com) here.',
+      '',
+      '```js',
+      'const a = 1; // a note, and "text"',
+      '```',
+      '',
+    ].join('\n'),
+  },
+];
+
+for (const group of [TEXT_STYLES])
+  for (const parity of group)
+    test(`${parity.name}: both views draw the same page`, async ({ page, browserName }) => {
+      for (const proseSize of ['small', 'default', 'large'] as const) {
+        await resetTestAppState(page, { enableEditMode: true, proseSize, ...parity.settings });
+        await openForReading(page, parity);
+        const reading = await drawnPage(page, '[data-doc-page] .prose');
+        expect(reading.words.length).toBeGreaterThan(0);
+        await openForEditing(page);
+        const editing = await drawnPage(page, '[data-live-editor] .cm-content');
+        // WebKit snaps a run of text to whole pixels, so a hundredth of a
+        // pixel can read as one.
+        const left = browserName === 'webkit' ? 1 : 0.5;
+        expect(drawnDifferences(reading, editing, { left }), proseSize).toEqual([]);
+      }
+    });
+
+// A list marker is no text on the page, so the words above leave it out.
+test('a list number keeps clear of its text, whatever its length', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  await openForReading(page, {
+    name: '',
+    doc: 'Text.\n\n99. a\n100. b\n\nEnd.\n',
+  });
+  await openForEditing(page);
+  const gaps = await editor(page)
+    .locator('.cm-md-num')
+    .evaluateAll((els) =>
+      els.map((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el.firstChild!);
+        const number = range.getBoundingClientRect();
+        let text = el.nextSibling;
+        while (text && !text.textContent?.trim()) text = text.nextSibling;
+        range.selectNodeContents(text!);
+        return Math.round(range.getBoundingClientRect().left - number.right);
+      }),
+    );
+  expect(gaps).toHaveLength(2);
+  expect(gaps[0]).toBeGreaterThan(5);
+  expect(gaps[1]).toBe(gaps[0]);
+});

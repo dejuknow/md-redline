@@ -27,8 +27,6 @@ import {
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
-import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
-import { tags as t } from '@lezer/highlight';
 import {
   MARKER_ONLY_LINE,
   caretOffSpans,
@@ -305,17 +303,6 @@ function visibleText(doc: string, span: Span): string {
   }
   return out + doc.slice(pos, span.to);
 }
-
-// Code inside fences: a handful of token classes mapped onto theme tokens.
-const codeHighlight = HighlightStyle.define([
-  { tag: [t.keyword, t.controlKeyword, t.operatorKeyword], class: 'cm-tok-keyword' },
-  { tag: [t.string, t.special(t.string)], class: 'cm-tok-string' },
-  { tag: [t.comment, t.lineComment, t.blockComment], class: 'cm-tok-comment' },
-  { tag: [t.number, t.bool, t.null], class: 'cm-tok-number' },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], class: 'cm-tok-function' },
-  { tag: [t.typeName, t.className], class: 'cm-tok-type' },
-  { tag: [t.propertyName, t.attributeName], class: 'cm-tok-property' },
-]);
 
 /** CodeMirror's synchronous layout pass: not in the public typings, but it is
  *  what requestMeasure schedules. */
@@ -824,7 +811,13 @@ interface DocViewLike {
 
 /** The editor's markdown language, with comment markers kept inside the
  *  paragraphs they start lines of (see softBreaks.ts). Shared by every
- *  editor: the patch is to its parser, made once. */
+ *  editor: the patch is to its parser, made once.
+ *
+ *  It has no highlight style. The reading view draws code and prose without
+ *  token colours (#40), and a span around a token, even one with no style of
+ *  its own, ends the text run, which moves the letters beside it (in Inter
+ *  `20:01:42` is spaced as one run; the parser takes `:01:` for an emoji's
+ *  name). The fences' own languages are still parsed: Enter indents by them. */
 const markdownSupport = markdown({ base: markdownLanguage, codeLanguages: languages });
 keepMarkerLinesInParagraphs(markdownSupport.language);
 
@@ -991,7 +984,6 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
           markdownSupport,
           softBreaks(),
-          syntaxHighlighting(codeHighlight),
           contextCompartment.current.of(richContext.of(ctx)),
           visibilityCompartment.current.of(visibility ? commentVisibility.of(visibility) : []),
           activeCompartment.current.of(activeCommentFacet.of(activeCommentId)),

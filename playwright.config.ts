@@ -66,6 +66,8 @@ export default defineConfig({
         // WebKit's selection and layout differ most, and the desktop app
         // runs it in WebKit.
         'edit-mode.spec.ts',
+        // The two views word for word, in both engines.
+        'edit-parity.spec.ts',
         // Editing in the raw view: the source editor must lay lines out as
         // the raw view does, in the engine the desktop app draws with.
         'raw-edit.spec.ts',
