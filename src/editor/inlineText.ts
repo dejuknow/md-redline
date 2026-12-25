@@ -41,10 +41,25 @@ const SOLID = new Set(['Image', 'HTMLTag', 'Comment', 'TaskMarker']);
 
 const isMarker = (comment: string) => comment.startsWith('<!-- @comment{');
 
-const cache = new WeakMap<Tree, { doc: Text; value: readonly InlineText[] }>();
+interface Found {
+  texts: InlineText[];
+  references: InlineText[];
+}
+
+const cache = new WeakMap<Tree, { doc: Text; value: Found }>();
 
 /** Every such piece of text in the document, in order. Cached per parse. */
 export function inlineTexts(state: EditorState, tree?: Tree): readonly InlineText[] {
+  return found(state, tree).texts;
+}
+
+/** Every character reference, in order, one to a space included: what the
+ *  text reads there, whatever is drawn. */
+export function characterReferences(state: EditorState): readonly InlineText[] {
+  return found(state).references;
+}
+
+function found(state: EditorState, tree?: Tree): Found {
   const { doc } = state;
   const t = tree ?? ensureSyntaxTree(state, doc.length, 100) ?? syntaxTree(state);
   const hit = cache.get(t);
@@ -111,13 +126,13 @@ export function codePadding(state: EditorState, code: SyntaxNode): 0 | 1 {
   return /^[ \n].*[^ \n].*[ \n]$/s.test(text) ? 1 : 0;
 }
 
-function compute(state: EditorState, tree: Tree): readonly InlineText[] {
+function compute(state: EditorState, tree: Tree): Found {
   const { doc } = state;
   const fm = frontmatterLines(doc);
   const fmEnd = fm ? doc.line(fm.to).to : -1;
   // One string, as every block is read again on each key.
   const source = doc.toString();
-  const out: InlineText[] = [];
+  const out: Found = { texts: [], references: [] };
   tree.iterate({
     enter: (n) => {
       if (n.to <= fmEnd || VERBATIM.has(n.name)) return false;
@@ -126,10 +141,12 @@ function compute(state: EditorState, tree: Tree): readonly InlineText[] {
       return false;
     },
   });
-  return out.sort((a, b) => a.from - b.from || a.to - b.to);
+  out.texts.sort((a, b) => a.from - b.from || a.to - b.to);
+  return out;
 }
 
-function blockTexts(state: EditorState, doc: string, block: SyntaxNode, out: InlineText[]): void {
+function blockTexts(state: EditorState, doc: string, block: SyntaxNode, all: Found): void {
+  const out = all.texts;
   const lineFrom = (pos: number) => (pos ? doc.lastIndexOf('\n', pos - 1) + 1 : 0);
   const lineTo = (pos: number) => {
     const at = doc.indexOf('\n', pos);
@@ -168,8 +185,11 @@ function blockTexts(state: EditorState, doc: string, block: SyntaxNode, out: Inl
     const { name, from, to } = c;
     if (name === 'Entity') {
       const text = decodeEntity(doc.slice(from, to));
-      if (text && /[ \t\n]/.test(text)) blanks.push({ from, to });
-      else if (text) out.push({ name: 'Entity', from, to, text });
+      if (!text) return;
+      const reference: InlineText = { name: 'Entity', from, to, text };
+      all.references.push(reference);
+      if (/[ \t\n]/.test(text)) blanks.push(reference);
+      else out.push(reference);
     } else if (name === 'HardBreak') {
       if (doc[from] !== '\\') return;
       out.push({ name: 'Break', from, to: from + 1, text: '' });
@@ -214,30 +234,34 @@ function blockTexts(state: EditorState, doc: string, block: SyntaxNode, out: Inl
   while (item && item.name !== 'ListItem') item = item.parent;
   const markLine = item ? lineFrom(item.from) : -1;
 
-  let shown = doc;
-  for (const b of blanks)
-    shown = shown.slice(0, b.from) + ' '.repeat(b.to - b.from) + shown.slice(b.to);
+  // The text with each reference to a space as spaces, at the same offsets.
+  let shown = '';
+  for (const b of blanks) {
+    const at = first + shown.length;
+    shown += doc.slice(at, b.from) + ' '.repeat(b.to - b.from);
+  }
+  shown += doc.slice(first + shown.length, blockEnd);
+  const isSpace = (at: number) => /[ \t]/.test(shown[at - first] ?? '');
+  // In order, as the spaces are: the first that ends past the one looked at.
+  solid.sort((a, b) => a.from - b.from);
+  let next = 0;
 
   for (let line = first; line <= blockEnd; line = lineTo(line) + 1) {
     const lineStart = line === first ? start : line;
     const lineEnd = lineTo(line);
-    for (const m of shown.slice(lineStart, lineEnd).matchAll(/[ \t]+|\f/g)) {
+    for (const m of shown.slice(lineStart - first, lineEnd - first).matchAll(/[ \t]+|\f/g)) {
       let from = lineStart + m.index;
       let to = from + m[0].length;
       if (taken.has(from)) from++;
       if (from < to && taken.has(to - 1)) to--;
-      if (from >= to || solid.some((s) => s.from < to && s.to > from)) continue;
+      while (next < solid.length && solid[next].to <= from) next++;
+      if (from >= to || (next < solid.length && solid[next].from < to)) continue;
       const before = past(from, endsAt);
       // An image is drawn on a line of its own, and hides the spaces after it.
       if (images.has(before)) continue;
       const leads = before <= lineStart;
       if (leads && item && line !== markLine) continue;
-      if (
-        leads ||
-        shown[before - 1] === ' ' ||
-        shown[before - 1] === '\t' ||
-        past(to, startsAt) >= lineEnd
-      )
+      if (leads || isSpace(before - 1) || past(to, startsAt) >= lineEnd)
         out.push({ name: 'Space', from, to, text: '' });
       else if (doc[from] !== ' ') out.push({ name: 'Space', from, to, text: ' ' });
       else if (to - from > 1) out.push({ name: 'Space', from: from + 1, to, text: '' });

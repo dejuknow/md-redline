@@ -120,9 +120,65 @@ function anyComment(cx: InlineContext, next: number, pos: number): number {
   return end < 0 ? -1 : cx.addElement(cx.elt('Comment', pos, end + 3 + cx.offset));
 }
 
-/** An inline link's address and title, from its `(`; either may be left out. */
-const RESOURCE =
-  /\(\s*(<[^<>\n]*>|(?!<)(?:[^\s()\\]|\\.|\\|\([^\s()]*\))+)?(?:\s*(?<=[\s(])("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?\s*\)/sy;
+interface Resource {
+  url: { from: number; to: number } | null;
+  title: { from: number; to: number } | null;
+  /** Past its `)`. */
+  end: number;
+}
+
+/**
+ * An inline link's address and title, from its `(` at `open`; either may be
+ * left out. Read a character at a time: a pattern for the escapes and nested
+ * parentheses can take time without end over a link that is not finished.
+ */
+export function resourceAt(text: string, open: number): Resource | null {
+  if (text[open] !== '(') return null;
+  const space = (at: number) => {
+    while (at < text.length && /[ \t\r\n]/.test(text[at])) at++;
+    return at;
+  };
+  const from = space(open + 1);
+  let at = from;
+  let url: Resource['url'] = null;
+  if (text[at] === '<') {
+    for (at++; text[at] !== '>'; at++) {
+      if (at >= text.length || text[at] === '\n' || text[at] === '<') return null;
+      if (text[at] === '\\') at++;
+    }
+    at++;
+    url = { from, to: at };
+  } else {
+    let depth = 0;
+    for (; at < text.length && !/[\s\p{Cc}]/u.test(text[at]); at++) {
+      const ch = text[at];
+      if (ch === '\\' && /[!-/:-@[-`{-~]/.test(text[at + 1] ?? '')) at++;
+      else if (ch === '(') {
+        // micromark's limit, too.
+        if (++depth > 32) return null;
+      } else if (ch === ')' && --depth < 0) break;
+    }
+    if (depth > 0) return null;
+    if (at > from) url = { from, to: at };
+  }
+  let title: Resource['title'] = null;
+  const start = space(at);
+  const close = url && start > at && { '"': '"', "'": "'", '(': ')' }[text[start]];
+  if (close) {
+    let end = start + 1;
+    for (; end < text.length && text[end] !== close; end++) {
+      if (text[end] === '\\') end++;
+      else if (close === ')' && text[end] === '(') return null;
+    }
+    if (end >= text.length) return null;
+    title = { from: start, to: end + 1 };
+  }
+  const end = space(title ? title.to : at);
+  return text[end] === ')' ? { url, title, end: end + 1 } : null;
+}
+
+/** How much text is searched for the end of a link's. */
+const LINK_TEXT = 2000;
 
 /**
  * A link whose text holds brackets of its own. Lezer makes a link of the
@@ -136,44 +192,38 @@ function bracketedLink(cx: InlineContext, next: number, pos: number): number {
   if (next !== 91 /* [ */) return -1;
   const { text, offset } = cx;
   const from = pos - offset;
-  let depth = 0;
+  const limit = Math.min(text.length, from + LINK_TEXT);
+  const open: number[] = [];
   let nested = false;
   let close = -1;
-  for (let at = from; at < text.length; at++) {
+  for (let at = from; at < limit && close < 0; at++) {
     const ch = text[at];
     if (ch === '`' || ch === '<') return -1;
     if (ch === '\\') at++;
     else if (ch === '[') {
-      if (++depth > 1) nested = true;
+      nested ||= open.length > 0;
+      open.push(at);
     } else if (ch === ']') {
-      if (--depth === 0) {
-        close = at;
-        break;
-      }
-      if (/[([]/.test(text[at + 1] ?? '')) return -1;
+      const start = open.pop()!;
+      if (!open.length) close = at;
+      // An image is no link, and may sit in one's text.
+      else if (text[start - 1] !== '!' && resourceAt(text, at + 1)) return -1;
     }
   }
-  if (close < 0 || !nested) return -1;
-  RESOURCE.lastIndex = close + 1;
-  const m = RESOURCE.exec(text);
-  if (!m) return -1;
+  const resource = close < 0 || !nested ? null : resourceAt(text, close + 1);
+  if (!resource) return -1;
+  const { url, title, end } = resource;
+  const part = (name: string, at: { from: number; to: number } | null) =>
+    at ? [cx.elt(name, offset + at.from, offset + at.to)] : [];
   const mark = (at: number) => cx.elt('LinkMark', offset + at, offset + at + 1);
-  const end = close + 1 + m[0].length;
-  // A part of the resource, found from its end: the title is the last of it.
-  const part = (name: string, source: string | undefined, before: number) => {
-    if (!source) return [];
-    const at = offset + text.lastIndexOf(source, before - source.length);
-    return [cx.elt(name, at, at + source.length)];
-  };
-  const title = part('LinkTitle', m[2], end - 1);
   return cx.addElement(
     cx.elt('Link', pos, offset + end, [
       mark(from),
       ...cx.parser.parseInline(text.slice(from + 1, close), pos + 1),
       mark(close),
       mark(close + 1),
-      ...part('URL', m[1], m[2] ? title[0].from - offset : end - 1),
-      ...title,
+      ...part('URL', url),
+      ...part('LinkTitle', title),
       mark(end - 1),
     ]),
   );

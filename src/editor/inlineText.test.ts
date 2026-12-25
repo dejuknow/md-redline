@@ -160,6 +160,7 @@ it('marks a reference whole where a comment or a search takes it in', () => {
   for (const [doc, query, cls, whole] of [
     ['A &amp; B', '&', 'search-highlight', '&'],
     ['R&amp;D x', 'r&d', 'search-highlight', 'R&D'],
+    ['x&#32;y', 'x y', 'search-highlight', 'x y'],
     ['x &lt;b', '<b', 'search-highlight', '<b'],
     [`A ${marker}R&amp;D B`, '', 'comment-highlight', 'R&D'],
   ]) {
@@ -232,6 +233,8 @@ describe('syntax the reading view takes and lezer does not', () => {
       '[[1]](a\\)b), [[1]](<a) and [[1]](http://a.b"t")',
       '[note: [[1]](u) and [note http://example.com?a=1 x',
       '[a [[1]](u) b](v)',
+      '[see [x](not a link) here](/u) and [see [x](a) here](/u) and [![x](a)see [1]](u)',
+      '[[a][b] c](u) and [[1]](a(b(c))d) [[1]](a(b [[1]]("t") [[1]](a "b" c)',
       '[http://a.b/c](http://a.b/c) and [see http://a.b/c?d](http://a.b/c) [http://a.b?c]',
     ]) {
       expect(marked(doc, 'cm-md-link'), doc).toEqual(read(doc, 'a'));
@@ -250,6 +253,20 @@ describe('syntax the reading view takes and lezer does not', () => {
     expect(marked('a <!-- b -- c --> d', 'cm-md-html-comment-text')).toEqual(['<!-- b -- c -->']);
   });
 });
+
+it('reads long and unfinished source in no time', () => {
+  const link = '[a [b] c](';
+  const started = performance.now();
+  for (const text of [
+    link + '\\'.repeat(5000),
+    link + '('.repeat(5000),
+    link + 'u "' + '\\"'.repeat(5000),
+    '['.repeat(5000),
+  ])
+    expect(editing(text)).toHaveLength(1);
+  editing('a [x](/u)  b &#32; c\n'.repeat(1500));
+  expect(performance.now() - started).toBeLessThan(5000);
+}, 20_000);
 
 it('takes a line of any other space for text', () => {
   const v = make('one\n\u00a0\n\u2028\ntwo\n\nthree');

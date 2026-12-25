@@ -2,7 +2,7 @@ import { Facet, StateField, type EditorState, type Extension } from '@codemirror
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { markerRanges, type Span } from './comments';
 import { commentVisibility, hiddenCommentRanges } from './hiddenComments';
-import { inlineTexts } from './inlineText';
+import { characterReferences } from './inlineText';
 import { syntaxTree } from '@codemirror/language';
 
 export interface SearchConfig {
@@ -90,12 +90,7 @@ function build(state: EditorState, cfg: SearchConfig): SearchState {
   // Nor a match in a comment the reading view hides, which it cannot find.
   const skip = [...markerRanges(text), ...hiddenCommentRanges(state)];
   skip.sort((a, b) => a.from - b.from);
-  const matches = findMatches(
-    text,
-    cfg.query,
-    skip,
-    inlineTexts(state).filter((t) => t.name === 'Entity'),
-  );
+  const matches = findMatches(text, cfg.query, skip, characterReferences(state));
   const decos = Decoration.set(
     matches.map((s, i) =>
       Decoration.mark(

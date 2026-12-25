@@ -54,6 +54,9 @@ function headingText(state: EditorState, node: SyntaxNode): string {
   const skip: Swap[] = [];
   syntaxRanges(state, node, skip);
   skip.sort((a, b) => a[0] - b[0]);
+  // A setext heading's underline is a line of its own below the text.
+  const underline = node.name.startsWith('Setext') ? node.getChild('HeaderMark') : null;
+  const end = underline ? underline.from : node.to;
   let out = '';
   let cursor = node.from;
   for (const [from, to, text = ''] of skip) {
@@ -61,9 +64,8 @@ function headingText(state: EditorState, node: SyntaxNode): string {
     if (from >= cursor) out += text;
     cursor = Math.max(cursor, to);
   }
-  out += state.sliceDoc(cursor, node.to);
-  // A setext heading's underline is the second line; drop it.
-  return out.split('\n')[0].trim();
+  if (cursor < end) out += state.sliceDoc(cursor, end);
+  return out.trim();
 }
 
 /** Headings in document order with the same ids the other views produce. */
