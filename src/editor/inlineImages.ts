@@ -11,8 +11,8 @@ import { createCommentMarkerRegex } from '../lib/comment-parser';
  * Images drawn inside a line of the editor, as the reading view draws them:
  * a markdown image anywhere in the text (mid-sentence, inside a link as a
  * badge, in a heading, a list item or a quote) and an HTML `<img>` tag, inline
- * or as an HTML block that is only the tag. A paragraph that is only a
- * markdown image is a block widget (blockWidgets.ts); tables draw theirs in
+ * or as an HTML block that is only the tag. A top-level paragraph that is only
+ * a markdown image is a block widget (blockWidgets.ts); tables draw theirs in
  * the grid. The element is the one the reading view's pipeline makes from the
  * same source (rewriteLocalUrls resolves a relative `src` against the open
  * file, rehype-sanitize and DOMPurify keep the same attributes), so it takes
@@ -188,6 +188,13 @@ export function imageEdgeFlush(
   const to = doc.lineAt(block.to).number;
   const quoted = hasQuote(block);
   const { hidden, top: undrawn } = pageTop(state);
+  const only = block.firstChild;
+  // A block widget (blockWidgets.ts), which takes no padding of its own.
+  const lone =
+    block.parent?.name === 'Document' &&
+    only?.name === 'Image' &&
+    only.from === block.from &&
+    only.to === block.to;
   // Whether a block right against this one, or against what it opens or
   // closes, has its gap drawn between them.
   const against = (dir: 1 | -1) => {
@@ -198,10 +205,19 @@ export function imageEdgeFlush(
       beside = sibling(n, dir);
     }
     if (!beside) return dir < 0 && n !== block;
-    // A diagram draws no gap, and two paragraphs touch only through a review
-    // marker, which makes them one.
-    const info = beside.name === 'FencedCode' && beside.getChild('CodeInfo');
-    if (info && state.sliceDoc(info.from, info.to).trim() === 'mermaid') return false;
+    // Nothing draws one between two widgets, or below a quote.
+    if (lone) {
+      const info = beside.name === 'FencedCode' && beside.getChild('CodeInfo');
+      if (info && state.sliceDoc(info.from, info.to).trim() === 'mermaid') return false;
+      if (beside.name === 'Table' || (dir < 0 && beside.name === 'Blockquote')) return false;
+    }
+    // A later paragraph of an item is passed over as the item's own text, but
+    // under a quote or code (baseKindOf), a heading or a rule.
+    if (dir < 0 && n === block && block.parent?.name === 'ListItem')
+      return /^(ListMark|Blockquote|FencedCode|CodeBlock|.*Heading\d|HorizontalRule)$/.test(
+        beside.name,
+      );
+    // Two paragraphs touch only through a review marker, which makes them one.
     if (beside.name === 'CommentBlock') {
       const line = doc.lineAt(beside.from);
       return !hidden.has(line.number) && !MARKER_GONE_LINE.test(line.text);

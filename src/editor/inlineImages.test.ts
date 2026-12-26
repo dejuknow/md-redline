@@ -456,6 +456,26 @@ describe('images in a line', () => {
     v.destroy();
   });
 
+  it('gives such a quote each curly quote once, when it has text there too', () => {
+    const glyphs = (doc: string) => {
+      const v = make(doc);
+      const n = ['open', 'close'].map(
+        (side) => v.contentDOM.querySelectorAll(`.cm-md-quote-${side}`).length,
+      );
+      v.destroy();
+      return n;
+    };
+    expect(glyphs('> Text ![a](x.png)\n\nEnd.')).toEqual([1, 1]);
+    expect(glyphs('> ![a](x.png) text\n\nEnd.')).toEqual([1, 1]);
+    expect(glyphs('> ![a](x.png) text ![b](x.png)\n\nEnd.')).toEqual([1, 1]);
+  });
+
+  it('draws an image whose source runs over two lines, in a list item too', () => {
+    const v = make('- one\n\n  ![a\n  b](x.png)\n\n- two\n\nEnd.');
+    expect(v.contentDOM.querySelectorAll('.cm-md-block-image img')).toHaveLength(1);
+    v.destroy();
+  });
+
   it('draws an image in a list item in its line, its margin in the gap below', () => {
     const v = make('- one\n\n  ![a](x.png)\n- ![b](x.png)\n- two\n\nEnd.');
     const lines = v.contentDOM.querySelectorAll<HTMLElement>('.cm-line');

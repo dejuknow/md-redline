@@ -636,8 +636,10 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         if (
           img &&
           // One in a list item or a quote is drawn in its line, which has the
-          // item's inset and the quote's rule (inlineImages.ts).
-          n.node.parent?.name === 'Document' &&
+          // item's inset and the quote's rule (inlineImages.ts), unless its
+          // source runs over two lines.
+          (n.node.parent?.name === 'Document' ||
+            state.doc.lineAt(n.from).number < state.doc.lineAt(n.to).number) &&
           img.name === 'Image' &&
           img.from === n.from &&
           img.to === n.to &&
