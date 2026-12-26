@@ -2678,6 +2678,9 @@ or dropped.
   moves its text into a new node, and a live Range with an end inside it would
   be pulled back to the match's start. Diagram labels (SVG `<text>`) still get
   inline styles, applied before the search pass so search rects draw over them.
+  A match there is a `<tspan>` with a box behind it (`search-highlight.ts`),
+  as SVG text holds no `<mark>`: words inside one are not drawn. A phrase is
+  found across the rows of a wrapped label (`searchedText`).
 - **The CSS.** The highlight sets only a fill, no color: a highlight's color
   reaches every element in its range and would flatten code tokens, bold and
   links to one ink. A search match inside the selection keeps its own fill,
@@ -4975,13 +4978,16 @@ marks what the reading view marks: `search.ts` reads the text as it is drawn
 (a word with bold in the middle of it is one, over a comment's marker too), and
 a match in a table or a block of HTML is painted on the drawing with that view's
 own highlighter (`searchMarks.ts`), the table staying a grid that can be edited.
+In a diagram every match in a label is painted; the active match is one in the
+source, and `labelOfMatch` finds the label that shows it.
 A step to a match puts it in the middle of the page as that view does
 (`jumpToMatch`). The editor also searches the source the page does not show (a
 link URL, an image path, a heading's hashes, though not the inside of an HTML
 tag in text; `Match.shown` is false), so its
 count can be higher: the active one in a drawn block opens the block's source,
-as does one in a closed `<details>` (`openMatch`). A diagram's labels are not
-marked, and a match in its source opens it. Marker bodies are in neither count. Card clicks in both
+as does one in a closed `<details>` (`openMatch`), and one in a diagram that no
+label shows (a node's id, a keyword) or that Mermaid spells differently from its
+source (`#amp;`, bold). Marker bodies are in neither count. Card clicks in both
 views go through `handleSidebarActivate` (`useComments.ts`), which calls the
 active view's `scrollToComment`.
 
@@ -5590,7 +5596,8 @@ Architecture, all under `src/editor/`:
   for, hidden marks and comment markers as nothing; a marker in a code block
   is text), then in the hidden source. The raw view's editor, with no
   language, matches the source and skips a match that reaches into a marker.
-- `searchMarks.ts`: the same highlights painted on drawn tables and HTML.
+- `searchMarks.ts`: the same highlights painted on drawn tables, diagrams and
+  HTML.
 - `headings.ts`: extracts headings from the syntax tree with the same text
   and ids the rendered view produces (no link tail, no image, an undefined
   reference's brackets kept), those written as HTML included, plus the

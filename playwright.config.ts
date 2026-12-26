@@ -47,6 +47,8 @@ export default defineConfig({
         'handoff-clipboard.spec.ts',
         // The code block copy button: a clipboard write beside a live selection.
         'code-copy.spec.ts',
+        // Find in a diagram: boxes measured from SVG text.
+        'find-in-diagrams.spec.ts',
         // Go to line: WebKit puts the caret before the prefilled `:`.
         'go-to-line.spec.ts',
         // Tab dragging: the desktop app draws its strip in WebKit.

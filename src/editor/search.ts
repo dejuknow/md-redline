@@ -120,7 +120,8 @@ export function findMatches(
   return [...shown, ...rest.map((m) => ({ ...m, shown: false }))].sort((a, b) => a.from - b.from);
 }
 
-/** Drawn as a diagram, whose labels are not marked. */
+/** Drawn as a diagram, whose labels are matched as they are drawn
+ *  (searchMarks.ts). */
 function isDiagram(state: EditorState, fence: SyntaxNode | null): boolean {
   const info = fence?.getChild('CodeInfo');
   return !!info && state.sliceDoc(info.from, info.to).trim() === 'mermaid';

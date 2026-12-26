@@ -837,7 +837,12 @@ function goToMatch(view: EditorView, hit: Match): void {
     if (drawn) view.dispatch({ selection: { anchor: hit.from }, effects: openMatch.of(hit.from) });
     return drawn;
   };
-  if (!hit.shown) open();
+  // A diagram may have a label that shows it, which only its drawing tells.
+  let diagram = false;
+  view.state.field(blockWidgetsField).between(hit.from, hit.from, (_from, to, { spec }) => {
+    if (hit.from < to && spec.widget.kind === 'mermaid') diagram = true;
+  });
+  if (!hit.shown && !diagram) open();
   jumpToMatch(view, hit.from, () => {
     if (open()) jumpToMatch(view, hit.from, () => {});
   });

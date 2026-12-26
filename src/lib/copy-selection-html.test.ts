@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { buildNativeCopyFlavors, buildRangeHtml } from './copy-selection-html';
+import { highlightSearchMatches } from './search-highlight';
 
 function mount(html: string): HTMLElement {
   const container = document.createElement('div');
@@ -444,6 +445,19 @@ describe('buildRangeHtml', () => {
     expect(html).not.toContain('<mark');
     expect(html).toContain('flagged');
     expect(html).toContain('found');
+  });
+
+  it("leaves out what the search draws in a diagram's label", () => {
+    const container = mount(
+      '<p>See</p><svg><g><text><tspan>Plant apple trees</tspan></text></g></svg><p>end</p>',
+    );
+    const range = document.createRange();
+    range.selectNodeContents(container);
+    const plain = buildRangeHtml(range, container);
+    expect(highlightSearchMatches(container, 'apple', 0, false)).toBe(1);
+    expect(container.querySelector('tspan tspan[data-search-active]')?.textContent).toBe('apple');
+    range.selectNodeContents(container);
+    expect(buildRangeHtml(range, container)).toBe(plain);
   });
 
   it('unwraps the resolved trace marks too', () => {

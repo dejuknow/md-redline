@@ -22,7 +22,7 @@ import {
   type MermaidResult,
 } from '../hooks/useMermaidRenderer';
 import { collectVisibleTextNodes } from '../lib/visible-text';
-import { highlightSearchMatches, scrollMarkToCenter } from '../lib/search-highlight';
+import { ACTIVE_MATCH, highlightSearchMatches, scrollMarkToCenter } from '../lib/search-highlight';
 import {
   applyMermaidHighlightStyles,
   applyMermaidSvgTextHighlight,
@@ -1080,7 +1080,7 @@ export const MarkdownViewer = memo(
         );
         if (reportJump && count > 0) {
           searchJumpCb.current?.();
-          const active = container.querySelector('mark[data-search-active]');
+          const active = container.querySelector(ACTIVE_MATCH);
           if (active) scrollMarkToCenter(container, active);
         }
         searchCountCb.current?.(count);

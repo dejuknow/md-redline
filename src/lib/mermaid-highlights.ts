@@ -61,7 +61,7 @@ interface BBox {
 /** Compute the bbox of characters [start, end) within an SVG text element
  *  using SVGTextContentElement APIs. Returns null if the range is invalid
  *  or the browser can't resolve character extents (e.g. offscreen). */
-function getSvgCharRangeBBox(el: SVGElement, start: number, end: number): BBox | null {
+export function getSvgCharRangeBBox(el: SVGElement, start: number, end: number): BBox | null {
   const text = el as unknown as SVGTextContentElement;
   if (typeof text.getNumberOfChars !== 'function') return null;
   let nChars: number;
@@ -94,6 +94,21 @@ function getSvgCharRangeBBox(el: SVGElement, start: number, end: number): BBox |
   return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
 }
 
+/** The SVG <text> `el`, or the <switch> it is in: that draws only the first
+ *  thing in it, so nothing can be put beside the text there. */
+export function svgTextSlot(el: Element): Element {
+  return el.closest('switch') ?? el;
+}
+
+/** Puts `rect`, measured in the text's own space, right behind the SVG <text>
+ *  `el`, turned as a slanted label is. */
+export function insertBehindSvgText(el: Element, rect: SVGRectElement): void {
+  const transform = el.getAttribute('transform');
+  if (transform) rect.setAttribute('transform', transform);
+  const before = svgTextSlot(el);
+  before.parentNode?.insertBefore(rect, before);
+}
+
 /** Style an SVG <text> element as commented and draw a highlight rect over
  *  a specific character range (or the whole element if no range is supplied).
  *
@@ -122,7 +137,7 @@ export function applyMermaidSvgTextHighlight(
   // the visual highlight is entirely carried by the sibling <rect>.
   el.style.cursor = 'pointer';
 
-  const parent = el.parentNode as SVGElement | null;
+  const parent = svgTextSlot(el).parentNode;
   if (!parent || !('getBBox' in el)) return;
 
   // Belt-and-suspenders: remove any stale highlight from a previous pass
@@ -180,7 +195,7 @@ export function applyMermaidSvgTextHighlight(
     'style',
     `fill: ${accent} !important; fill-opacity: ${active ? 0.2 : 0.12} !important; stroke: none !important;`,
   );
-  parent.insertBefore(bg, el);
+  insertBehindSvgText(el, bg);
 
   const underlineThickness = active ? 2.5 : 2;
   const underline = document.createElementNS(SVG_NS_HIGHLIGHT, 'rect');
@@ -195,5 +210,5 @@ export function applyMermaidSvgTextHighlight(
     'style',
     `fill: ${accent} !important; fill-opacity: 1 !important; stroke: none !important;`,
   );
-  parent.insertBefore(underline, el);
+  insertBehindSvgText(el, underline);
 }

@@ -58,7 +58,11 @@ import { useSelection } from '../hooks/useSelection';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
 import { commentsForDiagram, orderThreadsBySvgPosition } from '../lib/mermaid-diagram-comments';
-import { applyMermaidSvgTextHighlight, getMermaidHighlightTheme } from '../lib/mermaid-highlights';
+import {
+  applyMermaidSvgTextHighlight,
+  getMermaidHighlightTheme,
+  svgTextSlot,
+} from '../lib/mermaid-highlights';
 import './MermaidFullscreenModal.css';
 
 export interface MermaidFullscreenModalProps {
@@ -401,7 +405,7 @@ export function MermaidFullscreenModal({
     let chosenId = idList[0];
     if (idList.length > 1) {
       const textId = labeled.getAttribute('data-mdr-highlight-id');
-      const parent = labeled.parentNode as Element | null;
+      const parent = svgTextSlot(labeled).parentNode;
       if (textId && parent) {
         const rects = parent.querySelectorAll<SVGRectElement>(
           `.mermaid-svg-text-highlight-bg[data-mdr-highlight-for^="${textId}-"]`,

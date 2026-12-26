@@ -7,6 +7,7 @@
  * the rich flavor independent of whether (or how) the highlight paints.
  */
 
+import { clearSearchMatches } from './search-highlight';
 import { SELECTED_CHIP_ATTR } from './selection-mark';
 
 /** Highlight wrappers the app paints. None of them are document content. */
@@ -17,6 +18,7 @@ const APP_MARK_SELECTOR =
 const LIST_TAGS = new Set(['UL', 'OL']);
 
 function unwrapAppMarks(root: DocumentFragment | HTMLElement): void {
+  clearSearchMatches(root);
   for (const mark of Array.from(root.querySelectorAll(APP_MARK_SELECTOR))) {
     const parent = mark.parentNode;
     if (!parent) continue;

@@ -25,6 +25,7 @@ import { useDraftSession, type DraftView } from './hooks/useDraftSession';
 import { useDraftDiscardUndo } from './hooks/useDraftDiscardUndo';
 import { DraftSaveNotice } from './components/DraftSaveNotice';
 import { sameDraftRailViews } from './lib/draft-rail-views';
+import { ACTIVE_MATCH } from './lib/search-highlight';
 import { smoothScrollTo } from './lib/smooth-scroll';
 import { composerAnchorViewportTop } from './lib/anchor-measure';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
@@ -4652,9 +4653,7 @@ export default function App() {
   // "1 of N" pointing off-screen, so the match wins.
   const searchHoldsScroll = useCallback(
     () =>
-      showSearch &&
-      searchQuery !== '' &&
-      containerRef.current?.querySelector('mark[data-search-active]') != null,
+      showSearch && searchQuery !== '' && containerRef.current?.querySelector(ACTIVE_MATCH) != null,
     [showSearch, searchQuery],
   );
   // The block a pending link jump lands on in the document now on screen, or

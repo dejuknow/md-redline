@@ -27,7 +27,7 @@ import { isUndefinedReference } from './linkRefs';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
 import { openedMatch } from './search';
-import { searchMarks } from './searchMarks';
+import { paintSearch, searchMarks } from './searchMarks';
 import {
   detailsToggled,
   HtmlIslandWidget,
@@ -46,6 +46,7 @@ import {
   getMermaidHighlightTheme,
   MERMAID_SVG_HIGHLIGHT_BG_CLASS,
 } from '../lib/mermaid-highlights';
+import { clearSearchMatches } from '../lib/search-highlight';
 import { arrowLine } from './blockGaps';
 import {
   imageEdgeFlush,
@@ -379,6 +380,18 @@ function paintDiagram(view: EditorView, dom: HTMLElement) {
     el.classList.remove('mermaid-comment-highlight', 'mermaid-comment-highlight-active');
     el.style.cursor = '';
   }
+  // Under the search's highlights, as in the reading view.
+  clearSearchMatches(svg);
+  paintAnchors(view, svg, fence, anchors);
+  paintSearch(view, dom);
+}
+
+function paintAnchors(
+  view: EditorView,
+  svg: SVGSVGElement,
+  fence: { from: number },
+  anchors: ReturnType<typeof commentAnchorsIn>,
+) {
   if (anchors.length === 0) return;
   const theme = getMermaidHighlightTheme(getComputedStyle(document.documentElement));
   const labels = Array.from(svg.querySelectorAll<SVGElement>('text'));
