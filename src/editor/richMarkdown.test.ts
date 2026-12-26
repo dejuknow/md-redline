@@ -193,6 +193,24 @@ describe('editing block markers', () => {
     v.contentDOM.dispatchEvent(
       new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
     );
+  it('Backspace at the indent of a heading or rule in a list takes it out of one item', () => {
+    for (const [doc, at, line] of [
+      ['- a\n  - b\n\n    ### H\n\n    c', '###', '  ### H'],
+      ['- a\n  - b\n\n    ***\n\n    c', '***', '  ***'],
+      ['1. a\n   - b\n\n     ### H', '###', '   ### H'],
+      ['- a\n\n  ### H', '###', '### H'],
+      ['> - a\n>   - b\n>\n>     ### H', '###', '>   ### H'],
+    ]) {
+      const v = make(doc);
+      const from = doc.indexOf(at);
+      v.dispatch({ selection: { anchor: from }, effects: setFocus.of(true) });
+      const number = v.state.doc.lineAt(from).number;
+      press(v, 'Backspace');
+      expect(v.state.doc.line(number).text).toBe(line);
+      expect(v.state.selection.main.head).toBe(v.state.doc.line(number).from + line.indexOf(at));
+      v.destroy();
+    }
+  });
   it('Backspace at a heading text start peels one level, then removes the marker', () => {
     const v = make('## Title');
     v.dispatch({ effects: setFocus.of(true), selection: { anchor: 3 } });

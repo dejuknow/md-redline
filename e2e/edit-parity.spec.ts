@@ -556,6 +556,13 @@ const IMAGES: ParityCase[] = [false, true].flatMap((keepLineBreaks) => {
         '>',
         '> ![one](photo.png)',
         '',
+        '> Text.',
+        '>',
+        '> ```',
+        '> code',
+        '> ```',
+        '![one](photo.png)',
+        '',
         'The end.',
         '',
       ].join('\n'),
@@ -611,6 +618,21 @@ test('a list number keeps clear of its text, whatever its length', async ({ page
   expect(gaps).toHaveLength(2);
   expect(gaps[0]).toBeGreaterThan(5);
   expect(gaps[1]).toBe(gaps[0]);
+});
+
+test('markers of lists that open on one line stand a level apart beside an image', async ({
+  page,
+}) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  await openForReading(page, { name: '', doc: 'Text.\n\n- - - - - ![one](photo.png)\n\nEnd.\n' });
+  await openForEditing(page);
+  const lefts = await editor(page)
+    .locator('.cm-line:has(img.cm-md-image) .cm-md-bullet')
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().left));
+  expect(lefts).toHaveLength(5);
+  const steps = lefts.slice(1).map((left, i) => Math.round(left - lefts[i]));
+  expect(steps[0]).toBeGreaterThan(20);
+  expect(new Set(steps).size).toBe(1);
 });
 
 // It is drawn with no height, over the list it holds.

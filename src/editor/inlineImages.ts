@@ -205,11 +205,11 @@ export function imageEdgeFlush(
       beside = sibling(n, dir);
     }
     if (!beside) return dir < 0 && n !== block;
-    // Nothing draws one between two widgets, or below a quote.
+    // Nothing draws one between two widgets.
     if (lone) {
       const info = beside.name === 'FencedCode' && beside.getChild('CodeInfo');
       if (info && state.sliceDoc(info.from, info.to).trim() === 'mermaid') return false;
-      if (beside.name === 'Table' || (dir < 0 && beside.name === 'Blockquote')) return false;
+      if (beside.name === 'Table') return false;
     }
     // A later paragraph of an item is passed over as the item's own text, but
     // under a quote or code (baseKindOf), a heading or a rule.

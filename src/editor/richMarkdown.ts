@@ -1575,8 +1575,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const insets = new Map<number, number>();
   const insetOf = (pos: number) => insets.get(state.doc.lineAt(pos).number) ?? 0;
   // The indents hidden at the start of nested code lines.
-  const hideLead = ({ from, to }: Lead) => {
-    const deco = Decoration.replace({}).range(from, to);
+  // Backspace after one deletes from `out`, or all of it (deleteMarker).
+  const hideLead = ({ from, to }: Lead, out = from) => {
+    const deco = Decoration.replace({ out }).range(from, to);
     decos.push(deco);
     atomic.push(deco);
   };
@@ -1586,6 +1587,15 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const setIn = (node: SyntaxNode) => {
     const { items, quoted } = itemsAround(node);
     if (!items) return;
+    // Backspace takes it out of its innermost item only: to where the text of
+    // the item around that one starts.
+    let item: SyntaxNode | null = node.parent;
+    while (item && item.name !== 'ListItem') item = item.parent;
+    item = item?.parent?.parent ?? null;
+    const mark = item?.name === 'ListItem' ? item.getChild('ListMark') : null;
+    const outer = mark ? mark.to + 1 - state.doc.lineAt(mark.from).from : 0;
+    const hide = (line: Line, from: number, to: number) =>
+      hideLead({ from, to }, line.from + outer < to ? Math.max(from, line.from + outer) : from);
     const end = state.doc.lineAt(node.to).number;
     for (let ln = state.doc.lineAt(node.from).number; ln <= end; ln++) {
       const line = state.doc.line(ln);
@@ -1600,10 +1610,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         if (inner > 0) addLineStyle(line.from, `--mdr-quote-item: ${inner}`);
         // (On the first line the indent is between marks, hidden with them.)
         if (line.from > node.from && lead[2] && text < line.to)
-          hideLead({ from: text - lead[2].length, to: text });
+          hide(line, text - lead[2].length, text);
         continue;
       }
-      if (text > line.from && text < line.to) hideLead({ from: line.from, to: text });
+      if (text > line.from && text < line.to) hide(line, line.from, text);
       insets.set(ln, items);
       addLineStyle(line.from, `--mdr-inset: ${items}`);
       addLineClass(line.from, 'cm-md-inset');
@@ -3166,6 +3176,14 @@ function tightGap(
     );
   if (prev.t === 'text' || prev.t === 'h' || prev.t === 'hr')
     return { side: 'above', style: `padding-bottom: ${rest}` };
+  // A widget below a quote takes no padding: a border, outside its rule.
+  if (prev.t === 'quote' && (next.t === 'mermaid' || next.t === 'table' || next.t === 'image'))
+    return {
+      side: 'above',
+      style: prevClasses.includes('cm-md-fence-hidden')
+        ? fenceEdge('bottom', rest, prevClasses)
+        : `border-bottom: max(0px, calc(${rest} - ${edgeExtra(prev, prevClasses, 'bottom')})) solid transparent`,
+    };
   // Below the box, room on its last line that the tint leaves out. Not a
   // border: browsers round those to whole pixels.
   if (prev.t === 'frontmatter') return { side: 'above', style: `--mdr-frontmatter-gap: ${rest}` };
@@ -3587,7 +3605,7 @@ function addContextClasses(
   for (const r of replaced) {
     if (r.kind !== 'image') continue;
     // A paragraph that is only an image (blockWidgets.ts): its margins.
-    let block: SyntaxNode | null = syntaxTree(state).resolveInner(r.to, -1);
+    let block: SyntaxNode | null = richTree(state).resolveInner(r.to, -1);
     while (block && block.name !== 'Paragraph') block = block.parent;
     if (!block) continue;
     const flush = imageEdgeFlush(state, block, true, true);
@@ -3802,6 +3820,8 @@ function addContextClasses(
   // The image margins the gap between lines `up` and `down` takes over: the
   // one at the bottom of the block that ends above it and the one at the top
   // of the block that starts below, past what neither draws.
+  let upRun = { from: 1, to: 0 };
+  let downRun = { from: 1, to: 0 };
   const gapImages = (up: number, down: number): string[] => {
     if (!hasImages) return [];
     const passed = (n: number) =>
@@ -3811,8 +3831,22 @@ function addContextClasses(
         MARKER_GONE_LINE.test(doc.line(n).text) ||
         kindOf(n).t === 'blank' ||
         classesAt(n).some((c) => /^cm-md-quote-(fold|gap)$/.test(c)));
-    while (passed(up)) up--;
-    while (passed(down)) down++;
+    // The lines come in order, so the last run passed over is most often the
+    // one asked for again.
+    if (up >= upRun.from && up <= upRun.to) up = upRun.from - 1;
+    else {
+      const to = up;
+      while (passed(up))
+        if (up === upRun.to) up = upRun.from - 1;
+        else up--;
+      upRun = { from: up + 1, to };
+    }
+    if (down >= downRun.from && down <= downRun.to) down = downRun.to + 1;
+    else {
+      const from = down;
+      while (passed(down)) down++;
+      downRun = { from, to: down - 1 };
+    }
     return [up < 1 ? undefined : imgBottom.get(visualLast(up)), imgTop.get(down)].filter(
       (m): m is string => !!m,
     );
@@ -4164,8 +4198,9 @@ function deleteMarker(view: EditorView, forward: boolean): boolean {
   if (!forward && stepOverImageGap(view)) return true;
   const atomic = plugin.atomic;
   let hit: { from: number; to: number } | null = null;
-  atomic.between(main.from, main.from, (from, to) => {
-    if (from < to && (forward ? from === main.from : to === main.from)) hit = { from, to };
+  atomic.between(main.from, main.from, (from, to, deco) => {
+    if (from < to && (forward ? from === main.from : to === main.from))
+      hit = { from: forward ? from : (deco.spec.out ?? from), to };
   });
   if (!hit) return false;
   const { from, to } = hit;

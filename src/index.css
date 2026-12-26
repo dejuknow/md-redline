@@ -2529,6 +2529,8 @@ body {
 /* (Items that open on one line, `- - `: each marker a level further out.) */
 .mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 1; }
 .mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 2; }
+.mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 3; }
+.mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 4; }
 /* The empty row a break leaves (after an image, or at a line's end). Generated,
    so it is no part of a selection's text. */
 .mdr-live-editor .cm-md-empty-row::after { content: '\200b'; }
