@@ -648,8 +648,8 @@ describe('createSessionSaver', () => {
       },
     });
     saver.schedule();
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(asyncWrites).toBe(1);
+    // Not a fixed wait: a busy machine can take longer than it to start.
+    await vi.waitFor(() => expect(asyncWrites).toBe(1));
 
     // The deck's stored result lands while the async write holds the older
     // snapshot; the durable save must not finish before that write has.

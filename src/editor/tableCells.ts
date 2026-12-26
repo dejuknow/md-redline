@@ -8,7 +8,7 @@ import {
   tableSource,
   tableSourceField,
 } from './tableCommands';
-import { searchConfig } from './search';
+import { paintSearch, unsearchedHtml } from './searchMarks';
 import { isApplePlatform } from '../lib/platform';
 import { DRAFT_MARK, draftField, draftSpansIn } from './drafts';
 import {
@@ -434,7 +434,7 @@ export function syncTableCells(dom: HTMLElement, html: string, source: string): 
       // column's alignment like the rest. A painted cell is compared by
       // what it rendered, so its highlights (and a selection made over
       // them) survive a redraw that changed nothing there.
-      const was = old.dataset[RENDERED] ?? old.innerHTML;
+      const was = old.dataset[RENDERED] ?? unsearchedHtml(old);
       if (old !== editing && was !== fresh.innerHTML) {
         old.innerHTML = fresh.innerHTML;
         delete old.dataset[RENDERED];
@@ -537,7 +537,7 @@ export function installTableCells(
    * punctuation when the rendered text has none), nearest where the offset
    * says. A cell is only touched when what it should show has changed.
    */
-  const paint = () => {
+  const paintComments = () => {
     if (!dom.isConnected) return;
     const state = view.state;
     let pos: number;
@@ -600,7 +600,7 @@ export function installTableCells(
           return;
         }
         if ((el.dataset[PAINTED] ?? '') === key) return;
-        const html = el.dataset[RENDERED] ?? el.innerHTML;
+        const html = el.dataset[RENDERED] ?? unsearchedHtml(el);
         el.innerHTML = html;
         delete el.dataset[RENDERED];
         delete el.dataset[PAINTED];
@@ -619,11 +619,13 @@ export function installTableCells(
     });
   };
 
+  const paint = () => {
+    paintComments();
+    // Inside the comments' highlights, as in the reading view.
+    paintSearch(view, dom);
+  };
+
   const open = (row: number, col: number, caret: Caret): boolean => {
-    // With a find query active the table shows its source wherever the
-    // selection lands (blockWidgets' shouldRevealTable), which would take
-    // the field away as soon as it opened; the caller opens the source.
-    if (view.state.facet(searchConfig).query !== '') return false;
     // A read-only editor (a file on its way to the Trash) opens no cell.
     if (view.state.readOnly) return false;
     const cell = cellAt(dom, row, col);
@@ -929,9 +931,6 @@ export function installTableCells(
    * caret into the table), so the drag's range is set by hand.
    */
   const press = (cell: HTMLElement, e: MouseEvent): boolean => {
-    // With a find query active the click opens the table's source instead
-    // (see open), which the caller does when this returns false.
-    if (view.state.facet(searchConfig).query !== '') return false;
     // A secondary press is the menu's (see contextmenu below), not a drag.
     if (e.button !== 0) return true;
     const { row, col } = position(cell);
@@ -1000,8 +999,8 @@ export function cellSelection(
  * A caret the editor puts in a table cell (arrowing in from the line above,
  * or a row or column command picked from the menu) opens that cell in the
  * grid, so the table never falls back to its source just because the caret
- * arrived from the keyboard. A cell holding HTML, a selection, or an active
- * search still opens the source, as blockWidgets' shouldReveal says.
+ * arrived from the keyboard. A cell holding HTML, a selection, or a match the
+ * grid does not show still opens the source, as blockWidgets' shouldReveal says.
  */
 export const tableCellRedirect = ViewPlugin.fromClass(
   class {
@@ -1020,7 +1019,6 @@ export const tableCellRedirect = ViewPlugin.fromClass(
       }
       if (!u.view.hasFocus) return;
       if (!(u.selectionSet || u.focusChanged)) return;
-      if (u.state.facet(searchConfig).query !== '') return;
       const at = cellSelection(u.state);
       if (!at) return;
       const view = u.view;

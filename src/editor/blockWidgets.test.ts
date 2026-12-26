@@ -6,7 +6,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { blockWidgets, blockWidgetsField, matchLabel, richContext } from './blockWidgets';
 import { focusField, setFocus } from './richMarkdown';
 import { commentLayer } from './comments';
-import { searchConfig } from './search';
+import { openMatch, searchConfig } from './search';
 
 const TABLE = '| a | b |\n|---|---|\n| 1 | 2 |';
 const MERMAID = '```mermaid\ngraph TD; A-->B\n```';
@@ -91,14 +91,16 @@ describe('blockWidgets', () => {
     expect(replacedSpans(v)).toHaveLength(1);
     v.destroy();
   });
-  // Control for the next test: same doc and selection, no search config and
-  // no focus effect, is exactly the "unfocused" case just above.
-  it('reveals the table when a search is active and the selection is inside it, with no focus effect', () => {
+  it('opens the table for a search match only when told nothing drawn shows it', () => {
     const v = make(`intro\n\n${TABLE}\n\nafter`, {}, [
       searchConfig.of({ query: 'a', activeIndex: 0 }),
     ]);
     v.dispatch({ selection: { anchor: 10 } });
+    expect(replacedSpans(v)).toHaveLength(1);
+    v.dispatch({ selection: { anchor: 10 }, effects: openMatch.of(10) });
     expect(replacedSpans(v)).toHaveLength(0);
+    v.dispatch({ selection: { anchor: 0 } });
+    expect(replacedSpans(v)).toHaveLength(1);
     v.destroy();
   });
   it('replaces a mermaid fence only when the map has its svg', () => {

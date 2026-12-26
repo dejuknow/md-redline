@@ -13,13 +13,14 @@ import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkGfm from 'remark-gfm';
-import { highlightSearchMatches, type TocHeading } from './MarkdownViewer';
+import type { TocHeading } from './MarkdownViewer';
 import {
   createFrontmatterRegex,
   getCommentMarkerRanges,
   MDR_MARKER_PREFIX,
 } from '../lib/comment-parser';
 import { uniqueSlugs } from '../lib/heading-slugs';
+import { highlightSearchMatches } from '../lib/search-highlight';
 import { smoothScrollTo } from '../lib/smooth-scroll';
 import { flashLineJumpTarget } from '../lib/jump-flash';
 import { pageCoverFor } from '../lib/pageCover';

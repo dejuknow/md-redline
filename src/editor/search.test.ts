@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { findMatches } from './search';
+import { EditorState } from '@codemirror/state';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { findMatches, searchConfig, searchExtension, searchField } from './search';
 import { markerRanges } from './comments';
 import { renderMarkdown } from '../markdown/pipeline';
-import { highlightSearchMatches } from '../components/MarkdownViewer';
+import { highlightSearchMatches, SEARCH_MARK } from '../lib/search-highlight';
 import { parseComments } from '../lib/comment-parser';
 
 const DOC = `# Login\n\nThe login form. LOGIN again.\n\n<!-- @comment{"id":"c","anchor":"form","text":"login is wrong here","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->form text`;
@@ -46,10 +48,17 @@ describe('findMatches', () => {
     const text = 'x' + marker + 'y';
     expect(findMatches(text, 'x<!--', markerRanges(text))).toEqual([]);
   });
+  it('marks the same words on the page past such a character', () => {
+    const div = document.createElement('div');
+    div.innerHTML = 'İ x and <mark class="search-highlight">own</mark>';
+    expect(highlightSearchMatches(div, 'x', 0, false)).toBe(1);
+    expect(div.querySelector(`mark[${SEARCH_MARK}]`)?.textContent).toBe('x');
+    expect(div.querySelectorAll(`mark[${SEARCH_MARK}]`)).toHaveLength(1);
+  });
   it('advances by the real match length, not the case-folded length', () => {
     const text = 'İİ';
     const m = findMatches(text, 'İ', []);
-    expect(m).toEqual([
+    expect(m).toMatchObject([
       { from: 0, to: 1 },
       { from: 1, to: 2 },
     ]);
@@ -68,5 +77,76 @@ describe('findMatches', () => {
     expect(hits('amp')).toEqual(['amp']);
     expect(hits('D <b> a')).toEqual(['D &lt;b&gt; a']);
     expect(hits('b')).toEqual(['b']);
+  });
+  it('reads the text as it is drawn, and the hidden source as well', () => {
+    const doc =
+      'A **cat**nap in [the cat](https://cat.example) `cat` <!-- @comment{"id":"1"} -->cat';
+    const at = (s: string, n = 0) => {
+      const from = doc.indexOf(s, n);
+      return { from, to: from + s.length, text: '' };
+    };
+    const close = at('](https://cat.example)');
+    const syntax = [at('**'), at('**', 5), at('[the'), close, at('`'), at('`', at('`').to)];
+    syntax[2].to = syntax[2].from + 1;
+    const hits = (q: string) =>
+      findMatches(doc, q, [at('<!-- @comment{"id":"1"} -->')], [], syntax).map((m) => [
+        doc.slice(m.from, m.to),
+        m.shown,
+      ]);
+    expect(hits('catnap')).toEqual([['cat**nap', true]]);
+    expect(hits('cat')).toEqual([
+      ['cat', true],
+      ['cat', true],
+      ['cat', false],
+      ['cat', true],
+      ['cat', true],
+    ]);
+    expect(hits('**')).toEqual([
+      ['**', false],
+      ['**', false],
+    ]);
+    // Over a comment's marker, which neither view shows.
+    expect(hits('cat cat cat')).toEqual([[doc.slice(doc.indexOf('cat]')), true]]);
+    expect(hits('comment')).toEqual([]);
+  });
+});
+
+describe('searchField', () => {
+  const shown = (doc: string, query: string) => {
+    const state = EditorState.create({
+      doc,
+      extensions: [
+        markdown({ base: markdownLanguage }),
+        searchConfig.of({ query, activeIndex: 0 }),
+        searchExtension(),
+      ],
+    });
+    return state.field(searchField).matches.map((m) => m.shown);
+  };
+  it('counts as shown what the page draws of a table or HTML, and no more', () => {
+    // Not a cell's padding.
+    expect(shown('| the plan | plan two |\n| - | - |\n| a | plan |', 'plan ')).toEqual([true]);
+    expect(shown('| a &amp; b |\n| - |\n| c |', 'a & b')).toEqual([true]);
+    expect(shown('<div>\n<style>.plan{}</style>\nplan plan</div>', 'plan')).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(
+      shown('<div>\n<!-- plan -->\nplan &amp; <b title="plan">plan</b></div>', 'plan'),
+    ).toEqual([true, true, true]);
+    expect(shown('<div>\n\n- a-b\n\n---\n\n</div>', '-')).toEqual([
+      false,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect(shown('| a <b title="plan">plan</b> |\n| - |\n| c |', 'plan')).toEqual([false, true]);
+    expect(shown('Some `two\nthree` here', 'two three')).toEqual([true]);
+    expect(shown('> Some `two\n> three` here', 'two three')).toEqual([true]);
+    // A diagram's labels are not marked.
+    expect(shown('```mermaid\ngraph LR; plan\n```', 'plan')).toEqual([false]);
+    expect(shown('```js\nplan\n```', 'plan')).toEqual([true]);
   });
 });

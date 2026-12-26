@@ -7,8 +7,8 @@ import { drawnTop, headingElement, type EditorHeading } from './headings';
 import { scrollerFor } from './scroller';
 
 /**
- * A jump to a heading (the outline, the section label) or to a comment (its
- * card): it glides there and lands as the reading view does. The editor only
+ * A jump to a heading (the outline, the section label), to a comment (its
+ * card) or to a match of the search: it glides there and lands as the reading view does. The editor only
  * guesses at the height of lines it has not drawn, and places what is in a
  * table or a block of raw HTML at the block's top. So it goes to a little short
  * of the place at once, where the lines on the way are drawn, and glides from
@@ -23,7 +23,11 @@ interface Jump {
    *  tall. */
   place(top: number, bottom: number, height: number, scrollEl: HTMLElement): number | null;
   /** CodeMirror's own scroll there, where nothing draws it. */
-  plain: { y: 'start' | 'nearest'; yMargin: number };
+  plain: { y: 'start' | 'nearest' | 'center'; yMargin: number };
+  /** Whether it is also brought into view in a table that scrolls sideways. */
+  sideways?: boolean;
+  /** Called where nothing draws it, CodeMirror having scrolled there. */
+  onMissing?: () => void;
   /** Told of a jump that takes the page away from here. */
   onAway?: () => void;
 }
@@ -88,6 +92,49 @@ export function jumpToComment(
   });
 }
 
+/** Whether `el` is in a closed `<details>`: it has a box there all the same. */
+function foldedAway(el: Element): boolean {
+  for (let d = el.closest('details'); d; d = d.parentElement?.closest('details') ?? null)
+    if (!d.open && el.closest('summary')?.parentElement !== d) return true;
+  return false;
+}
+
+/**
+ * Puts the search's active match, at `pos`, in the middle of the page, as the
+ * reading view does (lib/smooth-scroll.ts). `onMissing` is told when nothing
+ * shows it: it is in the source of a drawn block, or in a closed `<details>`.
+ */
+export function jumpToMatch(view: EditorView, pos: number, onMissing: () => void): void {
+  start(view, {
+    pos,
+    element: (v) =>
+      [...v.contentDOM.querySelectorAll('mark.search-highlight-active')].find(
+        (el) => el.getClientRects().length > 0 && !foldedAway(el),
+      ) ?? null,
+    place: (top, bottom, height, scrollEl) => {
+      const cover = pageCoverFor(scrollEl);
+      return cover + (height - cover) / 2 - (bottom - top) / 2;
+    },
+    plain: { y: 'center', yMargin: 5 },
+    sideways: true,
+    onMissing,
+  });
+}
+
+/** Brings `el` into view in the table or the HTML's own code it is in, when
+ *  that scrolls sideways. (The editor's own code: codeScroll.ts.) */
+function revealSideways(el: Element): void {
+  const box = el.closest('.cm-md-block .table-scroll__viewport, .cm-md-block pre');
+  if (!box || box.scrollWidth <= box.clientWidth) return;
+  const at = el.getBoundingClientRect();
+  const view = box.getBoundingClientRect();
+  const over = at.right - view.left - box.clientLeft - box.clientWidth;
+  const under = at.left - view.left - box.clientLeft;
+  // The nearest edge, as `scrollIntoView` does in the reading view.
+  const left = under < 0 ? under : over > 0 ? Math.min(over, under) : 0;
+  if (left) box.scrollBy({ left, behavior: 'smooth' });
+}
+
 const topOf = (el: Element, scrollEl: HTMLElement) =>
   drawnTop(el) - scrollEl.getBoundingClientRect().top;
 
@@ -109,7 +156,10 @@ export function jumps(scrollContainerRef: RefObject<HTMLElement | null> | undefi
         cancelAnimationFrame(this.frame);
         const scrollEl = scrollerFor(view.dom, scrollContainerRef);
         const el = jump?.pos === pos && jump.element(view);
+        if (!el && jump?.pos === pos && jump.onMissing)
+          this.frame = requestAnimationFrame(jump.onMissing);
         if (!el || !scrollEl) return false;
+        if (jump.sideways) revealSideways(el);
         const top = topOf(el, scrollEl);
         const height = scrollEl.clientHeight;
         const place = jump.place(top, top + el.getBoundingClientRect().height, height, scrollEl);
