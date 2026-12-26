@@ -2547,6 +2547,9 @@ body {
 /* The empty row a break leaves (after an image, or at a line's end). Generated,
    so it is no part of a selection's text. */
 .mdr-live-editor .cm-md-empty-row::after { content: '\200b'; }
+/* Spaces after a line separator (U+2028): none at the start of a row, for the
+   engine that breaks the line there. */
+.mdr-live-editor .cm-md-separator-space { white-space: normal; }
 /* The join a soft break draws as a space would open the row after a drawn
    image; the reading view drops that space. */
 .mdr-live-editor .cm-md-after-image .cm-md-soft-break { display: none; }

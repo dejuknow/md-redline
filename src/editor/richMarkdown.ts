@@ -1296,16 +1296,43 @@ class BreakWidget extends WidgetType {
  */
 function breakAt(state: EditorState, line: Line, pos: number): BreakWidget | null {
   if (!isBlank(line.text.slice(pos - line.from))) return new BreakWidget(false);
-  if (!state.facet(richContext).keepLineBreaks || line.number === state.doc.lines) return null;
-  const next = state.doc.line(line.number + 1);
-  const block = (at: number, side: -1 | 1) => {
-    let n: SyntaxNode | null = richTree(state).resolveInner(at, side);
-    while (n && !/^(Paragraph|Task|SetextHeading\d)$/.test(n.name)) n = n.parent;
-    return n;
-  };
-  const here = block(pos, -1);
-  return here && here.to > next.from ? new BreakWidget(true) : null;
+  if (!state.facet(richContext).keepLineBreaks) return null;
+  return runsOn(state, line, pos) ? new BreakWidget(true) : null;
 }
+
+/** Whether the text at `pos` on `line` goes on in the line below. */
+function runsOn(state: EditorState, line: Line, pos: number): boolean {
+  if (line.number === state.doc.lines) return false;
+  let n: SyntaxNode | null = richTree(state).resolveInner(pos, -1);
+  while (n && !/^(Paragraph|Task|SetextHeading\d)$/.test(n.name)) n = n.parent;
+  return !!n && n.to > state.doc.line(line.number + 1).from;
+}
+
+/**
+ * U+2028, a line separator, which text copied out of some notes apps has:
+ * one that ends its line, or one with the spaces after it. Safari's engine
+ * breaks the line at one. So with the line's own break after it the page has
+ * an empty row there, which a line of its own in the editor has not, and the
+ * spaces after one start a row, where the page draws none.
+ */
+const SEPARATOR = /\u2028(?:(?=[ \t]*$)|([ \t]+))/gm;
+const separators = new WeakMap<Text, { at: number; to: number }[]>();
+
+/** The separators of `doc` that need drawing: `to` is the end of the spaces
+ *  after one inside its line, or `at` for one that ends it. */
+function lineSeparators(doc: Text): { at: number; to: number }[] {
+  let found = separators.get(doc);
+  if (!found) {
+    found = [...doc.toString().matchAll(SEPARATOR)].map((m) => ({
+      at: m.index,
+      to: m[1] ? m.index + m[0].length : m.index,
+    }));
+    separators.set(doc, found);
+  }
+  return found;
+}
+const emptyRow = Decoration.mark({ class: 'cm-md-empty-row' });
+const separatorSpace = Decoration.mark({ class: 'cm-md-separator-space' });
 
 const drawnText = (t: InlineText): Range<Decoration> =>
   Decoration.replace(t.text ? { widget: new TextWidget(t.text) } : {}).range(t.from, t.to);
@@ -2509,6 +2536,16 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
       const widget = e.tag === 'br' ? breakAt(state, state.doc.lineAt(t.to), t.to) : null;
       decos.push(Decoration.replace(widget ? { widget } : {}).range(t.from, t.to));
     }
+  }
+
+  for (const { at, to } of lineSeparators(state.doc)) {
+    if (inReplaced(at)) continue;
+    const line = state.doc.lineAt(at);
+    if (to > at) {
+      if (!lineDecos.get(line.from)?.includes('cm-md-code'))
+        decos.push(separatorSpace.range(at + 1, to));
+    } else if (runsOn(state, line, at + 1) && !(joined ??= joinedLines(state)).has(line.number + 1))
+      decos.push(emptyRow.range(at, at + 1));
   }
 
   // The empty line the caret was just put on is drawn as the line it becomes

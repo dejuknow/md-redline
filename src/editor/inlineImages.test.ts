@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { EditorState } from '@codemirror/state';
+import { EditorState, type Extension } from '@codemirror/state';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { cursorCharLeft, cursorCharRight } from '@codemirror/commands';
@@ -14,6 +14,7 @@ import {
 } from './richMarkdown';
 import { blockWidgets, richContext } from './blockWidgets';
 import { commentLayer } from './comments';
+import { softBreaks } from './softBreaks';
 import { imageHtml, imageSpan } from './inlineImages';
 import { syntaxTree } from '@codemirror/language';
 
@@ -38,7 +39,7 @@ if (!Range.prototype.getBoundingClientRect) {
 
 const FILE = '/docs/spec/readme.md';
 
-function make(doc: string, keepLineBreaks = false) {
+function make(doc: string, keepLineBreaks = false, extra: Extension = []) {
   return new EditorView({
     state: EditorState.create({
       doc,
@@ -49,6 +50,7 @@ function make(doc: string, keepLineBreaks = false) {
         commentLayer(),
         blockWidgets(),
         richMarkdown(),
+        extra,
       ],
     }),
     parent: document.body,
@@ -444,6 +446,21 @@ describe('images in a line', () => {
     expect(rows('Text ![a](x.png)\\\nCaption.')[0]).toBe(1);
     expect(rows('![a](x.png) text  \nCaption.')[0]).toBe(0);
     expect(rows('Text  \n![a](x.png)\n\nEnd.')[0]).toBe(0);
+  });
+
+  it('draws the row a line separator before a kept break leaves', () => {
+    const rows = (doc: string, keep = true) => {
+      const v = make(doc, keep, softBreaks());
+      const n = v.contentDOM.querySelectorAll('.cm-md-empty-row').length;
+      expect(v.contentDOM.textContent).toBe(doc.replace(/\n/g, keep ? '' : ' '));
+      v.destroy();
+      return n;
+    };
+    expect(rows('One\u2028\ntwo\u2028\nthree\u2028')).toBe(2);
+    expect(rows('Mid\u2028dle\ntwo')).toBe(0);
+    expect(rows('Mid\u2028 dle\ntwo')).toBe(0);
+    // Joined to the next line, there is no break after it.
+    expect(rows('One\u2028\ntwo', false)).toBe(0);
   });
 
   it('gives a quote that opens or closes with an image its curly quotes', () => {
