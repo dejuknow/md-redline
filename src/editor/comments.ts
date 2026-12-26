@@ -560,8 +560,9 @@ function markerId(text: string, m: Span): string | null {
  * the comment (the marker the cut kept behind goes); any other paste drops
  * its copy, so a comment is never duplicated. A pasted marker the document
  * never held came from another file, and is dropped too: the comment stays
- * where it was written. Deleting a comment from its card is a host sync and
- * is left alone.
+ * where it was written. A drag that drops a marker into a code block leaves
+ * the comment where the text was, and no copy in the code. Deleting a comment
+ * from its card is a host sync and is left alone.
  */
 const BLOCK_PREFIX =
   /^(?:#{1,6}[ \t]+|[ \t]*(?:>[ \t]?)*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|[ \t]*(?:>[ \t]?)+|[ \t]*\|[ \t]*)/;
@@ -783,6 +784,17 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
     );
   }
   for (const [at, insert] of restore) changes.push({ from: at, to: at, insert });
+  // A drag into a code block took the marker along, where the parser does not
+  // read it. The comment is back where the text was, so that copy goes.
+  if (lost.length > 0 && tr.isUserEvent('move.drop')) {
+    for (const r of inserted) {
+      for (const m of markerPatternRanges(newText.slice(r.from, r.to))) {
+        const span = { from: r.from + m.from, to: r.from + m.to };
+        const id = markerId(newText, span);
+        if (id !== null && lost.includes(id)) changes.push({ ...span, insert: '' });
+      }
+    }
+  }
 
   // A pasted marker whose id the document already holds.
   // A cut comment moves once; a second paste of the same text is a copy.

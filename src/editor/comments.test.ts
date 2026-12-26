@@ -447,6 +447,38 @@ describe('an edit keeps its comments', () => {
     expect(s.doc.toString()).toBe(`${doc} two`);
   });
 
+  describe('text with a comment dragged into a fenced code block (#426)', () => {
+    const drag = (doc: string, clip: string, before: string) => {
+      const from = doc.indexOf(clip);
+      return state(doc)
+        .update({
+          changes: [
+            { from, to: from + clip.length },
+            { from: doc.indexOf(before), insert: clip },
+          ],
+          userEvent: 'move.drop',
+        })
+        .state.doc.toString();
+    };
+
+    it('leaves one marker, where the text was', () => {
+      const doc = `one ${MARKER}two\n\n\`\`\`\ncode\n\`\`\`\n`;
+      expect(drag(doc, `${MARKER}two`, 'code')).toBe(`one ${MARKER}\n\n\`\`\`\ntwocode\n\`\`\`\n`);
+    });
+
+    it('leaves one of each when the text holds two comments', () => {
+      const doc = `\`\`\`\ncode\n\`\`\`\n\na ${MARKER}b ${MARKER2}c`;
+      expect(drag(doc, `${MARKER}b ${MARKER2}c`, 'code')).toBe(
+        `\`\`\`\nb ccode\n\`\`\`\n\na ${MARKER}${MARKER2}`,
+      );
+    });
+
+    it('keeps an example marker that was never a comment', () => {
+      const doc = `one\n\n\`\`\`\n${MARKER}two\ncode\n\`\`\`\n`;
+      expect(drag(doc, `${MARKER}two`, 'code')).toBe(`one\n\n\`\`\`\n\n${MARKER}twocode\n\`\`\`\n`);
+    });
+  });
+
   it('draws a rewritten comment on the text that replaced its words, and leaves its marker alone', () => {
     const doc = `one\n\n${MARKER}fresh words here`;
     const span = commentAnchorRanges(doc).get('c1')!;
