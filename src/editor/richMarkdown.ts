@@ -2252,14 +2252,16 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           // A review marker on its own is not one, nor a hidden comment.
           if (!text) return false;
           // One over several lines has its delimiters on rows of their own.
-          if (
-            /^(Document|Blockquote)$/.test(node.parent?.name ?? '') &&
-            ONE_HTML_COMMENT.test(text) &&
-            text.includes('\n')
-          ) {
-            const all = state.sliceDoc(n.from, n.to);
-            const start = n.from + all.lastIndexOf('<!--') + 4;
-            const end = n.from + all.lastIndexOf('-->');
+          // (Found by its match: a marker or a hidden comment may sit beside it.)
+          const wide =
+            /^(Document|Blockquote)$/.test(node.parent?.name ?? '') && ONE_HTML_COMMENT.test(text)
+              ? [...state.sliceDoc(n.from, n.to).matchAll(COMMENT_OR_MARKER)].find(
+                  (m) => !m[1] && !ownFrom.has(n.from + m.index) && m[0].includes('\n'),
+                )
+              : undefined;
+          if (wide) {
+            const start = n.from + wide.index + 4;
+            const end = n.from + wide.index + wide[0].length - 3;
             const lead = /^[ \t]*/.exec(state.sliceDoc(start, end))![0].length;
             const tail = /[ \t]*$/.exec(state.sliceDoc(start, end))![0].length;
             const row = (from: number, to: number) => {
