@@ -74,7 +74,7 @@ import {
   moveGluedMarkers,
   type Span,
 } from './comments';
-import { searchExtension, searchConfig, searchField } from './search';
+import { type Match, openMatch, searchExtension, searchConfig, searchField } from './search';
 import {
   diffChunkPositions,
   diffConfig,
@@ -87,7 +87,7 @@ import type { DiffLine } from '../lib/diff';
 import { externalSync, minimalReplace } from './sync';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, pastFirstHeading, type EditorHeading } from './headings';
-import { jumps, jumpToComment, jumpToHeading } from './jumps';
+import { jumps, jumpToComment, jumpToHeading, jumpToMatch } from './jumps';
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import { keepMarkerLinesInParagraphs, softBreaks } from './softBreaks';
 import { tidyOpenLine } from './blockGaps';
@@ -818,6 +818,31 @@ interface DocViewLike {
   tile?: { blockTiles?: (f: (t: unknown) => unknown) => unknown };
 }
 
+/** Brings the search's active match into view. Where a table, a diagram or raw
+ *  HTML is drawn with nothing in it that shows the match, its source opens,
+ *  with the caret there. */
+function goToMatch(view: EditorView, hit: Match): void {
+  const open = () => {
+    const { state } = view;
+    // Another step or an edit has moved on from it.
+    const { activeIndex } = state.facet(searchConfig);
+    if (state.field(searchField).matches[activeIndex]?.from !== hit.from) return;
+    // Typing in a table's cell can make a match there the active one: the
+    // cell is open already.
+    if (view.contentDOM.querySelector('[data-cell-editing]')) return;
+    let drawn = false;
+    state.field(blockWidgetsField).between(hit.from, hit.from, (from, to) => {
+      if (hit.from >= from && hit.from < to) drawn = true;
+    });
+    if (drawn) view.dispatch({ selection: { anchor: hit.from }, effects: openMatch.of(hit.from) });
+    return drawn;
+  };
+  if (!hit.shown) open();
+  jumpToMatch(view, hit.from, () => {
+    if (open()) jumpToMatch(view, hit.from, () => {});
+  });
+}
+
 /** The editor's markdown language, with comment markers kept inside the
  *  paragraphs they start lines of (see softBreaks.ts). Shared by every
  *  editor: the patch is to its parser, made once.
@@ -1070,25 +1095,20 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
                 searchCountRef.current?.(s.matches.length);
               }
             }
-            // Scrolling (and, inside a collapsed block, moving the cursor to
-            // reveal it) only happens when the query or active index itself
+            // Scrolling (and, where a drawn block does not show the match,
+            // opening the block's source) only happens when the query or active index itself
             // changes, not on every keystroke that shifts match positions
             // while search stays open, or it would re-center the viewport on
             // every character typed.
-            if (u.startState.facet(searchConfig) !== u.state.facet(searchConfig)) {
-              const active = u.state.facet(searchConfig).activeIndex;
-              const hit = s.matches[active];
-              if (hit) {
-                let inWidget = false;
-                u.state.field(blockWidgetsField).between(hit.from, hit.from, (from, to) => {
-                  if (hit.from >= from && hit.from < to) inWidget = true;
-                });
-                queueMicrotask(() =>
-                  u.view.dispatch({
-                    effects: EditorView.scrollIntoView(hit.from, { y: 'center' }),
-                    ...(inWidget ? { selection: { anchor: hit.from } } : {}),
-                  }),
-                );
+            const was = u.startState.facet(searchConfig);
+            const now = u.state.facet(searchConfig);
+            if (was !== now) {
+              const hit = s.matches[now.activeIndex];
+              // Typing over the last match makes the one before it active,
+              // which is no move of the reader's.
+              const ranOut = was.query === now.query && was.activeIndex >= s.matches.length;
+              if (hit && !ranOut) {
+                queueMicrotask(() => goToMatch(u.view, hit));
               }
             }
           }),

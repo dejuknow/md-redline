@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, act, cleanup } from '@testing-library/react';
+import { render, act, cleanup, waitFor } from '@testing-library/react';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
 import { cursorCharRight, undo } from '@codemirror/commands';
 import { LiveEditor, type LiveEditorHandle } from './LiveEditor';
@@ -188,8 +188,8 @@ describe('LiveEditor', () => {
     scrollSpy.mockRestore();
   });
 
-  it('moves the cursor into a collapsed table so an active hit inside it opens to source', async () => {
-    const tableDoc = 'intro\n\n| a | b |\n|---|---|\n| alpha | 2 |';
+  it('moves the cursor into a collapsed table so an active hit it does not show opens to source', async () => {
+    const tableDoc = 'intro\n\n| a | b |\n|---|---|\n| [x](alpha) | 2 |';
     // The search box holds focus while a query is active; the editor must
     // leave it there on mount.
     const box = document.createElement('input');
@@ -206,14 +206,11 @@ describe('LiveEditor', () => {
       />,
     );
     const view = viewOf(container);
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await waitFor(() => expect(view.state.selection.main.head).toBeGreaterThan(0));
     const matches = view.state.field(searchField).matches;
     expect(matches).toHaveLength(1);
     expect(view.state.selection.main.head).toBe(matches[0].from);
-    // The cursor moving into the table's source range is what reveals it
-    // (blockWidgets.ts treats an active search as focus-equivalent): no
+    // The search opens the table where nothing in it shows the match: no
     // collapsed-widget decoration should still cover the hit, even though
     // the search box, not the editor, holds real DOM focus.
     let stillCollapsed = false;

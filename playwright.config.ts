@@ -70,6 +70,7 @@ export default defineConfig({
         'edit-parity.spec.ts',
         // The outline and jumps: WebKit measures the lines it scrolls past late.
         'edit-jumps.spec.ts',
+        'edit-find.spec.ts',
         // Editing in the raw view: the source editor must lay lines out as
         // the raw view does, in the engine the desktop app draws with.
         'raw-edit.spec.ts',

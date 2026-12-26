@@ -2619,13 +2619,27 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
 
   return {
     decorations: Decoration.set(decos, true),
-    outer: Decoration.set(outer, true),
+    outer: Decoration.set(oneEach(outer), true),
     atomic: Decoration.set(atomic, true),
     blockMarks,
     imageGaps,
     wrappers: RangeSet.of(wrappers, true),
     pageEnd,
   };
+}
+
+/** `marks` with those on the very same text (the curly quotes of a quote of one
+ *  line) as one. CodeMirror gives two such marks no fixed order, and redrawing
+ *  part of the line swapped them, which drew another pair of quotes there. */
+function oneEach(marks: readonly Range<Decoration>[]): Range<Decoration>[] {
+  const byPlace = new Map<string, Range<Decoration>>();
+  for (const mark of marks) {
+    const place = `${mark.from} ${mark.to}`;
+    const other = byPlace.get(place);
+    const cls = other && `${other.value.spec.class} ${mark.value.spec.class}`;
+    byPlace.set(place, cls ? Decoration.mark({ class: cls }).range(mark.from, mark.to) : mark);
+  }
+  return [...byPlace.values()];
 }
 
 /** One HTML comment and nothing else. */

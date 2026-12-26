@@ -4463,12 +4463,11 @@ cell opens the same menu.
 
 A table with a body row wider than its header is not a grid at all
 (`tableAt` returns null): the renderer drops the extra cells, and
-rewriting the table would turn them into a new column. With a find query
-active, a click on a cell opens the table's source as before, since the
-search reveal would take a field away as soon as it opened.
+rewriting the table would turn them into a new column.
 
 The table's source shows only for a selection reaching into it, a cell
-holding HTML other than a comment marker, an active search hit, or **Edit
+holding HTML other than a comment marker, an active find match the grid does
+not show (where a link goes), or **Edit
 as markdown** from the table menu (`tableSourceField`): that one keeps the
 table as source, caret in the cell the menu was opened on, until the caret
 leaves the table. While the caret is in the source, `tableAt` reads the
@@ -4933,7 +4932,7 @@ the app's own markdown pipeline (`line-break: auto` on `.cm-md-block`: editable
 content gets `after-white-space` from the browser, which kept a wrapped line's
 last space in a table cell and gave the table a scrollbar the reading view
 has not); the selection entering the block's source
-range, while focused or while an active search hit lands there, opens it as
+range, while focused or for a find match nothing drawn there shows, opens it as
 plain text (`cm-md-source` marks a table's source lines) and clicking an
 image widget moves the cursor into it. A Mermaid diagram stays drawn on a
 click: its source opens from the **Edit diagram** button beside the
@@ -4962,11 +4961,18 @@ measured by its own element where its block is drawn. The exception is
 or to a comment (`jumps.ts`), lands it where the reading view does, by the box
 of what draws it. The editor only guesses at the height of lines it has not
 drawn, so the jump goes to a little short of the place at once and glides from
-there. The
-editor searches the markdown **source**, though, so the count can differ from
-reading mode for text that exists only in syntax (a link URL, an image path,
-a heading's hashes); marker bodies are excluded from both so comment JSON
-never matches either count. Card clicks in both
+there. Find
+marks what the reading view marks: `search.ts` reads the text as it is drawn
+(a word with bold in the middle of it is one, over a comment's marker too), and
+a match in a table or a block of HTML is painted on the drawing with that view's
+own highlighter (`searchMarks.ts`), the table staying a grid that can be edited.
+A step to a match puts it in the middle of the page as that view does
+(`jumpToMatch`). The editor also searches the source the page does not show (a
+link URL, an image path, a heading's hashes, though not the inside of an HTML
+tag in text; `Match.shown` is false), so its
+count can be higher: the active one in a drawn block opens the block's source,
+as does one in a closed `<details>` (`openMatch`). A diagram's labels are not
+marked, and a match in its source opens it. Marker bodies are in neither count. Card clicks in both
 views go through `handleSidebarActivate` (`useComments.ts`), which calls the
 active view's `scrollToComment`.
 
@@ -5555,8 +5561,8 @@ Architecture, all under `src/editor/`:
   bullet; one further down a list item is set in to the item's text, drawn
   from its source without the indent, `tableSource`, and written back with
   it, `TableAt.indent`; only a three-backtick Mermaid fence, the one `collectMermaidBlocks`
-  indexes, gets a diagram widget), drawn until the selection (or an active
-  search hit) opens them to source. A table's widget is wired as a grid by
+  indexes, gets a diagram widget), drawn until the selection (or a find
+  match they do not show) opens them to source. A table's widget is wired as a grid by
   `tableCells.ts`. A diagram's widget paints its comments on the labels
   (`matchLabel` picks the same copy of repeated words as the source has),
   and carries the Edit diagram button, the double-click and the arrow keys
@@ -5570,14 +5576,18 @@ Architecture, all under `src/editor/`:
   the deferred format once the caret leaves an edited table.
 - `diffOverlay.ts`: the diff overlay's line marks and removed-line widgets,
   plus the chunk positions the toolbar's prev/next step through.
-- `search.ts`: case-insensitive match highlighting for find-in-document, a
-  character reference matched as the character it stands for,
-  skipping hits that overlap a hidden marker (one in a code block is text).
+- `search.ts`: case-insensitive match highlighting for find-in-document, in
+  the text as it is drawn (a character reference as the character it stands
+  for, hidden marks and comment markers as nothing; a marker in a code block
+  is text), then in the hidden source. The raw view's editor, with no
+  language, matches the source and skips a match that reaches into a marker.
+- `searchMarks.ts`: the same highlights painted on drawn tables and HTML.
 - `headings.ts`: extracts headings from the syntax tree with the same text
   and ids the rendered view produces (no link tail, no image, an undefined
   reference's brackets kept), those written as HTML included, plus the
   active-heading rule the outline uses and whether the first has gone by.
-- `jumps.ts`: the scroll to a heading (outline, breadcrumb) or a comment (card).
+- `jumps.ts`: the scroll to a heading (outline, breadcrumb), a comment (card)
+  or a find match.
 - `inlineText.ts`: the text drawn another way than it is written (character
   references, collapsing spaces, a hard break's backslash).
 - `inlineHtml.ts`: HTML elements in a line of text, their tags hidden and their

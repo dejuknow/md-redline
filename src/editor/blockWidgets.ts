@@ -25,7 +25,8 @@ import { commentVisibility } from './hiddenComments';
 import { isUndefinedReference } from './linkRefs';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
-import { searchConfig } from './search';
+import { openedMatch } from './search';
+import { searchMarks } from './searchMarks';
 import {
   detailsToggled,
   HtmlIslandWidget,
@@ -57,7 +58,8 @@ import {
  * Block-level widgets: a table, a Mermaid diagram, or a lone image is drawn
  * as its rendered form (through the app's own markdown pipeline) until the
  * selection enters its source range while the editor is focused, or while
- * an active search has landed a hit there (see shouldReveal below). These
+ * a search has landed on a match there that it does not show (see shouldReveal
+ * below). These
  * live in their own state field, separate from richMarkdown.ts's inline
  * decorations, because CodeMirror only accepts block replacements from a
  * StateField and never lets one nest inside another.
@@ -82,26 +84,30 @@ function selectionTouches(state: EditorState, from: number, to: number): boolean
 /**
  * True when the source at [from, to) should stay revealed instead of
  * collapsing into a widget: the selection touches the range, and either the
- * editor is focused or a search is active. The search box, not the editor,
- * holds DOM focus while the user types a query and cycles hits with Enter,
- * so `focusField` alone would never see a search-driven selection as
- * focused; treating a non-empty query as focus-equivalent lets a hit inside
- * a table or diagram still open to source when the active hit lands there.
+ * editor is focused or the active search match is in it with nothing drawn
+ * there to show it. The search box, not the editor, holds DOM focus while the
+ * user types a query and cycles matches with Enter.
  */
 function shouldReveal(state: EditorState, from: number, to: number): boolean {
   if (!selectionTouches(state, from, to)) return false;
-  return state.field(focusField) || state.facet(searchConfig).query !== '';
+  return state.field(focusField) || matchOpened(state, from, to);
+}
+
+/** Whether the search opened the source `from`..`to` for its active match. */
+function matchOpened(state: EditorState, from: number, to: number): boolean {
+  const at = state.field(openedMatch, false) ?? null;
+  return at !== null && at >= from && at <= to;
 }
 
 /**
  * A table is edited in its rendered grid (tableCells.ts), so a caret in a
  * cell that can be edited there leaves it rendered. It still opens to
  * source for a selection reaching into it, a cell holding HTML, or an
- * active search hit.
+ * active search match the grid does not show (where a link goes).
  */
 function shouldRevealTable(state: EditorState, from: number, to: number): boolean {
   if (!shouldReveal(state, from, to)) return false;
-  if (state.facet(searchConfig).query !== '') return true;
+  if (matchOpened(state, from, to)) return true;
   const source = state.field(tableSourceField, false) ?? null;
   if (source !== null && source >= from && source <= to) return true;
   const sel = state.selection.main;
@@ -575,7 +581,7 @@ function tableRefs(state: EditorState, tree: Tree, source: string): string {
 /**
  * Block widgets: a table, a Mermaid diagram, or a lone image is drawn as its
  * rendered form until the selection enters its source range and shouldReveal
- * says so (focused, or an active search).
+ * says so (focused, or a search match nothing drawn shows).
  */
 function buildBlockWidgets(state: EditorState): DecorationSet {
   const ctx = state.facet(richContext);
@@ -749,7 +755,7 @@ export const blockWidgetsField = StateField.define<DecorationSet>({
       tr.effects.some((e) => e.is(detailsToggled)) ||
       tr.startState.facet(richContext) !== tr.state.facet(richContext) ||
       tr.startState.facet(commentVisibility) !== tr.state.facet(commentVisibility) ||
-      tr.startState.facet(searchConfig) !== tr.state.facet(searchConfig) ||
+      tr.startState.field(openedMatch, false) !== tr.state.field(openedMatch, false) ||
       tr.startState.field(tableSourceField, false) !== tr.state.field(tableSourceField, false) ||
       syntaxTree(tr.startState) !== syntaxTree(tr.state)
     ) {
@@ -768,7 +774,9 @@ export function blockWidgets(): Extension {
   return [
     focusField,
     tableSourceField,
+    openedMatch,
     blockWidgetsField,
+    searchMarks,
     islandPress(),
     diagramHighlights,
     Prec.high(

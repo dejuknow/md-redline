@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { EditorState, StateEffect, Text } from '@codemirror/state';
+import { Compartment, EditorState, StateEffect, Text, type Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { Tree } from '@lezer/common';
@@ -47,12 +47,13 @@ if (!Range.prototype.getBoundingClientRect) {
 }
 import { blockWidgets } from './blockWidgets';
 import { commentLayer } from './comments';
+import { searchConfig, searchExtension } from './search';
 import { keepMarkerLinesInParagraphs } from './softBreaks';
 import { getVisibleTextContent } from '../lib/visible-text';
 import { parseComments } from '../lib/comment-parser';
 import { renderMarkdown } from '../markdown/pipeline';
 
-function make(doc: string, support = markdown({ base: markdownLanguage })) {
+function make(doc: string, support: Extension = markdown({ base: markdownLanguage })) {
   return new EditorView({
     state: EditorState.create({
       doc,
@@ -509,6 +510,21 @@ describe('loose lists', () => {
     );
     expect(lineOf(v, 'c').classes).toContain('cm-md-quote-last');
     expect(lineOf(v, 'c').style).toContain('padding-bottom: calc(0.35 * var(--mdr-prose))');
+    v.destroy();
+  });
+  it("keeps to one pair of curly quotes when a mark in the quote's text comes", () => {
+    const query = new Compartment();
+    const v = make('> **Plan 2.** Then the plan here.', [
+      markdown({ base: markdownLanguage }),
+      query.of([]),
+      searchExtension(),
+    ]);
+    v.dispatch({
+      effects: query.reconfigure(searchConfig.of({ query: 'plan', activeIndex: 0 })),
+    });
+    expect(v.contentDOM.querySelectorAll('mark')).toHaveLength(2);
+    for (const cls of ['open', 'close'])
+      expect(v.contentDOM.querySelectorAll(`.cm-md-quote-${cls}`)).toHaveLength(1);
     v.destroy();
   });
   it("puts a quote's curly quotes on its paragraphs, a loose list's items included", () => {
