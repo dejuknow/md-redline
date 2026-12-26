@@ -9,11 +9,11 @@ import {
   type MarkdownViewerHandle,
   type ViewerContextMenuInfo,
   isInsideSvgTextContent,
-  computeTableOverflow,
   matchTableScroll,
   wrapText,
 } from './MarkdownViewer';
 import { renderMarkdown } from '../markdown/pipeline';
+import { computeTableOverflow } from '../lib/table-overflow';
 import { insertComment, parseComments } from '../lib/comment-parser';
 import { getVisibleTextContent, getVisibleTextOffset } from '../lib/visible-text';
 import type { MdComment } from '../types';

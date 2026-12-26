@@ -40,6 +40,7 @@ import {
   setPendingSelection,
 } from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
+import { watchTableOverflow } from '../lib/table-overflow';
 import { selectWordAtPoint } from '../lib/word-at-point';
 import { codeBlockOf, codeBlockText } from './CodeCopyButton';
 import { PROSE_CLASS } from '../editor/proseClass';
@@ -1137,21 +1138,14 @@ export const MarkdownViewer = memo(
         const priorScroll = restoredScroll[tableIndex];
         if (priorScroll) viewport.scrollLeft = priorScroll;
         tableIndex += 1;
-        const update = () => {
-          const { overflowing, overflowStart, overflowEnd } = computeTableOverflow(
-            viewport.scrollWidth,
-            viewport.clientWidth,
-            viewport.scrollLeft,
-          );
-          host.toggleAttribute('data-overflow-start', overflowStart);
-          host.toggleAttribute('data-overflow-end', overflowEnd);
-          // A scrollable region must be keyboard-reachable (axe:
-          // scrollable-region-focusable) — Chromium/Firefox auto-focus
-          // overflow containers, but Safari doesn't, so a wide table's hidden
-          // content is otherwise unreachable without a mouse. Make the
-          // viewport a labeled tab stop, but ONLY while it actually overflows,
-          // so narrow tables don't become pointless tab stops. Re-runs on
-          // scroll/resize keep this in sync as the window changes.
+        // A scrollable region must be keyboard-reachable (axe:
+        // scrollable-region-focusable) — Chromium/Firefox auto-focus
+        // overflow containers, but Safari doesn't, so a wide table's hidden
+        // content is otherwise unreachable without a mouse. Make the
+        // viewport a labeled tab stop, but ONLY while it actually overflows,
+        // so narrow tables don't become pointless tab stops. Re-runs on
+        // scroll/resize keep this in sync as the window changes.
+        const stop = watchTableOverflow(host, (overflowing) => {
           if (overflowing) {
             viewport.setAttribute('tabindex', '0');
             viewport.setAttribute('aria-label', 'Scrollable table');
@@ -1159,15 +1153,8 @@ export const MarkdownViewer = memo(
             viewport.removeAttribute('tabindex');
             viewport.removeAttribute('aria-label');
           }
-        };
-        update();
-        viewport.addEventListener('scroll', update, { passive: true });
-        const ro = new ResizeObserver(update);
-        ro.observe(viewport);
-        tableCleanups.push(() => {
-          viewport.removeEventListener('scroll', update);
-          ro.disconnect();
         });
+        if (stop) tableCleanups.push(stop);
       }
 
       // Put back a live selection the rebuild tore down (a word a right-click
@@ -1958,31 +1945,6 @@ function getBlockParent(node: Node): Element | null {
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-
-/**
- * Pure overflow arithmetic for a horizontally-scrollable table viewport.
- * Returns whether the content overflows and which edge fade to show. The 1px
- * slack on every comparison absorbs sub-pixel layout rounding so a table that
- * fits exactly doesn't flicker a fade cue. Extracted and exported because
- * jsdom can't measure real layout (scrollWidth/clientWidth are 0), so the DOM
- * wiring in the effect stays browser-only while this arithmetic stays unit-
- * testable — see MarkdownViewer.test.tsx.
- */
-export function computeTableOverflow(
-  scrollWidth: number,
-  clientWidth: number,
-  scrollLeft: number,
-): { overflowing: boolean; overflowStart: boolean; overflowEnd: boolean } {
-  const max = scrollWidth - clientWidth;
-  const overflowing = max > 1;
-  return {
-    overflowing,
-    // Content is hidden to the left (fade the start edge) once scrolled away
-    // from 0; hidden to the right (fade the end edge) until scrolled to max.
-    overflowStart: overflowing && scrollLeft > 1,
-    overflowEnd: overflowing && scrollLeft < max - 1,
-  };
-}
 
 /** Stable-ish identity for a wrapped table, used to match its horizontal
  *  scroll across an innerHTML rebuild by CONTENT rather than DOM position (see

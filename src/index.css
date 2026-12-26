@@ -978,6 +978,12 @@ body {
   transition: opacity 0.15s ease;
   z-index: 1;
 }
+/* The editor draws a table before it can measure it: its fades are there at
+   once, as on the page, not faded in on every switch. */
+.mdr-live-editor .table-scroll::before,
+.mdr-live-editor .table-scroll::after {
+  transition: none;
+}
 .prose .table-scroll::before {
   left: 0;
   background: linear-gradient(to right, var(--theme-bg), transparent);
@@ -1996,7 +2002,7 @@ body {
 .mdr-live-editor .cm-activeLine { background: transparent; }
 .mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
 /* As the rendered ones, which in a quote, a heading or a link take its ink. */
-.mdr-live-editor :is(.cm-md-quote, .cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-link) .cm-md-strong { color: inherit; }
+.mdr-live-editor :is(.cm-md-quote, .cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-link, a.cm-md-html) .cm-md-strong { color: inherit; }
 /* The typography plugin's bold in a heading, a step above the heading. */
 .mdr-live-editor .cm-md-h1 .cm-md-strong { font-weight: 900; }
 .mdr-live-editor .cm-md-h2 .cm-md-strong { font-weight: 800; }
