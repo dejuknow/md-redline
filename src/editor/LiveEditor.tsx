@@ -86,7 +86,8 @@ import type { DiffMarkPiece } from '../hooks/useDiffMarks';
 import type { DiffLine } from '../lib/diff';
 import { externalSync, minimalReplace } from './sync';
 import { liveEditorTheme } from './theme';
-import { extractHeadings, activeHeadingAt, type EditorHeading } from './headings';
+import { extractHeadings, activeHeadingAt, pastFirstHeading, type EditorHeading } from './headings';
+import { jumps, jumpToComment, jumpToHeading } from './jumps';
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import { keepMarkerLinesInParagraphs, softBreaks } from './softBreaks';
 import { tidyOpenLine } from './blockGaps';
@@ -131,6 +132,9 @@ interface Props {
   onChange: (next: string) => void;
   activeCommentId: string | null;
   onHighlightClick?: (id: string) => void;
+  /** Called when a jump to a comment is asked for. What it returns is called
+   *  just before the jump takes the page away, if it does (for Back). */
+  onCommentJump?: () => () => void;
   /** Comments already sent to an agent; painted with the sent treatment. */
   sentCommentIds?: ReadonlySet<string>;
   mermaidSvgMap?: Map<string, MermaidResult>;
@@ -238,7 +242,10 @@ export interface LiveEditorHandle {
   formatState: () => FormatState;
   getHeadings: () => TocHeading[];
   activeHeadingId: (scrollEl: HTMLElement) => string | null;
-  scrollToHeading: (id: string) => void;
+  /** Whether the first heading has gone over the top of `scrollEl`. */
+  pastFirstHeading: (scrollEl: HTMLElement) => boolean;
+  /** Puts a heading's top `offset` pixels below the top of the page. */
+  scrollToHeading: (id: string, offset?: number) => void;
   /** Step through the diff overlay's chunks (the toolbar's prev/next). */
   diffNext: () => void;
   diffPrev: () => void;
@@ -840,6 +847,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     onChange,
     activeCommentId,
     onHighlightClick,
+    onCommentJump,
     sentCommentIds,
     mermaidSvgMap,
     onHighlightsPainted,
@@ -1009,6 +1017,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           editableCompartment.current.of(editability(readOnly)),
           diffOverlay(),
           richMarkdown(),
+          jumps(scrollContainerRef),
           blockCommands(),
           tableKeymap(),
           tableAutoFormat,
@@ -1176,10 +1185,6 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     gluedRepairPendingRef.current = true;
     ownTextRef.current = null;
     pinLineHeightSample(view);
-    // The active-comment effect must treat this view's first pass as the
-    // mount (no reveal). The ref outlives the view under React's dev-mode
-    // double mount, so it is reset here, with the view, not on first render.
-    activeAppliedRef.current = false;
     lineHandleRef.current = installLineHandle(view, host, (rect) => onBlockMenuRef.current?.(rect));
     // Runs for every mount of this instance, including React's dev-mode
     // second mount, so whichever view survives is the one positioned. The
@@ -1383,23 +1388,12 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     return () => cancelAnimationFrame(raf);
   }, [drafts]);
 
-  // The active comment's anchor is painted on every change; the page moves
-  // to it only when the comment changes after mount, and then only as far as
-  // needed (see scrollToComment). On mount the restore has already put the
-  // reader where they were, and a comment left active from the other view
-  // must not pull the page away from that.
-  const activeAppliedRef = useRef(false);
+  // The active comment's anchor is painted on every change. The page moves to
+  // it only when asked (scrollToComment): a click on its words finds them where
+  // they are.
   useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    const effects = [activeCompartment.current.reconfigure(activeCommentFacet.of(activeCommentId))];
-    const range = activeCommentId ? anchorRange(view.state.doc.toString(), activeCommentId) : null;
-    const reveal = range && activeAppliedRef.current;
-    activeAppliedRef.current = true;
-    view.dispatch({
-      effects: reveal
-        ? [...effects, EditorView.scrollIntoView(range.from, { y: 'nearest', yMargin: 96 })]
-        : effects,
+    viewRef.current?.dispatch({
+      effects: activeCompartment.current.reconfigure(activeCommentFacet.of(activeCommentId)),
     });
   }, [activeCommentId]);
 
@@ -1536,13 +1530,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       const view = viewRef.current;
       if (!view) return;
       const r = anchorRange(view.state.doc.toString(), id);
-      // Reveal, do not relocate: an anchor already on screen stays where it
-      // is (and so does the caret); one off screen comes in by the nearest
-      // edge with a margin, the same rule the rendered view applies.
-      if (r)
-        view.dispatch({
-          effects: EditorView.scrollIntoView(r.from, { y: 'nearest', yMargin: 96 }),
-        });
+      if (r) jumpToComment(view, id, r.from, onCommentJump?.());
     },
     selectSentence: () => {
       const view = viewRef.current;
@@ -1590,11 +1578,15 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       viewRef.current
         ? activeHeadingAt(viewRef.current, headingsFor(viewRef.current.state), scrollEl)
         : null,
-    scrollToHeading: (id) => {
+    pastFirstHeading: (scrollEl) =>
+      viewRef.current
+        ? pastFirstHeading(viewRef.current, headingsFor(viewRef.current.state), scrollEl)
+        : false,
+    scrollToHeading: (id, offset = 0) => {
       const view = viewRef.current;
       if (!view) return;
-      const h = headingsFor(view.state).find((x) => x.id === id);
-      if (h) view.dispatch({ effects: EditorView.scrollIntoView(h.pos, { y: 'start' }) });
+      const heading = headingsFor(view.state).find((x) => x.id === id);
+      if (heading) jumpToHeading(view, heading, offset, (v) => headingsFor(v.state));
     },
     diffNext: () => stepDiffChunk(1),
     diffPrev: () => stepDiffChunk(-1),

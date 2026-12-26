@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, cleanup, fireEvent, screen } from '@testing-library/react';
+import { act, render, cleanup, fireEvent, screen } from '@testing-library/react';
 import { createRef } from 'react';
 import { SectionBreadcrumb } from './SectionBreadcrumb';
 
@@ -27,6 +27,29 @@ describe('SectionBreadcrumb', () => {
   it('renders nothing when not scrolled', () => {
     render(<SectionBreadcrumb chain={CHAIN} containerRef={createRef()} onJump={vi.fn()} />);
     expect(document.querySelector('[data-section-breadcrumb]')).toBeNull();
+  });
+
+  it('asks the view, not the page, where one is given', async () => {
+    const container = document.createElement('div');
+    let past = false;
+    render(
+      <SectionBreadcrumb
+        chain={CHAIN}
+        containerRef={{ current: container }}
+        onJump={vi.fn()}
+        pastFirst={(el) => el === container && past}
+      />,
+    );
+    const label = () => document.querySelector('[data-section-breadcrumb]');
+    // No heading drawn, but none gone by either.
+    await act(() => new Promise((r) => requestAnimationFrame(r)));
+    expect(label()).toBeNull();
+    past = true;
+    await act(async () => {
+      container.dispatchEvent(new Event('scroll'));
+      await new Promise((r) => requestAnimationFrame(r));
+    });
+    expect(label()).toBeTruthy();
   });
 
   it('renders nothing for an empty chain even when visible', () => {

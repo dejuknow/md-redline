@@ -545,6 +545,8 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
         }));
       return activeHeadingAt(view, headings, scrollEl);
     },
+    // The breadcrumb that asks is not shown over the source.
+    pastFirstHeading: () => false,
     scrollToHeading: (id) => {
       const view = viewRef.current;
       const scrollEl = scrollContainerRef.current;

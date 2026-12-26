@@ -56,18 +56,30 @@ const TOKEN =
 
 type Tag = { name: string; close: boolean };
 
-/** The tags of `html`, in order. */
-function readTags(html: string, out: Tag[]): void {
-  TOKEN.lastIndex = 0;
-  for (let m = TOKEN.exec(html); m; m = TOKEN.exec(html)) {
-    const name = m[2]?.toLowerCase();
-    if (!name || VOID.has(name)) continue;
-    out.push({ name, close: !!m[1] });
-    if (m[1] || !RAW_TEXT.test(name)) continue;
+/** A tag or a comment of raw HTML, and where in it. A comment has no name. */
+interface HtmlToken extends Tag {
+  from: number;
+  to: number;
+}
+
+/** The tags and comments of `html`, in order. */
+export function* htmlTokens(html: string): Generator<HtmlToken> {
+  const token = new RegExp(TOKEN);
+  for (let m = token.exec(html); m; m = token.exec(html)) {
+    const name = m[2]?.toLowerCase() ?? '';
+    const close = !!m[1];
+    yield { name, close, from: m.index, to: token.lastIndex };
+    if (close || !RAW_TEXT.test(name)) continue;
     // Its text ends at its own closing tag, whatever is in it.
-    const end = html.slice(TOKEN.lastIndex).search(new RegExp(`</${name}[\\s>]`, 'i'));
-    if (end >= 0) TOKEN.lastIndex += end;
+    const end = html.slice(token.lastIndex).search(new RegExp(`</${name}[\\s>]`, 'i'));
+    if (end >= 0) token.lastIndex += end;
   }
+}
+
+/** The tags of `html` that open or close an element, in order. */
+function readTags(html: string, out: Tag[]): void {
+  for (const { name, close } of htmlTokens(html))
+    if (name && !VOID.has(name)) out.push({ name, close });
 }
 
 /** Where each tag in the islands of the document is, in order. */
