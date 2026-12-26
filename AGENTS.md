@@ -5286,6 +5286,12 @@ Architecture, all under `src/editor/`:
   0.5em, a nested list's 0.75em, the heading's own top or bottom margin),
   and its line starts with the marker strut below, holding the heading's
   size and line height, since the rendered marker grows the heading's line.
+  A heading or a rule on its own lines in an item starts at the item's text
+  (`setIn`: `--mdr-inset`, or `--mdr-quote-item` past a quote's rule), its
+  source indent hidden. Which item the blocks on either side of a gap are in
+  (`place`) decides their margins: a heading drops the next block's top margin
+  only inside its own item, and an item's text above a heading keeps the
+  narrower margin of a paragraph that is not the item's last.
   Nested items are indented in prose ems (`IndentWidget`), a heading's
   too, and every item's wrapped lines hang under its text, not its bullet, at
   any depth (`--mdr-nest` plus `--mdr-hang`, a padding taken back by a
