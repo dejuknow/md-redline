@@ -18,6 +18,7 @@ import {
 import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
 import { isSecondaryClick } from '../lib/platform';
 import type { SyntaxNode, Tree } from '@lezer/common';
+import { stopWatchingTables, watchTablesIn } from '../lib/table-overflow';
 import { tableCellRange, tableSource, tableSourceField } from './tableCommands';
 import { renderMarkdown, type HtmlCommentVisibility } from '../markdown/pipeline';
 import { commentVisibility } from './hiddenComments';
@@ -190,6 +191,7 @@ class HtmlBlockWidget extends WidgetType {
     d.innerHTML = this.render(this.source);
     // An image (alone, or in a table cell) has no height until it loads.
     measureOnLoad(view, d);
+    watchTablesIn(d);
     // A table is edited in place, cell by cell (tableCells.ts). The render
     // hook reads the context live, since this DOM outlives this widget.
     const cells =
@@ -256,7 +258,11 @@ class HtmlBlockWidget extends WidgetType {
     syncTableCells(dom, this.render(this.source), this.source);
     // An image a cell now holds has no height until it loads.
     measureOnLoad(view, dom);
+    watchTablesIn(dom);
     return true;
+  }
+  destroy(dom: HTMLElement) {
+    stopWatchingTables(dom);
   }
   ignoreEvent() {
     return true;

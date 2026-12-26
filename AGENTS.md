@@ -4673,6 +4673,17 @@ nothing closes, one in a quote or on a list item's own line, and an island with 
 review comment (or text one is on), a diagram or a footnote in it. Each is rendered with only the
 definitions it uses (`usedDefinitions`), and cached by its source.
 
+A line separator (U+2028, which text copied out of some notes apps carries)
+breaks the line in Safari's engine, the desktop app's, and in no other. One that
+ends a line whose break the page keeps leaves an empty row there, so it gets the
+zero-width row of `cm-md-empty-row`; the spaces after one inside a line are
+collapsed at the start of the row (`lineSeparators` in `richMarkdown.ts`).
+
+Below the last block the page has that block's margin. `addContextClasses` works
+out the rest of it, past what the last line and the blank line a file ends in
+draw, from the same margins as the gaps between blocks. The content takes it as
+`--mdr-page-end`, so a page scrolled to its end stays put on a switch.
+
 HTML tags in a line of text (`src/editor/inlineHtml.ts`) hide the same way, and
 the element's look stays: `htmlElements` pairs each block's tags, a mark gives
 the text between them the page's own element (`<kbd>`, `<sub>`, `<b>`), so the
@@ -5217,6 +5228,8 @@ Architecture, all under `src/editor/`:
   pills, no rich layer); `rawMarkers.ts`: its pills, fold facets and
   line-number gutter; `handoff.ts`: caret, place and undo history carried
   between it and `LiveEditor` on a view switch. See "Editing in the raw view".
+- `src/lib/table-overflow.ts`: which edges of a wide table fade, for both views
+  (`MarkdownViewer`, the table grid and drawn HTML).
 - `codeScroll.ts`: a fence's code lines sit in one element
   (`.cm-md-code-scroll`, a CodeMirror `BlockWrapper`) that scrolls sideways
   when a line is longer than the column, as the rendered `pre` does; they do
@@ -5228,7 +5241,9 @@ Architecture, all under `src/editor/`:
   CodeMirror also drops a box's element far off screen, and reuses it for
   another block when one is added above, so each block's sideways position is
   kept by its place in the text and put back; `--mdr-code-columns` holds the
-  box's width while its longest line is out of the DOM. The caret and
+  box's width while its longest line is out of the DOM, in characters of the
+  width the browser gives the font (`--mdr-code-ch`; Linux rounds it to a
+  whole pixel). The caret and
   selection layers are cut at the column's sides, on the left only while the
   selection is in a block scrolled sideways (`data-code-scrolled`): a heading's
   hashes sit in that margin and the caret goes there as they are typed.

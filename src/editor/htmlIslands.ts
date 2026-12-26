@@ -15,6 +15,7 @@ import {
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
 import { MDR_MARKER_PREFIX } from '../lib/comment-parser';
 import { detailsKey, detailsOpen, rememberDetails } from '../lib/details-state';
+import { stopWatchingTables, watchTablesIn } from '../lib/table-overflow';
 import { frontmatterLines } from './frontmatter';
 import { isTextTag } from './inlineHtml';
 import { imageSpan, measureOnLoad, referenceDefinitions } from './inlineImages';
@@ -610,6 +611,7 @@ export class HtmlIslandWidget extends WidgetType {
     const kept = tag === 'H2' || tag === 'TABLE' ? [own, ...inner] : inner;
     if (this.first && kept.length) d.style.paddingTop = `max(0px, ${kept.join(', ')})`;
     measureOnLoad(view, d);
+    watchTablesIn(d);
     sources.set(d, this.source);
     // One that opens or closes is drawn again: what it ends in, and so the gap
     // below it, is not the same. (`toggle` does not bubble. One drawn open
@@ -631,6 +633,9 @@ export class HtmlIslandWidget extends WidgetType {
       if (!onTriangle(e)) e.preventDefault();
     });
     return d;
+  }
+  destroy(dom: HTMLElement) {
+    stopWatchingTables(dom);
   }
   eq(other: HtmlIslandWidget) {
     return (

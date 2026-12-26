@@ -319,6 +319,16 @@ describe('loose lists', () => {
     return { classes: [...line.classList], style: line.getAttribute('style') ?? '' };
   };
 
+  it('in a quote, a list is loose where remark takes a blank line below it for its own', () => {
+    expect(looseness('> - a\n>\n> > quote')).toEqual({ 1: true });
+    expect(looseness('> - a\n>\n> 1. b')).toEqual({ 1: true, 3: false });
+    expect(looseness('> - a\n>   - b\n>\n> > quote')).toEqual({ 1: false, 2: true });
+    expect(looseness('> - a\n>   - b\n>\n> - c')).toEqual({ 1: false, 2: false, 4: false });
+    expect(looseness('> - a\n>\n> text')).toEqual({ 1: false });
+    // Only in a quote.
+    expect(looseness('- a\n\n> quote')).toEqual({ 1: false });
+    expect(looseness('- a\n  - b\n\n- c')).toEqual({ 1: true, 2: false, 4: true });
+  });
   it('a tight list stays tight', () => {
     expect(looseness('- a\n- b\n- c')).toEqual({ 1: false, 2: false, 3: false });
   });
@@ -1505,6 +1515,13 @@ describe('blank lines in a quote', () => {
     // list's own blank line (listSpacing.quoteGaps); lines 4 and 8 stay full.
     expect(gapLines).toEqual([2]);
     expect([...listSpacing(v.state).quoteGaps]).toEqual([6]);
+    v.destroy();
+  });
+
+  it("draw a nested list's margin where the blank line leaves the lists tight", () => {
+    const v = make('> - a\n>   - b\n>\n> - c\n\nEnd.');
+    const gap = v.contentDOM.querySelectorAll('.cm-line')[2];
+    expect(gap.getAttribute('style')).toContain('--mdr-gap: calc(0.75 *');
     v.destroy();
   });
 });

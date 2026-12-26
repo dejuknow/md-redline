@@ -978,6 +978,12 @@ body {
   transition: opacity 0.15s ease;
   z-index: 1;
 }
+/* The editor draws a table before it can measure it: its fades are there at
+   once, as on the page, not faded in on every switch. */
+.mdr-live-editor .table-scroll::before,
+.mdr-live-editor .table-scroll::after {
+  transition: none;
+}
 .prose .table-scroll::before {
   left: 0;
   background: linear-gradient(to right, var(--theme-bg), transparent);
@@ -1916,6 +1922,10 @@ body {
   min-width: 0;
   caret-color: var(--theme-accent);
 }
+/* Below the last block the page has the block's margin, where the editor has
+   the blank line a file ends in, if it does (addContextClasses in
+   richMarkdown.ts). */
+.mdr-live-editor .cm-content { margin-bottom: var(--mdr-page-end, 0px); }
 .mdr-live-editor .cm-line {
   padding: 0;
   /* The rendered view's body weight, which dark themes drop to 350 (see the
@@ -1996,7 +2006,7 @@ body {
 .mdr-live-editor .cm-activeLine { background: transparent; }
 .mdr-live-editor .cm-md-strong { font-weight: var(--theme-prose-bold-weight, 600); color: var(--tw-prose-bold); }
 /* As the rendered ones, which in a quote, a heading or a link take its ink. */
-.mdr-live-editor :is(.cm-md-quote, .cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-link) .cm-md-strong { color: inherit; }
+.mdr-live-editor :is(.cm-md-quote, .cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-link, a.cm-md-html) .cm-md-strong { color: inherit; }
 /* The typography plugin's bold in a heading, a step above the heading. */
 .mdr-live-editor .cm-md-h1 .cm-md-strong { font-weight: 900; }
 .mdr-live-editor .cm-md-h2 .cm-md-strong { font-weight: 800; }
@@ -2231,17 +2241,22 @@ body {
 /* A fence's code lines, in the box they scroll sideways in when one is longer
    than the column (codeScroll.ts), as the rendered pre does. A grid, so every
    line is as wide as the longest and the slab behind them reaches as far as
-   the text. */
-.mdr-live-editor .cm-md-code-scroll { display: grid; overflow-x: auto; overflow-y: hidden; }
+   the text. The column is set to that width, or the lines' min-width below
+   would let it be narrower and leave out the padding after the longest. */
+.mdr-live-editor .cm-md-code-scroll { display: grid; grid-template-columns: minmax(max-content, 1fr); overflow-x: auto; overflow-y: hidden; }
 .mdr-live-editor .cm-md-code-scroll > .cm-line { white-space: pre; }
 /* The code text's box (.cm-md-code-text) makes a line of small prose a pixel
    taller than its line height. A blank line has no text, so it is set. */
 [data-prose-size='small'] .mdr-live-editor .cm-md-code-scroll > .cm-line { min-height: 1.375rem; }
 /* A block keeps its longest line's width when CodeMirror has that line
-   out of the DOM (codeColumns): 0.6em is the mono font's advance, at the code
-   text's size. */
+   out of the DOM (codeColumns). A character's width is read off the font at
+   the code text's size, on the box: 0.6em, but for where the system rounds it
+   to a whole pixel (Linux), and a line that fits would scroll. */
+@property --mdr-code-ch { syntax: '<length>'; inherits: true; initial-value: 0px; }
+.mdr-live-editor .cm-md-code-scroll { font-family: var(--font-mono); font-size: 0.875rem; --mdr-code-ch: 1ch; }
 .mdr-live-editor .cm-md-code-scroll > .cm-line {
-  min-width: calc(var(--mdr-code-columns, 0) * 0.6 * 0.875rem + 2 * 1.143em);
+  font-size: calc(0.875 * var(--mdr-prose));
+  min-width: calc(var(--mdr-code-columns, 0) * var(--mdr-code-ch) + 2 * 1.143em);
 }
 /* A changed line's diff bar and tint stay inside the box: past its sides the
    bar would be cut off and the tint would make every block scroll. */
@@ -2284,7 +2299,14 @@ body {
 .mdr-live-editor .cm-line.cm-md-li.cm-md-nested { text-indent: 0; }
 /* A quote that opens on its item's own line: the text is where the item's
    classes put it, and the rule moves past the marker. */
-.mdr-live-editor .cm-md-quote-at-mark::before { left: calc(var(--mdr-hang) * 1em); }
+.mdr-live-editor .cm-md-quote-at-mark::before { left: calc(var(--mdr-hang) * var(--mdr-prose)); }
+/* The marker stays out of the quote: left of its rule, and in the item's type. */
+.mdr-live-editor .cm-md-quote-at-mark > :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) {
+  position: relative;
+  left: calc(-1 * var(--mdr-prose) - 0.25rem);
+  font-style: normal;
+  font-weight: 400;
+}
 /* Code in a quote: the quote's rule runs down the line's own background (its
    ::before is the code's slab), and the slab starts past it. */
 .mdr-live-editor .cm-line.cm-md-quote.cm-md-code {
@@ -2519,6 +2541,9 @@ body {
 .mdr-live-editor .cm-md-block-image.cm-md-image-flush-top img { margin-top: 0; }
 .mdr-live-editor img.cm-md-image-flush-bottom,
 .mdr-live-editor .cm-md-block-image.cm-md-image-flush-bottom img { margin-bottom: 0; }
+/* The alt text of one that did not load takes the hanging indent of a list's
+   line, which would start it under the icon. */
+.mdr-live-editor img.cm-md-image { text-indent: 0; }
 /* One that opens a list item, with the marker beside it (imageLayout): the
    marker takes no row, so its nesting is a margin of its own. */
 .mdr-live-editor .cm-line.cm-md-li-image > .cm-md-indent { display: none; }
@@ -2535,8 +2560,13 @@ body {
 .mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 3; }
 .mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 4; }
 /* The empty row a break leaves (after an image, or at a line's end). Generated,
-   so it is no part of a selection's text. */
+   so it is no part of a selection's text. It never wraps to a row by itself,
+   as it would past a word longer than the line. */
+.mdr-live-editor .cm-md-empty-row { white-space: pre; }
 .mdr-live-editor .cm-md-empty-row::after { content: '\200b'; }
+/* Spaces after a line separator (U+2028): none at the start of a row, for the
+   engine that breaks the line there. */
+.mdr-live-editor .cm-md-separator-space { white-space: normal; }
 /* The join a soft break draws as a space would open the row after a drawn
    image; the reading view drops that space. */
 .mdr-live-editor .cm-md-after-image .cm-md-soft-break { display: none; }

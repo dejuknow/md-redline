@@ -101,6 +101,45 @@ const TEXT_STYLES: ParityCase[] = [
 
 const CHARACTERS: ParityCase[] = [
   {
+    name: 'line separators, which one engine breaks the line at',
+    doc: [
+      '# Copied notes',
+      '',
+      'One\u2028\\',
+      'two\u2028 with a space\u2028',
+      '',
+      '- three\u2028\\',
+      '  four\u2028',
+      '- five',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+  {
+    name: 'a line separator after a word longer than the line, line breaks kept',
+    doc: `Text ${'https://example.com/' + 'word'.repeat(60)}\u2028\nnext\u2028\nlast.\n\nThe end.\n`,
+    settings: { keepLineBreaks: true },
+  },
+  {
+    name: 'lists in a quote, with a quote or a list after them',
+    doc: [
+      '> - one',
+      '> - two',
+      '>',
+      '> > Deeper.',
+      '>',
+      '> 1. three',
+      '>    - four',
+      '>',
+      '> - five',
+      '>   - six',
+      '>',
+      '> The end.',
+      '',
+    ].join('\n'),
+  },
+  {
     name: 'references, spaces and tabs',
     doc: [
       'Fish &amp; chips, 5&nbsp;km, &lt;tag&gt; and &#8212; a dash.',
@@ -766,6 +805,71 @@ test('a list number keeps clear of its text, whatever its length', async ({ page
   expect(gaps[1]).toBe(gaps[0]);
 });
 
+test("an item's marker stands left of the quote it opens with", async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  await openForReading(page, {
+    name: '',
+    doc: 'Text.\n\n1. > One\n2. two\n\n- > Three\n- four\n',
+  });
+  await openForEditing(page);
+  const markers = await editor(page).evaluate((root) =>
+    [...root.querySelectorAll<HTMLElement>('.cm-md-num, .cm-md-bullet')].map((e) => ({
+      left: e.getBoundingClientRect().left,
+      style: getComputedStyle(e).fontStyle,
+    })),
+  );
+  expect(markers).toHaveLength(4);
+  // Each in line with the plain item's below it.
+  for (const [quoted, plain] of [markers.slice(0, 2), markers.slice(2)]) {
+    expect(Math.abs(quoted.left - plain.left)).toBeLessThan(0.5);
+    expect(quoted.style).toBe('normal');
+  }
+});
+
+// With the page scrolled to its end, any difference moves the text.
+for (const [ending, ends] of Object.entries({
+  'text or a list': [
+    'The end.\n',
+    'The end.',
+    '- one\n- two',
+    '- one\n- > quoted\n',
+    '- one\n\n  ##### Small\n',
+    'The end.\n\n<!-- @comment{"id":"a","anchor":"The end.","text":"t","author":"User","timestamp":"2026-01-01T00:00:00.000Z"} -->\n',
+  ],
+  'a heading or a picture': [
+    '# Title\n',
+    '### Section',
+    '##### Small\n',
+    '![one](photo.png)',
+    '![one](photo.png)\n',
+    '- one\n\n  ![two](photo.png)',
+  ],
+  'code, a table or a rule': [
+    '```\ncode\n```',
+    '| A |\n| - |\n| b |\n',
+    '***\n',
+    '<details><summary>More</summary>\n\ntext\n\n</details>\n',
+  ],
+  'an HTML comment': ['<!-- a note -->\n', '<!-- a\nnote -->\n', '<!-- markdownlint-disable -->\n'],
+})) {
+  test(`the page is as tall in both views where it ends in ${ending}`, async ({ page }) => {
+    await resetTestAppState(page, { enableEditMode: true });
+    const height = () =>
+      page.evaluate(
+        () => document.querySelector('[data-doc-page]')!.getBoundingClientRect().height,
+      );
+    for (const end of ends) {
+      await openForReading(page, { name: '', doc: `Text.\n\n${end}` });
+      await page.addStyleTag({ content: '[data-doc-page] { min-height: 0 !important; }' });
+      const reading = await height();
+      await openForEditing(page);
+      await expect(async () => {
+        expect(Math.abs((await height()) - reading), end).toBeLessThan(1);
+      }).toPass({ timeout: 5000 });
+    }
+  });
+}
+
 test('markers of lists that open on one line stand a level apart beside an image', async ({
   page,
 }) => {
@@ -933,23 +1037,133 @@ test("a comment's highlight is on the same words in both views", async ({ page }
     .toMatch(/^some (?=.*X)[boldX]+ words$/);
 });
 
+test('what is wider than the column scrolls and fades alike in both views', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const wide = 'a_name_with_no_place_to_break_that_goes_on_and_on_for_ever';
+  const row = (cell: string) => `| ${Array(5).fill(cell).join(' | ')} |`;
+  const table = [row('Head'), row('-'), row(`\`${wide}\``)].join('\n');
+  const island = `<div>\n<table><tr>${`<td><code>${wide}</code></td>`.repeat(5)}</tr></table>\n</div>`;
+  const look = (codeBox: string) =>
+    page.evaluate((codeBox) => {
+      const code = [...document.querySelectorAll(codeBox)];
+      const tables = [...document.querySelectorAll('[data-doc-page] .table-scroll')];
+      return {
+        code: code.map((e) => [e.clientWidth, e.scrollWidth]),
+        fades: tables.map((t) => [
+          getComputedStyle(t, '::before').opacity,
+          getComputedStyle(t, '::after').opacity,
+        ]),
+        alt: [...document.querySelectorAll('[data-doc-page] img:not(.cm-widgetBuffer)')].map(
+          (i) => getComputedStyle(i).textIndent,
+        ),
+      };
+    }, codeBox);
+  await openForReading(page, { name: '', doc: '```\nx\n```\n' });
+  // The longest code that fits, by the width of one character.
+  const fits = await page.evaluate(() => {
+    const pre = document.querySelector('.prose pre')!;
+    const { paddingLeft, paddingRight } = getComputedStyle(pre);
+    const r = document.createRange();
+    r.selectNodeContents(pre.querySelector('code')!.firstChild!);
+    const text = pre.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+    return Math.floor(text / r.getClientRects()[0].width);
+  });
+  const fence = (n: number) => `\`\`\`\n${'x'.repeat(n)}\nshort\n\`\`\``;
+  const doc = [
+    fence(fits),
+    fence(fits + 1),
+    fence(fits + 40),
+    table,
+    island,
+    '- ![A picture that is not there](missing.png)',
+    '',
+  ].join('\n\n');
+  await openForReading(page, { name: '', doc });
+  await expect
+    .poll(async () => (await look('.prose pre')).fades)
+    .toEqual(Array(2).fill(['0', '1']));
+  const reading = await look('.prose pre');
+  expect(reading.code.map(([client, scroll]) => scroll > client)).toEqual([false, true, true]);
+  await openForEditing(page);
+  await expect(async () => {
+    const editing = await look('.cm-md-code-scroll');
+    expect(editing.fades).toEqual(reading.fades);
+    expect(editing.alt).toEqual(reading.alt);
+    editing.code.forEach((box, i) =>
+      box.forEach((w, k) => expect(Math.abs(w - reading.code[i][k]), `box ${i}`).toBeLessThan(2)),
+    );
+  }).toPass({ timeout: 5000 });
+});
+
+// A system may round a character's width to a whole pixel (Linux does), so the
+// editor can't count on the font's own: here it is 8px, not 8.4px.
+test('code that fits does not scroll where its characters are narrower', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const narrow = async () => {
+    await page.addStyleTag({
+      content: `@font-face {
+        font-family: Narrower;
+        src: local('Menlo'), local('DejaVu Sans Mono'), local('Liberation Mono'), local('Courier New');
+        size-adjust: 94%;
+      }
+      :root { --font-mono: Narrower !important; }`,
+    });
+    await page.evaluate(() => document.fonts.load('14px Narrower'));
+  };
+  const box = (selector: string) =>
+    page.evaluate((s) => {
+      const e = document.querySelector(s)!;
+      const r = document.createRange();
+      r.selectNodeContents(e.querySelector('code, .cm-line')!);
+      return {
+        client: e.clientWidth,
+        scroll: e.scrollWidth,
+        text: r.getBoundingClientRect().width,
+      };
+    }, selector);
+  await openForReading(page, { name: '', doc: `\`\`\`\n${'x'.repeat(80)}\n\`\`\`\n` });
+  await narrow();
+  const reading = await box('.prose pre');
+  expect(reading.text).toBeLessThan(80 * 8.4 - 10);
+  expect(reading.scroll).toBe(reading.client);
+  await openForEditing(page);
+  const editing = await box('.cm-md-code-scroll');
+  expect(Math.abs(editing.scroll - reading.scroll)).toBeLessThan(2);
+});
+
 // The reading view draws a comment's delimiters without them being text, so
 // only what is below one is compared.
 test('a comment the page shows takes the same room in both views', async ({ page }) => {
-  await resetTestAppState(page, { enableEditMode: true });
-  for (const note of [
+  const notes = [
     '<!-- one\ntwo\nthree -->',
     '<!--one\ntwo-->',
     '> Text\n>\n> <!-- one\n> two -->',
     '- a\n  <!-- note -->\n- b\n  <!-- first -->\n  <!-- second -->\n- c',
-  ]) {
-    await openForReading(page, { name: '', doc: `Text.\n\n${note}\n\nThe end.\n` });
-    const end = async () =>
-      (await page.getByText('The end.', { exact: true }).first().boundingBox())!.y;
-    const reading = await end();
+    '> - Item\n> <!-- note -->',
+    '> <!-- a -->\n> <!-- b -->',
+    '> <!-- a -->\n>\n> <!-- b -->',
+    '> <!-- a -->\n> ```\n> code\n> ```\n> <!-- b -->',
+    '> <!-- a -->\n> > Deeper.\n>\n> <!-- b -->',
+  ];
+  const doc = ['Text.', ...notes.flatMap((note, i) => [note, `After ${i}.`]), ''].join('\n\n');
+  // How far each paragraph after a note is from the one before it.
+  const steps = async () => {
+    const tops = await Promise.all(
+      ['Text.', ...notes.map((_, i) => `After ${i}.`)].map(
+        async (text) => (await page.getByText(text, { exact: true }).first().boundingBox())!.y,
+      ),
+    );
+    return notes.map((_, i) => tops[i + 1] - tops[i]);
+  };
+  for (const proseSize of ['small', 'default', 'large'] as const) {
+    await resetTestAppState(page, { enableEditMode: true, proseSize });
+    await openForReading(page, { name: '', doc });
+    const reading = await steps();
     await openForEditing(page);
     await expect(async () => {
-      expect(Math.abs((await end()) - reading), note).toBeLessThan(1);
+      (await steps()).forEach((step, i) =>
+        expect(Math.abs(step - reading[i]), `${proseSize}: ${notes[i]}`).toBeLessThan(1),
+      );
     }).toPass({ timeout: 5000 });
   }
 });

@@ -1296,16 +1296,45 @@ class BreakWidget extends WidgetType {
  */
 function breakAt(state: EditorState, line: Line, pos: number): BreakWidget | null {
   if (!isBlank(line.text.slice(pos - line.from))) return new BreakWidget(false);
-  if (!state.facet(richContext).keepLineBreaks || line.number === state.doc.lines) return null;
-  const next = state.doc.line(line.number + 1);
-  const block = (at: number, side: -1 | 1) => {
-    let n: SyntaxNode | null = richTree(state).resolveInner(at, side);
-    while (n && !/^(Paragraph|Task|SetextHeading\d)$/.test(n.name)) n = n.parent;
-    return n;
-  };
-  const here = block(pos, -1);
-  return here && here.to > next.from ? new BreakWidget(true) : null;
+  if (!state.facet(richContext).keepLineBreaks) return null;
+  return runsOn(state, line, pos) ? new BreakWidget(true) : null;
 }
+
+/** Whether the text at `pos` on `line` goes on in the line below. */
+function runsOn(state: EditorState, line: Line, pos: number): boolean {
+  if (line.number === state.doc.lines) return false;
+  let n: SyntaxNode | null = richTree(state).resolveInner(pos, -1);
+  while (n && !/^(Paragraph|Task|SetextHeading\d)$/.test(n.name)) n = n.parent;
+  // (An underlined heading's text ends above its underline.)
+  return !!n && blockTextEnd(state, n) > state.doc.line(line.number + 1).from;
+}
+
+/**
+ * U+2028, a line separator, which text copied out of some notes apps has:
+ * one that ends its line, or one with the spaces after it. Safari's engine
+ * breaks the line at one. So with the line's own break after it the page has
+ * an empty row there, which a line of its own in the editor has not, and the
+ * spaces after one start a row, where the page draws none. (Not `$` for the
+ * line's end: to it a separator is one too.)
+ */
+const SEPARATOR = /\u2028(?:(?=[ \t]*(?![^\n]))|([ \t]+))/g;
+const separators = new WeakMap<Text, { at: number; to: number }[]>();
+
+/** The separators of `doc` that need drawing: `to` is the end of the spaces
+ *  after one inside its line, or `at` for one that ends it. */
+function lineSeparators(doc: Text): { at: number; to: number }[] {
+  let found = separators.get(doc);
+  if (!found) {
+    found = [...doc.toString().matchAll(SEPARATOR)].map((m) => ({
+      at: m.index,
+      to: m[1] ? m.index + m[0].length : m.index,
+    }));
+    separators.set(doc, found);
+  }
+  return found;
+}
+const emptyRow = Decoration.mark({ class: 'cm-md-empty-row' });
+const separatorSpace = Decoration.mark({ class: 'cm-md-separator-space' });
 
 const drawnText = (t: InlineText): Range<Decoration> =>
   Decoration.replace(t.text ? { widget: new TextWidget(t.text) } : {}).range(t.from, t.to);
@@ -1446,6 +1475,8 @@ export interface RichDecorations {
   imageGaps: Span[];
   /** The boxes around each fence's code lines (codeScroll.ts). */
   wrappers: RangeSet<BlockWrapper>;
+  /** The room below the last line, a CSS length (addContextClasses). */
+  pageEnd: string | null;
 }
 
 /**
@@ -1514,6 +1545,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const wrappers: Range<BlockWrapper>[] = [];
   // Images at a block's edge whose margin the gap takes over.
   const imageEdges: ImageEdge[] = [];
+  const keptMargins = new Set<number>();
   // The hidden spaces after drawn images.
   const imageGaps: Span[] = [];
   let joined: Set<number> | null = null;
@@ -2158,6 +2190,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
                   }
                 }
                 flush = imageEdgeFlush(state, block, edge.top, edge.bottom, htmlDrawnAt);
+                if (edge.bottom && !flush.bottom) keptMargins.add(last);
                 const margin = imageMargin(block.name);
                 // An HTML block that is only an image is the image itself
                 // on the page, a block with its own margins (blockMargins).
@@ -2511,6 +2544,16 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     }
   }
 
+  for (const { at, to } of lineSeparators(state.doc)) {
+    if (inReplaced(at)) continue;
+    const line = state.doc.lineAt(at);
+    if (to > at) {
+      if (!lineDecos.get(line.from)?.includes('cm-md-code'))
+        decos.push(separatorSpace.range(at + 1, to));
+    } else if (runsOn(state, line, at + 1) && !(joined ??= joinedLines(state)).has(line.number + 1))
+      decos.push(emptyRow.range(at, at + 1));
+  }
+
   // The empty line the caret was just put on is drawn as the line it becomes
   // once typed in: a list item's next line under a list item, a paragraph
   // line anywhere else (see openLine).
@@ -2532,7 +2575,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     } else if (!lineDecos.has(open.line.from)) openText = open.line.number;
   }
 
-  addContextClasses(
+  const pageEnd = addContextClasses(
     state,
     lists,
     merged,
@@ -2540,6 +2583,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     lineDecos,
     openText,
     imageEdges,
+    keptMargins,
     undrawn.flatMap((h) => {
       const margin = emptyMargin(state.sliceDoc(h.from, h.to));
       return margin === null ? [] : [{ line: h.lines[0], margin }];
@@ -2580,6 +2624,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     blockMarks,
     imageGaps,
     wrappers: RangeSet.of(wrappers, true),
+    pageEnd,
   };
 }
 
@@ -2969,12 +3014,15 @@ function lowerItem(k: LineKind): LineKind {
  * list): next to a loose list's item, whose text is a paragraph, or an item
  * whose text is a heading, a quote or code. The margins collapse: the items' 0.5em, a nested
  * list's 0.75em, and the paragraphs' or headings' own. Null leaves the
- * classes, or for a blank line its default, to it.
+ * classes, or for a blank line its default, to it. With `blank` the two are
+ * apart by a blank line that leaves the list tight, as a quote's can, and the
+ * gap is always this one.
  */
-function listGap(prev: LineKind, next: LineKind): string | null {
+function listGap(prev: LineKind, next: LineKind, blank = false): string | null {
   prev = lowerItem(prev);
   if (prev.t !== 'li' || next.t !== 'li') return null;
-  if (![prev, next].some((k) => k.loose || k.h || k.opensQuote || k.opensCode)) return null;
+  if (!blank && ![prev, next].some((k) => k.loose || k.h || k.opensQuote || k.opensCode))
+    return null;
   // Into a nested list: its margin, and the paragraph or heading above it.
   if (next.depth > prev.depth)
     return widest([NEST_GAP, itemEdge(prev, 'bottom', true), itemEdge(next, 'top', true)]);
@@ -3177,12 +3225,14 @@ function blankGap(
   nextClasses: readonly string[],
   images: readonly string[],
   place: Place,
+  /** It is between two items of a list, or two blocks of one, in a quote. */
+  inList: boolean,
 ): string | null {
   // Between two items the blank line is the whole gap between them; the
   // item below it adds none (see addContextClasses), but for the room a
   // hidden fence keeps.
   prev = itemHeading(prev, next, place);
-  const items = listGap(prev, next);
+  const items = listGap(prev, next, inList);
   if (items) {
     const gap = widest([items, ...images]);
     return next.t === 'li' && next.opensCode
@@ -3516,7 +3566,7 @@ function computeListSpacing(
   const open = opened?.line.number ?? 0;
   // A blank line strictly between the line `end` is on and the line `start`
   // is on (only blank lines and comment markers can lie between siblings).
-  const blankBetween = (end: number, start: number) => {
+  const blankBetween = (end: number, start: number, inList = true) => {
     const last = doc.lineAt(start).number - 1;
     let blank = false;
     for (let m = doc.lineAt(end).number + 1; m <= last; m++) {
@@ -3525,7 +3575,7 @@ function computeListSpacing(
       // it removes whole does not.
       if (m === open || !(BLANKISH.test(text) || markerBlankLine(text))) continue;
       blank = true;
-      if (text.includes('>')) quoteGaps.add(m);
+      if (inList && text.includes('>')) quoteGaps.add(m);
     }
     return blank;
   };
@@ -3558,6 +3608,16 @@ function computeListSpacing(
   };
   type Group = { id: number; loose: boolean };
   const groupOf = new Map<number, Group>();
+  const loosened = new Set<number>();
+  const lastBlock = (item: SyntaxNode | null) => {
+    let block = item?.lastChild ?? null;
+    while (block && notBlock(block)) block = block.prevSibling;
+    return block;
+  };
+  const lastList = (list: SyntaxNode): SyntaxNode => {
+    const block = lastBlock(list.lastChild);
+    return block && LIST_NODES.has(block.name) ? lastList(block) : list;
+  };
   // Whether each list (by its start) is, or is nested in, a bullet list at
   // the top of the document: the one the plugin's `> ul > li p` reaches.
   const ulRootOf = new Map<number, boolean>();
@@ -3594,10 +3654,23 @@ function computeListSpacing(
           ? !!(parent.parent && ulRootOf.get(parent.parent.from))
           : parent?.name === 'Document' && list.name === 'BulletList';
       ulRootOf.set(list.from, ulRoot);
+      // In a quote, remark takes a blank `>` before another quote or list for
+      // one inside the list it follows: the innermost that ends there.
+      let quoted = false;
+      for (let p = parent; p && !quoted; p = p.parent) quoted = p.name === 'Blockquote';
+      if (quoted) {
+        let after = list.nextSibling;
+        while (after && notBlock(after)) after = after.nextSibling;
+        if (after && (after.name === 'Blockquote' || LIST_NODES.has(after.name)))
+          if (blankBetween(contentEnd(list), after.from, false)) loosened.add(lastList(list).from);
+      }
+      if (loosened.has(list.from)) group.loose = true;
       let prevItem: SyntaxNode | null = null;
       for (let item = list.firstChild; item; item = item.nextSibling) {
         if (item.name !== 'ListItem') continue;
-        if (prevItem && blankBetween(contentEnd(prevItem), item.from)) group.loose = true;
+        // (Nor does one below a list in an item loosen the item's own list, there.)
+        if (prevItem && blankBetween(contentEnd(prevItem), item.from))
+          if (!quoted || !LIST_NODES.has(lastBlock(prevItem)?.name ?? '')) group.loose = true;
         prevItem = item;
         const first = doc.lineAt(item.from).number;
         // The item's first line is a paragraph only when its first block is
@@ -3617,7 +3690,8 @@ function computeListSpacing(
           const code = !prevBlock && c.name === 'FencedCode' && c.getChild('CodeText');
           if (code && doc.lineAt(c.from).number === first)
             fenceFirst.add(doc.lineAt(code.from).number);
-          if (prevBlock && blankBetween(contentEnd(prevBlock), c.from)) group.loose = true;
+          if (prevBlock && blankBetween(contentEnd(prevBlock), c.from))
+            if (!quoted || !LIST_NODES.has(prevBlock.name)) group.loose = true;
           if (c.name === 'Paragraph' || c.name === 'Task') {
             const from = doc.lineAt(c.from).number;
             const to = doc.lineAt(c.to).number;
@@ -3656,12 +3730,15 @@ function addContextClasses(
   /** The empty line the caret was put on to type a paragraph (openLine). */
   openText: number,
   imageEdges: readonly ImageEdge[],
+  /** The last lines of the blocks that end in an image which keeps its bottom
+   *  margin, no gap taking it over. */
+  keptMargins: Set<number>,
   /** The hidden raw HTML the page has an empty element for. */
   empties: readonly { line: number; margin: string }[],
   addLineClass: (pos: number, cls: string) => void,
   addLineStyle: (pos: number, style: string) => void,
   onActiveLine: (pos: number) => boolean,
-) {
+): string | null {
   const { doc } = state;
   const kinds = new Map<number, LineKind>();
   // A line a soft break joined to the one before it is part of that visual
@@ -3704,6 +3781,7 @@ function addContextClasses(
     const last = doc.lineAt(Math.max(r.from, r.to - 1)).number;
     if (flush.top) imgTop.set(first, imageMargin('Paragraph'));
     if (flush.bottom) imgBottom.set(visualLast(last), imageMargin('Paragraph'));
+    else keptMargins.add(last);
   }
   const hasImages = imgTop.size > 0 || imgBottom.size > 0;
   // The lines around a hidden comment's own (cm-md-hidden-line) outside a
@@ -4091,6 +4169,7 @@ function addContextClasses(
                 lineDecos.get(doc.line(Math.min(next.n, doc.lines)).from) ?? [],
                 images,
                 place(prev.n, prev.kind, next.n, next.kind),
+                lists.quoteGaps.has(n),
               );
         if (gap) addLineStyle(line.from, `--mdr-gap: ${gap}`);
       } else if (k.t === 'h' && k.level === 2) {
@@ -4251,6 +4330,26 @@ function addContextClasses(
       }
     }
   }
+
+  // What the page has below its last block, that block's own margin, less what
+  // its last line and the blank line a file ends in already draw. With the
+  // page scrolled to its end, any difference would move the text on a switch
+  // between the views.
+  const last = aboveBlanks(step(doc.lines + 1, -1));
+  if (last.kind.t === 'edge') return null;
+  let n = doc.lines;
+  // Several blank lines are drawn as one, but for a review marker among them.
+  let blanks = 0;
+  for (; n > 1 && ['blank', 'marker'].includes(kindOf(n).t); n--) {
+    const { text } = doc.line(n);
+    if (!isBlank(text) && !MARKER_GONE_LINE.test(text)) break;
+    if (kindOf(n).t === 'blank' && kindOf(n - 1).t !== 'blank') blanks++;
+  }
+  const blank = blanks ? ` - ${blanks} * ${S('text')}` : '';
+  if (keptMargins.has(n)) return `calc(0px${blank})`;
+  const own = blockMargins(last.kind)?.bottom ?? S('text');
+  const bottom = last.kind.t !== 'li' && itemOf(last.n, last.kind) ? widest([S('text'), own]) : own;
+  return `calc(${bottom} - ${edgeExtra(last.kind, classesAt(last.n), 'bottom')}${blank})`;
 }
 
 /**
@@ -4365,6 +4464,10 @@ const hashInput = EditorView.inputHandler.of((view, from, to, text) => {
 
 export function richMarkdown(): Extension {
   return [
+    EditorView.contentAttributes.of((view) => {
+      const end = view.plugin(richPlugin)?.pageEnd;
+      return end ? { style: `--mdr-page-end: ${end}` } : null;
+    }),
     focusField,
     revealField,
     revealGuard,
@@ -4402,6 +4505,7 @@ const richPlugin = ViewPlugin.fromClass(
     blockMarks: BlockMark[];
     imageGaps: Span[];
     wrappers: RangeSet<BlockWrapper>;
+    pageEnd: string | null;
     key: string;
     constructor(view: EditorView) {
       ({
@@ -4411,6 +4515,7 @@ const richPlugin = ViewPlugin.fromClass(
         blockMarks: this.blockMarks,
         imageGaps: this.imageGaps,
         wrappers: this.wrappers,
+        pageEnd: this.pageEnd,
       } = buildRichDecorations(view));
       this.key = richKey(view.state);
     }
@@ -4437,6 +4542,7 @@ const richPlugin = ViewPlugin.fromClass(
           blockMarks: this.blockMarks,
           imageGaps: this.imageGaps,
           wrappers: this.wrappers,
+          pageEnd: this.pageEnd,
         } = buildRichDecorations(u.view));
         this.key = key;
       }
