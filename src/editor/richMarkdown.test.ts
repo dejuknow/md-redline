@@ -1517,6 +1517,13 @@ describe('blank lines in a quote', () => {
     expect([...listSpacing(v.state).quoteGaps]).toEqual([6]);
     v.destroy();
   });
+
+  it("draw a nested list's margin where the blank line leaves the lists tight", () => {
+    const v = make('> - a\n>   - b\n>\n> - c\n\nEnd.');
+    const gap = v.contentDOM.querySelectorAll('.cm-line')[2];
+    expect(gap.getAttribute('style')).toContain('--mdr-gap: calc(0.75 *');
+    v.destroy();
+  });
 });
 
 describe('spacing the source writes in other ways', () => {

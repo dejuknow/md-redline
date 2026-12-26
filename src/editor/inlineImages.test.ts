@@ -452,7 +452,9 @@ describe('images in a line', () => {
     const rows = (doc: string, keep = true) => {
       const v = make(doc, keep, softBreaks());
       const n = v.contentDOM.querySelectorAll('.cm-md-empty-row').length;
-      expect(v.contentDOM.textContent).toBe(doc.replace(/\n/g, keep ? '' : ' '));
+      expect(v.contentDOM.textContent).toBe(
+        doc.replace(/\n-+/g, '').replace(/\n/g, keep ? '' : ' '),
+      );
       v.destroy();
       return n;
     };
@@ -461,6 +463,9 @@ describe('images in a line', () => {
     expect(rows('Mid\u2028 dle\ntwo')).toBe(0);
     expect(rows('Mid\u2028\u2028dle\u2028 \u2028 end\ntwo')).toBe(0);
     expect(rows('One\u2028\u2028\ntwo')).toBe(1);
+    // The underline is no line of the heading's text.
+    expect(rows('One\u2028\n---\n\ntwo')).toBe(0);
+    expect(rows('One\u2028\ntwo\n---')).toBe(1);
     // Joined to the next line, there is no break after it.
     expect(rows('One\u2028\ntwo', false)).toBe(0);
   });

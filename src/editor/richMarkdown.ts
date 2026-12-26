@@ -1305,7 +1305,8 @@ function runsOn(state: EditorState, line: Line, pos: number): boolean {
   if (line.number === state.doc.lines) return false;
   let n: SyntaxNode | null = richTree(state).resolveInner(pos, -1);
   while (n && !/^(Paragraph|Task|SetextHeading\d)$/.test(n.name)) n = n.parent;
-  return !!n && n.to > state.doc.line(line.number + 1).from;
+  // (An underlined heading's text ends above its underline.)
+  return !!n && blockTextEnd(state, n) > state.doc.line(line.number + 1).from;
 }
 
 /**
@@ -1474,6 +1475,8 @@ export interface RichDecorations {
   imageGaps: Span[];
   /** The boxes around each fence's code lines (codeScroll.ts). */
   wrappers: RangeSet<BlockWrapper>;
+  /** The room below the last line, a CSS length (addContextClasses). */
+  pageEnd: string | null;
 }
 
 /**
@@ -1542,6 +1545,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const wrappers: Range<BlockWrapper>[] = [];
   // Images at a block's edge whose margin the gap takes over.
   const imageEdges: ImageEdge[] = [];
+  const keptMargins = new Set<number>();
   // The hidden spaces after drawn images.
   const imageGaps: Span[] = [];
   let joined: Set<number> | null = null;
@@ -2186,6 +2190,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
                   }
                 }
                 flush = imageEdgeFlush(state, block, edge.top, edge.bottom, htmlDrawnAt);
+                if (edge.bottom && !flush.bottom) keptMargins.add(last);
                 const margin = imageMargin(block.name);
                 // An HTML block that is only an image is the image itself
                 // on the page, a block with its own margins (blockMargins).
@@ -2570,7 +2575,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     } else if (!lineDecos.has(open.line.from)) openText = open.line.number;
   }
 
-  addContextClasses(
+  const pageEnd = addContextClasses(
     state,
     lists,
     merged,
@@ -2578,6 +2583,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     lineDecos,
     openText,
     imageEdges,
+    keptMargins,
     undrawn.flatMap((h) => {
       const margin = emptyMargin(state.sliceDoc(h.from, h.to));
       return margin === null ? [] : [{ line: h.lines[0], margin }];
@@ -2618,6 +2624,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     blockMarks,
     imageGaps,
     wrappers: RangeSet.of(wrappers, true),
+    pageEnd,
   };
 }
 
@@ -3007,12 +3014,15 @@ function lowerItem(k: LineKind): LineKind {
  * list): next to a loose list's item, whose text is a paragraph, or an item
  * whose text is a heading, a quote or code. The margins collapse: the items' 0.5em, a nested
  * list's 0.75em, and the paragraphs' or headings' own. Null leaves the
- * classes, or for a blank line its default, to it.
+ * classes, or for a blank line its default, to it. With `blank` the two are
+ * apart by a blank line that leaves the list tight, as a quote's can, and the
+ * gap is always this one.
  */
-function listGap(prev: LineKind, next: LineKind): string | null {
+function listGap(prev: LineKind, next: LineKind, blank = false): string | null {
   prev = lowerItem(prev);
   if (prev.t !== 'li' || next.t !== 'li') return null;
-  if (![prev, next].some((k) => k.loose || k.h || k.opensQuote || k.opensCode)) return null;
+  if (!blank && ![prev, next].some((k) => k.loose || k.h || k.opensQuote || k.opensCode))
+    return null;
   // Into a nested list: its margin, and the paragraph or heading above it.
   if (next.depth > prev.depth)
     return widest([NEST_GAP, itemEdge(prev, 'bottom', true), itemEdge(next, 'top', true)]);
@@ -3215,12 +3225,14 @@ function blankGap(
   nextClasses: readonly string[],
   images: readonly string[],
   place: Place,
+  /** It is between two items of a list, or two blocks of one, in a quote. */
+  inList: boolean,
 ): string | null {
   // Between two items the blank line is the whole gap between them; the
   // item below it adds none (see addContextClasses), but for the room a
   // hidden fence keeps.
   prev = itemHeading(prev, next, place);
-  const items = listGap(prev, next);
+  const items = listGap(prev, next, inList);
   if (items) {
     const gap = widest([items, ...images]);
     return next.t === 'li' && next.opensCode
@@ -3718,12 +3730,15 @@ function addContextClasses(
   /** The empty line the caret was put on to type a paragraph (openLine). */
   openText: number,
   imageEdges: readonly ImageEdge[],
+  /** The last lines of the blocks that end in an image which keeps its bottom
+   *  margin, no gap taking it over. */
+  keptMargins: Set<number>,
   /** The hidden raw HTML the page has an empty element for. */
   empties: readonly { line: number; margin: string }[],
   addLineClass: (pos: number, cls: string) => void,
   addLineStyle: (pos: number, style: string) => void,
   onActiveLine: (pos: number) => boolean,
-) {
+): string | null {
   const { doc } = state;
   const kinds = new Map<number, LineKind>();
   // A line a soft break joined to the one before it is part of that visual
@@ -3766,6 +3781,7 @@ function addContextClasses(
     const last = doc.lineAt(Math.max(r.from, r.to - 1)).number;
     if (flush.top) imgTop.set(first, imageMargin('Paragraph'));
     if (flush.bottom) imgBottom.set(visualLast(last), imageMargin('Paragraph'));
+    else keptMargins.add(last);
   }
   const hasImages = imgTop.size > 0 || imgBottom.size > 0;
   // The lines around a hidden comment's own (cm-md-hidden-line) outside a
@@ -4153,6 +4169,7 @@ function addContextClasses(
                 lineDecos.get(doc.line(Math.min(next.n, doc.lines)).from) ?? [],
                 images,
                 place(prev.n, prev.kind, next.n, next.kind),
+                lists.quoteGaps.has(n),
               );
         if (gap) addLineStyle(line.from, `--mdr-gap: ${gap}`);
       } else if (k.t === 'h' && k.level === 2) {
@@ -4313,6 +4330,26 @@ function addContextClasses(
       }
     }
   }
+
+  // What the page has below its last block, that block's own margin, less what
+  // its last line and the blank line a file ends in already draw. With the
+  // page scrolled to its end, any difference would move the text on a switch
+  // between the views.
+  const last = aboveBlanks(step(doc.lines + 1, -1));
+  if (last.kind.t === 'edge') return null;
+  let n = doc.lines;
+  // Several blank lines are drawn as one, but for a review marker among them.
+  let blanks = 0;
+  for (; n > 1 && ['blank', 'marker'].includes(kindOf(n).t); n--) {
+    const { text } = doc.line(n);
+    if (!isBlank(text) && !MARKER_GONE_LINE.test(text)) break;
+    if (kindOf(n).t === 'blank' && kindOf(n - 1).t !== 'blank') blanks++;
+  }
+  const blank = blanks ? ` - ${blanks} * ${S('text')}` : '';
+  if (keptMargins.has(n)) return `calc(0px${blank})`;
+  const own = blockMargins(last.kind)?.bottom ?? S('text');
+  const bottom = last.kind.t !== 'li' && itemOf(last.n, last.kind) ? widest([S('text'), own]) : own;
+  return `calc(${bottom} - ${edgeExtra(last.kind, classesAt(last.n), 'bottom')}${blank})`;
 }
 
 /**
@@ -4425,33 +4462,12 @@ const hashInput = EditorView.inputHandler.of((view, from, to, text) => {
   return true;
 });
 
-/**
- * The class for what the page has below its last block, where that is not the
- * blank line a file ends in: the block's own margin, and nothing for the line
- * when the file has none. With the page scrolled to its end, any difference
- * would move the text on a switch between the views.
- */
-function pageEnd(state: EditorState): string {
-  const { doc } = state;
-  let block = richTree(state).topNode.lastChild;
-  while (block && MARKER_GONE_LINE.test(state.sliceDoc(block.from, block.to))) {
-    block = block.prevSibling;
-  }
-  const classes: string[] = [];
-  if (!isBlank(doc.line(doc.lines).text)) classes.push('cm-md-ends-in-text');
-  if (block?.name === 'Table') classes.push('cm-md-ends-in-table');
-  if (block?.name === 'CommentBlock') {
-    const { from, to } = block;
-    const lines = doc.lineAt(from).number !== doc.lineAt(to).number;
-    if (!hiddenComments(state).some((h) => h.from >= from && h.to <= to))
-      classes.push(lines ? 'cm-md-ends-in-comment-lines' : 'cm-md-ends-in-comment');
-  }
-  return classes.join(' ');
-}
-
 export function richMarkdown(): Extension {
   return [
-    EditorView.contentAttributes.of((view) => ({ class: pageEnd(view.state) })),
+    EditorView.contentAttributes.of((view) => {
+      const end = view.plugin(richPlugin)?.pageEnd;
+      return end ? { style: `--mdr-page-end: ${end}` } : null;
+    }),
     focusField,
     revealField,
     revealGuard,
@@ -4489,6 +4505,7 @@ const richPlugin = ViewPlugin.fromClass(
     blockMarks: BlockMark[];
     imageGaps: Span[];
     wrappers: RangeSet<BlockWrapper>;
+    pageEnd: string | null;
     key: string;
     constructor(view: EditorView) {
       ({
@@ -4498,6 +4515,7 @@ const richPlugin = ViewPlugin.fromClass(
         blockMarks: this.blockMarks,
         imageGaps: this.imageGaps,
         wrappers: this.wrappers,
+        pageEnd: this.pageEnd,
       } = buildRichDecorations(view));
       this.key = richKey(view.state);
     }
@@ -4524,6 +4542,7 @@ const richPlugin = ViewPlugin.fromClass(
           blockMarks: this.blockMarks,
           imageGaps: this.imageGaps,
           wrappers: this.wrappers,
+          pageEnd: this.pageEnd,
         } = buildRichDecorations(u.view));
         this.key = key;
       }

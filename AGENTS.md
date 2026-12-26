@@ -4679,10 +4679,10 @@ ends a line whose break the page keeps leaves an empty row there, so it gets the
 zero-width row of `cm-md-empty-row`; the spaces after one inside a line are
 collapsed at the start of the row (`lineSeparators` in `richMarkdown.ts`).
 
-Below the last block the page has that block's margin. `pageEnd` sets a class on
-the content that makes up the difference to the blank line a file ends in (none
-where the file has no final newline), so a page scrolled to its end stays put on
-a switch.
+Below the last block the page has that block's margin. `addContextClasses` works
+out the rest of it, past what the last line and the blank line a file ends in
+draw, from the same margins as the gaps between blocks. The content takes it as
+`--mdr-page-end`, so a page scrolled to its end stays put on a switch.
 
 HTML tags in a line of text (`src/editor/inlineHtml.ts`) hide the same way, and
 the element's look stays: `htmlElements` pairs each block's tags, a mark gives

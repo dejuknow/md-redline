@@ -822,29 +822,48 @@ test("an item's marker stands left of the quote it opens with", async ({ page })
 });
 
 // With the page scrolled to its end, any difference moves the text.
-test('the page is as tall in both views, whatever it ends in', async ({ page }) => {
-  await resetTestAppState(page, { enableEditMode: true });
-  const height = () =>
-    page.evaluate(() => document.querySelector('[data-doc-page]')!.getBoundingClientRect().height);
-  for (const end of [
+for (const [ending, ends] of Object.entries({
+  'text or a list': [
     'The end.\n',
     'The end.',
     '- one\n- two',
+    '- one\n- > quoted\n',
+    '- one\n\n  ##### Small\n',
+    'The end.\n\n<!-- @comment{"id":"a","anchor":"The end.","text":"t","author":"User","timestamp":"2026-01-01T00:00:00.000Z"} -->\n',
+  ],
+  'a heading or a picture': [
+    '# Title\n',
+    '### Section',
+    '##### Small\n',
+    '![one](photo.png)',
+    '![one](photo.png)\n',
+    '- one\n\n  ![two](photo.png)',
+  ],
+  'code, a table or a rule': [
     '```\ncode\n```',
     '| A |\n| - |\n| b |\n',
-    '<!-- a note -->\n',
-    '<!-- a\nnote -->\n',
-    '<!-- markdownlint-disable -->\n',
-  ]) {
-    await openForReading(page, { name: '', doc: `Text.\n\n${end}` });
-    await page.addStyleTag({ content: '[data-doc-page] { min-height: 0 !important; }' });
-    const reading = await height();
-    await openForEditing(page);
-    await expect(async () => {
-      expect(Math.abs((await height()) - reading), end).toBeLessThan(1);
-    }).toPass({ timeout: 5000 });
-  }
-});
+    '***\n',
+    '<details><summary>More</summary>\n\ntext\n\n</details>\n',
+  ],
+  'an HTML comment': ['<!-- a note -->\n', '<!-- a\nnote -->\n', '<!-- markdownlint-disable -->\n'],
+})) {
+  test(`the page is as tall in both views where it ends in ${ending}`, async ({ page }) => {
+    await resetTestAppState(page, { enableEditMode: true });
+    const height = () =>
+      page.evaluate(
+        () => document.querySelector('[data-doc-page]')!.getBoundingClientRect().height,
+      );
+    for (const end of ends) {
+      await openForReading(page, { name: '', doc: `Text.\n\n${end}` });
+      await page.addStyleTag({ content: '[data-doc-page] { min-height: 0 !important; }' });
+      const reading = await height();
+      await openForEditing(page);
+      await expect(async () => {
+        expect(Math.abs((await height()) - reading), end).toBeLessThan(1);
+      }).toPass({ timeout: 5000 });
+    }
+  });
+}
 
 test('markers of lists that open on one line stand a level apart beside an image', async ({
   page,
