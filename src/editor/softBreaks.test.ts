@@ -53,7 +53,8 @@ describe('a comment on a line of its own in a tight list item', () => {
     expect(joined('- alpha\n  <!-- note -->\n  bravo\n- next\n')).toEqual(['\n  ', '\n  ']);
   });
   it('stays below a line that a `<br>` ends', () => {
-    expect(joined('- alpha<br>\n  <!-- note -->\n  bravo\n- next\n')).toEqual(['\n  ']);
+    for (const br of ['<br>', '<br />', '<br class="x">'])
+      expect(joined(`- alpha${br}\n  <!-- note -->\n  bravo\n- next\n`)).toEqual(['\n  ']);
   });
 });
 

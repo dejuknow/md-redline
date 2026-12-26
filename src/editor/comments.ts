@@ -120,14 +120,21 @@ function locateAnchors(text: string): {
         frozen.add(c.id);
       }
     }
-    // The anchor is the page's text, which the source can write another way:
-    // that place, unless one in the anchor's own words is as near the marker.
+    // The anchor is the page's text, which the source can write another way.
+    // Where the source has the anchor's own words too, those are the comment's
+    // unless its marker stands at the others; so are ones over several lines.
     if (at !== hint) {
       const shown = findRenderedAnchor(cleanMarkdown, anchor, hint);
-      if (shown && (!span || Math.abs(shown.start - hint) < Math.abs(span.start - hint))) {
+      const lines = /[\n\t]/.test(anchor);
+      if (shown && (shown.atMarker || (!span && !lines))) {
         span = shown;
-        if (/[\n\t]/.test(anchor)) frozen.add(c.id);
-        else rendered.add(c.id);
+        // An edit writes back what the page reads there, so only where that is
+        // the anchor, and the place is not in doubt.
+        const same = () =>
+          renderedText(cleanMarkdown, shown.start, shown.end).trim() ===
+          anchor.replace(/\s+/g, ' ').trim();
+        if (!lines && (shown.atMarker || shown.only) && same()) rendered.add(c.id);
+        else frozen.add(c.id);
       }
     }
     if (!span) continue;

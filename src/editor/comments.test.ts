@@ -264,6 +264,36 @@ describe('a comment on text the source writes another way', () => {
     const inText = anchorRange(text, 'c1')!;
     expect(text.slice(inText.from, inText.to)).toBe('some **bold** &amp;');
   });
+  /** The document after an `X` is typed at `at`, and what its comment is then on. */
+  const typed = (doc: string, at: number) => {
+    const after = state(doc)
+      .update({ changes: { from: at, insert: 'X' } })
+      .state.doc.toString();
+    const r = anchorRange(after, 'c1');
+    return { anchor: parseComments(after).comments[0].anchor, on: r && after.slice(r.from, r.to) };
+  };
+  it('leaves a comment on its own words, further off, to them', () => {
+    const doc = `A some **bold** words.\n${mark('some bold words')}\n\`\`\`txt\npadding padding\nsome bold words\n\`\`\`\n`;
+    const r = anchorRange(doc, 'c1')!;
+    expect(doc.slice(r.from, r.to)).toBe('some bold words');
+    expect(typed(doc, doc.indexOf('ld**')).anchor).toBe('some bold words');
+  });
+  it('follows its words when text is typed in front of them', () => {
+    const doc = `A ${mark('some bold words')}then some **bold** words.`;
+    expect(typed(doc, doc.indexOf('ld**'))).toEqual({
+      anchor: 'some boXld words',
+      on: 'some **boXld** words',
+    });
+  });
+  it('keeps an anchor that ends inside what the source writes as one', () => {
+    const doc = `A ${mark('some f')}some &fjlig; here.`;
+    expect(typed(doc, doc.indexOf('me &')).anchor).toBe('some f');
+  });
+  it('does not pass to another pair of lines when its own change', () => {
+    const doc = `- ${mark('one bold\ntwo')}one **bold**\n- two\n\n- one **bold**\n- two\n`;
+    expect(anchorRange(doc, 'c1')).not.toBeNull();
+    expect(typed(doc, doc.indexOf('ld**')).on).toBeNull();
+  });
   it('is found in a long document without blank lines, reading only what is near', () => {
     const line = 'Some text with **bold** words in it.\n';
     const clean = `${line.repeat(3000)}A some **bold** words.\n${line.repeat(3000)}`;

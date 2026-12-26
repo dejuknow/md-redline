@@ -39,7 +39,7 @@ import {
 /** The start of a `<br>`. */
 const BREAK = /^<br[\s/>]/i;
 /** A line that a `<br>` ends. */
-const ENDS_IN_BREAK = /<br\s*\/?>[ \t]*$/i;
+const ENDS_IN_BREAK = /<br(?:\s[^<>]*)?\/?>[ \t]*$/i;
 
 /**
  * Soft line breaks, drawn the way the reading view draws them.
