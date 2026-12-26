@@ -2237,8 +2237,9 @@ body {
 /* A fence's code lines, in the box they scroll sideways in when one is longer
    than the column (codeScroll.ts), as the rendered pre does. A grid, so every
    line is as wide as the longest and the slab behind them reaches as far as
-   the text. */
-.mdr-live-editor .cm-md-code-scroll { display: grid; overflow-x: auto; overflow-y: hidden; }
+   the text. The column is set to that width, or the lines' min-width below
+   would let it be narrower and leave out the padding after the longest. */
+.mdr-live-editor .cm-md-code-scroll { display: grid; grid-template-columns: minmax(max-content, 1fr); overflow-x: auto; overflow-y: hidden; }
 .mdr-live-editor .cm-md-code-scroll > .cm-line { white-space: pre; }
 /* The code text's box (.cm-md-code-text) makes a line of small prose a pixel
    taller than its line height. A blank line has no text, so it is set. */
