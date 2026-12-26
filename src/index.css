@@ -2556,7 +2556,9 @@ body {
 .mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 3; }
 .mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 4; }
 /* The empty row a break leaves (after an image, or at a line's end). Generated,
-   so it is no part of a selection's text. */
+   so it is no part of a selection's text. It never wraps to a row by itself,
+   as it would past a word longer than the line. */
+.mdr-live-editor .cm-md-empty-row { white-space: pre; }
 .mdr-live-editor .cm-md-empty-row::after { content: '\200b'; }
 /* Spaces after a line separator (U+2028): none at the start of a row, for the
    engine that breaks the line there. */

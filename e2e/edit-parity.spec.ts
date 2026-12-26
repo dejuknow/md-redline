@@ -117,6 +117,11 @@ const CHARACTERS: ParityCase[] = [
     ].join('\n'),
   },
   {
+    name: 'a line separator after a word longer than the line, line breaks kept',
+    doc: `Text ${'https://example.com/' + 'word'.repeat(60)}\u2028\nnext\u2028\nlast.\n\nThe end.\n`,
+    settings: { keepLineBreaks: true },
+  },
+  {
     name: 'lists in a quote, with a quote or a list after them',
     doc: [
       '> - one',
