@@ -3,6 +3,7 @@ import {
   ChangeSet,
   EditorState,
   Facet,
+  Prec,
   StateEffect,
   StateField,
   Text,
@@ -27,6 +28,7 @@ import {
 } from '../lib/comment-parser';
 import { anchorWrapGaps } from './anchorWrapGaps';
 import { COMMENT_OR_MARKER } from './hiddenComments';
+import { nestedMarks } from './markNesting';
 import { externalSync, markerRepair } from './sync';
 import { displayAnchor, getEffectiveStatus } from '../types';
 
@@ -345,9 +347,11 @@ const layerField = StateField.define<Layer>({
 });
 
 /** The decorations that hide markers and mark anchors (rich editor only). */
-const layerDecorations: Extension = [
-  EditorView.decorations.from(layerField, (l) => l.markerDecos),
-  EditorView.decorations.from(layerField, (l) => l.anchorDecos),
+const layerDecorations = (): Extension => [
+  // Above the marks of the text's formatting, so that one inside inline code
+  // is within its chip: a mark breaks at a hidden range of lower precedence.
+  Prec.high(EditorView.decorations.from(layerField, (l) => l.markerDecos)),
+  nestedMarks((state) => state.field(layerField).anchorDecos),
   EditorView.atomicRanges.of((view) => view.state.field(layerField).markerDecos),
   anchorWrapGaps((view) => view.state.field(layerField).anchorDecos),
 ];
@@ -847,5 +851,5 @@ export function commentGuards(): Extension {
 }
 
 export function commentLayer(): Extension {
-  return [commentGuards(), layerDecorations];
+  return [commentGuards(), layerDecorations()];
 }

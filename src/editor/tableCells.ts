@@ -10,6 +10,7 @@ import {
 } from './tableCommands';
 import { paintSearch, unsearchedHtml } from './searchMarks';
 import { isApplePlatform } from '../lib/platform';
+import { type TextWrap, wrapInBlock } from '../lib/wrap-marks';
 import { DRAFT_MARK, draftField, draftSpansIn } from './drafts';
 import {
   activeCommentFacet,
@@ -287,8 +288,8 @@ function selectOffsets(el: HTMLElement, start: number, end: number) {
   sel.addRange(range);
 }
 
-/** Wrap `el`'s text from `start` to `end` in highlight marks, one per text
- *  node it crosses. */
+/** Wrap `el`'s text from `start` to `end` in highlight marks, as the reading
+ *  view wraps a cell's (`wrapInBlock`). */
 function wrapOffsets(
   el: HTMLElement,
   start: number,
@@ -298,28 +299,23 @@ function wrapOffsets(
   draft = false,
 ) {
   const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-  const nodes: Text[] = [];
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+  const wraps: TextWrap[] = [];
   let pos = 0;
-  for (const node of nodes) {
-    const len = node.data.length;
+  for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
     const a = Math.max(start, pos) - pos;
-    const b = Math.min(end, pos + len) - pos;
-    pos += len;
-    if (b <= a) continue;
-    let target = node;
-    if (a > 0) target = target.splitText(a);
-    if (b - a < target.data.length) target.splitText(b - a);
-    const mark = el.ownerDocument.createElement('mark');
+    const b = Math.min(end, pos + n.data.length) - pos;
+    pos += n.data.length;
+    if (b > a && n.data.slice(a, b).trim()) wraps.push({ node: n, start: a, end: b });
+  }
+  if (wraps.length === 0) return;
+  wrapInBlock(wraps, (mark) => {
     mark.className = className;
     // A parked draft's id goes in its own attribute, as in the editor's
     // text, so nothing that acts on comments takes it for one.
     if (draft) mark.setAttribute(DRAFT_MARK, id);
     else mark.dataset.commentIds = id;
     mark.setAttribute(GRID_MARK, '');
-    target.replaceWith(mark);
-    mark.appendChild(target);
-  }
+  });
 }
 
 /** The occurrence of `words` in `text` starting nearest `hint`, as offsets. */

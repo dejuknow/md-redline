@@ -111,7 +111,8 @@ import {
 import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownViewer';
 import type { RawPlace } from '../components/RawSheet';
 import { isSecondaryClick } from '../lib/platform';
-import { DRAFT_MARK, draftField, locateDraft, setDraftSpans } from './drafts';
+import { DRAFT_MARK, draftField, locateDraft, paintedDrafts, setDraftSpans } from './drafts';
+import { nestedMarks } from './markNesting';
 import type { PaintedDraft } from '../hooks/usePaintedDrafts';
 import { isDraftId } from '../lib/comment-drafts';
 import {
@@ -289,7 +290,6 @@ const paintedSelectionField = StateField.define<DecorationSet>({
     }
     return tr.docChanged ? value.map(tr.changes) : value;
   },
-  provide: (f) => EditorView.decorations.from(f),
 });
 
 /**
@@ -1055,8 +1055,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             isDraftId(id) ? draftClickRef.current?.(id) : clickRef.current?.(id),
           ),
           commentLayer(),
-          draftField,
+          paintedDrafts(),
           paintedSelectionField,
+          nestedMarks((state) => state.field(paintedSelectionField)),
           searchExtension(),
           liveEditorTheme,
           EditorView.lineWrapping,

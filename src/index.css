@@ -1293,7 +1293,8 @@ mark.search-highlight {
 mark.search-highlight-active {
   --mark-fill: var(--theme-search-active-bg);
 }
-.prose mark code {
+.prose mark code,
+.mdr-live-editor mark :is(.cm-md-inline-code, code.cm-md-html) {
   background-image: linear-gradient(var(--mark-fill), var(--mark-fill));
 }
 
@@ -2439,6 +2440,9 @@ body {
   border-radius: 3px;
   cursor: pointer;
 }
+/* A comment on a link's words alone: its line is drawn over the link's in the
+   rendered view, where the highlight is inside the link (markNesting.ts). */
+.mdr-live-editor .comment-highlight.cm-mark-on-link :is(.cm-md-link, a.cm-md-html) { text-decoration-line: none; }
 /* The space a highlight's words wrap at hangs at the line's end here, where
    the rendered view drops it (anchorWrapGaps.ts splits the anchor around
    it): leave it unpainted, whatever state the comment is in (hence
@@ -2510,7 +2514,8 @@ body {
    conversation owns the keyboard: the selection reads in the comment ink,
    not the pen's red, so one surface at a time looks like where typing goes. */
 [data-composing] .mdr-live-editor mark.selection-highlight {
-  background-color: color-mix(in srgb, var(--theme-comment-underline) 22%, transparent);
+  --mark-fill: color-mix(in srgb, var(--theme-comment-underline) 22%, transparent);
+  background-color: var(--mark-fill);
 }
 /* The typography plugin gives every img a 2em margin; CodeMirror's zero-width
    widget buffers are imgs, so they inflated each decorated line. In the flow

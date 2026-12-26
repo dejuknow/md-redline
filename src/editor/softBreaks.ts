@@ -326,7 +326,8 @@ const softBreakField = StateField.define<DecorationSet>({
     return value;
   },
   provide: (f) => [
-    EditorView.decorations.from(f),
+    // Above a highlight inside inline code (markNesting.ts), to be within it.
+    Prec.high(EditorView.decorations.from(f)),
     EditorView.atomicRanges.of((v) => v.state.field(f)),
   ],
 });

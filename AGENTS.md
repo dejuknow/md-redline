@@ -157,6 +157,7 @@ Admins are exempt, so the release script can push its version commit.
 - `src/editor/readBlock.ts`: which rendered block an editor line belongs to, for keeping the reader's place on the switch back to reading (see Edit mode)
 - `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble
 - `src/editor/anchorWrapGaps.ts`: keeps a comment highlight off the space its words wrap at in edit mode (see Edit mode)
+- `src/editor/markNesting.ts`: puts a highlight inside or around inline code and links in edit mode, as the reading view does (see Edit mode)
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
 - `src/components/NoFileOpen.tsx`: what the page shows with no file open (the app logo, an Open file button with its shortcut, Command palette and Keyboard shortcuts buttons with theirs, a Favorites section with every favorite (newest favorite first, no time, a filled star that removes it on hover or focus), then the five most recent non-favorite files as borderless two-line rows: name, folder underneath, and when it was opened on the right (`timeAgo` for the last week, then a short date), which gives way to a star button and a remove × on hover or focus; a Clear link on the Recent label row); with no file open the strip also drops its document controls (`DocStrip`'s `hasDocument`)
@@ -4925,7 +4926,15 @@ leaves the anchor unpainted inside it and squares the corners beside it.
 The gaps are measured again on an edit, a scroll, a resize or a change to
 the anchors, and set by an effect-only transaction from a microtask, since
 none can start in the measure cycle. A run inside inline code is left, as
-its padding would move the wrap once split. A table, a Mermaid
+its padding would move the wrap once split. A highlight goes inside an
+inline code chip where it is on the chip alone or on part of it, and around
+the chip where it takes in words beside it too, block by block, as the
+rendered view does (`wrapInBlock` in `lib/wrap-marks.ts`, which a table's
+cells share; `markNesting.ts` for the text's comments, parked drafts and the
+selection being commented on): around it the chip's fill covers the
+highlight, and one that starts or ends in the chip splits it in two. On a
+link's words alone it gets `cm-mark-on-link`, and the link's underline goes
+under the highlight's. A table, a Mermaid
 diagram, or a paragraph that is only an image renders as a block widget
 (`cm-md-block-table` / `cm-md-block-mermaid` / `cm-md-block-image`) through
 the app's own markdown pipeline (`line-break: auto` on `.cm-md-block`: editable
