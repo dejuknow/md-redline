@@ -2,8 +2,9 @@ import { Facet, StateField, type EditorState, type Extension } from '@codemirror
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { markerRanges, type Span } from './comments';
 import { commentVisibility, hiddenCommentRanges } from './hiddenComments';
+import { islandTags } from './htmlIslands';
 import { characterReferences, htmlElements } from './inlineText';
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 
 export interface SearchConfig {
   query: string;
@@ -91,8 +92,12 @@ function build(state: EditorState, cfg: SearchConfig): SearchState {
   const skip = [...markerRanges(text), ...hiddenCommentRanges(state)];
   skip.sort((a, b) => a.from - b.from);
   // A tag has no text, and the text on its two sides is one: `H<sub>2</sub>O`.
-  const tags = htmlElements(state).flatMap((e) => e.tags.map((t) => ({ ...t, text: '' })));
-  const swaps = [...characterReferences(state), ...tags].sort((a, b) => a.from - b.from);
+  const tree = ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
+  const tags = new Map<number, Span & { text: string }>();
+  const inText = htmlElements(state).flatMap((e) => e.tags);
+  for (const { from, to } of [...inText, ...islandTags(state, tree)])
+    tags.set(from, { from, to, text: '' });
+  const swaps = [...characterReferences(state), ...tags.values()].sort((a, b) => a.from - b.from);
   const matches = findMatches(text, cfg.query, skip, swaps);
   const decos = Decoration.set(
     matches.map((s, i) =>

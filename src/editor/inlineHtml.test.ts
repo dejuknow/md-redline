@@ -138,7 +138,9 @@ describe('HTML in a line of text', () => {
     for (const tag of names.split(' ')) {
       const doc = `x <${tag}>y</${tag}> z`;
       const v = make(doc);
-      const text = getVisibleTextContent(v.contentDOM.querySelector('.cm-line')!);
+      // Null for an element of a block, which is drawn whole (htmlIslands.ts).
+      const line = v.contentDOM.querySelector('.cm-line');
+      const text = line ? getVisibleTextContent(line) : doc;
       v.destroy();
       if (text !== doc) expect(editing(doc), tag).toEqual(reading(doc));
     }

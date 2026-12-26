@@ -4652,6 +4652,27 @@ paragraph line that holds only a character markdown does not count as blank
 `trim()`, to ask whether a line is empty. The list is rebuilt on every key, so
 it reads the document as one string rather than line by line.
 
+Raw HTML blocks (`src/editor/htmlIslands.ts`) are drawn as the reading view
+draws them. An island is a run of blocks from one that opens an element
+(`<details>`, `<div align=center>`, a paragraph with an `<h3>` in it or nothing
+but tags) to the one that closes it, markdown between them included, since the
+page nests all of it. The run goes through `renderMarkdown` and the sanitizer
+whole, with the document's reference definitions, and is one block widget
+(`HtmlIslandWidget`); it is source while the selection touches it, and the arrow
+keys step in. A press opens the source with the caret at the pressed words
+(`sourceAt`) and a drag selects from there (`islandPress`); one on a
+`<summary>`'s triangle opens and closes it. Which `<details>` stand open is kept
+for the page's life by file and text (`src/lib/details-state.ts`), so they stay as
+they were across a view switch and an edit. The margins at
+its two edges are taken off the drawn elements (`takeEdge`) and counted by the
+spacing pass (`LineKind` `html`), as they collapse with the neighbours' on the
+page. In a list item it is set in with the item. HTML the page draws nothing for
+(`<a id="top"></a>`, a script) is hidden as a hidden comment is, with the margin
+of the empty paragraph it may leave (`emptyMargin`). Kept as source: an element
+nothing closes, one in a quote or on a list item's own line, and an island with a
+review comment (or text one is on), a diagram or a footnote in it. Each is rendered with only the
+definitions it uses (`usedDefinitions`), and cached by its source.
+
 HTML tags in a line of text (`src/editor/inlineHtml.ts`) hide the same way, and
 the element's look stays: `htmlElements` pairs each block's tags, a mark gives
 the text between them the page's own element (`<kbd>`, `<sub>`, `<b>`), so the
@@ -4734,7 +4755,7 @@ review markers and hidden comments) and whatever draws the gap there
 counts it instead (`gapImages` in `addContextClasses`, `imageMargin`: a blank
 line, a line's padding, a quote's `>` line through `--mdr-image-gap`); a bare
 HTML image block is a block of its own margins (`htmlimg`). At the
-document's edges, and against raw HTML or a diagram, the
+document's edges, and against raw HTML shown as source or a diagram, the
 margin stays. A margin that stays is kept inside its line (`display:
 flow-root`): one that collapsed out of it would be height the editor's map does
 not have, and clicks below would land a line off. Where an image opens a list
@@ -5529,6 +5550,8 @@ Architecture, all under `src/editor/`:
   references, collapsing spaces, a hard break's backslash).
 - `inlineHtml.ts`: HTML elements in a line of text, their tags hidden and their
   look kept.
+- `htmlIslands.ts`: runs of raw HTML blocks, drawn by the reading view's pipeline
+  as block widgets.
 - `readingSyntax.ts`: inline syntax added to the editor's parser to match the
   reading view's.
 - `blank.ts`: `isBlank`, markdown's idea of an empty line.

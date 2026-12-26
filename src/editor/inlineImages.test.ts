@@ -114,14 +114,12 @@ describe('images in a line', () => {
     v.destroy();
   });
 
-  it('draws an HTML block that is only an image, and leaves other HTML as source', () => {
-    const v = make(
-      '<img src="a.png" width="20">\n\nSome <kbd>Ctrl</kbd> text.\n\n<details>x</details>',
-    );
+  it('draws an HTML block that is only an image, and leaves HTML nothing closes as source', () => {
+    const v = make('<img src="a.png" width="20">\n\nSome <kbd>Ctrl</kbd> text.\n\n<details>x');
     expect(images(v)).toHaveLength(1);
     expect(v.contentDOM.querySelector('.cm-md-html-image')).not.toBeNull();
     expect(shown(v)).toContain('Some Ctrl text');
-    expect(shown(v)).toContain('<details>x</details>');
+    expect(shown(v)).toContain('<details>x');
     v.destroy();
   });
 

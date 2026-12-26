@@ -38,6 +38,9 @@ const NOT_TEXT = new Set(
   ).split(' '),
 );
 
+/** Whether an element can be in a line of text on the page. */
+export const isTextTag = (tag: string): boolean => !NOT_TEXT.has(tag);
+
 /** Elements with a look of their own on the page. */
 const STYLED = new Set(
   'a b code del em i ins kbd mark q s samp strike strong sub sup tt var'.split(' '),

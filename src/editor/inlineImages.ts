@@ -174,14 +174,16 @@ export function sibling(node: SyntaxNode, dir: 1 | -1): SyntaxNode | null {
  * collapse with, so the image drops the margin and the gap (richMarkdown.ts,
  * addContextClasses) counts it instead. Not at the document's edges, where no
  * gap is drawn and the margin collapses as the page's does (a list or a quote
- * draws one at the top, its first line's), nor right against raw HTML, which
- * draws none.
+ * draws one at the top, its first line's), nor right against raw HTML shown as
+ * source, which draws none.
  */
 export function imageEdgeFlush(
   state: EditorState,
   block: SyntaxNode,
   top: boolean,
   bottom: boolean,
+  /** Whether raw HTML there is drawn (htmlIslands.ts), not its source. */
+  htmlDrawnAt: (pos: number) => boolean = () => false,
 ): { top: boolean; bottom: boolean } {
   const { doc } = state;
   const from = doc.lineAt(block.from).number;
@@ -220,7 +222,8 @@ export function imageEdgeFlush(
       const line = doc.lineAt(beside.from);
       return !hidden.has(line.number) && !MARKER_GONE_LINE.test(line.text);
     }
-    return beside.name !== 'HTMLBlock' && !(beside.name === n.name && n === block);
+    if (beside.name === 'HTMLBlock') return !lone && htmlDrawnAt(beside.from);
+    return !(beside.name === n.name && n === block);
   };
   // The next line that way past those the page never sees (a review marker
   // alone on its line, which the spacing steps over too), if it is blank. A

@@ -25,6 +25,16 @@ import { isUndefinedReference } from './linkRefs';
 import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
 import { searchConfig } from './search';
+import {
+  detailsToggled,
+  HtmlIslandWidget,
+  htmlIslands,
+  islandOpened,
+  islandPress,
+  islandSource,
+  renderIsland,
+  type HtmlIsland,
+} from './htmlIslands';
 import { itemsAround } from './nestedBlocks';
 import { cellSelection, installTableCells, syncTableCells, tableCommentClick } from './tableCells';
 import { activeCommentFacet, commentAnchorsIn, sentCommentsFacet } from './comments';
@@ -407,7 +417,8 @@ function stepIntoDiagram(forward: boolean) {
     if (!next) return false;
     let fence: { from: number; to: number } | null = null;
     view.state.field(blockWidgetsField).between(next.from, next.to, (from, to, deco) => {
-      if (!(deco.spec.widget instanceof MermaidWidget)) return;
+      const { widget } = deco.spec;
+      if (!(widget instanceof MermaidWidget || widget instanceof HtmlIslandWidget)) return;
       if (forward ? from === next.from : to === next.to) fence = { from, to };
     });
     if (!fence) return false;
@@ -573,8 +584,46 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
   // where no blank line is its gap.
   const top = state.doc.line(undrawnTop(state) + 1).from;
   const isFirst = (lineStart: number) => lineStart === top;
+  const islands = htmlIslands(state, tree);
+  const drawnIslands = new Set<HtmlIsland>();
+  let island = 0;
   tree.iterate({
     enter: (n) => {
+      while (island < islands.length && islands[island].to <= n.from) island++;
+      const within = islands[island];
+      if (within && n.name !== 'Document' && n.from >= within.from) {
+        if (drawnIslands.has(within)) return false;
+        // The run's first block draws all of it.
+        const [a, b] = lineSpan(within.from, within.to);
+        const options = {
+          filePath: ctx.filePath,
+          keepLineBreaks: ctx.keepLineBreaks,
+          comments: state.facet(commentVisibility),
+        };
+        const opens = n.from === within.from && shouldReveal(state, a, b);
+        if (opens) islandOpened(state, tree, within, options);
+        const rendered =
+          n.from === within.from &&
+          !opens &&
+          // A comment's highlight is on the editor's own text.
+          !commentAnchorsIn(state, a, b).length &&
+          renderIsland(state, tree, within, options);
+        if (rendered) {
+          drawnIslands.add(within);
+          decos.push(
+            Decoration.replace({
+              widget: new HtmlIslandWidget(
+                islandSource(state, within),
+                rendered,
+                isFirst(a),
+                within.items,
+              ),
+              block: true,
+            }).range(a, b),
+          );
+          return false;
+        }
+      }
       if (n.name === 'Table') {
         const [a, b] = lineSpan(n.from, n.to);
         if (shouldRevealTable(state, a, n.to)) return false;
@@ -691,6 +740,7 @@ export const blockWidgetsField = StateField.define<DecorationSet>({
       tr.docChanged ||
       tr.selection ||
       focusChanged ||
+      tr.effects.some((e) => e.is(detailsToggled)) ||
       tr.startState.facet(richContext) !== tr.state.facet(richContext) ||
       tr.startState.facet(commentVisibility) !== tr.state.facet(commentVisibility) ||
       tr.startState.facet(searchConfig) !== tr.state.facet(searchConfig) ||
@@ -713,6 +763,7 @@ export function blockWidgets(): Extension {
     focusField,
     tableSourceField,
     blockWidgetsField,
+    islandPress(),
     diagramHighlights,
     Prec.high(
       keymap.of([

@@ -3,6 +3,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { isHtmlCommentShown, type HtmlCommentVisibility } from '../markdown/pipeline';
 import { frontmatterLines } from './frontmatter';
+import { drawsNothing, htmlIslands } from './htmlIslands';
 
 const SHOW_ALL: HtmlCommentVisibility = { renderHtmlComments: true, hiddenCommentPrefixes: [] };
 
@@ -18,8 +19,9 @@ export const commentVisibility = Facet.define<HtmlCommentVisibility, HtmlComment
 /**
  * An HTML comment the reading view does not show: one of the hidden
  * prefixes' directives, an empty `<!-- -->`, or any comment while Render
- * HTML comments is off. Or a link's definition (`[label]: address`), which it
- * never shows: hidden, spaced and revealed as a comment is.
+ * HTML comments is off. Or a link's definition (`[label]: address`) or raw
+ * HTML with nothing to draw (`<a id="top"></a>`), which it never shows: hidden,
+ * spaced and revealed as a comment is.
  */
 export interface HiddenComment {
   /** The comment, `<!--` to `-->`, or the definition. */
@@ -37,6 +39,8 @@ export interface HiddenComment {
   /** What the caret reveals it from, and the key it is revealed by: the
    *  hidden range, or the whole lines of a comment that has its own. */
   span: { from: number; to: number };
+  /** Not a comment but raw HTML the page draws nothing for (htmlIslands.ts). */
+  html?: boolean;
 }
 
 /** Each HTML comment in a run of text; a review marker is captured in group 1.
@@ -95,7 +99,7 @@ const cache = new WeakMap<Tree, { doc: Text; visibility: HtmlCommentVisibility; 
 function hasHidden(doc: Text): boolean {
   // iter() yields each line on its own, and neither spans two.
   for (const iter = doc.iter(); !iter.next().done; )
-    if (iter.value.includes('<!--') || iter.value.includes(']:')) return true;
+    if (/<!--|\]:|^[ \t]*<[a-zA-Z/]/.test(iter.value)) return true;
   return false;
 }
 
@@ -188,6 +192,17 @@ function compute(state: EditorState, tree: Tree, visibility: HtmlCommentVisibili
       return false;
     },
   });
+  // Raw HTML the page draws nothing for.
+  for (const { from, to } of htmlIslands(state, tree)) {
+    if (from < fmEnd || !drawsNothing(state.sliceDoc(from, to), visibility)) continue;
+    const first = doc.lineAt(from);
+    const last = doc.lineAt(to);
+    const lines: number[] = [];
+    for (let l = first.number; l <= last.number; l++) lines.push(l);
+    const span = { from: first.from, to: last.to };
+    out.push({ from, to, hideFrom: from, hideTo: last.to, lines, span, html: true });
+  }
+  out.sort((a, b) => a.from - b.from);
   const ranges = [...out.map(({ from, to }) => ({ from, to })), ...tables];
   ranges.sort((a, b) => a.from - b.from);
   return { comments: out, ranges };
