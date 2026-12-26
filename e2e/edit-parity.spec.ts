@@ -101,6 +101,40 @@ const TEXT_STYLES: ParityCase[] = [
 
 const CHARACTERS: ParityCase[] = [
   {
+    name: 'line separators, which one engine breaks the line at',
+    doc: [
+      '# Copied notes',
+      '',
+      'One\u2028\\',
+      'two\u2028 with a space\u2028',
+      '',
+      '- three\u2028\\',
+      '  four\u2028',
+      '- five',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+  {
+    name: 'lists in a quote, with a quote or a list after them',
+    doc: [
+      '> - one',
+      '> - two',
+      '>',
+      '> > Deeper.',
+      '>',
+      '> 1. three',
+      '>    - four',
+      '>',
+      '> - five',
+      '>   - six',
+      '>',
+      '> The end.',
+      '',
+    ].join('\n'),
+  },
+  {
     name: 'references, spaces and tabs',
     doc: [
       'Fish &amp; chips, 5&nbsp;km, &lt;tag&gt; and &#8212; a dash.',
@@ -931,6 +965,64 @@ test("a comment's highlight is on the same words in both views", async ({ page }
   await expect
     .poll(() => /"id":"bold","anchor":"([^"]*)"/.exec(readFileSync(DOC, 'utf8'))?.[1])
     .toMatch(/^some (?=.*X)[boldX]+ words$/);
+});
+
+test('what is wider than the column scrolls and fades alike in both views', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const wide = 'a_name_with_no_place_to_break_that_goes_on_and_on_for_ever';
+  const row = (cell: string) => `| ${Array(5).fill(cell).join(' | ')} |`;
+  const table = [row('Head'), row('-'), row(`\`${wide}\``)].join('\n');
+  const island = `<div>\n<table><tr>${`<td><code>${wide}</code></td>`.repeat(5)}</tr></table>\n</div>`;
+  const look = (codeBox: string) =>
+    page.evaluate((codeBox) => {
+      const code = [...document.querySelectorAll(codeBox)];
+      const tables = [...document.querySelectorAll('[data-doc-page] .table-scroll')];
+      return {
+        code: code.map((e) => [e.clientWidth, e.scrollWidth]),
+        fades: tables.map((t) => [
+          getComputedStyle(t, '::before').opacity,
+          getComputedStyle(t, '::after').opacity,
+        ]),
+        alt: [...document.querySelectorAll('[data-doc-page] img:not(.cm-widgetBuffer)')].map(
+          (i) => getComputedStyle(i).textIndent,
+        ),
+      };
+    }, codeBox);
+  await openForReading(page, { name: '', doc: '```\nx\n```\n' });
+  // The longest code that fits, by the width of one character.
+  const fits = await page.evaluate(() => {
+    const pre = document.querySelector('.prose pre')!;
+    const { paddingLeft, paddingRight } = getComputedStyle(pre);
+    const r = document.createRange();
+    r.selectNodeContents(pre.querySelector('code')!.firstChild!);
+    const text = pre.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+    return Math.floor(text / r.getClientRects()[0].width);
+  });
+  const fence = (n: number) => `\`\`\`\n${'x'.repeat(n)}\nshort\n\`\`\``;
+  const doc = [
+    fence(fits),
+    fence(fits + 1),
+    fence(fits + 40),
+    table,
+    island,
+    '- ![A picture that is not there](missing.png)',
+    '',
+  ].join('\n\n');
+  await openForReading(page, { name: '', doc });
+  await expect
+    .poll(async () => (await look('.prose pre')).fades)
+    .toEqual(Array(2).fill(['0', '1']));
+  const reading = await look('.prose pre');
+  expect(reading.code.map(([client, scroll]) => scroll > client)).toEqual([false, true, true]);
+  await openForEditing(page);
+  await expect(async () => {
+    const editing = await look('.cm-md-code-scroll');
+    expect(editing.fades).toEqual(reading.fades);
+    expect(editing.alt).toEqual(reading.alt);
+    editing.code.forEach((box, i) =>
+      box.forEach((w, k) => expect(Math.abs(w - reading.code[i][k]), `box ${i}`).toBeLessThan(2)),
+    );
+  }).toPass({ timeout: 5000 });
 });
 
 // The reading view draws a comment's delimiters without them being text, so
