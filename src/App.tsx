@@ -1878,7 +1878,7 @@ export default function App() {
           rawPlaceRef.current = liveEditorRef.current?.rawPlace?.(scrollEl) ?? null;
         }
       } else if (scrollEl && prose) {
-        if (on) captureDetails(prose);
+        if (on) captureDetails(prose, activeFilePath);
         scrollAnchorRef.current = on
           ? captureRenderedAnchor(scrollEl, prose)
           : (liveEditorRef.current?.viewportAnchor(scrollEl) ?? null);
@@ -1900,7 +1900,7 @@ export default function App() {
   // commit. Leaving edit mode: the rendered DOM is static, apply directly.
   useLayoutEffect(() => {
     if (editMode) return;
-    if (proseRef.current) restoreDetails(proseRef.current);
+    if (proseRef.current) restoreDetails(proseRef.current, activeFilePathRef.current ?? undefined);
     const anchor = scrollAnchorRef.current;
     if (!anchor) return;
     scrollAnchorRef.current = null;

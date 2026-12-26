@@ -29,6 +29,7 @@ import {
   detailsToggled,
   HtmlIslandWidget,
   htmlIslands,
+  islandOpened,
   islandPress,
   islandSource,
   renderIsland,
@@ -594,16 +595,19 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         if (drawnIslands.has(within)) return false;
         // The run's first block draws all of it.
         const [a, b] = lineSpan(within.from, within.to);
+        const options = {
+          filePath: ctx.filePath,
+          keepLineBreaks: ctx.keepLineBreaks,
+          comments: state.facet(commentVisibility),
+        };
+        const opens = n.from === within.from && shouldReveal(state, a, b);
+        if (opens) islandOpened(state, tree, within, options);
         const rendered =
           n.from === within.from &&
-          !shouldReveal(state, a, b) &&
+          !opens &&
           // A comment's highlight is on the editor's own text.
           !commentAnchorsIn(state, a, b).length &&
-          renderIsland(state, tree, within, {
-            filePath: ctx.filePath,
-            keepLineBreaks: ctx.keepLineBreaks,
-            comments: state.facet(commentVisibility),
-          });
+          renderIsland(state, tree, within, options);
         if (rendered) {
           drawnIslands.add(within);
           decos.push(

@@ -4662,7 +4662,7 @@ whole, with the document's reference definitions, and is one block widget
 keys step in. A press opens the source with the caret at the pressed words
 (`sourceAt`) and a drag selects from there (`islandPress`); one on a
 `<summary>`'s triangle opens and closes it. Which `<details>` stand open is kept
-for the page's life by their text (`src/lib/details-state.ts`), so they stay as
+for the page's life by file and text (`src/lib/details-state.ts`), so they stay as
 they were across a view switch and an edit. The margins at
 its two edges are taken off the drawn elements (`takeEdge`) and counted by the
 spacing pass (`LineKind` `html`), as they collapse with the neighbours' on the

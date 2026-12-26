@@ -215,6 +215,11 @@ describe('raw HTML in edit mode', () => {
     page.innerHTML =
       '<details open><summary>More</summary><p>One</p></details><details><summary>More</summary><p>Two</p></details>';
     captureDetails(page);
+    // Those of another file are others.
+    const other = document.createElement('div');
+    other.innerHTML = page.innerHTML.replace(' open', '');
+    restoreDetails(other, '/b.md');
+    expect(other.querySelector('details')!.open).toBe(false);
     const v = make(
       '<details>\n<summary>More</summary>\n\nOne\n\n</details>\n\nMid.\n\n<details>\n<summary>More</summary>\n\nTwo\n\n</details>\n\nEnd.',
     );
@@ -222,6 +227,12 @@ describe('raw HTML in edit mode', () => {
     expect(open()).toEqual([true, false]);
     // An open one ends in its text, whose margin is the gap below it.
     expect(gap(v, 0)).toContain('--mdr-space-text');
+    // Editing its text does not close it.
+    const at = v.state.doc.toString().indexOf('One') + 3;
+    v.dispatch({ selection: { anchor: at } });
+    v.dispatch({ changes: { from: at, insert: ' more' }, selection: { anchor: at + 5 } });
+    v.dispatch({ selection: { anchor: v.state.doc.length } });
+    expect(open()).toEqual([true, false]);
     v.destroy();
     for (const d of page.querySelectorAll('details')) d.open = !d.open;
     restoreDetails(page);

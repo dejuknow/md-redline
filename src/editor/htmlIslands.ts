@@ -14,7 +14,7 @@ import {
 } from '../markdown/pipeline';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
 import { MDR_MARKER_PREFIX } from '../lib/comment-parser';
-import { detailsKey, detailsOpen, rememberDetails, type DetailsKey } from '../lib/details-state';
+import { detailsKey, detailsOpen, rememberDetails } from '../lib/details-state';
 import { frontmatterLines } from './frontmatter';
 import { isTextTag } from './inlineHtml';
 import { imageSpan, measureOnLoad, referenceDefinitions } from './inlineImages';
@@ -336,6 +336,8 @@ function takeEdge(root: DocumentFragment, side: 0 | 1): IslandEdge {
 
 export interface RenderedIsland {
   html: string;
+  /** What each `<details>` in it is known by (details-state.ts). */
+  details: string[];
   top: IslandEdge;
   bottom: IslandEdge;
 }
@@ -343,7 +345,7 @@ export interface RenderedIsland {
 /** An island's page HTML, and what each way its `<details>` stand makes of it. */
 interface CachedIsland {
   html: string;
-  details: DetailsKey[];
+  details: string[];
   drawn: Map<string, RenderedIsland>;
 }
 const cache = new Map<string, CachedIsland | null>();
@@ -374,17 +376,26 @@ function usedDefinitions(source: string, refs: string): string {
   return [...used].join('\n\n');
 }
 
-/** An island as the reading view draws it, or null when it draws nothing. */
-export function renderIsland(
+/** The island whose source is open, and how its `<details>` stood as it was. */
+let left: {
+  from: number;
+  filePath: string | undefined;
+  states: (boolean | undefined)[];
+} | null = null;
+
+interface IslandOptions {
+  filePath: string | undefined;
+  keepLineBreaks: boolean | undefined;
+  comments: HtmlCommentVisibility;
+}
+
+/** An island's page HTML, or null when it draws nothing. */
+function islandHtml(
   state: EditorState,
   tree: Tree,
   island: HtmlIsland,
-  options: {
-    filePath: string | undefined;
-    keepLineBreaks: boolean | undefined;
-    comments: HtmlCommentVisibility;
-  },
-): RenderedIsland | null {
+  options: IslandOptions,
+): CachedIsland | null {
   const source = islandSource(state, island);
   const refs = source.includes('[')
     ? usedDefinitions(source, referenceDefinitions(state, tree))
@@ -422,7 +433,7 @@ export function renderIsland(
       /\S/.test(root.textContent ?? '') || root.querySelector(DRAWN)
         ? {
             html: template.innerHTML,
-            details: [...root.querySelectorAll('details')].map(detailsKey),
+            details: [...root.querySelectorAll('details')].map((d) => detailsKey(d, filePath)),
             drawn: new Map(),
           }
         : null;
@@ -434,8 +445,43 @@ export function renderIsland(
       cache.delete(oldest);
     }
   }
+  return hit;
+}
+
+/** Called while an island is source: notes how its `<details>` stood before
+ *  any of it was edited. */
+export function islandOpened(
+  state: EditorState,
+  tree: Tree,
+  island: HtmlIsland,
+  options: IslandOptions,
+): void {
+  const { filePath } = options;
+  if (left?.from === island.from && left.filePath === filePath) return;
+  const details = islandHtml(state, tree, island, options)?.details ?? [];
+  left = { from: island.from, filePath, states: details.map(detailsOpen) };
+}
+
+/** An island as the reading view draws it, or null when it draws nothing. */
+export function renderIsland(
+  state: EditorState,
+  tree: Tree,
+  island: HtmlIsland,
+  options: IslandOptions,
+): RenderedIsland | null {
+  const hit = islandHtml(state, tree, island, options);
   if (!hit) return null;
   const states = hit.details.map(detailsOpen);
+  // One edited since it was drawn has another text: it stands as it did.
+  if (left?.from === island.from && left.filePath === options.filePath) {
+    if (left.states.length === states.length)
+      left.states.forEach((open, i) => {
+        if (open === undefined || states[i] !== undefined) return;
+        rememberDetails(hit.details[i], open);
+        states[i] = open;
+      });
+    left = null;
+  }
   const as = states.map((open) => (open === undefined ? '-' : open ? 1 : 0)).join('');
   let drawn = hit.drawn.get(as);
   if (!drawn) {
@@ -447,7 +493,7 @@ export function renderIsland(
     });
     const top = takeEdge(root, 0);
     const bottom = takeEdge(root, 1);
-    drawn = { html: template.innerHTML, top, bottom };
+    drawn = { html: template.innerHTML, details: hit.details, top, bottom };
     if (hit.drawn.size > 8) hit.drawn.clear();
     hit.drawn.set(as, drawn);
   }
@@ -568,13 +614,14 @@ export class HtmlIslandWidget extends WidgetType {
     // One that opens or closes is drawn again: what it ends in, and so the gap
     // below it, is not the same. (`toggle` does not bubble. One drawn open
     // sends it too.)
-    const stood = new Map([...d.querySelectorAll('details')].map((el) => [el, el.open]));
+    const all = [...d.querySelectorAll('details')];
+    const stood = all.map((el) => el.open);
     d.addEventListener(
       'toggle',
       (e) => {
-        const el = e.target as HTMLDetailsElement;
-        if (stood.get(el) === el.open) return;
-        rememberDetails(detailsKey(el), el.open);
+        const i = all.indexOf(e.target as HTMLDetailsElement);
+        if (i < 0 || stood[i] === all[i].open) return;
+        rememberDetails(this.rendered.details[i], all[i].open);
         view.dispatch({ effects: detailsToggled.of(null) });
       },
       true,
@@ -632,16 +679,20 @@ export function islandPress(): Extension {
     const place = placeAt(press);
     const at = place ? sourceAt(dom, source, place.node, place.offset) : 0;
     let start = docPos(view.state.doc, view.posAtDOM(dom), source, at);
-    const before = view.state.selection;
+    let before = view.state.selection;
     return {
-      get(e, extend) {
+      get(e, extend, multiple) {
         const moved = Math.hypot(e.clientX - press.clientX, e.clientY - press.clientY) >= DRAG;
         const head = moved ? view.posAtCoords({ x: e.clientX, y: e.clientY }, false) : start;
         if (extend) return EditorSelection.single(before.main.anchor, head);
-        return EditorSelection.single(start, head);
+        return multiple
+          ? before.addRange(EditorSelection.range(start, head))
+          : EditorSelection.single(start, head);
       },
       update(u) {
-        if (u.docChanged) start = u.changes.mapPos(start);
+        if (!u.docChanged) return;
+        start = u.changes.mapPos(start);
+        before = before.map(u.changes);
       },
     };
   });
