@@ -4408,8 +4408,8 @@ transparent border (`cm-md-block-first`). Blank lines above the first block
 draw nothing (`leadingBlanks`, folded as a hidden comment's lines are) but
 for the one the caret is on. An item that holds only a list (`bare` in
 `listSpacing`) takes no height, so its marker sits beside the list's first
-item (`cm-md-li-bare`); the caret on its line gives the height back, and Up
-and Down stop there (`BARE_ITEM` in `moveOverGap`).
+item (`cm-md-li-bare`); the caret on its line gives the height back (not
+during quiet entry), and Up and Down stop there (`isBareItem` in `moveOverGap`).
 
 The code and revealed-table slabs (`cm-md-code`, `cm-md-source`) paint their
 background on a `::before` pseudo-element at `z-index: -3`, not on the line:
@@ -5332,8 +5332,9 @@ Architecture, all under `src/editor/`:
   level (`--mdr-quotes`, `cm-md-quote-nested`), with a rule of its own from
   its first line's text. Not modelled: a table in a quote or one that opens a
   list item (shown as source), an empty `>` line at a quote's own top or
-  bottom, and a list, a heading or code inside a quote in a quote, which stay
-  at the outer quote's text. Every text line of a setext heading is set as
+  bottom, code that opens a list item, and the gap above a list, a heading or
+  code that opens a quote in a quote (a few pixels out; the code is also set
+  in as in the outer quote). Every text line of a setext heading is set as
   the heading (`cm-md-h-cont` after the first), joined as a paragraph's are.
   Its underline is stepped over like a hidden comment marker and takes no room
   unless the caret is on it. Code set in by four spaces is the slab a fence

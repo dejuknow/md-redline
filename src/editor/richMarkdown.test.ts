@@ -1540,6 +1540,30 @@ describe('spacing the source writes in other ways', () => {
     expect(lineOf(v, 'one').text).toBe('    one');
     v.destroy();
   });
+  it('keeps the marker of an item that opens with such code, or holds only a definition', () => {
+    const v = make('1.      code\n2. two\n\ntext\n\n- [a]: https://example.com\n- b\n');
+    expect(v.contentDOM.querySelector('.cm-line .cm-md-num')?.textContent).toBe('1.');
+    const item = v.contentDOM.querySelectorAll('.cm-line')[5];
+    expect(item.classList).not.toContain('cm-md-hidden-fold');
+    expect(item.querySelector('.cm-md-bullet')).not.toBeNull();
+    expect(getVisibleTextContent(item)).not.toContain('example');
+    v.destroy();
+  });
+  it("hides a quote's marks on every line of such code in it", () => {
+    const v = make('>     one\n>       two\n\nEnd.\n');
+    expect(lineOf(v, 'one').text).toBe('one');
+    expect(lineOf(v, 'two').text).toBe('  two');
+    v.destroy();
+  });
+  it('keeps the spaces before such code hidden as edit mode opens in it', () => {
+    const v = make('Run:\n\n    one\n\nEnd.\n');
+    v.dispatch({
+      effects: [setFocus.of(true), setRevealFreeze.of({ quiet: true })],
+      selection: { anchor: 12 },
+    });
+    expect(lineOf(v, 'one').text).toBe('one');
+    v.destroy();
+  });
   it('sets every line of a heading over two lines as the heading', () => {
     const v = make('One\ntwo\n---\n\nText.\n');
     expect([...v.contentDOM.querySelectorAll('.cm-md-h2')].map((l) => l.textContent)).toEqual([
@@ -1562,6 +1586,11 @@ describe('spacing the source writes in other ways', () => {
     v.dispatch({ effects: setFocus.of(true), selection: { anchor: 8 } });
     expect(lineClass(v, 2)).not.toContain('cm-md-li-bare');
     v.destroy();
+    // The caret edit mode opens with moves nothing.
+    const first = make('- \n  - in\n');
+    first.dispatch({ effects: [setFocus.of(true), setRevealFreeze.of({ quiet: true })] });
+    expect(lineClass(first, 1)).toContain('cm-md-li-bare');
+    first.destroy();
     const plain = make('- one\n- \n- two\n');
     expect(lineClass(plain, 2)).not.toContain('cm-md-li-bare');
     plain.destroy();

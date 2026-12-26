@@ -158,8 +158,10 @@ function compute(state: EditorState, tree: Tree, visibility: HtmlCommentVisibili
         const first = doc.lineAt(n.from);
         const last = doc.lineAt(n.to);
         const lines: number[] = [];
-        for (let l = first.number; l <= last.number; l++) lines.push(l);
-        const span = { from: first.from, to: last.to };
+        // Not the line of a list item that holds only this: its marker shows.
+        const own = /^[ \t>]*$/.test(state.sliceDoc(first.from, n.from));
+        for (let l = first.number + (own ? 0 : 1); l <= last.number; l++) lines.push(l);
+        const span = { from: own ? first.from : n.from, to: last.to };
         out.push({ from: n.from, to: n.to, hideFrom: n.from, hideTo: last.to, lines, span });
         return false;
       }

@@ -1672,8 +1672,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // Code set in by four spaces: the slab a fence's code has. The spaces
         // show while the selection is in it, as what makes it code.
         if (name === 'CodeBlock') {
-          addLineClassRange(n.from, n.to, 'cm-md-code');
           const first = state.doc.lineAt(n.from);
+          // Code that opens a list item, on its marker's line, stays source.
+          if (/[^ \t>]/.test(state.sliceDoc(first.from, n.from))) return true;
+          addLineClassRange(n.from, n.to, 'cm-md-code');
           const last = state.doc.lineAt(n.to);
           addLineClass(first.from, 'cm-md-code-opened');
           addLineClass(last.from, 'cm-md-code-unclosed');
@@ -1681,7 +1683,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           const texts = node.getChildren('CodeText');
           const leads = new Map<number, Lead>();
           const touched =
-            focused && state.selection.ranges.some((r) => r.from <= last.to && r.to >= first.from);
+            focused &&
+            !quiet &&
+            state.selection.ranges.some((r) => r.from <= last.to && r.to >= first.from);
           for (let ln = first.number; ln <= last.number; ln++) {
             const line = state.doc.line(ln);
             if (around.items || around.quoted) {
@@ -1693,11 +1697,15 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             }
             const text = texts.find((t) => t.from >= line.from && t.from <= line.to);
             if (!text) continue;
-            const mark = /^(?:[ \t]*>)*/.exec(state.sliceDoc(line.from, text.from))![0].length;
-            const from = line.from + mark;
-            if (!touched && text.from > from) {
-              decos.push(Decoration.replace({}).range(from, text.from));
-              leads.set(ln, { from, to: text.from });
+            // The first line's quote marks are drawn as any quote line's. The
+            // later ones are the code's own, hidden as a fence's are.
+            const before = state.sliceDoc(line.from, text.from).trimEnd().length;
+            const marks = ln === first.number ? 0 : before && before + 1;
+            const from = ln === first.number ? line.from + before : line.from;
+            const end = touched ? Math.min(from + marks, text.from) : text.from;
+            if (end > from) {
+              decos.push(Decoration.replace({}).range(from, end));
+              leads.set(ln, { from, to: end });
             }
             const to = Math.min(text.to, line.to);
             if (to > text.from)
@@ -3298,6 +3306,7 @@ function addContextClasses(
   // line, so, like a marker-only line, it is stepped over: the block ends (or
   // goes on) where the visual line does.
   const joined = joinedLines(state);
+  const quiet = !!state.field(revealField, false)?.quiet;
   // Which block widget, if any, covers each line: looked up per line, not
   // scanned per line (that made the rebuild O(lines x widgets)).
   const replacedByLine = new Map<number, { from: number; to: number; kind: string }>();
@@ -3467,7 +3476,8 @@ function addContextClasses(
         opensQuote: classes.includes('cm-md-quote-at-mark'),
         opensCode: classes.includes('cm-md-code'),
         inner: item?.inner,
-        bare: !!item?.bare && !onActiveLine(line.from),
+        // As a mark is, hidden until the reader's first move in edit mode.
+        bare: !!item?.bare && (quiet || !onActiveLine(line.from)),
       };
     } else if (classes.includes('cm-md-quote')) {
       const inner = insideQuote(n, { t: 'quote' });

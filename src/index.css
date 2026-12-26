@@ -2066,9 +2066,10 @@ body {
 .mdr-live-editor .cm-md-quote-nested {
   --mdr-quote-step: calc(var(--mdr-prose) + 0.25rem);
   --mdr-quote-inset: calc(var(--mdr-quotes) * var(--mdr-quote-step));
+  --mdr-quote-x: calc((var(--mdr-quotes) - 1) * var(--mdr-quote-step));
 }
 .mdr-live-editor .cm-line.cm-md-quote-nested { padding-left: var(--mdr-quote-inset); }
-.mdr-live-editor .cm-md-quote-nested::before {
+.mdr-live-editor .cm-md-quote-nested:not(.cm-md-code)::before {
   width: calc(var(--mdr-quote-inset) - var(--mdr-prose));
   background:
     linear-gradient(var(--tw-prose-quote-borders), var(--tw-prose-quote-borders)) 0 0 / 0.25rem 100% no-repeat,
@@ -2317,6 +2318,9 @@ body {
   padding-bottom: 0;
   border-bottom: var(--mdr-edge) solid transparent;
 }
+/* With no fence line there, the slab's own padding stays inside it. */
+.mdr-live-editor .cm-line.cm-md-quote-first.cm-md-code-opened { padding-top: calc(0.75 * var(--mdr-prose)); }
+.mdr-live-editor .cm-line.cm-md-quote-last.cm-md-code-unclosed { padding-bottom: calc(0.75 * var(--mdr-prose)); }
 .mdr-live-editor .cm-line.cm-md-fence-hidden:is(.cm-md-quote-first, .cm-md-quote-last) { height: calc(0.75 * var(--mdr-prose) + var(--mdr-edge)); }
 .mdr-live-editor .cm-md-source {
   font-family: var(--font-mono);
@@ -2560,17 +2564,17 @@ body {
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-8 { padding-left: 18em; }
 .mdr-live-editor .cm-md-li-cont.cm-md-indent-9 { padding-left: 20em; }
 /* A list in a quote: the quote's own inset (1em and its rule) comes first. */
-.mdr-live-editor .cm-md-quote.cm-md-li { padding-left: calc((1 + var(--mdr-hang)) * 1em + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-0 { padding-left: calc(3em + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-1 { padding-left: calc(5em + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-2 { padding-left: calc(7em + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-3 { padding-left: calc(9em + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-4 { padding-left: calc(11em + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-5 { padding-left: calc(13em + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-6 { padding-left: calc(15em + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-7 { padding-left: calc(17em + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-8 { padding-left: calc(19em + 0.25rem); }
-.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-9 { padding-left: calc(21em + 0.25rem); }
+.mdr-live-editor .cm-md-quote.cm-md-li { padding-left: calc((1 + var(--mdr-hang)) * 1em + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-0 { padding-left: calc(3em + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-1 { padding-left: calc(5em + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-2 { padding-left: calc(7em + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-3 { padding-left: calc(9em + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-4 { padding-left: calc(11em + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-5 { padding-left: calc(13em + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-6 { padding-left: calc(15em + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-7 { padding-left: calc(17em + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-8 { padding-left: calc(19em + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-md-quote.cm-md-li-cont.cm-md-indent-9 { padding-left: calc(21em + 0.25rem + var(--mdr-quote-x, 0px)); }
 /* A loose list (a blank line between items, or between two blocks in one)
    sets every item's text as a paragraph, at the paragraph's line height;
    richMarkdown.ts gives each item its gap above (the paragraphs' margins)
@@ -2611,7 +2615,7 @@ body {
 .mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4) { color: var(--tw-prose-headings); }
 /* A heading in a quote keeps its own line height, past the quote's inset in
    prose ems. */
-.mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) { padding-left: calc(var(--mdr-prose) + 0.25rem); }
+.mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) { padding-left: calc(var(--mdr-prose) + 0.25rem + var(--mdr-quote-x, 0px)); }
 .mdr-live-editor .cm-md-quote.cm-md-h1 { line-height: var(--text-2xl--line-height); font-weight: 700; }
 .mdr-live-editor .cm-md-quote.cm-md-h2 { line-height: var(--text-xl--line-height); font-weight: 600; }
 .mdr-live-editor .cm-md-quote.cm-md-h3 { line-height: var(--text-lg--line-height); }
@@ -2626,7 +2630,7 @@ body {
 }
 /* And in a quote, after the quote's inset, in the list's ems too. */
 .mdr-live-editor .cm-line.cm-md-quote.cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) {
-  padding-left: calc((1 + var(--mdr-hang)) * var(--mdr-prose) + 0.25rem);
+  padding-left: calc((1 + var(--mdr-hang)) * var(--mdr-prose) + 0.25rem + var(--mdr-quote-x, 0px));
 }
 .mdr-live-editor .cm-md-li:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) :is(.cm-md-bullet, .cm-md-num) {
   font-size: var(--mdr-prose);

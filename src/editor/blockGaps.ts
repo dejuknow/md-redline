@@ -21,6 +21,7 @@ import {
   openLineUndo,
   type OpenLineRecord,
 } from './richMarkdown';
+import { blockWidgetsField } from './blockWidgets';
 import { anchorRewrite } from './comments';
 import { codeStarts, fenceAt } from './nestedBlocks';
 import { type HiddenComment, hiddenComments } from './hiddenComments';
@@ -147,6 +148,10 @@ const BLOCK_MARKER =
 
 /** A list item's line with its marker and no text. */
 const BARE_ITEM = /^[ \t>]*(?:[-*+]|\d{1,9}[.)])[ \t]*$/;
+/** The text alone could be a heading's underline or a line of code. */
+const isBareItem = (state: EditorState, line: Line): boolean =>
+  BARE_ITEM.test(line.text) &&
+  syntaxTree(state).resolveInner(line.from + line.text.trimEnd().length, -1).name === 'ListMark';
 
 /**
  * Up and Down step over a gap to the line beyond it, keeping the caret's
@@ -175,7 +180,7 @@ export function moveOverGap(forward: boolean) {
       // An item with nothing but its marker may be drawn with no height, over
       // the list it holds: the keys stop there all the same.
       const beside = here.number + (forward ? 1 : -1);
-      if (!gap && beside >= 1 && beside <= doc.lines && BARE_ITEM.test(doc.line(beside).text)) {
+      if (!gap && beside >= 1 && beside <= doc.lines && isBareItem(state, doc.line(beside))) {
         view.dispatch({
           selection: { anchor: doc.line(beside).to },
           scrollIntoView: true,
@@ -683,7 +688,16 @@ const caretPlacement = EditorState.transactionFilter.of((tr) => {
   const blanks = isBlank(line.text) && openLine(state)?.line.number !== line.number;
   const lead = blanks ? leadingBlanks(doc) : 0;
   const above = line.number <= lead;
-  if (above) line = doc.line(lead + 1);
+  if (above) {
+    line = doc.line(lead + 1);
+    // A caret at the start of a table, a diagram or an image would open its
+    // source, so it stays on the blank line, which opens to type into.
+    let drawn = false;
+    state.field(blockWidgetsField, false)?.between(line.from, line.from, () => {
+      drawn = true;
+    });
+    if (drawn) return tr;
+  }
   const end = line.from + markerEnd(doc, syntaxTree(state), line);
   if (above) return [tr, { selection: { anchor: end }, sequential: true }];
   if (head >= end || end === line.from) return tr;
