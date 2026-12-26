@@ -2,6 +2,7 @@ import type { RefObject } from 'react';
 import { StateEffect } from '@codemirror/state';
 import { EditorView, ViewPlugin } from '@codemirror/view';
 import { pageCoverFor } from '../lib/pageCover';
+import { ACTIVE_MATCH } from '../lib/search-highlight';
 import { smoothScrollTo } from '../lib/smooth-scroll';
 import { drawnTop, headingElement, type EditorHeading } from './headings';
 import { scrollerFor } from './scroller';
@@ -108,7 +109,7 @@ export function jumpToMatch(view: EditorView, pos: number, onMissing: () => void
   start(view, {
     pos,
     element: (v) =>
-      [...v.contentDOM.querySelectorAll('mark.search-highlight-active')].find(
+      [...v.contentDOM.querySelectorAll(ACTIVE_MATCH)].find(
         (el) => el.getClientRects().length > 0 && !foldedAway(el),
       ) ?? null,
     place: (top, bottom, height, scrollEl) => {

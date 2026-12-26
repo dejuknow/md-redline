@@ -176,7 +176,8 @@ test('typing in a cell keeps it open when its own match becomes the active one',
   await box.press('Enter');
   await expect(page.locator('td mark[data-search-active]')).toHaveText('twice');
   await page.locator('td', { hasText: 'twice, twice' }).click();
-  await page.keyboard.press('End');
+  // On a Mac the End key takes the page to its bottom, not the caret.
+  await page.keyboard.press(MOD === 'Meta' ? 'Meta+ArrowRight' : 'End');
   await page.keyboard.press('Backspace');
   await expect(page.getByTestId('search-match-count')).toHaveText('1 of 1');
   await expect(page.locator('[data-cell-editing]')).toBeInViewport();

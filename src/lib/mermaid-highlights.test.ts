@@ -213,6 +213,19 @@ describe('applyMermaidSvgTextHighlight', () => {
     expect(rects[0].getAttribute('style')).toContain('fill-opacity: 0.2');
   });
 
+  it('draws beside a <switch>, not in it, and turned as a slanted label is', () => {
+    const textEl = makeSvgText('Sharpen the shears');
+    const slot = document.createElementNS('http://www.w3.org/2000/svg', 'switch');
+    textEl.replaceWith(slot);
+    slot.append(textEl);
+    textEl.setAttribute('transform', 'rotate(45)');
+    applyMermaidSvgTextHighlight(textEl, theme, false, 0, 7);
+    applyMermaidSvgTextHighlight(textEl, theme, true, 0, 7);
+    expect([...slot.children]).toEqual([textEl]);
+    const rects = [...slot.parentNode!.querySelectorAll('rect.mermaid-svg-text-highlight-bg')];
+    expect(rects.map((r) => r.getAttribute('transform'))).toEqual(['rotate(45)', 'rotate(45)']);
+  });
+
   it('keeps independent rects when distinct highlightKeys are used on the same element', () => {
     // Simulates the fullscreen modal drawing two different comments anchored
     // to non-overlapping substrings of the same `<text>` element ("POST" and
