@@ -1431,6 +1431,10 @@ function lineClass(cls: string) {
 
 export interface RichDecorations {
   decorations: DecorationSet;
+  /** Marks that go around every other on their text: a curly quote's, which one
+   *  inside another (a comment's highlight on some of it) would draw twice,
+   *  and code's, whose size the highlight on it has. */
+  outer: DecorationSet;
   /** The marker widgets (bullets, indents, margin marks): the caret steps
    *  over them and Backspace removes each whole, like the rendered marker
    *  they stand for. */
@@ -1522,8 +1526,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // and the mark that draws it on their text.
   const quoteOpens = new Map<number, Range<Decoration> | null>();
   const quoteCloses = new Map<number, Range<Decoration> | null>();
+  const outer: Range<Decoration>[] = [];
   const quoteBeside = (side: 'open' | 'close', mark: Range<Decoration> | null, at: number) => {
-    if (mark) decos.splice(decos.indexOf(mark), 1);
+    if (mark) outer.splice(outer.indexOf(mark), 1);
     decos.push(quoteGlyph(side).range(at));
   };
   const addBlockMark = (mark: BlockMark) => blockMarks.push(mark);
@@ -1813,7 +1818,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             }
             const to = Math.min(text.to, line.to);
             if (to > text.from)
-              decos.push(Decoration.mark({ class: 'cm-md-code-text' }).range(text.from, to));
+              outer.push(Decoration.mark({ class: 'cm-md-code-text' }).range(text.from, to));
           }
           scrollCode(first, last, leads, around);
           return true;
@@ -1852,7 +1857,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
               const from = Math.max(line.from, codeText.from);
               const to = Math.min(line.to, codeText.to);
               if (to > from)
-                decos.push(Decoration.mark({ class: 'cm-md-code-text' }).range(from, to));
+                outer.push(Decoration.mark({ class: 'cm-md-code-text' }).range(from, to));
               if (line.to >= codeText.to) break;
               pos = line.to + 1;
             }
@@ -1966,7 +1971,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             quoteOpens.set(open.from, null);
             if (o.from < o.to) {
               const mark = Decoration.mark({ class: 'cm-md-quote-open' }).range(o.from, o.to);
-              decos.push(mark);
+              outer.push(mark);
               quoteOpens.set(open.from, mark);
             }
             const close = paras[paras.length - 1];
@@ -1986,7 +1991,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             quoteCloses.set(close.to, null);
             if (e.from < e.to) {
               const mark = Decoration.mark({ class: 'cm-md-quote-close' }).range(e.from, e.to);
-              decos.push(mark);
+              outer.push(mark);
               quoteCloses.set(close.to, mark);
             }
           };
@@ -2246,6 +2251,30 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           const text = shownText(state, n.from, n.to, own);
           // A review marker on its own is not one, nor a hidden comment.
           if (!text) return false;
+          // One over several lines has its delimiters on rows of their own.
+          if (
+            /^(Document|Blockquote)$/.test(node.parent?.name ?? '') &&
+            ONE_HTML_COMMENT.test(text) &&
+            text.includes('\n')
+          ) {
+            const all = state.sliceDoc(n.from, n.to);
+            const start = n.from + all.lastIndexOf('<!--') + 4;
+            const end = n.from + all.lastIndexOf('-->');
+            const lead = /^[ \t]*/.exec(state.sliceDoc(start, end))![0].length;
+            const tail = /[ \t]*$/.exec(state.sliceDoc(start, end))![0].length;
+            const row = (from: number, to: number) => {
+              const widget = new BreakWidget(false);
+              decos.push(
+                from < to
+                  ? Decoration.replace({ widget }).range(from, to)
+                  : Decoration.widget({ widget, side: 1 }).range(from),
+              );
+            };
+            const line = state.doc.lineAt(start);
+            if (start + lead < line.to) row(start, start + lead);
+            if (!/^[ \t>]*$/.test(state.sliceDoc(state.doc.lineAt(end).from, end)))
+              row(end - tail, end);
+          }
           // A comment that is a whole top-level block takes the line's font
           // and spacing; one beside other text only restyles its own run.
           if (node.parent?.name === 'Document' && ONE_HTML_COMMENT.test(text)) {
@@ -2278,6 +2307,14 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
                 if (end > start)
                   decos.push(
                     Decoration.mark({ class: 'cm-md-html-comment-text' }).range(start, end),
+                  );
+                // The line's end too, which shows as a space when it is joined.
+                if (line.to < to)
+                  decos.push(
+                    Decoration.mark({ class: 'cm-md-html-comment-text' }).range(
+                      line.to,
+                      line.to + 1,
+                    ),
                   );
                 at = line.to + 1;
               }
@@ -2536,6 +2573,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
 
   return {
     decorations: Decoration.set(decos, true),
+    outer: Decoration.set(outer, true),
     atomic: Decoration.set(atomic, true),
     blockMarks,
     imageGaps,
@@ -4334,6 +4372,10 @@ export function richMarkdown(): Extension {
     keepHiddenComments,
     keepHiddenFences,
     richPlugin,
+    // (Of two marks on the same text the one of lower precedence is outside.)
+    Prec.lowest(
+      EditorView.decorations.of((view) => view.plugin(richPlugin)?.outer ?? Decoration.none),
+    ),
     EditorView.atomicRanges.of((view) => view.plugin(richPlugin)?.atomic ?? Decoration.none),
     EditorView.blockWrappers.of((view) => view.plugin(richPlugin)?.wrappers ?? RangeSet.empty),
     codeScroll(),
@@ -4353,6 +4395,7 @@ function richKey(state: EditorState): string {
 const richPlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
+    outer: DecorationSet;
     atomic: DecorationSet;
     blockMarks: BlockMark[];
     imageGaps: Span[];
@@ -4361,6 +4404,7 @@ const richPlugin = ViewPlugin.fromClass(
     constructor(view: EditorView) {
       ({
         decorations: this.decorations,
+        outer: this.outer,
         atomic: this.atomic,
         blockMarks: this.blockMarks,
         imageGaps: this.imageGaps,
@@ -4386,6 +4430,7 @@ const richPlugin = ViewPlugin.fromClass(
       ) {
         ({
           decorations: this.decorations,
+          outer: this.outer,
           atomic: this.atomic,
           blockMarks: this.blockMarks,
           imageGaps: this.imageGaps,

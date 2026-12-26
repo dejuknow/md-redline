@@ -23,7 +23,8 @@ import type { SyntaxNode, Tree } from '@lezer/common';
 import { isBlank } from './blank';
 import { richContext } from './blockWidgets';
 import { diffConfig, diffRows } from './diffOverlay';
-import { HARD_BREAK, frontmatterLines, markOpenLine } from './richMarkdown';
+import { commentVisibility, hiddenComments } from './hiddenComments';
+import { HARD_BREAK, frontmatterLines, listSpacing, markOpenLine } from './richMarkdown';
 import {
   TAKES_NEXT_LINE,
   blockGapNav,
@@ -126,12 +127,18 @@ export function keepMarkerLinesInParagraphs(language: Language): void {
 }
 
 class SoftBreakWidget extends WidgetType {
-  eq() {
-    return true;
+  /** One inside a comment the page hides: a space only while that shows. */
+  readonly unseen: boolean;
+  constructor(unseen: boolean) {
+    super();
+    this.unseen = unseen;
+  }
+  eq(other: SoftBreakWidget) {
+    return other.unseen === this.unseen;
   }
   toDOM() {
     const span = document.createElement('span');
-    span.className = 'cm-md-soft-break';
+    span.className = this.unseen ? 'cm-md-soft-break cm-md-unseen' : 'cm-md-soft-break';
     span.textContent = ' ';
     return span;
   }
@@ -140,7 +147,8 @@ class SoftBreakWidget extends WidgetType {
   }
 }
 
-const softBreakDeco = Decoration.replace({ widget: new SoftBreakWidget() });
+const softBreakDeco = Decoration.replace({ widget: new SoftBreakWidget(false) });
+const unseenBreakDeco = Decoration.replace({ widget: new SoftBreakWidget(true) });
 
 function inQuote(node: SyntaxNode): boolean {
   for (let p: SyntaxNode | null = node.parent; p; p = p.parent)
@@ -173,7 +181,9 @@ function textStart(
 
 /** The [from, to) ranges that draw as one space: each soft break's newline,
  *  the spaces before it and the next line's indent or quote marks. */
-export function softBreakRanges(state: EditorState): { from: number; to: number }[] {
+export function softBreakRanges(
+  state: EditorState,
+): { from: number; to: number; unseen?: boolean }[] {
   // With them on, only a line break inside inline code joins: remark-breaks
   // turns newlines in text into breaks, and inline code is not text.
   const codeOnly = state.facet(richContext).keepLineBreaks;
@@ -188,9 +198,28 @@ export function softBreakRanges(state: EditorState): { from: number; to: number 
   // lines of their own while the diff shows.
   const diff = state.facet(diffConfig);
   const rowStarts = diff ? new Set(diffRows(state, diff).map((r) => r.pos)) : null;
-  const out: { from: number; to: number }[] = [];
+  const out: { from: number; to: number; unseen?: boolean }[] = [];
+  // From the spaces that end line `ln` to the text of the next, when the two
+  // are drawn as one.
+  const join = (ln: number, quoted: boolean, unseen = false) => {
+    const line = doc.line(ln);
+    const next = doc.line(ln + 1);
+    if (rowStarts?.has(next.from)) return;
+    let from = line.to;
+    while (from > line.from && /[ \t]/.test(doc.sliceString(from - 1, from))) from--;
+    const to = textStart(tree, doc, next.from, next.to, quoted);
+    // A line of nothing but its prefix would not be in the paragraph.
+    if (to >= next.to || from <= line.from) return;
+    out.push(unseen ? { from, to, unseen } : { from, to });
+  };
+  const hidden = (node: SyntaxNode) =>
+    hiddenComments(state, tree).some((h) => h.from >= node.from && h.to <= node.to);
   tree.iterate({
     enter: (n) => {
+      if (n.name === 'ListItem') {
+        for (const ln of commentsInText(state, tree, n.node, hidden)) join(ln, inQuote(n.node));
+        return true;
+      }
       const underline = n.name.startsWith('SetextHeading') ? n.node.getChild('HeaderMark') : null;
       if (n.name !== 'Paragraph' && n.name !== 'Task' && !underline) return true;
       if (n.from <= fmEnd) return false;
@@ -202,6 +231,7 @@ export function softBreakRanges(state: EditorState): { from: number; to: number 
       // in the paragraph.
       const hard = new Set<number>();
       const inCode = new Set<number>();
+      const unseen = new Set<number>();
       tree.iterate({
         from: n.from,
         to: n.to,
@@ -212,23 +242,17 @@ export function softBreakRanges(state: EditorState): { from: number; to: number 
             const line = doc.lineAt(c.to);
             if (isBlank(line.text.slice(c.to - line.from))) hard.add(line.number);
           }
+          if (c.name === 'Comment' && doc.lineAt(c.from).to < c.to && hidden(c.node))
+            for (let l = doc.lineAt(c.from).number; l < doc.lineAt(c.to).number; l++) unseen.add(l);
           if (codeOnly && c.name === 'InlineCode')
             for (let l = doc.lineAt(c.from).number; l < doc.lineAt(c.to).number; l++) inCode.add(l);
         },
       });
-      if (codeOnly && !inCode.size) return false;
+      if (codeOnly && !inCode.size && !unseen.size) return false;
       const quoted = inQuote(n.node);
       for (let ln = first.number; ln < last.number; ln++) {
-        if (hard.has(ln) || (codeOnly && !inCode.has(ln))) continue;
-        const line = doc.line(ln);
-        const next = doc.line(ln + 1);
-        if (rowStarts?.has(next.from)) continue;
-        let from = line.to;
-        while (from > line.from && /[ \t]/.test(doc.sliceString(from - 1, from))) from--;
-        const to = textStart(tree, doc, next.from, next.to, quoted);
-        // A line of nothing but its prefix would not be in the paragraph.
-        if (to >= next.to || from <= line.from) continue;
-        out.push({ from, to });
+        if (unseen.has(ln)) join(ln, quoted, true);
+        else if (!hard.has(ln) && (!codeOnly || inCode.has(ln))) join(ln, quoted);
       }
       return false;
     },
@@ -236,9 +260,42 @@ export function softBreakRanges(state: EditorState): { from: number; to: number 
   return out;
 }
 
+/**
+ * The lines of a tight list item that end where a comment the page shows
+ * starts, or its text after one. There the text is no paragraph, so the page
+ * draws the comment in its line.
+ */
+function commentsInText(
+  state: EditorState,
+  tree: Tree,
+  item: SyntaxNode,
+  hidden: (node: SyntaxNode) => boolean,
+): number[] {
+  const { doc } = state;
+  if (!item.getChild('CommentBlock')) return [];
+  if (listSpacing(state, tree).items.get(doc.lineAt(item.from).number)?.loose !== false) return [];
+  const isText = (n: SyntaxNode) => n.name === 'Paragraph' || n.name === 'Task';
+  if (!item.getChild('Paragraph') && !item.getChild('Task')) return [];
+  // (One over several lines is a block of its own there too.)
+  const isNote = (n: SyntaxNode) => {
+    if (n.name !== 'CommentBlock') return false;
+    const own = state.sliceDoc(n.from, n.to).replace(MARKERS, '').trim();
+    return own.startsWith('<!--') && !own.includes('\n') && !hidden(n);
+  };
+  const out: number[] = [];
+  for (let c = item.firstChild; c; c = c.nextSibling) {
+    const next = c.nextSibling;
+    if (!next || !(isNote(c) || isNote(next))) continue;
+    const last = doc.lineAt(c.to).number;
+    if ((isText(c) || isNote(c)) && (isText(next) || isNote(next)))
+      if (doc.lineAt(next.from).number === last + 1) out.push(last);
+  }
+  return out;
+}
+
 function build(state: EditorState): DecorationSet {
-  const ranges: Range<Decoration>[] = softBreakRanges(state).map(({ from, to }) =>
-    softBreakDeco.range(from, to),
+  const ranges: Range<Decoration>[] = softBreakRanges(state).map(({ from, to, unseen }) =>
+    (unseen ? unseenBreakDeco : softBreakDeco).range(from, to),
   );
   return Decoration.set(ranges, true);
 }
@@ -252,6 +309,7 @@ const softBreakField = StateField.define<DecorationSet>({
       tr.docChanged ||
       syntaxTree(tr.startState) !== syntaxTree(tr.state) ||
       tr.startState.facet(diffConfig) !== tr.state.facet(diffConfig) ||
+      tr.startState.facet(commentVisibility) !== tr.state.facet(commentVisibility) ||
       tr.startState.facet(richContext).keepLineBreaks !== tr.state.facet(richContext).keepLineBreaks
     )
       return build(tr.state);

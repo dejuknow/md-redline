@@ -39,7 +39,7 @@ export function createCommentMarkerRegex(): RegExp {
  */
 export const MDR_MARKER_PREFIX = ' @comment';
 
-interface CodeBlockRange {
+export interface CodeBlockRange {
   start: number;
   end: number;
 }
@@ -2026,6 +2026,77 @@ export function findAnchorSpans(
     from = first.start + 1;
   }
   return out;
+}
+
+/** The blocks of `text` that [from, to) reaches into, blank line to blank line. */
+function blocksAround(text: string, from: number, to: number): CodeBlockRange {
+  const before = text.lastIndexOf('\n\n', Math.max(0, from - 1));
+  const after = text.indexOf('\n\n', to);
+  return { start: before < 0 ? 0 : before + 2, end: after < 0 ? text.length : after };
+}
+
+// The editor asks for the same blocks again on every key.
+const blockTextMemo = new Map<string, StrippedText>();
+const BLOCK_TEXT_MEMO_SIZE = 200;
+
+function strippedBlock(md: string): StrippedText {
+  let stripped = blockTextMemo.get(md);
+  if (!stripped) {
+    stripped = computeStrippedText(md);
+    if (blockTextMemo.size >= BLOCK_TEXT_MEMO_SIZE)
+      blockTextMemo.delete(blockTextMemo.keys().next().value as string);
+    blockTextMemo.set(md, stripped);
+  }
+  return stripped;
+}
+
+/**
+ * The source that an anchor taken from the rendered page covers, where the page
+ * shows it another way: over bold text, a link, code or a character reference,
+ * or over a line the source wraps. The one nearest `hint` in the blocks there,
+ * which are read alone (reading the whole document takes a parse of it).
+ */
+export function findRenderedAnchor(
+  cleanMarkdown: string,
+  anchor: string,
+  hint: number,
+): { start: number; end: number } | null {
+  if (!/\S/.test(anchor)) return null;
+  const { start: base, end } = blocksAround(
+    cleanMarkdown,
+    hint,
+    Math.min(cleanMarkdown.length, hint + 2 * anchor.length + 200),
+  );
+  const source = cleanMarkdown.slice(base, end);
+  const { plain, toCleanOffset } = strippedBlock(source);
+  const found: { start: number; end: number }[] = [];
+  for (let from = 0; ; ) {
+    const match = flexibleIndexOf(plain, anchor, from);
+    if (!match) break;
+    found.push(match);
+    from = match.start + 1;
+  }
+  if (!found.length) found.push(...findAnchorSpans(plain, anchor));
+  let best: { start: number; end: number } | null = null;
+  for (const match of found) {
+    const last = toCleanOffset(match.end - 1);
+    const reference = CHARACTER_REFERENCE_RE.exec(source.slice(last, last + 40));
+    const span = {
+      start: base + toCleanOffset(match.start),
+      end: base + last + (reference?.[0].length ?? 1),
+    };
+    if (!best || Math.abs(span.start - hint) < Math.abs(best.start - hint)) best = span;
+  }
+  return best;
+}
+
+/** What the rendered page reads for [from, to) of the source. */
+export function renderedText(cleanMarkdown: string, from: number, to: number): string {
+  const { start, end } = blocksAround(cleanMarkdown, from, to);
+  const { plain, toPlainOffset } = strippedBlock(cleanMarkdown.slice(start, end));
+  return plain
+    .slice(toPlainOffset(from - start), toPlainOffset(to - start))
+    .replace(/[ \t]*\n[ \t]*/g, ' ');
 }
 
 /** Find ALL occurrences of ordered segments in text. */

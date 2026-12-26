@@ -211,6 +211,51 @@ describe('resolved comments', () => {
   });
 });
 
+describe('a comment on text the source writes another way', () => {
+  const mark = (anchor: string) =>
+    `<!-- @comment${JSON.stringify({ id: 'c1', anchor, text: 't', author: 'A', timestamp: '2026-01-01T00:00:00.000Z' })} -->`;
+  const found = (before: string, anchor: string, after: string) => {
+    const doc = before + mark(anchor) + after;
+    const r = commentAnchorRanges(doc).get('c1');
+    return r && doc.slice(r.from, r.to);
+  };
+  it('is found over bold text, a link, code, a reference and a wrapped line', () => {
+    expect(found('A ', 'some bold words', 'some **bold** words.')).toBe('some **bold** words');
+    expect(found('A ', 'link here', '[link](https://x.test) here.')).toBe(
+      'link](https://x.test) here',
+    );
+    expect(found('A ', 'run code', 'run `code` now.')).toBe('run `code');
+    expect(found('A ', 'R&D', 'R&amp;D team')).toBe('R&amp;D');
+    expect(found('A ', 'words that wrap', 'words that\nwrap here')).toBe('words that\nwrap');
+  });
+  it('is the one by the marker, not a plain copy further on', () => {
+    expect(found('Say it. ', 'some words', 'some **words** here. Later some words.')).toBe(
+      'some **words',
+    );
+    expect(found('Say it. ', 'some words', 'some words here, some **words** later.')).toBe(
+      'some words',
+    );
+  });
+  it("keeps the page's text as its anchor when it is edited", () => {
+    const doc = `A ${mark('some bold words')}some **bold** words.`;
+    const s = state(doc);
+    const at = doc.indexOf('ld**');
+    const after = s.update({ changes: { from: at, insert: 'X' }, userEvent: 'input.type' }).state;
+    const [c] = parseComments(after.doc.toString()).comments;
+    expect(c.anchor).toBe('some boXld words');
+    expect(anchorRange(after.doc.toString(), 'c1')).not.toBeNull();
+  });
+  it('is painted on the text of each line, not on what opens it', () => {
+    const doc = `- ${mark('one bold\ntwo')}one **bold**\n- two\n`;
+    const v = new EditorView({ state: state(doc) });
+    expect([...v.contentDOM.querySelectorAll('mark')].map((m) => m.textContent)).toEqual([
+      'one **bold**',
+      'two',
+    ]);
+    v.destroy();
+  });
+});
+
 describe('anchorSync', () => {
   const anchorOf = (s: EditorState) => {
     const r = commentAnchorRanges(s.doc.toString()).get('c1');
