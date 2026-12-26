@@ -4,6 +4,7 @@ import {
   Prec,
   StateField,
   type Extension,
+  type Line,
   type Range,
   Transaction,
   type TransactionSpec,
@@ -38,8 +39,6 @@ import {
 
 /** The start of a `<br>`. */
 const BREAK = /^<br[\s/>]/i;
-/** A line that a `<br>` ends. */
-const ENDS_IN_BREAK = /<br(?:\s[^<>]*)?\/?>[ \t]*$/i;
 
 /**
  * Soft line breaks, drawn the way the reading view draws them.
@@ -262,6 +261,14 @@ export function softBreakRanges(
   return out;
 }
 
+/** Whether a `<br>` ends `line`. */
+function endsInBreak(state: EditorState, tree: Tree, line: Line): boolean {
+  const end = line.from + line.text.trimEnd().length;
+  let tag: SyntaxNode | null = tree.resolveInner(end, -1);
+  while (tag && tag.name !== 'HTMLTag') tag = tag.parent;
+  return !!tag && tag.to === end && BREAK.test(state.sliceDoc(tag.from, tag.from + 4));
+}
+
 /**
  * The lines of a tight list item that end where a comment the page shows
  * starts, or its text after one. There the text is no paragraph, so the page
@@ -290,7 +297,7 @@ function commentsInText(
     if (!next || !(isNote(c) || isNote(next))) continue;
     const last = doc.lineAt(c.to).number;
     if ((isText(c) || isNote(c)) && (isText(next) || isNote(next)))
-      if (doc.lineAt(next.from).number === last + 1 && !ENDS_IN_BREAK.test(doc.line(last).text))
+      if (doc.lineAt(next.from).number === last + 1 && !endsInBreak(state, tree, doc.line(last)))
         out.push(last);
   }
   return out;

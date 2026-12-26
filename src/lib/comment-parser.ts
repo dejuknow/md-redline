@@ -2048,9 +2048,10 @@ function blocksAround(text: string, from: number, to: number): CodeBlockRange {
   return { start: from - above.length + start, end: to + end };
 }
 
-// The editor asks for the same blocks again on every key.
+// The editor asks for the same blocks again on every key, one for each comment
+// on text the source writes another way.
 const blockTextMemo = new Map<string, StrippedText>();
-const BLOCK_TEXT_MEMO_SIZE = 200;
+const BLOCK_TEXT_MEMO_SIZE = 1000;
 
 function strippedBlock(md: string): StrippedText {
   let stripped = blockTextMemo.get(md);
@@ -2092,11 +2093,16 @@ export function findRenderedAnchor(
   const source = cleanMarkdown.slice(base, end);
   const { plain, toCleanOffset, toPlainOffset } = strippedBlock(source);
   const found: { start: number; end: number }[] = [];
-  for (let from = 0; ; ) {
-    const match = flexibleIndexOf(plain, anchor, from);
-    if (!match) break;
-    found.push(match);
-    from = match.start + 1;
+  // Any run of spaces or line break between the words is the same to the page:
+  // a copy written with the anchor's own spaces is no better than one that wraps.
+  const words = anchor
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const copies = new RegExp(words.join('\\s+'), 'g');
+  for (let match = copies.exec(plain); match; match = copies.exec(plain)) {
+    found.push({ start: match.index, end: match.index + match[0].length });
+    copies.lastIndex = match.index + 1;
   }
   if (!found.length) found.push(...findAnchorSpans(plain, anchor));
   // The page shows a comment's text as it is written, or not at all.

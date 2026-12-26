@@ -89,6 +89,15 @@ export function commentAnchorRanges(text: string): Map<string, Span> {
   return locateAnchors(text).anchors;
 }
 
+/**
+ * Whether `pos` is before a list or a quote, not in it. The parser puts the
+ * marker of a comment on code inside one there (`insertComment`), so the words
+ * the list or quote opens with are not what such a marker stands at.
+ */
+const beforeContainer = (text: string, pos: number): boolean =>
+  !/\S/.test(text.slice(text.lastIndexOf('\n', pos - 1) + 1, pos)) &&
+  /^[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t])/.test(text.slice(pos, pos + 40));
+
 function locateAnchors(text: string): {
   anchors: Map<string, Span>;
   frozen: Set<string>;
@@ -126,14 +135,15 @@ function locateAnchors(text: string): {
     if (at !== hint) {
       const shown = findRenderedAnchor(cleanMarkdown, anchor, hint);
       const lines = /[\n\t]/.test(anchor);
-      if (shown && (shown.atMarker || (!span && !lines))) {
+      const atMarker = !!shown?.atMarker && !beforeContainer(cleanMarkdown, hint);
+      if (shown && (atMarker || (!span && !lines))) {
         span = shown;
         // An edit writes back what the page reads there, so only where that is
         // the anchor, and the place is not in doubt.
         const same = () =>
           renderedText(cleanMarkdown, shown.start, shown.end).trim() ===
           anchor.replace(/\s+/g, ' ').trim();
-        if (!lines && (shown.atMarker || shown.only) && same()) rendered.add(c.id);
+        if (!lines && (atMarker || shown.only) && same()) rendered.add(c.id);
         else frozen.add(c.id);
       }
     }
@@ -468,6 +478,10 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
       ? renderedText(cleanDoc, cleanFrom, cleanTo)
       : cleanDoc.slice(cleanFrom, cleanTo);
     if (anchor === data.anchor) continue;
+    // Where the edit leaves text the page reads as something else (a picture,
+    // which has no words), the comment keeps the words it was on.
+    if (layer.rendered.has(id) && !findRenderedAnchor(cleanDoc, anchor, cleanFrom)?.atMarker)
+      continue;
     const next: Record<string, unknown> = { ...data, anchor };
     if (typeof data.contextBefore === 'string') {
       next.contextBefore = cleanDoc.slice(Math.max(0, cleanFrom - CONTEXT_CHARS), cleanFrom);

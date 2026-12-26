@@ -294,6 +294,28 @@ describe('a comment on text the source writes another way', () => {
     expect(anchorRange(doc, 'c1')).not.toBeNull();
     expect(typed(doc, doc.indexOf('ld**')).on).toBeNull();
   });
+  it('keeps a comment on code in a list off the same words before it', () => {
+    for (const lead of ['- ', '> ', '1. ']) {
+      const pad = lead === '> ' ? '> ' : ' '.repeat(lead.length);
+      const code = ['', '```', 'some bold words', '```'].map((l) => (pad + l).trimEnd());
+      const doc = `${mark('some bold words')}\n${lead}some **bold** words\n${code.join('\n')}\n`;
+      expect(typed(doc, doc.indexOf('ld**')), lead).toEqual({
+        anchor: 'some bold words',
+        on: 'some bold words',
+      });
+    }
+  });
+  it('is in doubt between a copy that wraps and one that does not', () => {
+    const doc = `A ${mark('words that wrap')}words that\nwrap here. Later words **that** wrap.`;
+    expect(typed(doc, doc.indexOf('at** wrap')).anchor).toBe('words that wrap');
+    expect(typed(doc, doc.indexOf('at\nwrap')).anchor).toBe('words thXat wrap');
+  });
+  it('keeps its words when an edit makes a picture of them', () => {
+    const doc = `A ${mark('!xyz)')}!x**y**z).`;
+    const from = doc.indexOf('x**y**z');
+    const next = state(doc).update({ changes: { from, to: from + 7, insert: '[alt](url' } }).state;
+    expect(next.doc.toString()).toContain('"anchor":"!xyz)"');
+  });
   it('is found in a long document without blank lines, reading only what is near', () => {
     const line = 'Some text with **bold** words in it.\n';
     const clean = `${line.repeat(3000)}A some **bold** words.\n${line.repeat(3000)}`;
