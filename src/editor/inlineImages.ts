@@ -158,7 +158,7 @@ export function measureOnLoad(view: EditorView, root: HTMLElement) {
 }
 
 /** The node beside `node` that way, past quote and list marks. */
-function sibling(node: SyntaxNode, dir: 1 | -1): SyntaxNode | null {
+export function sibling(node: SyntaxNode, dir: 1 | -1): SyntaxNode | null {
   let n = dir > 0 ? node.nextSibling : node.prevSibling;
   while (n && /^(Quote|List)Mark$/.test(n.name)) n = dir > 0 ? n.nextSibling : n.prevSibling;
   return n;
@@ -214,9 +214,7 @@ export function imageEdgeFlush(
     // A later paragraph of an item is passed over as the item's own text, but
     // under a quote or code (baseKindOf), a heading or a rule.
     if (dir < 0 && n === block && block.parent?.name === 'ListItem')
-      return /^(ListMark|Blockquote|FencedCode|CodeBlock|.*Heading\d|HorizontalRule)$/.test(
-        beside.name,
-      );
+      return /^(Blockquote|FencedCode|CodeBlock|.*Heading\d|HorizontalRule)$/.test(beside.name);
     // Two paragraphs touch only through a review marker, which makes them one.
     if (beside.name === 'CommentBlock') {
       const line = doc.lineAt(beside.from);

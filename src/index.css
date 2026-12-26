@@ -2197,7 +2197,7 @@ body {
   padding: 0;
 }
 .mdr-live-editor .cm-line:has(> .cm-md-hr) { padding: calc(1.75 * var(--mdr-prose)) 0; line-height: 0; font-size: 0; }
-.mdr-live-editor .cm-line.cm-md-quote:has(> .cm-md-hr) { padding-left: calc(var(--mdr-quotes, 1) * (var(--mdr-prose) + 0.25rem) + 2 * var(--mdr-quote-in, 0) * var(--mdr-prose)); }
+.mdr-live-editor .cm-line.cm-md-quote:has(> .cm-md-hr) { padding-left: calc(var(--mdr-quotes, 1) * (var(--mdr-prose) + 0.25rem) + 2 * var(--mdr-quote-item, 0) * var(--mdr-prose)); }
 /* Right after an h2, h3 or h4 the rendered rule takes no top margin. */
 .mdr-live-editor .cm-line.cm-md-hr-flush:has(> .cm-md-hr) { padding-top: 0; }
 .mdr-live-editor .cm-line:has(> .cm-md-hr) .cm-md-hr { font-size: 1rem; }
@@ -2524,7 +2524,8 @@ body {
   margin-left: calc(2 * (var(--mdr-nest, 0) - var(--mdr-outer, 0)) * var(--mdr-prose));
   text-indent: 0;
 }
-.mdr-live-editor .cm-line.cm-md-li-image-min::before { content: ''; float: left; height: 1.75em; }
+.mdr-live-editor .cm-line.cm-md-li-image-min:not(.cm-md-quote)::before { content: ''; float: left; height: 1.75em; }
+/* (In a quote its ::before is the quote's rule.) */
 /* (Items that open on one line, `- - `: each marker a level further out.) */
 .mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 1; }
 .mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 2; }
@@ -2634,7 +2635,7 @@ body {
 .mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4) { color: var(--tw-prose-headings); }
 /* A heading in a quote keeps its own line height, past the quote's inset in
    prose ems. */
-.mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) { padding-left: calc((1 + 2 * var(--mdr-quote-in, 0)) * var(--mdr-prose) + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) { padding-left: calc((1 + 2 * var(--mdr-quote-item, 0)) * var(--mdr-prose) + 0.25rem + var(--mdr-quote-x, 0px)); }
 .mdr-live-editor .cm-md-quote.cm-md-h1 { line-height: var(--text-2xl--line-height); font-weight: 700; }
 .mdr-live-editor .cm-md-quote.cm-md-h2 { line-height: var(--text-xl--line-height); font-weight: 600; }
 .mdr-live-editor .cm-md-quote.cm-md-h3 { line-height: var(--text-lg--line-height); }

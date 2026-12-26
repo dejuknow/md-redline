@@ -636,8 +636,9 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         if (
           img &&
           // One in a list item or a quote is drawn in its line, which has the
-          // item's inset and the quote's rule (inlineImages.ts), unless its
-          // source runs over two lines.
+          // item's inset and the quote's rule (inlineImages.ts). One whose
+          // source runs over two lines cannot be: it is drawn here, without
+          // the marker of an item it opens.
           (n.node.parent?.name === 'Document' ||
             state.doc.lineAt(n.from).number < state.doc.lineAt(n.to).number) &&
           img.name === 'Image' &&
@@ -660,7 +661,16 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
           ].join(' ');
           decos.push(
             Decoration.replace({
-              widget: new HtmlBlockWidget(src, ctx.filePath, 'image', ctx.keepLineBreaks, extra),
+              widget: new HtmlBlockWidget(
+                src,
+                ctx.filePath,
+                'image',
+                ctx.keepLineBreaks,
+                extra,
+                '',
+                undefined,
+                itemsAround(n.node).items,
+              ),
               block: true,
             }).range(a, b),
           );
