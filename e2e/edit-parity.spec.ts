@@ -1074,20 +1074,36 @@ test('what is wider than the column scrolls and fades alike in both views', asyn
 // The reading view draws a comment's delimiters without them being text, so
 // only what is below one is compared.
 test('a comment the page shows takes the same room in both views', async ({ page }) => {
-  await resetTestAppState(page, { enableEditMode: true });
-  for (const note of [
+  const notes = [
     '<!-- one\ntwo\nthree -->',
     '<!--one\ntwo-->',
     '> Text\n>\n> <!-- one\n> two -->',
     '- a\n  <!-- note -->\n- b\n  <!-- first -->\n  <!-- second -->\n- c',
-  ]) {
-    await openForReading(page, { name: '', doc: `Text.\n\n${note}\n\nThe end.\n` });
-    const end = async () =>
-      (await page.getByText('The end.', { exact: true }).first().boundingBox())!.y;
-    const reading = await end();
+    '> - Item\n> <!-- note -->',
+    '> <!-- a -->\n> <!-- b -->',
+    '> <!-- a -->\n>\n> <!-- b -->',
+    '> <!-- a -->\n> ```\n> code\n> ```\n> <!-- b -->',
+    '> <!-- a -->\n> > Deeper.\n>\n> <!-- b -->',
+  ];
+  const doc = ['Text.', ...notes.flatMap((note, i) => [note, `After ${i}.`]), ''].join('\n\n');
+  // How far each paragraph after a note is from the one before it.
+  const steps = async () => {
+    const tops = await Promise.all(
+      ['Text.', ...notes.map((_, i) => `After ${i}.`)].map(
+        async (text) => (await page.getByText(text, { exact: true }).first().boundingBox())!.y,
+      ),
+    );
+    return notes.map((_, i) => tops[i + 1] - tops[i]);
+  };
+  for (const proseSize of ['small', 'default', 'large'] as const) {
+    await resetTestAppState(page, { enableEditMode: true, proseSize });
+    await openForReading(page, { name: '', doc });
+    const reading = await steps();
     await openForEditing(page);
     await expect(async () => {
-      expect(Math.abs((await end()) - reading), note).toBeLessThan(1);
+      (await steps()).forEach((step, i) =>
+        expect(Math.abs(step - reading[i]), `${proseSize}: ${notes[i]}`).toBeLessThan(1),
+      );
     }).toPass({ timeout: 5000 });
   }
 });
