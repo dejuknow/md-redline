@@ -635,6 +635,12 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         const img = n.node.firstChild;
         if (
           img &&
+          // One in a list item or a quote is drawn in its line, which has the
+          // item's inset and the quote's rule (inlineImages.ts). One whose
+          // source runs over two lines cannot be: it is drawn here, without
+          // the marker of an item it opens.
+          (n.node.parent?.name === 'Document' ||
+            state.doc.lineAt(n.from).number < state.doc.lineAt(n.to).number) &&
           img.name === 'Image' &&
           img.from === n.from &&
           img.to === n.to &&
@@ -648,21 +654,23 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
           const src = state.sliceDoc(n.from, n.to) + (refs ? `\n\n${refs}` : '');
           // The gaps beside it take over its margins, as for an image in a
           // line (richMarkdown.ts reads the same rule for the spacing).
-          const { doc } = state;
-          const flush = imageEdgeFlush(
-            state,
-            doc.lineAt(a).number,
-            doc.lineAt(b).number,
-            true,
-            true,
-          );
+          const flush = imageEdgeFlush(state, n.node, true, true);
           const extra = [
             flush.top ? 'cm-md-image-flush-top' : '',
             flush.bottom ? 'cm-md-image-flush-bottom' : '',
           ].join(' ');
           decos.push(
             Decoration.replace({
-              widget: new HtmlBlockWidget(src, ctx.filePath, 'image', ctx.keepLineBreaks, extra),
+              widget: new HtmlBlockWidget(
+                src,
+                ctx.filePath,
+                'image',
+                ctx.keepLineBreaks,
+                extra,
+                '',
+                undefined,
+                itemsAround(n.node).items,
+              ),
               block: true,
             }).range(a, b),
           );

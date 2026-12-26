@@ -11,8 +11,8 @@ import { createCommentMarkerRegex } from '../lib/comment-parser';
  * Images drawn inside a line of the editor, as the reading view draws them:
  * a markdown image anywhere in the text (mid-sentence, inside a link as a
  * badge, in a heading, a list item or a quote) and an HTML `<img>` tag, inline
- * or as an HTML block that is only the tag. A paragraph that is only a
- * markdown image is a block widget (blockWidgets.ts); tables draw theirs in
+ * or as an HTML block that is only the tag. A top-level paragraph that is only
+ * a markdown image is a block widget (blockWidgets.ts); tables draw theirs in
  * the grid. The element is the one the reading view's pipeline makes from the
  * same source (rewriteLocalUrls resolves a relative `src` against the open
  * file, rehype-sanitize and DOMPurify keep the same attributes), so it takes
@@ -145,8 +145,9 @@ const listening = new WeakSet<HTMLImageElement>();
 export function measureOnLoad(view: EditorView, root: HTMLElement) {
   const imgs = root instanceof HTMLImageElement ? [root] : [...root.querySelectorAll('img')];
   for (const img of imgs) {
-    // Once per element: a table re-renders in place on every edit.
-    if (img.complete || listening.has(img)) continue;
+    // Once per element: a table re-renders in place on every edit. One that
+    // failed before is complete at once, but turns into its text only later.
+    if ((img.complete && img.naturalWidth) || listening.has(img)) continue;
     listening.add(img);
     const done = () => {
       if (view.dom.isConnected) view.requestMeasure();
@@ -156,35 +157,94 @@ export function measureOnLoad(view: EditorView, root: HTMLElement) {
   }
 }
 
+/** The node beside `node` that way, past quote and list marks. */
+export function sibling(node: SyntaxNode, dir: 1 | -1): SyntaxNode | null {
+  let n = dir > 0 ? node.nextSibling : node.prevSibling;
+  while (n && /^(Quote|List)Mark$/.test(n.name)) n = dir > 0 ? n.nextSibling : n.prevSibling;
+  return n;
+}
+
 /**
  * Which of an image's margins the spacing between blocks takes over, for an
- * image at the top or bottom edge of a top-level block (`from` and `to` are
- * the block's first and last line numbers). On the page every image is a
+ * image at the top or bottom edge of `block`. On the page every image is a
  * block with a 2em margin, which collapses with the margins of the block it
- * opens or closes and of the block beside it, so the gap there is the
- * largest of them. The editor draws that gap as a blank line or a line's
- * padding, which a margin does not collapse with, so the image drops the
- * margin and the gap (richMarkdown.ts, addContextClasses) counts it instead.
- * Only where a blank line is that gap: at the document's edges no gap is
- * drawn and the margin collapses as the page's does, and a block right
- * against another keeps its margin.
+ * opens or closes, of the items and quotes that block opens or closes, and of
+ * the block beside them, so the gap there is the largest of them. The editor
+ * draws that gap as a blank line or a line's padding, which a margin does not
+ * collapse with, so the image drops the margin and the gap (richMarkdown.ts,
+ * addContextClasses) counts it instead. Not at the document's edges, where no
+ * gap is drawn and the margin collapses as the page's does (a list or a quote
+ * draws one at the top, its first line's), nor right against raw HTML, which
+ * draws none.
  */
 export function imageEdgeFlush(
   state: EditorState,
-  from: number,
-  to: number,
+  block: SyntaxNode,
   top: boolean,
   bottom: boolean,
 ): { top: boolean; bottom: boolean } {
   const { doc } = state;
-  // The next line that way past those the page never sees (a review marker
-  // alone on its line, which the spacing steps over too), if it is blank.
-  const blank = (n: number, dir: 1 | -1) => {
-    while (n >= 1 && n <= doc.lines && MARKER_GONE_LINE.test(doc.line(n).text)) n += dir;
-    return n >= 1 && n <= doc.lines && isBlank(doc.line(n).text);
+  const from = doc.lineAt(block.from).number;
+  const to = doc.lineAt(block.to).number;
+  const quoted = hasQuote(block);
+  const { hidden, top: undrawn } = pageTop(state);
+  const only = block.firstChild;
+  // A block widget (blockWidgets.ts), which takes no padding of its own.
+  const lone =
+    block.parent?.name === 'Document' &&
+    only?.name === 'Image' &&
+    only.from === block.from &&
+    only.to === block.to;
+  // Whether a block right against this one, or against what it opens or
+  // closes, has its gap drawn between them.
+  const against = (dir: 1 | -1) => {
+    let n = block;
+    let beside = sibling(n, dir);
+    while (!beside && n.parent && n.parent.name !== 'Document') {
+      n = n.parent;
+      beside = sibling(n, dir);
+    }
+    if (!beside) return dir < 0 && n !== block;
+    // Nothing draws one between two widgets.
+    if (lone) {
+      const info = beside.name === 'FencedCode' && beside.getChild('CodeInfo');
+      if (info && state.sliceDoc(info.from, info.to).trim() === 'mermaid') return false;
+      if (beside.name === 'Table') return false;
+    }
+    // A later paragraph of an item is passed over as the item's own text, but
+    // under a quote or code (baseKindOf), a heading or a rule.
+    if (dir < 0 && n === block && block.parent?.name === 'ListItem')
+      return /^(Blockquote|FencedCode|CodeBlock|.*Heading\d|HorizontalRule)$/.test(beside.name);
+    // Two paragraphs touch only through a review marker, which makes them one.
+    if (beside.name === 'CommentBlock') {
+      const line = doc.lineAt(beside.from);
+      return !hidden.has(line.number) && !MARKER_GONE_LINE.test(line.text);
+    }
+    return beside.name !== 'HTMLBlock' && !(beside.name === n.name && n === block);
   };
-  const opens = from - 1 <= undrawnTop(state);
-  return { top: top && !opens && blank(from - 1, -1), bottom: bottom && blank(to + 1, 1) };
+  // The next line that way past those the page never sees (a review marker
+  // alone on its line, which the spacing steps over too), if it is blank. A
+  // hidden comment's line between two blocks is their gap as well.
+  const blank = (n: number, dir: 1 | -1) => {
+    let gap = false;
+    for (; n >= 1 && n <= doc.lines; n += dir)
+      if (hidden.has(n)) gap = block.parent?.name === 'Document';
+      else if (!MARKER_GONE_LINE.test(doc.line(n).text)) break;
+    if (n < 1 || n > doc.lines) return false;
+    if (gap) return true;
+    const { text } = doc.line(n);
+    return isBlank(quoted ? text.replace(/>/g, ' ') : text);
+  };
+  const opens = from - 1 <= undrawn;
+  return {
+    top: top && (against(-1) || (!opens && blank(from - 1, -1))),
+    bottom: bottom && (blank(to + 1, 1) || against(1)),
+  };
+}
+
+function hasQuote(node: SyntaxNode): boolean {
+  for (let n = node.parent; n; n = n.parent) if (n.name === 'Blockquote') return true;
+  return false;
 }
 
 /**
@@ -194,25 +254,70 @@ export function imageEdgeFlush(
  */
 export const MARKER_GONE_LINE = new RegExp(`^${createCommentMarkerRegex().source}$`);
 
-const tops = new WeakMap<Text, { hidden: readonly HiddenComment[]; lines: number }>();
+interface PageTop {
+  comments: readonly HiddenComment[];
+  /** The lines of nothing but hidden comments and link definitions. */
+  hidden: ReadonlySet<number>;
+  /** How many lines above the first block draw nothing. */
+  top: number;
+}
+const tops = new WeakMap<Text, PageTop>();
+
+function pageTop(state: EditorState): PageTop {
+  const { doc } = state;
+  const comments = hiddenComments(state);
+  const hit = tops.get(doc);
+  // The list is made anew when the parse or the settings change.
+  if (hit && hit.comments === comments) return hit;
+  const hidden = new Set(comments.flatMap((h) => h.lines));
+  let n = 1;
+  for (; n <= doc.lines; n++) {
+    const { text } = doc.line(n);
+    if (!isBlank(text) && !hidden.has(n) && !MARKER_GONE_LINE.test(text)) break;
+  }
+  const value = { comments, hidden, top: n <= doc.lines ? n - 1 : 0 };
+  tops.set(doc, value);
+  return value;
+}
 
 /** How many lines above the first block the reading view draws nothing of:
  *  blank ones, review markers, and hidden comments and link definitions. */
 export function undrawnTop(state: EditorState): number {
-  const { doc } = state;
-  const hidden = hiddenComments(state);
-  const hit = tops.get(doc);
-  // The list is made anew when the parse or the settings change.
-  if (hit && hit.hidden === hidden) return hit.lines;
-  const gone = new Set(hidden.flatMap((h) => h.lines));
-  let n = 1;
-  for (; n <= doc.lines; n++) {
-    const { text } = doc.line(n);
-    if (!isBlank(text) && !gone.has(n) && !MARKER_GONE_LINE.test(text)) break;
-  }
-  const lines = n <= doc.lines ? n - 1 : 0;
-  tops.set(doc, { hidden, lines });
-  return lines;
+  return pageTop(state).top;
+}
+
+interface ImageLayout {
+  /** A list item that opens with an image keeps a row for its marker, and the
+   *  image's margin below that (WebKit), or draws the two side by side. */
+  markerRow: boolean;
+  /** An image in a link loses its top margin after the empty row a break
+   *  leaves below another image (WebKit). */
+  linkAfterBreak: boolean;
+}
+let layout: ImageLayout | null = null;
+
+/**
+ * How this browser lays out an image, a block, where the page has it among
+ * inline content and browsers differ: asked of the browser, once, with the
+ * page's own elements, as the editor's lines are built from others.
+ */
+export function imageLayout(): ImageLayout {
+  if (layout) return layout;
+  const probe = document.createElement('div');
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText =
+    'position:absolute;visibility:hidden;width:200px;font:16px/20px sans-serif;contain:strict';
+  const img = '<img alt="" style="display:block;width:10px;height:10px;margin:7px 0">';
+  probe.innerHTML =
+    `<ul style="list-style:disc outside;margin:0;padding:0 0 0 30px"><li>${img}</li></ul>` +
+    `<p>${img}<br>${img}</p><p>${img}<br><a>${img}</a></p>`;
+  document.body.append(probe);
+  const [item, plain, link] = [...probe.querySelectorAll('li, p')].map(
+    (e) => e.getBoundingClientRect().height,
+  );
+  probe.remove();
+  layout = { markerRow: item > 20, linkAfterBreak: link < plain - 1 };
+  return layout;
 }
 
 /** An image drawn in its line: the reading view's own `<img>` element. */

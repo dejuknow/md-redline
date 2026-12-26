@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { drawnDifferences, drawnPage } from './helpers/edit-parity';
@@ -14,7 +14,9 @@ import { clearPersistedPreferences, resetTestAppState } from './helpers/test-sta
 
 // Wiped with the test home before each run, and inside the folder the server
 // may read.
-const DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '.playwright-home', 'parity');
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURES = resolve(HERE, 'fixtures', 'edit-images');
+const DIR = resolve(HERE, '..', '.playwright-home', 'parity');
 const DOC = resolve(DIR, 'doc.md');
 
 interface ParityCase {
@@ -29,7 +31,11 @@ interface ParityCase {
 const pencil = (page: Page) => page.getByTestId('live-edit-toggle');
 const editor = (page: Page) => page.locator('[data-live-editor] .cm-content');
 
-test.beforeAll(() => mkdirSync(DIR, { recursive: true }));
+test.beforeAll(() => {
+  mkdirSync(DIR, { recursive: true });
+  for (const name of ['photo.png', 'badge.png'])
+    copyFileSync(resolve(FIXTURES, name), resolve(DIR, name));
+});
 test.afterAll(() => clearPersistedPreferences());
 
 async function openForReading(page: Page, { doc, theme }: ParityCase) {
@@ -199,6 +205,107 @@ const HTML_IN_TEXT: ParityCase[] = [
 // Blocks the source writes in a way of its own, and the space around them.
 const STRUCTURE: ParityCase[] = [
   {
+    name: 'headings and rules in list items',
+    doc: [
+      '- one',
+      '',
+      '  ### Three',
+      '',
+      '  text',
+      '',
+      '  ***',
+      '',
+      '  text',
+      '',
+      '  Two',
+      '  lines',
+      '  ---',
+      '',
+      '  - nested',
+      '',
+      '    #### Four',
+      '',
+      '    text',
+      '',
+      '    - deeper',
+      '  - back',
+      '',
+      '  # One',
+      '  text',
+      '- two',
+      '',
+      '1. a',
+      '   ### Three',
+      '   - x',
+      '   - y',
+      '2. b',
+      '   ## Two',
+      '   ### Three',
+      '   > quoted',
+      '3. c',
+      '   ### Three',
+      '   ```',
+      '   code',
+      '   ```',
+      '   ***',
+      '   text',
+      '',
+      'Text.',
+      '',
+      '- ## Two',
+      '  text',
+      '- # One',
+      '  - nested',
+      '- - - three on a line',
+      '    - three',
+      '',
+      '> - a',
+      '>',
+      '>   ### Three',
+      '>',
+      '>   text',
+      '>',
+      '>   ***',
+      '>',
+      '>   - x',
+      '>',
+      '>     ## Two',
+      '>     text',
+      '> - b',
+      '',
+      '- a',
+      '',
+      '  > ## Two',
+      '  >',
+      '  > text',
+      '',
+      '- ## Two',
+      '',
+      '  ### Three',
+      '- # One',
+      '',
+      '  - nested',
+      '',
+      '  # One',
+      '- a',
+      '  - ## Two',
+      '',
+      '  ### Three',
+      '',
+      '> > - a',
+      '> >',
+      '> >   ## Two',
+      '> >',
+      '> >   text',
+      '',
+      '- a',
+      '  ### Three',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+  {
     name: 'blank lines at the top and in lists, two-line headings and link definitions',
     doc: [
       '',
@@ -333,7 +440,137 @@ const STRUCTURE: ParityCase[] = [
   },
 ];
 
-for (const group of [TEXT_STYLES, CHARACTERS, HTML_IN_TEXT, STRUCTURE])
+const IMAGES: ParityCase[] = [false, true].flatMap((keepLineBreaks) => {
+  const settings = { keepLineBreaks };
+  const breaks = keepLineBreaks ? 'with line breaks kept' : 'with lines joined';
+  return [
+    {
+      name: `images above captions and on lines of their own, ${breaks}`,
+      settings,
+      doc: [
+        '![one](photo.png)',
+        'A caption.',
+        '',
+        '[![one](badge.png)](https://example.com)',
+        '[![two](badge.png)](https://example.com)',
+        '',
+        '![one](badge.png)  ',
+        '![two](badge.png)',
+        '*Another caption.*',
+        '',
+        'Text ![one](badge.png)<br>',
+        'after a tag.',
+        '',
+        '![one](photo.png)',
+        '## A heading',
+        '![two](photo.png)',
+        '- a list',
+        '',
+        'The end.',
+        '',
+      ].join('\n'),
+    },
+    {
+      name: `images in lists and quotes, ${breaks}`,
+      settings,
+      doc: [
+        '- ![one](photo.png)',
+        '- two',
+        '',
+        'Text.',
+        '',
+        '1. Open it.',
+        '   ![one](photo.png)',
+        '2. Close it. ![one](badge.png)',
+        '   - ![one](photo.png)',
+        '   - nested',
+        '3. Done.',
+        '',
+        '- Loose.',
+        '',
+        '  ![one](photo.png)',
+        '',
+        '- ![one](photo.png)',
+        '',
+        '  After it.',
+        '',
+        '> ![one](photo.png)',
+        '>',
+        '> Text.',
+        '>',
+        '> ![one](badge.png)',
+        '> A caption.',
+        '',
+        '> ![one](photo.png)',
+        '',
+        'The end.',
+        '',
+      ].join('\n'),
+    },
+    {
+      name: `images straight below other blocks, ${breaks}`,
+      settings,
+      doc: [
+        '- Under a heading:',
+        '',
+        '  ## Two',
+        '  ![one](photo.png)',
+        '- ## Head',
+        '  ![one](photo.png)',
+        '- Under a rule:',
+        '',
+        '  ***',
+        '  ![one](photo.png)',
+        '- > quoted',
+        '',
+        '  ![one](photo.png)',
+        '- end',
+        '',
+        '```',
+        'code',
+        '```',
+        '![one](photo.png)',
+        '',
+        '> Text.',
+        '>',
+        '> ## Quoted',
+        '',
+        '![one](photo.png)',
+        '| a | b |',
+        '|---|---|',
+        '| 1 | 2 |',
+        '',
+        'Text ![one](badge.png)',
+        '| a | b |',
+        '|---|---|',
+        '| 1 | 2 |',
+        '',
+        '- - ![one](photo.png)',
+        '- - - ![one](photo.png)',
+        '    - three',
+        '- 1. a',
+        '',
+        '> ![one](photo.png)',
+        '>',
+        '> Text.',
+        '>',
+        '> ![one](photo.png)',
+        '',
+        '> Text.',
+        '>',
+        '> ```',
+        '> code',
+        '> ```',
+        '![one](photo.png)',
+        '',
+        'The end.',
+        '',
+      ].join('\n'),
+    },
+  ];
+});
+
+for (const group of [TEXT_STYLES, CHARACTERS, HTML_IN_TEXT, STRUCTURE, IMAGES])
   for (const parity of group)
     test(`${parity.name}: both views draw the same page`, async ({ page, browserName }) => {
       for (const proseSize of ['small', 'default', 'large'] as const) {
@@ -383,6 +620,21 @@ test('a list number keeps clear of its text, whatever its length', async ({ page
   expect(gaps[1]).toBe(gaps[0]);
 });
 
+test('markers of lists that open on one line stand a level apart beside an image', async ({
+  page,
+}) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  await openForReading(page, { name: '', doc: 'Text.\n\n- - - - - ![one](photo.png)\n\nEnd.\n' });
+  await openForEditing(page);
+  const lefts = await editor(page)
+    .locator('.cm-line:has(img.cm-md-image) .cm-md-bullet')
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().left));
+  expect(lefts).toHaveLength(5);
+  const steps = lefts.slice(1).map((left, i) => Math.round(left - lefts[i]));
+  expect(steps[0]).toBeGreaterThan(20);
+  expect(new Set(steps).size).toBe(1);
+});
+
 // It is drawn with no height, over the list it holds.
 test('the arrow keys reach an item that holds only a list', async ({ page }) => {
   await resetTestAppState(page, { enableEditMode: true });
@@ -397,6 +649,28 @@ test('the arrow keys reach an item that holds only a list', async ({ page }) => 
   await page.keyboard.press('End');
   await page.keyboard.type('!');
   await expect(lines.nth(4)).toContainText('inner!');
+});
+
+// An image's margin has to be height the editor knows of (index.css).
+test('a click on a picture in a list, and below it, goes where it is', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true, keepLineBreaks: true });
+  await openForReading(page, {
+    name: '',
+    doc: 'Text.\n\n- item\n  ![one](badge.png)\n- two\n  ![two](badge.png)\n- three\n\nThe end.\n',
+  });
+  await openForEditing(page);
+  const lines = editor(page).locator('.cm-line');
+  const box = (await editor(page).locator('img[alt="two"]').boundingBox())!;
+  await page.mouse.click(box.x + box.width - 3, box.y + box.height / 2);
+  await expect(lines.nth(5)).toHaveText('![two](badge.png)');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' here');
+  await expect(lines.nth(5)).toContainText('here');
+  await expect
+    .poll(() => readFileSync(DOC, 'utf8'))
+    .toBe(
+      'Text.\n\n- item\n  ![one](badge.png)\n- two\n  ![two](badge.png) here\n- three\n\nThe end.\n',
+    );
 });
 
 test('a table in a list item is edited in its grid and stays in the item', async ({ page }) => {

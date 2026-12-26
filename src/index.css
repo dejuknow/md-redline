@@ -2037,20 +2037,20 @@ body {
 /* A `>` line between two quoted paragraphs is their margin, not a line of
    text (the height too, as for a blank line, see .cm-md-blank). */
 .mdr-live-editor .cm-line.cm-md-quote-gap {
-  line-height: var(--mdr-space-text);
-  height: var(--mdr-space-text);
+  line-height: max(var(--mdr-space-text), var(--mdr-image-gap, 0px));
+  height: max(var(--mdr-space-text), var(--mdr-image-gap, 0px));
 }
 /* Beside a comment over several lines, whose margin is the wider one. */
 .mdr-live-editor .cm-line.cm-md-quote-gap.cm-md-quote-gap-pre {
-  line-height: max(var(--mdr-space-text), var(--mdr-space-comment-pre));
-  height: max(var(--mdr-space-text), var(--mdr-space-comment-pre));
+  line-height: max(var(--mdr-space-text), var(--mdr-space-comment-pre), var(--mdr-image-gap, 0px));
+  height: max(var(--mdr-space-text), var(--mdr-space-comment-pre), var(--mdr-image-gap, 0px));
 }
 /* A comment straight after a paragraph, or a paragraph straight after one:
    the margin between them, with no `>` line to draw it. */
-.mdr-live-editor .cm-line.cm-md-quote-tight { padding-top: var(--mdr-space-text); }
+.mdr-live-editor .cm-line.cm-md-quote-tight { padding-top: max(var(--mdr-space-text), var(--mdr-image-gap, 0px)); }
 .mdr-live-editor .cm-line.cm-md-quote-tight-comment { padding-top: var(--mdr-space-comment); }
 .mdr-live-editor .cm-line.cm-md-quote-tight-pre {
-  padding-top: max(var(--mdr-space-text), var(--mdr-space-comment-pre));
+  padding-top: max(var(--mdr-space-text), var(--mdr-space-comment-pre), var(--mdr-image-gap, 0px));
 }
 .mdr-live-editor .cm-md-quote::before {
   content: '';
@@ -2197,7 +2197,7 @@ body {
   padding: 0;
 }
 .mdr-live-editor .cm-line:has(> .cm-md-hr) { padding: calc(1.75 * var(--mdr-prose)) 0; line-height: 0; font-size: 0; }
-.mdr-live-editor .cm-line.cm-md-quote:has(> .cm-md-hr) { padding-left: calc(var(--mdr-quotes, 1) * (var(--mdr-prose) + 0.25rem)); }
+.mdr-live-editor .cm-line.cm-md-quote:has(> .cm-md-hr) { padding-left: calc(var(--mdr-quotes, 1) * (var(--mdr-prose) + 0.25rem) + 2 * var(--mdr-quote-item, 0) * var(--mdr-prose)); }
 /* Right after an h2, h3 or h4 the rendered rule takes no top margin. */
 .mdr-live-editor .cm-line.cm-md-hr-flush:has(> .cm-md-hr) { padding-top: 0; }
 .mdr-live-editor .cm-line:has(> .cm-md-hr) .cm-md-hr { font-size: 1rem; }
@@ -2505,16 +2505,38 @@ body {
    after a list marker, whose gutter holds the line: with an edge, the row
    could break there, and a long first word would leave its marker behind. */
 .mdr-live-editor .cm-line:not(:has(img.cm-md-image), .cm-md-li) > span[contenteditable='false']:not([class]):empty:nth-child(-n + 3) { padding-right: 0.1px; margin-right: -0.1px; }
+/* An image's margin stays inside its line. Collapsed out through the line's
+   edge it would be height the editor does not know of, and a click below
+   would land a line off. */
+.mdr-live-editor .cm-line:has(img.cm-md-image),
+.mdr-live-editor .cm-md-block-image { display: flow-root; }
 /* An image at the edge of a block, beside a blank line: the gap there takes
    over its margin (imageEdgeFlush), as the page collapses the two. */
 .mdr-live-editor img.cm-md-image-flush-top,
 .mdr-live-editor .cm-md-block-image.cm-md-image-flush-top img { margin-top: 0; }
 .mdr-live-editor img.cm-md-image-flush-bottom,
 .mdr-live-editor .cm-md-block-image.cm-md-image-flush-bottom img { margin-bottom: 0; }
+/* One that opens a list item, with the marker beside it (imageLayout): the
+   marker takes no row, so its nesting is a margin of its own. */
+.mdr-live-editor .cm-line.cm-md-li-image > .cm-md-indent { display: none; }
+.mdr-live-editor .cm-line.cm-md-li-image > :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) {
+  position: absolute;
+  margin-left: calc(2 * (var(--mdr-nest, 0) - var(--mdr-outer, 0)) * var(--mdr-prose));
+  text-indent: 0;
+}
+.mdr-live-editor .cm-line.cm-md-li-image-min:not(.cm-md-quote)::before { content: ''; float: left; height: 1.75em; }
+/* (In a quote its ::before is the quote's rule.) */
+/* (Items that open on one line, `- - `: each marker a level further out.) */
+.mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 1; }
+.mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 2; }
+.mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 3; }
+.mdr-live-editor .cm-md-li-image > :has(~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) ~ :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num)) { --mdr-outer: 4; }
+/* The empty row a break leaves (after an image, or at a line's end). Generated,
+   so it is no part of a selection's text. */
+.mdr-live-editor .cm-md-empty-row::after { content: '\200b'; }
 /* The join a soft break draws as a space would open the row after a drawn
    image; the reading view drops that space. */
-.mdr-live-editor img.cm-md-image + .cm-md-soft-break,
-.mdr-live-editor img.cm-md-image + img.cm-widgetBuffer + .cm-md-soft-break { display: none; }
+.mdr-live-editor .cm-md-after-image .cm-md-soft-break { display: none; }
 /* An empty source line between blocks is a paragraph gap, not a full line
    of text. (Blank lines inside a fence or a quote keep their block's own
    line height; richMarkdown.ts only tags the ones between blocks.) */
@@ -2615,7 +2637,7 @@ body {
 .mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4) { color: var(--tw-prose-headings); }
 /* A heading in a quote keeps its own line height, past the quote's inset in
    prose ems. */
-.mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) { padding-left: calc(var(--mdr-prose) + 0.25rem + var(--mdr-quote-x, 0px)); }
+.mdr-live-editor .cm-line.cm-md-quote:is(.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6) { padding-left: calc((1 + 2 * var(--mdr-quote-item, 0)) * var(--mdr-prose) + 0.25rem + var(--mdr-quote-x, 0px)); }
 .mdr-live-editor .cm-md-quote.cm-md-h1 { line-height: var(--text-2xl--line-height); font-weight: 700; }
 .mdr-live-editor .cm-md-quote.cm-md-h2 { line-height: var(--text-xl--line-height); font-weight: 600; }
 .mdr-live-editor .cm-md-quote.cm-md-h3 { line-height: var(--text-lg--line-height); }

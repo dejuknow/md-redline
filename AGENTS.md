@@ -4688,7 +4688,8 @@ item or a quote, and an HTML `<img>` tag, inline (`HTMLTag`) or as an HTML
 block that is only the tag (`HTMLBlock`, its line `cm-md-html-image`). Other
 HTML stays source, and so does an image whose source runs over two lines
 (a plugin may not replace a line break). A paragraph that is only a markdown
-image stays the block widget below, and a table draws its images in its grid
+image stays the block widget below (at the top level; in a list item or a quote
+it is drawn in its line, which has the item's inset and the quote's rule), and a table draws its images in its grid
 (measured again when a cell gains one in place or on leaving the cell, and
 rendered with the document's reference definitions when a cell holds an
 image). The element is the
@@ -4715,7 +4716,8 @@ moves the caret to the image instead of deleting them unseen, as does a
 word delete; a range selection that meets a hidden image at its edge
 reveals it, so the spaces it selects show), drops the
 soft-break join
-right after one (CSS), and takes CodeMirror's zero-size caret buffers
+right after one (`cm-md-after-image`, CSS), draws the empty row the page's
+`<br>` leaves right after one (`imageBreak`, `cm-md-empty-row`), and takes CodeMirror's zero-size caret buffers
 (`img.cm-widgetBuffer`) out of the flow (`position: absolute`), or each
 would hold an empty row of the line's height. That holds on every line: in the
 flow, a buffer lets the line break beside each hidden mark, so a `)` after a
@@ -4725,14 +4727,22 @@ span of the first hidden mark instead (an edge of no width in sum, CSS). A margi
 marker alone on the caret's line (`#` before its space) has no such span: it
 sits in a `cm-md-mark-alone` wrapper with the same edge. An image's 2em margin
 collapses on the page with the margins of the block it opens or closes and
-of the block beside it; at a top-level paragraph's, heading's or lone
-image's edge next to a blank line the image drops that margin
+of the block beside it, through any list items and quotes it opens or closes:
+at its block's edge the image drops that margin
 (`cm-md-image-flush-top` / `-bottom`, `imageEdgeFlush`, which looks past
-review marker lines) and `blankGap`
-counts it instead (`LineKind.imgTop` / `imgBottom`, `imageMargin`); a bare
+review markers and hidden comments) and whatever draws the gap there
+counts it instead (`gapImages` in `addContextClasses`, `imageMargin`: a blank
+line, a line's padding, a quote's `>` line through `--mdr-image-gap`); a bare
 HTML image block is a block of its own margins (`htmlimg`). At the
-document's edges, and against a block with no blank line between, the
-margin stays. Images load after they are drawn, so the widget asks the
+document's edges, and against raw HTML or a diagram, the
+margin stays. A margin that stays is kept inside its line (`display:
+flow-root`): one that collapsed out of it would be height the editor's map does
+not have, and clicks below would land a line off. Where an image opens a list
+item the marker takes no row (`cm-md-li-image`), except where the browser gives
+it one (WebKit, for an image not in a link, with no text later in a loose
+item): `imageLayout` asks the browser, with a hidden sample, and does the same
+for the margin WebKit drops from a badge below another. In a quote the curly
+quotes beside an image are rows of their own (`quoteGlyph`). Images load after they are drawn, so the widget asks the
 editor to measure again on `load` and `error` (`measureOnLoad`, also on the
 block widgets), and a broken image draws as the page's does. The walk skips
 only the nodes a block widget holds whole, so a file that opens with a lone
@@ -5276,6 +5286,12 @@ Architecture, all under `src/editor/`:
   0.5em, a nested list's 0.75em, the heading's own top or bottom margin),
   and its line starts with the marker strut below, holding the heading's
   size and line height, since the rendered marker grows the heading's line.
+  A heading or a rule on its own lines in an item starts at the item's text
+  (`setIn`: `--mdr-inset`, or `--mdr-quote-item` past a quote's rule), its
+  source indent hidden. Which item the blocks on either side of a gap are in
+  (`place`) decides their margins: a heading drops the next block's top margin
+  only inside its own item, and an item's text above a heading keeps the
+  narrower margin of a paragraph that is not the item's last.
   Nested items are indented in prose ems (`IndentWidget`), a heading's
   too, and every item's wrapped lines hang under its text, not its bullet, at
   any depth (`--mdr-nest` plus `--mdr-hang`, a padding taken back by a
