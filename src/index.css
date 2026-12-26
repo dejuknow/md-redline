@@ -2249,10 +2249,14 @@ body {
    taller than its line height. A blank line has no text, so it is set. */
 [data-prose-size='small'] .mdr-live-editor .cm-md-code-scroll > .cm-line { min-height: 1.375rem; }
 /* A block keeps its longest line's width when CodeMirror has that line
-   out of the DOM (codeColumns): 0.6em is the mono font's advance, at the code
-   text's size. */
+   out of the DOM (codeColumns). A character's width is read off the font at
+   the code text's size, on the box: 0.6em, but for where the system rounds it
+   to a whole pixel (Linux), and a line that fits would scroll. */
+@property --mdr-code-ch { syntax: '<length>'; inherits: true; initial-value: 0px; }
+.mdr-live-editor .cm-md-code-scroll { font-family: var(--font-mono); font-size: 0.875rem; --mdr-code-ch: 1ch; }
 .mdr-live-editor .cm-md-code-scroll > .cm-line {
-  min-width: calc(var(--mdr-code-columns, 0) * 0.6 * 0.875rem + 2 * 1.143em);
+  font-size: calc(0.875 * var(--mdr-prose));
+  min-width: calc(var(--mdr-code-columns, 0) * var(--mdr-code-ch) + 2 * 1.143em);
 }
 /* A changed line's diff bar and tint stay inside the box: past its sides the
    bar would be cut off and the tint would make every block scroll. */

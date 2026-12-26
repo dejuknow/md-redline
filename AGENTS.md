@@ -5241,7 +5241,9 @@ Architecture, all under `src/editor/`:
   CodeMirror also drops a box's element far off screen, and reuses it for
   another block when one is added above, so each block's sideways position is
   kept by its place in the text and put back; `--mdr-code-columns` holds the
-  box's width while its longest line is out of the DOM. The caret and
+  box's width while its longest line is out of the DOM, in characters of the
+  width the browser gives the font (`--mdr-code-ch`; Linux rounds it to a
+  whole pixel). The caret and
   selection layers are cut at the column's sides, on the left only while the
   selection is in a block scrolled sideways (`data-code-scrolled`): a heading's
   hashes sit in that margin and the caret goes there as they are typed.

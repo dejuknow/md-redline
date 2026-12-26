@@ -1095,6 +1095,42 @@ test('what is wider than the column scrolls and fades alike in both views', asyn
   }).toPass({ timeout: 5000 });
 });
 
+// A system may round a character's width to a whole pixel (Linux does), so the
+// editor can't count on the font's own: here it is 8px, not 8.4px.
+test('code that fits does not scroll where its characters are narrower', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const narrow = async () => {
+    await page.addStyleTag({
+      content: `@font-face {
+        font-family: Narrower;
+        src: local('Menlo'), local('DejaVu Sans Mono'), local('Liberation Mono'), local('Courier New');
+        size-adjust: 94%;
+      }
+      :root { --font-mono: Narrower !important; }`,
+    });
+    await page.evaluate(() => document.fonts.load('14px Narrower'));
+  };
+  const box = (selector: string) =>
+    page.evaluate((s) => {
+      const e = document.querySelector(s)!;
+      const r = document.createRange();
+      r.selectNodeContents(e.querySelector('code, .cm-line')!);
+      return {
+        client: e.clientWidth,
+        scroll: e.scrollWidth,
+        text: r.getBoundingClientRect().width,
+      };
+    }, selector);
+  await openForReading(page, { name: '', doc: `\`\`\`\n${'x'.repeat(80)}\n\`\`\`\n` });
+  await narrow();
+  const reading = await box('.prose pre');
+  expect(reading.text).toBeLessThan(80 * 8.4 - 10);
+  expect(reading.scroll).toBe(reading.client);
+  await openForEditing(page);
+  const editing = await box('.cm-md-code-scroll');
+  expect(Math.abs(editing.scroll - reading.scroll)).toBeLessThan(2);
+});
+
 // The reading view draws a comment's delimiters without them being text, so
 // only what is below one is compared.
 test('a comment the page shows takes the same room in both views', async ({ page }) => {
