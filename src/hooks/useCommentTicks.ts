@@ -15,7 +15,7 @@ export interface CommentTick {
 /**
  * Geometry for the density strip: proportional positions of anchored comments
  * within the scroll content. Re-measures on highlight repaint and when the
- * rendered document's height changes (images, mermaid stabilization).
+ * rendered document's size changes (images, mermaid stabilization, a rewrap).
  */
 export function useCommentTicks(
   containerRef: React.RefObject<HTMLElement | null>,
@@ -31,7 +31,7 @@ export function useCommentTicks(
   pageRef?: React.RefObject<HTMLElement | null>,
 ): CommentTick[] {
   const [ticks, setTicks] = useState<CommentTick[]>([]);
-  const lastHeightRef = useRef<number | null>(null);
+  const lastSizeRef = useRef<string | null>(null);
   const [remeasureTick, setRemeasureTick] = useState(0);
 
   useEffect(() => {
@@ -92,16 +92,17 @@ export function useCommentTicks(
   }, [containerRef, comments, enabled, paintTick, remeasureTick, measureAnchors, pageRef]);
 
   // Late reflow (mermaid stabilization, image loads) shifts anchors after the
-  // paint signal; watch the prose wrapper's height and retrigger measurement
+  // paint signal; watch the prose wrapper's size and retrigger measurement
+  // (its width too: text can wrap elsewhere and come out at the same height),
   // with equality guard to preserve array reference when nothing changed.
   useEffect(() => {
     if (!enabled) return;
     const prose = containerRef.current?.firstElementChild as HTMLElement | null;
     if (!prose) return;
     const ro = new ResizeObserver(() => {
-      const h = prose.offsetHeight;
-      if (lastHeightRef.current !== h) {
-        lastHeightRef.current = h;
+      const size = `${prose.offsetWidth}x${prose.offsetHeight}`;
+      if (lastSizeRef.current !== size) {
+        lastSizeRef.current = size;
         setRemeasureTick((t) => t + 1);
       }
     });

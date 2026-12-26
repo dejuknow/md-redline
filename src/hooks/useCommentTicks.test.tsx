@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { renderHook, cleanup } from '@testing-library/react';
+import { act, renderHook, cleanup } from '@testing-library/react';
 import type { RefObject } from 'react';
 import { useCommentTicks } from './useCommentTicks';
 import type { MdComment } from '../types';
@@ -97,5 +97,36 @@ describe('useCommentTicks tick kind', () => {
     const comments = [comment({ id: 'painted' }), comment({ id: 'unpainted' })];
     const { result } = renderHook(() => useCommentTicks(ref, comments, true, 1));
     expect(result.current.map((t) => t.id)).toEqual(['painted']);
+  });
+});
+
+describe('useCommentTicks position', () => {
+  it('measures again when the text wraps elsewhere at the same height', () => {
+    let resized = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class extends ResizeObserverStub {
+        constructor(callback: () => void) {
+          super();
+          resized = callback;
+        }
+      },
+    );
+    const container = mountContainer(['c1']);
+    const prose = container.current!.firstElementChild as HTMLElement;
+    const mark = container.current!.querySelector('mark')!;
+    let [width, top] = [800, 100];
+    Object.defineProperty(container.current, 'scrollHeight', { get: () => 1000 });
+    Object.defineProperty(prose, 'offsetHeight', { get: () => 900 });
+    Object.defineProperty(prose, 'offsetWidth', { get: () => width });
+    mark.getBoundingClientRect = () => ({ top }) as DOMRect;
+    const comments = [comment({ id: 'c1' })];
+    const { result } = renderHook(() => useCommentTicks(container, comments, true, 0));
+    act(() => resized());
+    expect(result.current[0].y01).toBeCloseTo(0.1);
+
+    [width, top] = [760, 130];
+    act(() => resized());
+    expect(result.current[0].y01).toBeCloseTo(0.13);
   });
 });
