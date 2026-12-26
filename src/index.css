@@ -2344,6 +2344,9 @@ body {
    table's and the mermaid panel's margins (--mdr-space-*), collapsed with their
    neighbours' (blankGap in richMarkdown.ts). */
 .mdr-live-editor .cm-md-block-table { padding: 0; position: relative; }
+/* Raw HTML (htmlIslands.ts): the margins inside stay inside, where the editor
+   measures them. Those at its edges are the gaps' (takeEdge). */
+.mdr-live-editor .cm-md-block-html { display: flow-root; }
 /* As the page's first block they keep their margin there, which no blank line
    draws. */
 .mdr-live-editor .cm-md-block-table.cm-md-block-first { border-top: var(--mdr-space-table) solid transparent; }
@@ -2401,8 +2404,8 @@ body {
    item's text. */
 .mdr-live-editor .cm-md-num { display: inline-flex; justify-content: flex-end; width: 2em; padding-right: 0.375em; box-sizing: border-box; text-indent: 0; vertical-align: baseline; color: var(--tw-prose-counters); font-weight: 400; font-variant-numeric: tabular-nums; white-space: pre; }
 .mdr-live-editor .cm-md-num::after { content: ' '; }
-.mdr-live-editor .cm-md-block > :first-child { margin-top: 0; }
-.mdr-live-editor .cm-md-block > :last-child { margin-bottom: 0; }
+.mdr-live-editor .cm-md-block:not(.cm-md-block-html) > :first-child { margin-top: 0; }
+.mdr-live-editor .cm-md-block:not(.cm-md-block-html) > :last-child { margin-bottom: 0; }
 /* A table's row grip comes after the table in its block, so the table is
    the last thing drawn there, not the last child. */
 .mdr-live-editor .cm-md-block > :has(+ [data-table-handle]:last-child) { margin-bottom: 0; }

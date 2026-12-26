@@ -39,6 +39,7 @@ import {
   referenceDefinitions,
   sibling,
 } from './inlineImages';
+import { emptyMargin, type IslandEdge, type RenderedIsland } from './htmlIslands';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
 import { frontmatterKeys } from '../lib/frontmatter-keys';
 import { elementStyle } from './inlineHtml';
@@ -442,6 +443,13 @@ export function isFenceLine(state: EditorState, line: Line): boolean {
     },
   });
   return fence;
+}
+
+/** Whether `line` is a horizontal rule's, which shows its source with the
+ *  caret on it. */
+export function isRuleLine(state: EditorState, line: Line): boolean {
+  const at = line.from + /^[ \t>]*/.exec(line.text)![0].length;
+  return richTree(state).resolveInner(at, 1).name === 'HorizontalRule';
 }
 
 /** Whether a delete from the caret would take part of a fence line, or join
@@ -1522,12 +1530,14 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   };
   // Ranges swallowed by a block widget; nothing inside them gets decorated.
   // The widget's kind still matters to the lines around it (see kindOf).
-  const replaced: Array<{ from: number; to: number; kind: string }> = [];
+  const replaced: Replaced[] = [];
   state.field(blockWidgetsField).between(0, state.doc.length, (from, to, value) => {
-    const widget = value.spec.widget as { kind?: string } | undefined;
-    replaced.push({ from, to, kind: widget?.kind ?? 'block' });
+    const widget = value.spec.widget as { kind?: string; rendered?: RenderedIsland } | undefined;
+    replaced.push({ from, to, kind: widget?.kind ?? 'block', island: widget?.rendered });
   });
   const inReplaced = (pos: number) => replaced.some((r) => pos >= r.from && pos < r.to);
+  const htmlDrawnAt = (pos: number) =>
+    replaced.some((r) => r.island && pos >= r.from && pos < r.to);
   const onActiveLine = (pos: number) => active.has(state.doc.lineAt(pos).number);
   // A quote's `>`. Off the caret's line it is hidden with the space after it.
   // On the caret's line the one that opens the line is real, editable text,
@@ -1691,6 +1701,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     }
     return own;
   };
+  // Raw HTML the page draws nothing for is hidden as they are.
+  const undrawn = concealed.filter((h) => h.html);
+  for (const h of undrawn) hideComments(h.from, h.to);
   // A long line of code scrolls, as in the rendered pre.
   const scrollCode = (
     first: Line,
@@ -1729,6 +1742,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         // A node a block widget draws whole; not one that only starts with
         // it (the Document, under a widget at the file's first character).
         if (replaced.some((r) => n.from >= r.from && n.to <= r.to)) return false;
+        if (undrawn.some((h) => n.from >= h.from && n.to <= h.to)) return false;
 
         if (name === 'Table') {
           addLineClassRange(n.from, n.to, 'cm-md-source');
@@ -2119,7 +2133,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
                       addLineClass(state.doc.line(first).from, 'cm-md-li-image-min');
                   }
                 }
-                flush = imageEdgeFlush(state, block, edge.top, edge.bottom);
+                flush = imageEdgeFlush(state, block, edge.top, edge.bottom, htmlDrawnAt);
                 const margin = imageMargin(block.name);
                 // An HTML block that is only an image is the image itself
                 // on the page, a block with its own margins (blockMargins).
@@ -2468,6 +2482,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     lineDecos,
     openText,
     imageEdges,
+    undrawn.flatMap((h) => {
+      const margin = emptyMargin(state.sliceDoc(h.from, h.to));
+      return margin === null ? [] : [{ line: h.lines[0], margin }];
+    }),
     addLineClass,
     addLineStyle,
     onActiveLine,
@@ -2959,6 +2977,11 @@ function blockMargins(k: LineKind): { top: string; bottom: string } | null {
       return { top: '0px', bottom: S('frontmatter') };
     case 'hr':
       return { top: S('hr'), bottom: S('hr') };
+    case 'html':
+      return {
+        top: widest([k.top.own, ...k.top.inner]),
+        bottom: widest([k.bottom.own, ...k.bottom.inner]),
+      };
     case 'htmlimg':
       return { top: imageMargin('HTMLBlock'), bottom: imageMargin('HTMLBlock') };
     case 'h':
@@ -2985,7 +3008,7 @@ function itemHeading(prev: LineKind, next: LineKind, place: Place): LineKind {
   // (Over a nested list the two are spaced as items: listGap.)
   if (prev.t === 'li' && next.t === 'li' && !next.cont) return prev;
   if (place === 'same') return prev.t === 'li' && prev.h ? { t: 'h', level: prev.h } : prev;
-  return prev.t === 'h' || prev.t === 'hr' ? { ...prev, ends: true } : prev;
+  return prev.t === 'h' || prev.t === 'hr' || prev.t === 'html' ? { ...prev, ends: true } : prev;
 }
 
 /** The margins of the block below: a list's later item has an item's, not its
@@ -2996,11 +3019,11 @@ function marginsBelow(next: LineKind, place: Place) {
   return { top: own, bottom: own };
 }
 
-/** The margins of the block above `next`. An item's text over a heading or a
- *  rule in an item, its own or one it is nested in, is not the last of that
+/** The margins of the block above `next`. An item's text over a heading, a
+ *  rule or raw HTML in an item, its own or one it is nested in, is not the last of that
  *  item: the narrower margin. */
 function marginsAbove(prev: LineKind, next: LineKind, place: Place) {
-  if (prev.t === 'li' && !prev.h && place !== 'out' && (next.t === 'h' || next.t === 'hr')) {
+  if (prev.t === 'li' && !prev.h && place !== 'out' && ['h', 'hr', 'html'].includes(next.t)) {
     const text = prev.loose ? itemParagraph(prev) : '0px';
     const own = place === 'same' ? text : widest([NEST_GAP, text]);
     return { top: own, bottom: own };
@@ -3012,6 +3035,7 @@ function marginsAbove(prev: LineKind, next: LineKind, place: Place) {
  *  after one of these drops its top margin. */
 function dropsNextMargin(k: LineKind): boolean {
   if (k.t === 'hr') return !k.ends;
+  if (k.t === 'html') return !k.ends && /^(H[2-4]|HR)$/.test(k.bottom.tag);
   return k.t === 'h' && k.level >= 2 && k.level <= 4 && !k.ends;
 }
 
@@ -3033,6 +3057,7 @@ function topMarginAfter(prev: LineKind, k: LineKind, own: string): string {
   if (k.t === 'li' && k.loose && !k.cont) return itemEdge(k, 'top', k.depth > 0);
   if (k.t === 'quote') return S('text');
   if (k.t === 'table' || k.t === 'mermaid') return own;
+  if (k.t === 'html') return /^(H2|TABLE)$/.test(k.top.tag) ? own : widest(['0px', ...k.top.inner]);
   return '0px';
 }
 
@@ -3177,7 +3202,7 @@ function tightGap(
   if (prev.t === 'text' || prev.t === 'h' || prev.t === 'hr')
     return { side: 'above', style: `padding-bottom: ${rest}` };
   // A widget below a quote takes no padding: a border, outside its rule.
-  if (prev.t === 'quote' && (next.t === 'mermaid' || next.t === 'table' || next.t === 'image'))
+  if (prev.t === 'quote' && ['mermaid', 'table', 'image', 'html'].includes(next.t))
     return {
       side: 'above',
       style: prevClasses.includes('cm-md-fence-hidden')
@@ -3203,10 +3228,10 @@ function tightGap(
   if (prev.t === 'comment') return { side: 'above', style: `padding-bottom: ${rest}` };
   // Code in a quote draws nothing outside its slab.
   if (prev.t === 'code' && quoted) return gapAbove(next, nextClasses, gap, quoted);
-  if (prev.t === 'code' && next.t === 'image')
+  if (prev.t === 'code' && (next.t === 'image' || next.t === 'html'))
     return { side: 'above', style: fenceEdge('bottom', gap, prevClasses) };
-  // An image that is a block of its own takes no padding.
-  if (prev.t === 'image') return gapAbove(next, nextClasses, gap, quoted);
+  // A drawn image or raw HTML takes no padding.
+  if (prev.t === 'image' || prev.t === 'html') return gapAbove(next, nextClasses, gap, quoted);
   return null;
 }
 
@@ -3251,8 +3276,13 @@ function fenceEdge(
     : border;
 }
 
+/** A range a block widget (blockWidgets.ts) draws in place of its lines. */
+type Replaced = Span & { kind: string; island?: RenderedIsland };
+
 /** What a line is, as far as the spacing between blocks is concerned. */
 type LineKind =
+  /** A drawn run of raw HTML (htmlIslands.ts), with what it has at its edges. */
+  | { t: 'html'; top: IslandEdge; bottom: IslandEdge; ends?: boolean }
   | { t: 'edge' }
   /** `ends`: it is the last of its list item, over a block outside it. */
   | { t: 'h'; level: number; ends?: boolean }
@@ -3562,11 +3592,13 @@ function addContextClasses(
   state: EditorState,
   lists: ListSpacing,
   ranges: readonly { from: number; to: number }[],
-  replaced: readonly { from: number; to: number; kind: string }[],
+  replaced: readonly Replaced[],
   lineDecos: ReadonlyMap<number, string[]>,
   /** The empty line the caret was put on to type a paragraph (openLine). */
   openText: number,
   imageEdges: readonly ImageEdge[],
+  /** The hidden raw HTML the page has an empty element for. */
+  empties: readonly { line: number; margin: string }[],
   addLineClass: (pos: number, cls: string) => void,
   addLineStyle: (pos: number, style: string) => void,
   onActiveLine: (pos: number) => boolean,
@@ -3580,7 +3612,7 @@ function addContextClasses(
   const quiet = !!state.field(revealField, false)?.quiet;
   // Which block widget, if any, covers each line: looked up per line, not
   // scanned per line (that made the rebuild O(lines x widgets)).
-  const replacedByLine = new Map<number, { from: number; to: number; kind: string }>();
+  const replacedByLine = new Map<number, Replaced>();
   for (const r of replaced) {
     const last = doc.lineAt(Math.max(r.from, Math.min(r.to - 1, doc.length))).number;
     for (let n = doc.lineAt(r.from).number; n <= last; n++) replacedByLine.set(n, r);
@@ -3707,11 +3739,13 @@ function addContextClasses(
     return { ...kind, h: undefined, opensQuote: false, opensCode: false, cont: true, loose };
   };
   const baseKindOf = (n: number): LineKind => {
+    const rep = replacedByLine.get(n);
+    // Whatever its lines are, none of them is drawn.
+    if (rep?.island) return { t: 'html', top: rep.island.top, bottom: rep.island.bottom };
     const run = hiddenRuns.get(n);
     if (run) return { t: run === 'gap' ? 'blank' : 'marker' };
     const line = doc.line(n);
     let kind: LineKind = { t: 'text' };
-    const rep = replacedByLine.get(n);
     const classes = lineDecos.get(line.from) ?? [];
     const heading = classes.map((c) => /^cm-md-h(\d)$/.exec(c)).find(Boolean);
     if (
@@ -3870,13 +3904,20 @@ function addContextClasses(
   // Where the block at line `n` is: in the item that `prev`, the block above
   // it at line `up`, is or is in, or out of it.
   const place = (up: number, prev: LineKind, n: number, k: LineKind): Place => {
-    if (prev.t !== 'li' && prev.t !== 'h' && prev.t !== 'hr') return 'same';
+    if (!['li', 'h', 'hr', 'html'].includes(prev.t)) return 'same';
     const item = prev.t === 'li' ? prev.at : itemOf(up, prev);
     if (prev.t !== 'li' && item && k.t === 'li' && !k.cont && k.list !== undefined)
       if (doc.lineAt(k.list).number < n) return 'next';
     const own = item ? itemOf(n, k) : 0;
     return own === item ? 'same' : own ? 'outer' : 'out';
   };
+
+  // The margins of the empty elements between lines `a` and `b`, which part a
+  // heading from what follows it.
+  const between = (a: number, b: number) =>
+    empties.filter((e) => e.line > a && e.line < b).map((e) => e.margin);
+  const parted = (k: LineKind, a: number, b: number): LineKind =>
+    dropsNextMargin(k) && between(a, b).length ? ({ ...k, ends: true } as LineKind) : k;
 
   // The block above a run of blank lines, which draws as one.
   const aboveBlanks = (prev: { n: number; kind: LineKind }) => {
@@ -3975,12 +4016,12 @@ function addContextClasses(
           if (kind) next = { n: end + 1, kind: insideQuote(item, kind) };
         }
         // A second paragraph in an item: the paragraphs' margins.
-        const images = gapImages(n - 1, end + 1);
+        const images = [...gapImages(n - 1, end + 1), ...between(prev.n, next.n)];
         const gap =
           prev.kind.t === 'li' && item !== undefined && !prev.kind.h
             ? widest([prev.kind.opensQuote ? S('quote') : itemParagraph(prev.kind), ...images])
             : blankGap(
-                prev.kind,
+                parted(prev.kind, prev.n, next.n),
                 lineDecos.get(doc.line(Math.max(prev.n, 1)).from) ?? [],
                 next.kind,
                 lineDecos.get(doc.line(Math.min(next.n, doc.lines)).from) ?? [],
@@ -4004,7 +4045,7 @@ function addContextClasses(
         // nor on the page's first block.
         const prev = step(n, -1);
         const up = aboveBlanks(prev);
-        const before = itemHeading(up.kind, k, place(up.n, up.kind, n, k));
+        const before = parted(itemHeading(up.kind, k, place(up.n, up.kind, n, k)), up.n, n);
         if (dropsNextMargin(before) || (k.t === 'h' && prev.kind.t === 'edge'))
           addLineClass(line.from, k.t === 'hr' ? 'cm-md-hr-flush' : 'cm-md-h-flush');
       } else if (k.t === 'quote') {

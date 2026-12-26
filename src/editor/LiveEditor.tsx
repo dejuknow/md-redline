@@ -32,6 +32,7 @@ import {
   caretOffSpans,
   frontmatterLines,
   isFenceLine,
+  isRuleLine,
   quietReveal,
   visibleTextStart,
   richMarkdown,
@@ -557,8 +558,8 @@ function entryCaretOn(
   const skip = skipsCaret(line, covered);
   if (typeof skip === 'object') return skip;
   // The opening caret shows no fence, so on one it would stand in the box's
-  // empty padding.
-  if (skip || isFenceLine(view.state, line)) return null;
+  // empty padding; and a rule with the caret on it is its source.
+  if (skip || isFenceLine(view.state, line) || isRuleLine(view.state, line)) return null;
   return caretOffSpans(view.state, line, line.from, atomicOnLine(view, line));
 }
 
