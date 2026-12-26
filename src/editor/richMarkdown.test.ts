@@ -319,6 +319,16 @@ describe('loose lists', () => {
     return { classes: [...line.classList], style: line.getAttribute('style') ?? '' };
   };
 
+  it('in a quote, a list is loose where remark takes a blank line below it for its own', () => {
+    expect(looseness('> - a\n>\n> > quote')).toEqual({ 1: true });
+    expect(looseness('> - a\n>\n> 1. b')).toEqual({ 1: true, 3: false });
+    expect(looseness('> - a\n>   - b\n>\n> > quote')).toEqual({ 1: false, 2: true });
+    expect(looseness('> - a\n>   - b\n>\n> - c')).toEqual({ 1: false, 2: false, 4: false });
+    expect(looseness('> - a\n>\n> text')).toEqual({ 1: false });
+    // Only in a quote.
+    expect(looseness('- a\n\n> quote')).toEqual({ 1: false });
+    expect(looseness('- a\n  - b\n\n- c')).toEqual({ 1: true, 2: false, 4: true });
+  });
   it('a tight list stays tight', () => {
     expect(looseness('- a\n- b\n- c')).toEqual({ 1: false, 2: false, 3: false });
   });

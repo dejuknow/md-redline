@@ -3516,7 +3516,7 @@ function computeListSpacing(
   const open = opened?.line.number ?? 0;
   // A blank line strictly between the line `end` is on and the line `start`
   // is on (only blank lines and comment markers can lie between siblings).
-  const blankBetween = (end: number, start: number) => {
+  const blankBetween = (end: number, start: number, inList = true) => {
     const last = doc.lineAt(start).number - 1;
     let blank = false;
     for (let m = doc.lineAt(end).number + 1; m <= last; m++) {
@@ -3525,7 +3525,7 @@ function computeListSpacing(
       // it removes whole does not.
       if (m === open || !(BLANKISH.test(text) || markerBlankLine(text))) continue;
       blank = true;
-      if (text.includes('>')) quoteGaps.add(m);
+      if (inList && text.includes('>')) quoteGaps.add(m);
     }
     return blank;
   };
@@ -3558,6 +3558,16 @@ function computeListSpacing(
   };
   type Group = { id: number; loose: boolean };
   const groupOf = new Map<number, Group>();
+  const loosened = new Set<number>();
+  const lastBlock = (item: SyntaxNode | null) => {
+    let block = item?.lastChild ?? null;
+    while (block && notBlock(block)) block = block.prevSibling;
+    return block;
+  };
+  const lastList = (list: SyntaxNode): SyntaxNode => {
+    const block = lastBlock(list.lastChild);
+    return block && LIST_NODES.has(block.name) ? lastList(block) : list;
+  };
   // Whether each list (by its start) is, or is nested in, a bullet list at
   // the top of the document: the one the plugin's `> ul > li p` reaches.
   const ulRootOf = new Map<number, boolean>();
@@ -3594,10 +3604,23 @@ function computeListSpacing(
           ? !!(parent.parent && ulRootOf.get(parent.parent.from))
           : parent?.name === 'Document' && list.name === 'BulletList';
       ulRootOf.set(list.from, ulRoot);
+      // In a quote, remark takes a blank `>` before another quote or list for
+      // one inside the list it follows: the innermost that ends there.
+      let quoted = false;
+      for (let p = parent; p && !quoted; p = p.parent) quoted = p.name === 'Blockquote';
+      if (quoted) {
+        let after = list.nextSibling;
+        while (after && notBlock(after)) after = after.nextSibling;
+        if (after && (after.name === 'Blockquote' || LIST_NODES.has(after.name)))
+          if (blankBetween(contentEnd(list), after.from, false)) loosened.add(lastList(list).from);
+      }
+      if (loosened.has(list.from)) group.loose = true;
       let prevItem: SyntaxNode | null = null;
       for (let item = list.firstChild; item; item = item.nextSibling) {
         if (item.name !== 'ListItem') continue;
-        if (prevItem && blankBetween(contentEnd(prevItem), item.from)) group.loose = true;
+        // (Nor does one below a list in an item loosen the item's own list, there.)
+        if (prevItem && blankBetween(contentEnd(prevItem), item.from))
+          if (!quoted || !LIST_NODES.has(lastBlock(prevItem)?.name ?? '')) group.loose = true;
         prevItem = item;
         const first = doc.lineAt(item.from).number;
         // The item's first line is a paragraph only when its first block is
@@ -3617,7 +3640,8 @@ function computeListSpacing(
           const code = !prevBlock && c.name === 'FencedCode' && c.getChild('CodeText');
           if (code && doc.lineAt(c.from).number === first)
             fenceFirst.add(doc.lineAt(code.from).number);
-          if (prevBlock && blankBetween(contentEnd(prevBlock), c.from)) group.loose = true;
+          if (prevBlock && blankBetween(contentEnd(prevBlock), c.from))
+            if (!quoted || !LIST_NODES.has(prevBlock.name)) group.loose = true;
           if (c.name === 'Paragraph' || c.name === 'Task') {
             const from = doc.lineAt(c.from).number;
             const to = doc.lineAt(c.to).number;
