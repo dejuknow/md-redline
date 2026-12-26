@@ -150,7 +150,7 @@ export function useMarginLayout(
     setAnchorLefts((prev) => (sameValues(prev, lefts) ? prev : lefts));
   }, [active, pageRef, comments, paintTick, remeasureTick, composerKey, startTick, measureAnchors]);
 
-  // Mermaid stabilization and image loads can shift prose height after the
+  // Diagrams and image loads can shift prose height after the
   // paint signal already fired. Watch the prose column itself and bump a
   // tick when its box actually changes, so the anchor-measurement effect
   // above re-runs and catches the late reflow.
