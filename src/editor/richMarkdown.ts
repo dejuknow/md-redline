@@ -522,6 +522,19 @@ function codeText(state: EditorState, code: SyntaxNode): Span {
   return { from: code.firstChild!.to + pad, to: code.lastChild!.from - pad };
 }
 
+/** Whether `range` lies in the spaces that make a line indented code, hidden
+ *  on a slab the caret is not in. */
+function inCodeIndent(state: EditorState, tree: Tree, range: Span): boolean {
+  const line = state.doc.lineAt(range.from);
+  let n: SyntaxNode | null = tree.resolveInner(line.to, -1);
+  while (n && n.name !== 'CodeBlock') n = n.parent;
+  if (!n) return false;
+  // Code that opens a list item is source (CodeBlock, below).
+  if (/[^ \t>]/.test(state.sliceDoc(state.doc.lineAt(n.from).from, n.from))) return false;
+  const text = n.getChildren('CodeText').find((t) => t.from >= line.from && t.from <= line.to);
+  return !!text && range.to <= text.from;
+}
+
 /** Whether `range` lies in syntax the decorations hide per span. */
 function hidesInline(state: EditorState, range: Span): boolean {
   const tree = richTree(state);
@@ -530,6 +543,7 @@ function hidesInline(state: EditorState, range: Span): boolean {
   if (inlineTextsAt(inlineTexts(state, tree), range.from, range.to).some((t) => covers(t, range)))
     return true;
   if (htmlElements(state, tree).some((e) => e.tags.some((t) => covers(t, range)))) return true;
+  if (inCodeIndent(state, tree, range)) return true;
   for (let n: SyntaxNode | null = tree.resolveInner(range.from, 1); n; n = n.parent) {
     if (n.from > range.from || n.to < range.to) continue;
     // A drawn image hides all of its source, its alt text included.
@@ -1680,7 +1694,9 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           addLineClass(first.from, 'cm-md-code-opened');
           addLineClass(last.from, 'cm-md-code-unclosed');
           const around = itemsAround(node);
-          const texts = node.getChildren('CodeText');
+          const texts = new Map(
+            node.getChildren('CodeText').map((t) => [state.doc.lineAt(t.from).number, t]),
+          );
           const leads = new Map<number, Lead>();
           const touched =
             focused &&
@@ -1695,7 +1711,7 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
                 `--mdr-in: ${around.items - (around.quoted ? insetOf(line.from) : 0)}`,
               );
             }
-            const text = texts.find((t) => t.from >= line.from && t.from <= line.to);
+            const text = texts.get(ln);
             if (!text) continue;
             // The first line's quote marks are drawn as any quote line's. The
             // later ones are the code's own, hidden as a fence's are.
@@ -3582,6 +3598,8 @@ function addContextClasses(
         );
         // An item's text may end on a later line than the one it starts on.
         let last = prev.kind.t === 'li' ? n - 1 : prev.n;
+        // Nor need an underlined heading's.
+        while (last < n - 1 && classesAt(last + 1).includes('cm-md-h-cont')) last++;
         while (joined.has(last)) last--;
         if (tight?.side === 'above') addLineStyle(doc.line(last).from, tight.style);
         else if (tight) addLineStyle(line.from, tight.style);

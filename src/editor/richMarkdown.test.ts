@@ -1124,6 +1124,17 @@ describe('the reveal at the edges of quiet entry, composition and drags', () => 
     expect(v.state.doc.toString()).toBe(doc);
     expect(shown(v)).toBe(doc);
     v.destroy();
+    // The same for the spaces that make a line code.
+    const code = '    alpha\n\nEnd.';
+    v = make(code);
+    v.dispatch({ selection: { anchor: 4 }, effects: quietReveal() });
+    v.dispatch({ effects: setFocus.of(true) });
+    expect(v.contentDOM.querySelector('.cm-line')!.textContent).toBe('alpha');
+    key(v, 'Backspace');
+    expect(v.state.field(revealField).quiet).toBe(false);
+    expect(v.contentDOM.querySelector('.cm-line')!.textContent).toBe(code.split('\n')[0]);
+    expect(v.state.doc.toString()).toBe(code);
+    v.destroy();
     // Delete takes the visible `a`; its own edit ends quiet. (This editor
     // has no default keymap, so the command is run by hand.)
     v = enter();

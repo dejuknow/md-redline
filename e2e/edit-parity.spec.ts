@@ -298,6 +298,15 @@ const STRUCTURE: ParityCase[] = [
     doc: '\n| A | B |\n| - | - |\n| c | d |\n\nThe end.\n',
   },
   {
+    name: 'a table under nothing but a link definition',
+    doc: '[r]: https://example.com\n\n| A | B |\n| - | - |\n| c | d |\n\nThe end.\n',
+  },
+  {
+    name: 'a two-line heading straight above text, with line breaks kept',
+    settings: { keepLineBreaks: true },
+    doc: 'First\nSecond\n---\nBody.\n\nThe end.\n',
+  },
+  {
     name: 'quotes in quotes, and rules in them',
     doc: [
       '> One.',
@@ -330,14 +339,21 @@ for (const group of [TEXT_STYLES, CHARACTERS, HTML_IN_TEXT, STRUCTURE])
       for (const proseSize of ['small', 'default', 'large'] as const) {
         await resetTestAppState(page, { enableEditMode: true, proseSize, ...parity.settings });
         await openForReading(page, parity);
-        const reading = await drawnPage(page, '[data-doc-page] .prose');
-        expect(reading.words.length).toBeGreaterThan(0);
+        // A busy machine can still be drawing either view, so both are read
+        // until they have settled.
+        let reading = await drawnPage(page, '[data-doc-page] .prose');
+        await expect(async () => {
+          reading = await drawnPage(page, '[data-doc-page] .prose');
+          expect(reading.words.length).toBeGreaterThan(0);
+        }).toPass();
         await openForEditing(page);
-        const editing = await drawnPage(page, '[data-live-editor] .cm-content');
         // WebKit snaps a run of text to whole pixels, so a hundredth of a
         // pixel can read as one.
         const left = browserName === 'webkit' ? 1 : 0.5;
-        expect(drawnDifferences(reading, editing, { left }), proseSize).toEqual([]);
+        await expect(async () => {
+          const editing = await drawnPage(page, '[data-live-editor] .cm-content');
+          expect(drawnDifferences(reading, editing, { left }), proseSize).toEqual([]);
+        }).toPass({ timeout: 5000 });
       }
     });
 

@@ -26,7 +26,6 @@ import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
 import { searchConfig } from './search';
 import { itemsAround } from './nestedBlocks';
-import { leadingBlanks } from './blank';
 import { cellSelection, installTableCells, syncTableCells, tableCommentClick } from './tableCells';
 import { activeCommentFacet, commentAnchorsIn, sentCommentsFacet } from './comments';
 import {
@@ -37,6 +36,7 @@ import {
 import { arrowLine } from './blockGaps';
 import {
   imageEdgeFlush,
+  undrawnTop,
   isReferenceImage,
   measureOnLoad,
   referenceDefinitions,
@@ -569,9 +569,9 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
   let mermaidIndex = 0;
   const lineSpan = (from: number, to: number) =>
     [state.doc.lineAt(from).from, state.doc.lineAt(to).to] as const;
-  // Nothing but blank lines above, which draw nothing: a table or a diagram
-  // keeps its top margin there, where no blank line is its gap.
-  const top = state.doc.line(leadingBlanks(state.doc) + 1).from;
+  // Nothing drawn above: a table or a diagram keeps its top margin there,
+  // where no blank line is its gap.
+  const top = state.doc.line(undrawnTop(state) + 1).from;
   const isFirst = (lineStart: number) => lineStart === top;
   tree.iterate({
     enter: (n) => {

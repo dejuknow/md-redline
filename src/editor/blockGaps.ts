@@ -769,18 +769,30 @@ const listBlankField = StateField.define<DecorationSet>({
       : value,
 });
 
-/** All of them but the run the caret is in. */
+/** All of them but the run the caret is in, and those below a line a key just
+ *  opened: that one is text in waiting, so the line under it draws the gap. */
 function foldedListBlanks(state: EditorState): DecorationSet {
   const set = state.field(listBlankField, false);
   if (!set?.size) return Decoration.none;
   const { from, to } = state.selection.main;
-  return set.update({ filter: (a, b) => !(a < to && from <= b) });
+  const open = openLine(state)?.line;
+  const add: Range<Decoration>[] = [];
+  const filter = (a: number, b: number) => {
+    if (open?.to === a) {
+      const gap = state.doc.lineAt(a + 1);
+      if (gap.to < b) add.push(Decoration.replace({}).range(gap.to, b));
+      return false;
+    }
+    return !(a < to && from <= b);
+  };
+  const kept = set.update({ filter });
+  return add.length ? kept.update({ add }) : kept;
 }
 
 /** Folded, and stepped over: the caret would open them on its way past. */
-const foldListBlanks = [
+const foldListBlanks = () => [
   listBlankField,
-  EditorView.decorations.compute(['selection', listBlankField], foldedListBlanks),
+  EditorView.decorations.compute(['selection', listBlankField, openLineField], foldedListBlanks),
   EditorView.atomicRanges.of((view) => foldedListBlanks(view.state)),
 ];
 
@@ -792,7 +804,7 @@ export function blockGapNav() {
     blockGapField,
     blockGapAtoms,
     foldExtraBlanks,
-    foldListBlanks,
+    foldListBlanks(),
     gapClick,
     caretPlacement,
     tidyOnLeave,
