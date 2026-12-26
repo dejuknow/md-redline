@@ -7,10 +7,10 @@ interface Props {
   onJump: (id: string) => void;
   /** Test hook: start visible without scrolling (jsdom cannot scroll). */
   initialVisible?: boolean;
-  /** Elements to treat as headings; defaults to h1..h6. */
-  headingSelector?: string;
-  /** With a virtualized document, no heading element in the DOM means it scrolled out of the rendered window. */
-  absentMeansScrolled?: boolean;
+  /** Whether the first heading has gone over the top of the container, from a
+   *  view that knows better than the page: the editor draws only the lines
+   *  near the viewport. Read off the page's first h1..h6 without it. */
+  pastFirst?: (container: HTMLElement) => boolean;
   /** Placement classes from the host (App floats it over the document). */
   className?: string;
   style?: React.CSSProperties;
@@ -27,8 +27,7 @@ export function SectionBreadcrumb({
   containerRef,
   onJump,
   initialVisible = false,
-  headingSelector,
-  absentMeansScrolled,
+  pastFirst,
   className = '',
   style,
 }: Props) {
@@ -41,20 +40,14 @@ export function SectionBreadcrumb({
     const onScroll = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        const first = el.querySelector(headingSelector ?? 'h1, h2, h3, h4, h5, h6');
-        if (!first) {
-          setScrolled(Boolean(absentMeansScrolled));
+        if (pastFirst) {
+          setScrolled(pastFirst(el));
           return;
         }
-        const containerTop = el.getBoundingClientRect().top;
-        const firstRect = first.getBoundingClientRect();
-        const firstBottom = firstRect.bottom - containerTop;
-        // The editor keeps only a window of lines in the DOM: when every
-        // heading above the viewport has been dropped, the first one it
-        // finds sits below the viewport, which also means scrolled past.
-        const firstBelowView =
-          Boolean(absentMeansScrolled) && firstRect.top - containerTop > el.clientHeight;
-        setScrolled(firstBottom < 0 || firstBelowView);
+        const first = el.querySelector('h1, h2, h3, h4, h5, h6');
+        setScrolled(
+          !!first && first.getBoundingClientRect().bottom < el.getBoundingClientRect().top,
+        );
       });
     };
     el.addEventListener('scroll', onScroll, { passive: true });
@@ -63,7 +56,7 @@ export function SectionBreadcrumb({
       el.removeEventListener('scroll', onScroll);
       cancelAnimationFrame(raf);
     };
-  }, [containerRef, headingSelector, absentMeansScrolled]);
+  }, [containerRef, pastFirst]);
 
   if (!scrolled || chain.length === 0) return null;
 

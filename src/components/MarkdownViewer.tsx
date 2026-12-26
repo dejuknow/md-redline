@@ -412,8 +412,8 @@ export const MarkdownViewer = memo(
         // margin) stays put, so clicking a card never moves the page under
         // the reader; one off screen comes in by the nearest edge, a third of
         // the way down when it is below (reading continues downward from the
-        // anchor, so the runway belongs below it). Edit mode applies the
-        // same rule through CodeMirror's scrollIntoView.
+        // anchor, so the runway belongs below it). Edit mode has the same
+        // rule and numbers in jumpToComment (editor/jumps.ts).
         const scroller = containerRef.current.closest<HTMLElement>('.overflow-y-auto');
         if (scroller) {
           const markRect = (mark as HTMLElement).getBoundingClientRect();

@@ -2902,6 +2902,12 @@ export default function App() {
     () => recordNavJumpRef.current(commentJumpStepRef.current ? 'comment-step' : undefined),
     [],
   );
+  // The editor moves the page a moment after it is asked to: which kind of jump
+  // it is, is settled when it is asked.
+  const handleEditorCommentJump = useCallback(() => {
+    const kind = commentJumpStepRef.current ? 'comment-step' : undefined;
+    return () => recordNavJumpRef.current(kind);
+  }, []);
   const handleJumpToNext = useCallback(() => {
     commentJumpStepRef.current = true;
     try {
@@ -4760,6 +4766,9 @@ export default function App() {
     [captureReadingPosition],
   );
 
+  // The breadcrumb only floats over a rail-capable view; elsewhere only the
+  // headings' own 16px margin applies.
+  const headingJumpOffset = railCapable ? HEADING_JUMP_OFFSET : 16;
   // Land a rendered block below the floating section breadcrumb rather than
   // under it: the pill covers the top of the document once scrolled.
   const scrollRenderedToBlock = useCallback(
@@ -4770,14 +4779,12 @@ export default function App() {
         el.getBoundingClientRect().top -
         container.getBoundingClientRect().top +
         container.scrollTop;
-      // The breadcrumb only floats over a rail-capable view; elsewhere only
-      // the headings' own 16px margin applies.
       // Below the page notice too, while one covers the page's top.
-      const offset = Math.max(railCapable ? HEADING_JUMP_OFFSET : 16, pageCoverFor(container));
+      const offset = Math.max(headingJumpOffset, pageCoverFor(container));
       if (behavior === 'smooth') smoothScrollTo(container, top - offset);
       else container.scrollTo({ top: Math.max(0, top - offset), behavior });
     },
-    [railCapable],
+    [headingJumpOffset],
   );
   // Go to line (Ctrl+G, or `:N` in the palette): the line counts the file as
   // saved, comment markers included, as an agent citing a line does. Offered
@@ -4851,6 +4858,10 @@ export default function App() {
     return true;
   };
 
+  const editorPastFirstHeading = useCallback(
+    (scrollEl: HTMLElement) => liveEditorRef.current?.pastFirstHeading(scrollEl) ?? false,
+    [],
+  );
   const handleHeadingNavigate = useCallback(
     (id: string) => {
       recordNavJump();
@@ -4869,7 +4880,7 @@ export default function App() {
       }
 
       if (editMode) {
-        liveEditorRef.current?.scrollToHeading(id);
+        liveEditorRef.current?.scrollToHeading(id, headingJumpOffset);
         return;
       }
 
@@ -4881,6 +4892,7 @@ export default function App() {
       viewMode,
       editMode,
       rawEditing,
+      headingJumpOffset,
       scrollRenderedToBlock,
       scrollSpyRafRef,
       spyDisabledRef,
@@ -8887,12 +8899,7 @@ export default function App() {
                                   chain={breadcrumbChain}
                                   containerRef={containerRef}
                                   onJump={handleHeadingNavigate}
-                                  headingSelector={
-                                    editMode
-                                      ? '.cm-md-h1, .cm-md-h2, .cm-md-h3, .cm-md-h4, .cm-md-h5, .cm-md-h6'
-                                      : undefined
-                                  }
-                                  absentMeansScrolled={editMode}
+                                  pastFirst={editMode ? editorPastFirstHeading : undefined}
                                   className={`absolute top-2 -translate-x-1/2 z-20${pageNoticeShown ? ' invisible' : ''}`}
                                   // Centered over the prose column, not the body: the
                                   // page is centered and the column sits PAD_L into it,
@@ -8989,6 +8996,7 @@ export default function App() {
                                           onChange={handleEditorChange}
                                           activeCommentId={activeCommentId}
                                           onHighlightClick={handleHighlightClickWithPopover}
+                                          onCommentJump={handleEditorCommentJump}
                                           sentCommentIds={sentCommentIdSet}
                                           mermaidSvgMap={mermaidSvgMap}
                                           commentVisibility={commentVisibility}

@@ -3383,7 +3383,9 @@ prose column, shown once the reader scrolls past the document's first heading. I
 by its full heading chain (e.g. "Requirements > Functional Requirements"),
 truncating each segment past 28 characters. Each segment is a button that
 jumps to that heading. Hidden in raw view and while the diff overlay is
-showing, and disappears again once scrolled back above the first heading.
+showing, and disappears again once scrolled back above the first heading. In
+edit mode the editor says whether that heading has gone by (`pastFirst`), as it
+draws only the lines near the screen.
 Heading jumps (outline, breadcrumb, palette) scroll their heading to
 `HEADING_JUMP_OFFSET` in `App.tsx` (the 16px heading scroll margin plus the
 pill's 28px and an 8px gap), so the heading lands below the pill, not under it.
@@ -4953,6 +4955,14 @@ by its draft id), and one that cannot be
 placed is reported through `onDraftsUnpainted`. Typing makes a parked draft
 stale like any other change to the file. Find-in-document and the outline/breadcrumb
 both work in edit mode, reading through the same `LiveEditorHandle`. The
+outline is the reading view's (`headings.ts`): no frontmatter, which the parser
+takes for an underlined heading, and with the headings written as HTML, each
+measured by its own element where its block is drawn. The exception is
+"Footnotes", since the notes are shown where they are written. A jump to one,
+or to a comment (`jumps.ts`), lands it where the reading view does, by the box
+of what draws it. The editor only guesses at the height of lines it has not
+drawn, so the jump goes to a little short of the place at once and glides from
+there. The
 editor searches the markdown **source**, though, so the count can differ from
 reading mode for text that exists only in syntax (a link URL, an image path,
 a heading's hashes); marker bodies are excluded from both so comment JSON
@@ -5565,7 +5575,9 @@ Architecture, all under `src/editor/`:
   skipping hits that overlap a hidden marker (one in a code block is text).
 - `headings.ts`: extracts headings from the syntax tree with the same text
   and ids the rendered view produces (no link tail, no image, an undefined
-  reference's brackets kept), plus the active-heading rule the outline uses.
+  reference's brackets kept), those written as HTML included, plus the
+  active-heading rule the outline uses and whether the first has gone by.
+- `jumps.ts`: the scroll to a heading (outline, breadcrumb) or a comment (card).
 - `inlineText.ts`: the text drawn another way than it is written (character
   references, collapsing spaces, a hard break's backslash).
 - `inlineHtml.ts`: HTML elements in a line of text, their tags hidden and their
