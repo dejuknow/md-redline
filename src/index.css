@@ -2097,6 +2097,10 @@ body {
 .mdr-live-editor .cm-md-indent-7 { --mdr-nest: 7; }
 .mdr-live-editor .cm-md-indent-8 { --mdr-nest: 8; }
 .mdr-live-editor .cm-md-indent-9 { --mdr-nest: 9; }
+/* No break between a marker and its text: the word joiner forbids one after it,
+   and nowrap the one between it and the marker's inline block. */
+.mdr-live-editor .cm-md-gutter { white-space: nowrap; }
+.mdr-live-editor .cm-md-gutter-source::after { content: '\2060'; }
 .mdr-live-editor .cm-md-bullet {
   display: inline-block;
   width: 2em;
@@ -2469,8 +2473,10 @@ body {
    the caret, which is drawn at that edge. Only the mark that opens the line (a
    shown marker and a buffer can precede it): one after a word too long for its
    row would wrap, and hold an empty row. Nor on a line holding a drawn image,
-   a block that splits its line: there it would hold an empty row too. */
-.mdr-live-editor .cm-line:not(:has(img.cm-md-image)) > span[contenteditable='false']:not([class]):empty:nth-child(-n + 3) { padding-right: 0.1px; margin-right: -0.1px; }
+   a block that splits its line: there it would hold an empty row too. Nor
+   after a list marker, whose gutter holds the line: with an edge, the row
+   could break there, and a long first word would leave its marker behind. */
+.mdr-live-editor .cm-line:not(:has(img.cm-md-image), .cm-md-li) > span[contenteditable='false']:not([class]):empty:nth-child(-n + 3) { padding-right: 0.1px; margin-right: -0.1px; }
 /* An image at the edge of a block, beside a blank line: the gap there takes
    over its margin (imageEdgeFlush), as the page collapses the two. */
 .mdr-live-editor img.cm-md-image-flush-top,

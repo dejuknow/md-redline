@@ -1,6 +1,7 @@
 import type { EditorState } from '@codemirror/state';
 import { type EditorView, WidgetType } from '@codemirror/view';
 import type { SyntaxNode, Tree } from '@lezer/common';
+import { isBlank } from './blank';
 import { renderMarkdown } from '../markdown/pipeline';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
@@ -179,7 +180,7 @@ export function imageEdgeFlush(
   // alone on its line, which the spacing steps over too), if it is blank.
   const blank = (n: number, dir: 1 | -1) => {
     while (n >= 1 && n <= doc.lines && MARKER_GONE_LINE.test(doc.line(n).text)) n += dir;
-    return n >= 1 && n <= doc.lines && doc.line(n).text.trim() === '';
+    return n >= 1 && n <= doc.lines && isBlank(doc.line(n).text);
   };
   return { top: top && blank(from - 1, -1), bottom: bottom && blank(to + 1, 1) };
 }

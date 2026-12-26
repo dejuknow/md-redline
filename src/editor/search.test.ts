@@ -54,4 +54,19 @@ describe('findMatches', () => {
       { from: 1, to: 2 },
     ]);
   });
+  it('matches a character reference as its character, and covers its source', () => {
+    const text = 'R&amp;D &lt;b&gt; amp R&D';
+    const entities = [
+      { from: 1, to: 6, text: '&' },
+      { from: 8, to: 12, text: '<' },
+      { from: 13, to: 17, text: '>' },
+    ];
+    const hits = (q: string) =>
+      findMatches(text, q, [], entities).map((m) => text.slice(m.from, m.to));
+    expect(hits('R&D')).toEqual(['R&amp;D', 'R&D']);
+    expect(hits('&')).toEqual(['&amp;', '&']);
+    expect(hits('amp')).toEqual(['amp']);
+    expect(hits('D <b> a')).toEqual(['D &lt;b&gt; a']);
+    expect(hits('b')).toEqual(['b']);
+  });
 });

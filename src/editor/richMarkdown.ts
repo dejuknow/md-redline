@@ -39,15 +39,18 @@ import {
 } from './inlineImages';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
 import { frontmatterKeys } from '../lib/frontmatter-keys';
+import { codePadding, inlineTexts, inlineTextsAt, type InlineText } from './inlineText';
 import { isUndefinedReference, linkTail } from './linkRefs';
 import { listNumbers } from './listNumbers';
 import { renumberOnDelete } from './listRenumber';
 import { markersIn } from './comments';
+import { isBlank } from './blank';
 import { frontmatterLines } from './frontmatter';
 import { fenceLeads, isFenceMarkLine, itemsAround, type Lead } from './nestedBlocks';
 import { nestedCodeKeys } from './nestedCodeKeys';
 import { codeColumns, codeScroll, codeScrollWrapper, codeWidth } from './codeScroll';
 import {
+  COMMENT_OR_MARKER,
   commentVisibility,
   type HiddenComment,
   hiddenComments,
@@ -193,6 +196,9 @@ function touchedSpans(state: EditorState, tree: Tree, out: Map<string, RevealSpa
         }
       },
     });
+    // Text drawn another way: the spaces that collapse, a reference's own.
+    for (const t of inlineTextsAt(inlineTexts(state, tree), r.from, r.to))
+      if (r.empty || (t.from < r.to && t.to > r.from)) out.set(spanKey(t), t);
     // A comment the reading view hides is touched as a span is: a caret on
     // either edge of what is hidden, or anywhere on the lines a comment of
     // its own takes.
@@ -496,11 +502,22 @@ const keepHiddenFences = EditorState.transactionFilter.of((tr) => {
   };
 });
 
+const covers = (outer: Span, inner: Span) => outer.from <= inner.from && inner.to <= outer.to;
+
+/** The part of a code span that is drawn: inside its backticks, and the
+ *  space that hides with them. */
+function codeText(state: EditorState, code: SyntaxNode): Span {
+  const pad = codePadding(state, code);
+  return { from: code.firstChild!.to + pad, to: code.lastChild!.from - pad };
+}
+
 /** Whether `range` lies in syntax the decorations hide per span. */
 function hidesInline(state: EditorState, range: Span): boolean {
   const tree = richTree(state);
   const hidden = unrevealedComments(state, tree, revealedSpans(state, tree));
   if (inHiddenComment(hidden, range.from, range.to)) return true;
+  if (inlineTextsAt(inlineTexts(state, tree), range.from, range.to).some((t) => covers(t, range)))
+    return true;
   for (let n: SyntaxNode | null = tree.resolveInner(range.from, 1); n; n = n.parent) {
     if (n.from > range.from || n.to < range.to) continue;
     // A drawn image hides all of its source, its alt text included.
@@ -513,6 +530,10 @@ function hidesInline(state: EditorState, range: Span): boolean {
     if (n.name === 'Link' && !hasAncestor(n, SOURCE_PARENTS)) {
       const tail = isUndefinedReference(state, n) ? null : linkTail(n);
       if (tail && range.from >= tail.from) return true;
+    }
+    if (n.name === 'InlineCode' && !hasAncestor(n, SOURCE_PARENTS)) {
+      const text = codeText(state, n);
+      if (range.from < text.from || range.to > text.to) return true;
     }
     if (!inlineMarkSpan(n, state) || hasAncestor(n, SOURCE_PARENTS)) continue;
     // An escape hides only its backslash.
@@ -822,6 +843,8 @@ export function inlineSpansOn(state: EditorState, line: Line): Array<{ from: num
       spans.push({ from: n.from, to: n.to });
     },
   });
+  for (const { from, to } of inlineTextsAt(inlineTexts(state, tree), line.from, line.to))
+    spans.push({ from, to });
   return spans;
 }
 
@@ -837,6 +860,8 @@ export function visibleTextStart(state: EditorState, line: Line, from = line.fro
   let pos = from;
   for (;;) {
     let next = pos;
+    for (const t of inlineTextsAt(inlineTexts(state, tree), pos, pos))
+      if (t.from === pos && !t.text) next = t.to;
     // A drawn image is hidden whole, alt text and all: past its end.
     for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
       const img = drawnImage(state, n, tree) && imageSpan(state, n);
@@ -854,7 +879,12 @@ export function visibleTextStart(state: EditorState, line: Line, from = line.fro
       if (n.from !== pos || n.to <= pos) continue;
       const span = inlineMarkSpan(n, state);
       if (span && span.from === pos && !hasAncestor(n, SOURCE_PARENTS)) {
-        next = n.name === 'Escape' ? n.from + 1 : n.to;
+        next =
+          n.name === 'Escape'
+            ? n.from + 1
+            : n.name === 'CodeMark'
+              ? codeText(state, span).from
+              : n.to;
         break;
       }
     }
@@ -981,6 +1011,26 @@ function selectionLines(state: EditorState): Set<number> {
 }
 
 /**
+ * Around a list marker's gutter, an inline block, after which a line may
+ * break: an item whose first word is too long for its row (a code span, an
+ * address) would leave its marker on a row of its own. The rendered marker is
+ * outside the text. A word joiner after it, with no wrapping between them
+ * (.cm-md-gutter), keeps the two together. WebKit takes the joiner only as
+ * text right beside the inline block, so where the marker is the document's
+ * own text (the caret's line), whose joiner is the stylesheet's, only Chromium
+ * does. Of two marks over one range CodeMirror nests the first inside the
+ * second. Only where the first word could be too long for a row (LONG_WORD).
+ */
+const LONG_WORD = /^[ \t]*\S{16}/;
+const gutterMark = Decoration.mark({ class: 'cm-md-gutter cm-md-gutter-source' });
+function inGutter(marker: HTMLElement): HTMLElement {
+  const gutter = document.createElement('span');
+  gutter.className = 'cm-md-gutter';
+  gutter.append(marker, '\u2060');
+  return gutter;
+}
+
+/**
  * The list marker's gutter off the active line: the disc is drawn by CSS
  * (::before) so it can be sized and placed like the rendered view's list
  * marker. On the active line the source character is real text in the same
@@ -988,14 +1038,19 @@ function selectionLines(state: EditorState): Set<number> {
  * caret arrives and the marker itself can be edited.
  */
 class BulletWidget extends WidgetType {
+  readonly joined: boolean;
+  constructor(joined: boolean) {
+    super();
+    this.joined = joined;
+  }
   toDOM() {
     const s = document.createElement('span');
     s.className = 'cm-md-bullet';
     s.setAttribute('aria-hidden', 'true');
-    return s;
+    return this.joined ? inGutter(s) : s;
   }
-  eq() {
-    return true;
+  eq(other: BulletWidget) {
+    return other.joined === this.joined;
   }
   ignoreEvent() {
     return false;
@@ -1004,24 +1059,26 @@ class BulletWidget extends WidgetType {
 
 /**
  * A list number off the active line, where the file's own is not the one the
- * reading view counts to (a gap, `1. 1. 1.`, `01.`, `1)`): the counted one,
- * in the typed number's gutter, whose width is fixed so the text beside it
- * never moves. On the active line the file's number is real text there.
+ * reading view counts to (a gap, `1. 1. 1.`, `01.`, `1)`) or is held to a long
+ * first word: the counted one, in the typed number's gutter, whose width is
+ * fixed so the text beside it never moves. On the active line the file's number is real text there.
  */
 class NumberWidget extends WidgetType {
   readonly text: string;
-  constructor(text: string) {
+  readonly joined: boolean;
+  constructor(text: string, joined: boolean) {
     super();
     this.text = text;
+    this.joined = joined;
   }
   toDOM() {
     const s = document.createElement('span');
     s.className = 'cm-md-num';
     s.textContent = this.text;
-    return s;
+    return this.joined ? inGutter(s) : s;
   }
   eq(other: NumberWidget) {
-    return other.text === this.text;
+    return other.text === this.text && other.joined === this.joined;
   }
   ignoreEvent() {
     return false;
@@ -1133,6 +1190,29 @@ class LooseItemStrut extends WidgetType {
   }
 }
 
+/** The character a reference stands for, or the one space a run is drawn as. */
+class TextWidget extends WidgetType {
+  readonly text: string;
+  constructor(text: string) {
+    super();
+    this.text = text;
+  }
+  toDOM() {
+    const s = document.createElement('span');
+    s.textContent = this.text;
+    return s;
+  }
+  eq(other: TextWidget) {
+    return other.text === this.text;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+
+const drawnText = (t: InlineText): Range<Decoration> =>
+  Decoration.replace(t.text ? { widget: new TextWidget(t.text) } : {}).range(t.from, t.to);
+
 class HrWidget extends WidgetType {
   toDOM() {
     const d = document.createElement('div');
@@ -1217,10 +1297,10 @@ export function openLine(state: EditorState): { line: Line; afterBreak: boolean 
   if (sel.ranges.length > 1 || !sel.main.empty) return null;
   const { doc } = state;
   const line = doc.lineAt(sel.main.head);
-  if (line.from !== mark.from || line.text.trim()) return null;
+  if (line.from !== mark.from || !isBlank(line.text)) return null;
   if (mark.afterBreak) {
     const prev = line.number > 1 ? doc.line(line.number - 1) : null;
-    if (!prev || !prev.text.trim() || !/ {2,}$/.test(prev.text)) return null;
+    if (!prev || isBlank(prev.text) || !/ {2,}$/.test(prev.text)) return null;
   }
   return { line, afterBreak: mark.afterBreak };
 }
@@ -1942,7 +2022,11 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           name === 'URL' &&
           !node.parent?.type.is('LinkReference') &&
           node.parent?.name !== 'Autolink' &&
-          (!LINKS.has(node.parent?.name ?? '') || isUndefinedReference(state, node.parent!))
+          (!LINKS.has(node.parent?.name ?? '') ||
+            (isUndefinedReference(state, node.parent!) &&
+              // What a link around another would have pointed to is text, and
+              // so a link only when it is an address.
+              (!inTail(node) || /^(?:https?:\/\/|www\.)/i.test(state.sliceDoc(n.from, n.to)))))
         ) {
           // A bare address, a link on the page too. There an email address
           // is one without the scheme before it or the resource after it.
@@ -1953,33 +2037,42 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           decos.push(Decoration.mark({ class: 'cm-md-link' }).range(n.from + scheme, to));
         } else if (name === 'ListMark') {
           const text = state.sliceDoc(n.from, n.to);
+          const long = LONG_WORD.test(state.sliceDoc(n.to, state.doc.lineAt(n.to).to));
+          const gutter = long ? [gutterMark.range(n.from, n.to)] : [];
           if (!/\d/.test(text) && !inReplaced(n.from)) {
             if (hidden) {
               // Bullet plus the following space become one glyph.
               const end = state.sliceDoc(n.to, n.to + 1) === ' ' ? n.to + 1 : n.to;
-              const deco = Decoration.replace({ widget: new BulletWidget() }).range(n.from, end);
+              const deco = Decoration.replace({ widget: new BulletWidget(long) }).range(
+                n.from,
+                end,
+              );
               decos.push(deco);
               atomic.push(deco);
             } else {
               // On the active line the dash is real text in the same gutter.
               decos.push(
                 Decoration.mark({ class: 'cm-md-bullet cm-md-bullet-source' }).range(n.from, n.to),
+                ...gutter,
               );
-              addBlockMark({ from: n.from, to: n.to, end: hideMarkerSpace(n.to), kind: 'bullet' });
+              const end = hideMarkerSpace(n.to);
+              addBlockMark({ from: n.from, to: n.to, end, kind: 'bullet' });
             }
           } else if (/\d/.test(text)) {
             // The number sits in the same gutter the rendered view's counter
             // uses: editable text, or the number the reading view counts to
             // where the file's differs and the caret is elsewhere.
             const counted = lists.numbers.get(n.from);
-            if (hidden && counted !== undefined && text !== `${counted}.`) {
-              const deco = Decoration.replace({ widget: new NumberWidget(`${counted}.`) }).range(
+            const shown = counted === undefined ? text : `${counted}.`;
+            if (hidden && (long || shown !== text)) {
+              const deco = Decoration.replace({ widget: new NumberWidget(shown, long) }).range(
                 n.from,
                 n.to,
               );
               decos.push(deco);
               atomic.push(deco);
-            } else decos.push(Decoration.mark({ class: 'cm-md-num' }).range(n.from, n.to));
+            } else
+              decos.push(Decoration.mark({ class: 'cm-md-num' }).range(n.from, n.to), ...gutter);
             const end = hideMarkerSpace(n.to);
             if (!hidden) addBlockMark({ from: n.from, to: n.to, end, kind: 'ordered' });
           }
@@ -2016,10 +2109,17 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           (name === 'HeaderMark' ? hidden : spanHidden())
         ) {
           if (n.from === n.to) return;
+          let start = n.from;
           let end = n.to;
           // Swallow the single space after `#` so headings align.
           if (name === 'HeaderMark' && state.sliceDoc(end, end + 1) === ' ') end += 1;
-          decos.push(Decoration.replace({}).range(n.from, end));
+          // And the space that keeps a backtick in code apart from its marks.
+          if (name === 'CodeMark') {
+            const text = codeText(state, node.parent!);
+            if (n.from === node.parent!.from) end = text.from;
+            else start = text.to;
+          }
+          hideLines(start, end);
         } else if (HIDDEN_INLINE_NODES.has(name) && spanHidden()) {
           hideLines(n.from, n.to);
         } else if (name === 'Escape' && spanHidden()) {
@@ -2029,6 +2129,11 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
       },
     });
   }
+
+  // Text the reading view draws another way (inlineText.ts), until the
+  // selection touches it.
+  for (const t of inlineTexts(state, tree))
+    if (!revealed.has(spanKey(t)) && !inReplaced(t.from)) decos.push(drawnText(t));
 
   // The empty line the caret was just put on is drawn as the line it becomes
   // once typed in: a list item's next line under a list item, a paragraph
@@ -2098,9 +2203,6 @@ const ONE_HTML_COMMENT = /^<!--(?:(?!-->)[\s\S])*-->$/;
 
 /** Each review marker in a run of text. */
 const MARKERS = /<!-- @comment\{.*?\} -->/g;
-
-/** Each HTML comment in a run of text; a review marker is captured in group 1. */
-const COMMENT_OR_MARKER = /(<!-- @comment\{.*?\} -->)|<!--[\s\S]*?-->/gs;
 
 /** A comment node's text without review markers and without the hidden
  *  comments in `hidden` (which may hold others too). */
@@ -3047,11 +3149,11 @@ function addContextClasses(
     const hiddenLine = (n: number) => classesOf(n).includes('cm-md-hidden-line');
     const blank = (n: number) => {
       const text = doc.line(n).text;
-      return n !== openText && (!text.trim() || markerBlankLine(text));
+      return n !== openText && (isBlank(text) || markerBlankLine(text));
     };
     // The document's own last line, when empty, stays as it is: the caret
     // goes there, and a run that reaches it is at the edge anyway.
-    const end = doc.line(doc.lines).text.trim() ? doc.lines : doc.lines - 1;
+    const end = isBlank(doc.line(doc.lines).text) ? doc.lines - 1 : doc.lines;
     const inRun = (n: number) =>
       n <= end &&
       !classesOf(n).includes('cm-md-quote') &&
@@ -3185,7 +3287,7 @@ function addContextClasses(
         first: classes.includes('cm-md-html-comment-first'),
       };
     else if (n === openText) kind = { t: 'text' };
-    else if (line.text.trim() === '') kind = { t: 'blank' };
+    else if (isBlank(line.text)) kind = { t: 'blank' };
     return kind;
   };
   // Nearest non-marker neighbour in either direction, with its line number.

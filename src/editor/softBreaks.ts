@@ -20,6 +20,7 @@ import { ensureSyntaxTree, syntaxTree, type Language } from '@codemirror/languag
 import { insertNewlineContinueMarkup } from '@codemirror/lang-markdown';
 import { insertNewlineAndIndent } from '@codemirror/commands';
 import type { SyntaxNode, Tree } from '@lezer/common';
+import { isBlank } from './blank';
 import { richContext } from './blockWidgets';
 import { diffConfig, diffRows } from './diffOverlay';
 import { HARD_BREAK, frontmatterLines, markOpenLine } from './richMarkdown';
@@ -772,7 +773,7 @@ const separateTyping = EditorState.transactionFilter.of((tr) => {
     return tr;
   const doc = start.doc;
   const line = doc.lineAt(e.from);
-  if (line.text.trim() !== '' || line.number === 1) return tr;
+  if (!isBlank(line.text) || line.number === 1) return tr;
   const fm = frontmatterLines(doc);
   if (fm && line.number <= fm.to) return tr;
   const tree = ensureSyntaxTree(start, line.to, 50) ?? syntaxTree(start);
@@ -781,13 +782,13 @@ const separateTyping = EditorState.transactionFilter.of((tr) => {
   const next = line.number < doc.lines ? doc.line(line.number + 1) : null;
   // After a line break (Shift+Enter) the line is meant to continue the block.
   const before =
-    prev.text.trim() !== '' &&
+    !isBlank(prev.text) &&
     !HARD_BREAK.test(prev.text) &&
     TAKES_NEXT_LINE.has(topBlock(tree, prev.to, -1) ?? '')
       ? '\n'
       : '';
   const after =
-    next && next.text.trim() !== '' && topBlock(tree, next.from, 1) === 'Paragraph' ? '\n' : '';
+    next && !isBlank(next.text) && topBlock(tree, next.from, 1) === 'Paragraph' ? '\n' : '';
   if (!before && !after) return tr;
   return {
     changes: { from: line.from, to: line.to, insert: before + e.text + after },

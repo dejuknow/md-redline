@@ -109,7 +109,11 @@ export async function measureEditorBlocks(page: Page): Promise<BlockPosition[]> 
         prevClass = 'widget';
         continue;
       }
-      const text = (el.textContent ?? '').replace(/^\s*•\s?/, '').replace(/^\s*\d+\.\s*/, '');
+      // A list marker is followed by a word joiner (.cm-md-gutter).
+      const text = (el.textContent ?? '')
+        .replace(/\u2060/g, '')
+        .replace(/^\s*•\s?/, '')
+        .replace(/^\s*\d+\.\s*/, '');
       const blank = el.textContent === '';
       const cls =
         [...el.classList].find((c) =>

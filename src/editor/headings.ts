@@ -2,6 +2,7 @@ import type { EditorState } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
 import type { EditorView } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
+import { decodeEntity } from './inlineText';
 import { isUndefinedReference, linkTail } from './linkRefs';
 import { uniqueSlugs } from '../lib/heading-slugs';
 import type { TocHeading } from '../components/MarkdownViewer';
@@ -23,11 +24,14 @@ const MARKS = new Set([
   'LinkMark',
 ]);
 
+/** A range of a heading's source, and what its text has there instead. */
+type Swap = [from: number, to: number, text?: string];
+
 /** The ranges of `node`'s source that the rendered heading's text leaves
- *  out: marks, a link's whole tail (`](url "title")`, `][label]`) and an
+ *  out or, for a character reference, reads as its character: marks, a link's whole tail (`](url "title")`, `][label]`) and an
  *  image, which has no text there. A reference with no definition is text,
  *  brackets and all, as the reading view draws it. */
-function syntaxRanges(state: EditorState, node: SyntaxNode, out: Array<[number, number]>): void {
+function syntaxRanges(state: EditorState, node: SyntaxNode, out: Swap[]): void {
   const literal = isUndefinedReference(state, node);
   if (node.name === 'Image' && !literal) {
     out.push([node.from, node.to]);
@@ -39,23 +43,29 @@ function syntaxRanges(state: EditorState, node: SyntaxNode, out: Array<[number, 
     if (tail && c.from >= tail.from) break;
     if (MARKS.has(c.name)) {
       if (!(literal && c.name === 'LinkMark')) out.push([c.from, c.to]);
+    } else if (c.name === 'Entity') {
+      const text = decodeEntity(state.sliceDoc(c.from, c.to));
+      if (text) out.push([c.from, c.to, text]);
     } else syntaxRanges(state, c, out);
   }
 }
 
 function headingText(state: EditorState, node: SyntaxNode): string {
-  const skip: Array<[number, number]> = [];
+  const skip: Swap[] = [];
   syntaxRanges(state, node, skip);
   skip.sort((a, b) => a[0] - b[0]);
+  // A setext heading's underline is a line of its own below the text.
+  const underline = node.name.startsWith('Setext') ? node.getChild('HeaderMark') : null;
+  const end = underline ? underline.from : node.to;
   let out = '';
   let cursor = node.from;
-  for (const [from, to] of skip) {
+  for (const [from, to, text = ''] of skip) {
     if (from > cursor) out += state.sliceDoc(cursor, from);
+    if (from >= cursor) out += text;
     cursor = Math.max(cursor, to);
   }
-  out += state.sliceDoc(cursor, node.to);
-  // A setext heading's underline is the second line; drop it.
-  return out.split('\n')[0].trim();
+  if (cursor < end) out += state.sliceDoc(cursor, end);
+  return out.trim();
 }
 
 /** Headings in document order with the same ids the other views produce. */

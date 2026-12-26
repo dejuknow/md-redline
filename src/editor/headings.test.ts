@@ -31,6 +31,13 @@ describe('extractHeadings', () => {
   });
 });
 
+it('reads a character reference as its character, as the rendered heading does', () => {
+  const h = extractHeadings(state('## Q&amp;A &lt;*b*&gt; `&amp;` &foo;\n'));
+  expect(h[0].text).toBe('Q&A <b> &amp; &foo;');
+  const [atx, setext] = extractHeadings(state('## Ship&#10;Notes\n\nTwo\nlines\n---\n'));
+  expect([atx.id, setext.id]).toEqual(uniqueSlugs(['Ship\nNotes', 'Two\nlines']));
+});
+
 describe('heading text with links', () => {
   it('keeps the brackets of a reference with no definition, as the reading view does', () => {
     const h = extractHeadings(state('## See [Bridge]\n'));

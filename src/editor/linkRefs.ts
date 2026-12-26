@@ -128,16 +128,18 @@ function shortcutLabel(state: EditorState, node: SyntaxNode): string | null {
 
 /**
  * Whether `node` (a `Link` or `Image`) is a reference whose label the
- * document does not define: the reading view draws it as literal text, so
- * the editor must not draw it, reveal it or edit it as a link.
+ * document does not define, or a link around another: the reading view draws
+ * its marks as literal text, so the editor must not draw it, reveal it or edit
+ * it as a link.
  */
 export function isUndefinedReference(state: EditorState, node: SyntaxNode): boolean {
   if (node.name !== 'Link' && node.name !== 'Image') return false;
   const close = closeMark(node);
   if (!close) return false;
   const after = close.nextSibling;
-  // An inline link or image: `[text](url)`.
-  if (after?.name === 'LinkMark') return false;
+  // An inline link or image: `[text](url)`. A link cannot hold another, so
+  // one with a link in its text is that link's surroundings.
+  if (after?.name === 'LinkMark') return node.name === 'Link' && holdsLink(state, node);
   let label: string;
   if (after?.name === 'LinkLabel' && after.to - after.from > 2) {
     label = labelText(state, after.from + 1, after.to - 1);
@@ -150,6 +152,14 @@ export function isUndefinedReference(state: EditorState, node: SyntaxNode): bool
     label = text;
   }
   return !definitions(state).links.has(normalizeLabel(label));
+}
+
+/** Whether a link sits in the text of `node` (readingSyntax.ts nests them). */
+function holdsLink(state: EditorState, node: SyntaxNode): boolean {
+  for (let c = node.firstChild; c; c = c.nextSibling) {
+    if (c.name === 'Link' ? !isUndefinedReference(state, c) : holdsLink(state, c)) return true;
+  }
+  return false;
 }
 
 /**

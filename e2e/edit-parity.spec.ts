@@ -93,7 +93,65 @@ const TEXT_STYLES: ParityCase[] = [
   },
 ];
 
-for (const group of [TEXT_STYLES])
+const CHARACTERS: ParityCase[] = [
+  {
+    name: 'references, spaces and tabs',
+    doc: [
+      'Fish &amp; chips, 5&nbsp;km, &lt;tag&gt; and &#8212; a dash.',
+      '',
+      '## Questions &amp; **answers &copy; now**',
+      '',
+      'Two  spaces.  Here a\ttab,   three and \t mixed, **bold ** and more.',
+      '',
+      '   Set in by three spaces, with a line long enough that it has to wrap at the width',
+      '\tof the page, &amp; then some more of it after a tab.  ',
+      '',
+      '-   A wide marker',
+      '-\tA tab after it',
+      '- Two  spaces',
+      '',
+      '>   Set in &amp; quoted  twice',
+      '',
+      '##   A wide mark',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+  {
+    name: 'code, breaks, strikes and addresses',
+    doc: [
+      'Use `` `a` `` or ` x ` or `a   b` here, then ` y`.',
+      '',
+      'One\\',
+      'two.',
+      '',
+      'Then ~one~ and ~~two~~, about ~5 to ~6.',
+      '',
+      'Open http://localhost:3000/a or https://example.com?x=1, [[1]](https://example.com).',
+      '',
+      '![[an embed.png]]',
+      '',
+      'A comment <!----> with nothing in it.',
+      '',
+      '\u00a0',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+  {
+    // The marker's gutter is no place to break the line.
+    name: 'an item that opens with a word too long for its row',
+    settings: { contentWidth: 'narrow' },
+    doc: [4, 5, 6, 7, 8]
+      .map((n) => `- \`${'aVeryLongName:'.repeat(n)}\`; then text.\n`)
+      .concat('\n1. `' + 'aVeryLongName:'.repeat(6) + '`; then text.\n', '\nThe end.\n')
+      .join(''),
+  },
+];
+
+for (const group of [TEXT_STYLES, CHARACTERS])
   for (const parity of group)
     test(`${parity.name}: both views draw the same page`, async ({ page, browserName }) => {
       for (const proseSize of ['small', 'default', 'large'] as const) {
