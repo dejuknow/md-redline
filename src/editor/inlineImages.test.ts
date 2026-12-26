@@ -120,7 +120,7 @@ describe('images in a line', () => {
     );
     expect(images(v)).toHaveLength(1);
     expect(v.contentDOM.querySelector('.cm-md-html-image')).not.toBeNull();
-    expect(shown(v)).toContain('<kbd>Ctrl</kbd>');
+    expect(shown(v)).toContain('Some Ctrl text');
     expect(shown(v)).toContain('<details>x</details>');
     v.destroy();
   });

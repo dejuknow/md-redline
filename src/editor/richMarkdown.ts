@@ -39,7 +39,14 @@ import {
 } from './inlineImages';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
 import { frontmatterKeys } from '../lib/frontmatter-keys';
-import { codePadding, inlineTexts, inlineTextsAt, type InlineText } from './inlineText';
+import { elementStyle } from './inlineHtml';
+import {
+  codePadding,
+  htmlElements,
+  inlineTexts,
+  inlineTextsAt,
+  type InlineText,
+} from './inlineText';
 import { isUndefinedReference, linkTail } from './linkRefs';
 import { listNumbers } from './listNumbers';
 import { renumberOnDelete } from './listRenumber';
@@ -199,6 +206,9 @@ function touchedSpans(state: EditorState, tree: Tree, out: Map<string, RevealSpa
     // Text drawn another way: the spaces that collapse, a reference's own.
     for (const t of inlineTextsAt(inlineTexts(state, tree), r.from, r.to))
       if (r.empty || (t.from < r.to && t.to > r.from)) out.set(spanKey(t), t);
+    for (const e of htmlElements(state, tree))
+      if (r.empty ? e.from <= r.from && r.from <= e.to : e.from < r.to && e.to > r.from)
+        out.set(spanKey(e), e);
     // A comment the reading view hides is touched as a span is: a caret on
     // either edge of what is hidden, or anywhere on the lines a comment of
     // its own takes.
@@ -518,6 +528,7 @@ function hidesInline(state: EditorState, range: Span): boolean {
   if (inHiddenComment(hidden, range.from, range.to)) return true;
   if (inlineTextsAt(inlineTexts(state, tree), range.from, range.to).some((t) => covers(t, range)))
     return true;
+  if (htmlElements(state, tree).some((e) => e.tags.some((t) => covers(t, range)))) return true;
   for (let n: SyntaxNode | null = tree.resolveInner(range.from, 1); n; n = n.parent) {
     if (n.from > range.from || n.to < range.to) continue;
     // A drawn image hides all of its source, its alt text included.
@@ -845,6 +856,8 @@ export function inlineSpansOn(state: EditorState, line: Line): Array<{ from: num
   });
   for (const { from, to } of inlineTextsAt(inlineTexts(state, tree), line.from, line.to))
     spans.push({ from, to });
+  for (const { from, to } of htmlElements(state, tree))
+    if (from <= line.to && to >= line.from) spans.push({ from, to });
   return spans;
 }
 
@@ -862,6 +875,8 @@ export function visibleTextStart(state: EditorState, line: Line, from = line.fro
     let next = pos;
     for (const t of inlineTextsAt(inlineTexts(state, tree), pos, pos))
       if (t.from === pos && !t.text) next = t.to;
+    for (const e of htmlElements(state, tree))
+      for (const t of e.tags) if (t.from === pos && e.tag !== 'br') next = t.to;
     // A drawn image is hidden whole, alt text and all: past its end.
     for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
       const img = drawnImage(state, n, tree) && imageSpan(state, n);
@@ -1208,6 +1223,46 @@ class TextWidget extends WidgetType {
   ignoreEvent() {
     return false;
   }
+}
+
+/** A `<br>`. */
+class BreakWidget extends WidgetType {
+  readonly atEnd: boolean;
+  constructor(atEnd: boolean) {
+    super();
+    this.atEnd = atEnd;
+  }
+  toDOM() {
+    const s = document.createElement('span');
+    s.append(document.createElement('br'));
+    // With nothing after it a break makes no row: something to put on it.
+    if (this.atEnd) s.append('\u200b');
+    return s;
+  }
+  eq(other: BreakWidget) {
+    return other.atEnd === this.atEnd;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+
+/**
+ * What a `<br>` that ends at `pos` on `line` is drawn as. At the end of its
+ * line, the line's own end is the break; with line breaks kept that end is
+ * one more, so the row between the two is empty, unless the text ends there.
+ */
+function breakAt(state: EditorState, line: Line, pos: number): BreakWidget | null {
+  if (!isBlank(line.text.slice(pos - line.from))) return new BreakWidget(false);
+  if (!state.facet(richContext).keepLineBreaks || line.number === state.doc.lines) return null;
+  const next = state.doc.line(line.number + 1);
+  const block = (at: number, side: -1 | 1) => {
+    let n: SyntaxNode | null = richTree(state).resolveInner(at, side);
+    while (n && !/^(Paragraph|Task|SetextHeading\d)$/.test(n.name)) n = n.parent;
+    return n;
+  };
+  const here = block(pos, -1);
+  return here && here.to > next.from ? new BreakWidget(true) : null;
 }
 
 const drawnText = (t: InlineText): Range<Decoration> =>
@@ -2133,7 +2188,24 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   // Text the reading view draws another way (inlineText.ts), until the
   // selection touches it.
   for (const t of inlineTexts(state, tree))
-    if (!revealed.has(spanKey(t)) && !inReplaced(t.from)) decos.push(drawnText(t));
+    if (
+      !revealed.has(spanKey(t)) &&
+      !(t.beside && revealed.has(spanKey(t.beside))) &&
+      !inReplaced(t.from)
+    )
+      decos.push(drawnText(t));
+
+  // HTML elements: their look always, their tags until touched.
+  for (const e of htmlElements(state, tree)) {
+    if (inReplaced(e.from)) continue;
+    const style = e.text && e.text.to > e.text.from ? elementStyle(e.tag) : null;
+    if (style) decos.push(style.range(e.text!.from, e.text!.to));
+    if (revealed.has(spanKey(e))) continue;
+    for (const t of e.tags) {
+      const widget = e.tag === 'br' ? breakAt(state, state.doc.lineAt(t.to), t.to) : null;
+      decos.push(Decoration.replace(widget ? { widget } : {}).range(t.from, t.to));
+    }
+  }
 
   // The empty line the caret was just put on is drawn as the line it becomes
   // once typed in: a list item's next line under a list item, a paragraph

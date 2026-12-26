@@ -151,7 +151,52 @@ const CHARACTERS: ParityCase[] = [
   },
 ];
 
-for (const group of [TEXT_STYLES, CHARACTERS])
+/** HTML tags in a line of text. */
+const HTML_IN_TEXT: ParityCase[] = [
+  {
+    name: 'HTML elements in text',
+    doc: [
+      '# Keys <sup>new</sup>',
+      '',
+      'Press <kbd>Ctrl</kbd> + <kbd>C</kbd> for <b>bold</b>, <i>italic</i>, <strong>strong</strong>, <em>stressed</em>, <code>code</code>, <a href="https://example.com">a link</a> and <mark>marked</mark>.',
+      '',
+      // No tag after a letter that kerns with what follows (`w,`): a hidden tag
+      // splits a run of letters, and a browser kerns only within one.
+      'H<sub>2</sub>O and x<sup>2</sup>.',
+      '',
+      '<del>old</del> and <ins>added</ins>, <s>struck</s>.',
+      '',
+      '<samp>out</samp> and <var>n</var>, <tt>tt</tt>.',
+      '',
+      '<q>said</q> and <u>under</u>.',
+      '',
+      '- An item with <kbd>Esc</kbd> and <b>**both** at once</b>.',
+      '- <i>First</i> word.',
+      '',
+      '> A quote with <sub>low</sub> text.',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+  {
+    name: 'tags the page has no element for, and breaks',
+    doc: [
+      'Dear <name>, your <order id> ships to <city>.',
+      '',
+      'One<br>two <br> three<br>',
+      'four<br/>',
+      '',
+      '- item <name>',
+      '- one<br>two',
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+];
+
+for (const group of [TEXT_STYLES, CHARACTERS, HTML_IN_TEXT])
   for (const parity of group)
     test(`${parity.name}: both views draw the same page`, async ({ page, browserName }) => {
       for (const proseSize of ['small', 'default', 'large'] as const) {

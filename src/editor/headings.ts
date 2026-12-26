@@ -2,7 +2,7 @@ import type { EditorState } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
 import type { EditorView } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
-import { decodeEntity } from './inlineText';
+import { decodeEntity, htmlElements } from './inlineText';
 import { isUndefinedReference, linkTail } from './linkRefs';
 import { uniqueSlugs } from '../lib/heading-slugs';
 import type { TocHeading } from '../components/MarkdownViewer';
@@ -50,9 +50,10 @@ function syntaxRanges(state: EditorState, node: SyntaxNode, out: Swap[]): void {
   }
 }
 
-function headingText(state: EditorState, node: SyntaxNode): string {
+function headingText(state: EditorState, node: SyntaxNode, tags: readonly Swap[]): string {
   const skip: Swap[] = [];
   syntaxRanges(state, node, skip);
+  skip.push(...tags);
   skip.sort((a, b) => a[0] - b[0]);
   // A setext heading's underline is a line of its own below the text.
   const underline = node.name.startsWith('Setext') ? node.getChild('HeaderMark') : null;
@@ -71,11 +72,24 @@ function headingText(state: EditorState, node: SyntaxNode): string {
 /** Headings in document order with the same ids the other views produce. */
 export function extractHeadings(state: EditorState): EditorHeading[] {
   const found: Array<{ text: string; level: number; pos: number }> = [];
-  syntaxTree(state).iterate({
+  const tree = syntaxTree(state);
+  // (Read off the same parse: asking for more of it, once per heading, could
+  // hold up a long document that is still being parsed.)
+  const tags = htmlElements(state, tree).flatMap((e) => e.tags.map((t): Swap => [t.from, t.to]));
+  tags.sort((a, b) => a[0] - b[0]);
+  let at = 0;
+  const tagsIn = (from: number, to: number) => {
+    while (at < tags.length && tags[at][0] < from) at++;
+    const start = at;
+    while (at < tags.length && tags[at][1] <= to) at++;
+    return tags.slice(start, at);
+  };
+  tree.iterate({
     enter: (n) => {
       const m = HEADING.exec(n.name);
       if (!m) return true;
-      found.push({ text: headingText(state, n.node), level: Number(m[1]), pos: n.from });
+      const text = headingText(state, n.node, tagsIn(n.from, n.to));
+      found.push({ text, level: Number(m[1]), pos: n.from });
       return false;
     },
   });

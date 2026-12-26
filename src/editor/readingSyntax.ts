@@ -5,7 +5,8 @@ import type { DelimiterType, InlineContext, MarkdownConfig } from '@lezer/markdo
  * one tilde around struck text (and no more than two), an address whose host
  * has no dot (`http://localhost:3000`) or whose query comes straight after its
  * host, a comment with nothing in it or with `--` in it, and a link with
- * brackets in its text (`[[1]](url)`). Each gives the node lezer already has
+ * brackets in its text (`[[1]](url)`). And one it takes for a tag that is not:
+ * `x < y and z > w`, `<order_id>`. Each gives the node lezer already has
  * for the construct, so everything that reads the parse (decorations,
  * commands, links) sees nothing new.
  */
@@ -13,6 +14,7 @@ export const readingSyntax: MarkdownConfig = {
   parseInline: [
     { name: 'Tildes', parse: tildes, before: 'Strikethrough' },
     { name: 'PlainAddress', parse: plainAddress, before: 'Autolink' },
+    { name: 'NoTag', parse: noTag, before: 'HTMLTag' },
     { name: 'AnyComment', parse: anyComment, before: 'HTMLTag' },
     { name: 'BracketedLink', parse: bracketedLink, before: 'Link' },
   ],
@@ -109,6 +111,35 @@ function plainAddress(cx: InlineContext, next: number, pos: number): number {
   const host = at + protocol[0].length;
   const end = cx.hasOpenLink ? bracketedAddressEnd(cx.text, host) : addressEnd(cx.text, host);
   return end < 0 ? -1 : cx.addElement(cx.elt('URL', pos, end + cx.offset));
+}
+
+/** What the reading view's parser takes for a tag, or may take for an address
+ *  in angle brackets. (Its white space is a space, a tab and a line break, not
+ *  a non-breaking space; and an unquoted value ends at a slash, so
+ *  `<a href=https://a.b>` is text to it.) */
+const BRACKETED = new RegExp(
+  '<(?:!--' +
+    '|/[a-z][a-z\\d-]*[ \\t\\n]*>' +
+    '|[a-z][a-z\\d-]*(?:[ \\t\\n]+[a-z_:][\\w.:-]*' +
+    `(?:[ \\t\\n]*=[ \\t\\n]*(?:[^ \\t\\n"'=<>\`][^ \\t\\n"'=<>\`/]*|'[^']*'|"[^"]*"))?)*` +
+    '[ \\t\\n]*/?>' +
+    '|[a-z][a-z\\d+.-]+:[^\\s<>]*>' +
+    '|[^\\s<>@]+@[^\\s<>]+>)',
+  'iy',
+);
+
+/** A declaration, a processing instruction and a CDATA section. */
+const DECLARED = /<(?:![a-z][^>]*>|\?[^]*?\?>|!\[CDATA\[[^]*?\]\]>)/iy;
+
+/** A `<` that opens none of those is text. Lezer also takes a tag with a space
+ *  before its name (`x < y and z > w`) or an underscore in it. */
+function noTag(cx: InlineContext, next: number, pos: number): number {
+  if (next !== 60 /* < */) return -1;
+  BRACKETED.lastIndex = DECLARED.lastIndex = pos - cx.offset;
+  if (BRACKETED.test(cx.text)) return -1;
+  return DECLARED.test(cx.text)
+    ? cx.addElement(cx.elt('ProcessingInstruction', pos, DECLARED.lastIndex + cx.offset))
+    : pos + 1;
 }
 
 function anyComment(cx: InlineContext, next: number, pos: number): number {

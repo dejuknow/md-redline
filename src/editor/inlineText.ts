@@ -3,6 +3,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { decodeNamedCharacterReference } from 'decode-named-character-reference';
 import { frontmatterLines } from './frontmatter';
+import { elementsOf, type HtmlElement } from './inlineHtml';
 import { isUndefinedReference, linkTail } from './linkRefs';
 
 /**
@@ -19,6 +20,9 @@ export interface InlineText {
   to: number;
   /** What the page shows in its place. */
   text: string;
+  /** For a space, the element whose hidden tag is right beside it: the space
+   *  shows when the tag does, or the two would read as one word. */
+  beside?: HtmlElement;
 }
 
 /** Drawn whole by a widget, or kept as source, spaces and all. */
@@ -37,13 +41,14 @@ const TEXT_BLOCK = /^(?:Paragraph|Task|ATXHeading\d|SetextHeading\d)$/;
 const MARKS = new Set(['EmphasisMark', 'StrikethroughMark', 'LinkMark', 'CodeMark']);
 
 /** Inline source that is no text of its own: its spaces are left alone. */
-const SOLID = new Set(['Image', 'HTMLTag', 'Comment', 'TaskMarker']);
+const SOLID = new Set(['Image', 'HTMLTag', 'ProcessingInstruction', 'Comment', 'TaskMarker']);
 
 const isMarker = (comment: string) => comment.startsWith('<!-- @comment{');
 
 interface Found {
   texts: InlineText[];
   references: InlineText[];
+  elements: HtmlElement[];
 }
 
 const cache = new WeakMap<Tree, { doc: Text; value: Found }>();
@@ -57,6 +62,12 @@ export function inlineTexts(state: EditorState, tree?: Tree): readonly InlineTex
  *  text reads there, whatever is drawn. */
 export function characterReferences(state: EditorState): readonly InlineText[] {
   return found(state).references;
+}
+
+/** Every HTML element in the document's lines of text, in order (the outer
+ *  of two first), read with the text around it: spaces collapse across tags. */
+export function htmlElements(state: EditorState, tree?: Tree): readonly HtmlElement[] {
+  return found(state, tree).elements;
 }
 
 function found(state: EditorState, tree?: Tree): Found {
@@ -132,7 +143,7 @@ function compute(state: EditorState, tree: Tree): Found {
   const fmEnd = fm ? doc.line(fm.to).to : -1;
   // One string, as every block is read again on each key.
   const source = doc.toString();
-  const out: Found = { texts: [], references: [] };
+  const out: Found = { texts: [], references: [], elements: [] };
   tree.iterate({
     enter: (n) => {
       if (n.to <= fmEnd || VERBATIM.has(n.name)) return false;
@@ -159,7 +170,8 @@ function blockTexts(state: EditorState, doc: string, block: SyntaxNode, all: Fou
   const start = first + doc.slice(first, block.from).trimEnd().length;
   // Most text has nothing to draw another way, so most blocks end here. (A
   // space beside a hidden mark can follow another on the page.)
-  if (!/[ \t]{2}|[\t\f&\n]|^ | $|[)*[\]_`~>] | [)*[\]_`~]/.test(doc.slice(start, blockEnd))) return;
+  if (!/[ \t]{2}|[\t\f&\n<]|^ | $|[)*[\]_`~>] | [)*[\]_`~]/.test(doc.slice(start, blockEnd)))
+    return;
 
   // The marks that take no room, by where each starts and ends, so that text
   // is read past them; and the spaces hidden with one.
@@ -177,6 +189,7 @@ function blockTexts(state: EditorState, doc: string, block: SyntaxNode, all: Fou
   // What is not text: drawn whole, or hidden whole.
   const solid: Array<{ from: number; to: number }> = [];
   const images = new Set<number>();
+  const tags: Array<{ from: number; to: number }> = [];
   // References to a space, which collapses as one that is typed.
   const blanks: Array<{ from: number; to: number }> = [];
 
@@ -198,6 +211,9 @@ function blockTexts(state: EditorState, doc: string, block: SyntaxNode, all: Fou
     else if (SOLID.has(name) && !isUndefinedReference(state, c.node)) {
       solid.push({ from, to });
       if (name === 'Image') images.add(to);
+      if (name === 'HTMLTag' || name === 'ProcessingInstruction') {
+        if (!/^<img[\s/>]/i.test(doc.slice(from, from + 5))) tags.push({ from, to });
+      }
       if (name === 'Comment' && isMarker(doc.slice(from, to))) hide(from, to);
       return false;
     } else if (name === 'HeaderMark' && from !== block.from) {
@@ -227,6 +243,16 @@ function blockTexts(state: EditorState, doc: string, block: SyntaxNode, all: Fou
     }
     return;
   });
+
+  // The page starts a new row after a `<br>`, with no space around it.
+  const breaksAt = new Set<number>();
+  const tagAt = new Map<number, HtmlElement>();
+  for (const e of (tags.length && elementsOf(doc, tags)) || []) {
+    all.elements.push(e);
+    for (const t of e.tags) tagAt.set(t.from, e).set(t.to, e);
+    if (e.tag === 'br') breaksAt.add(e.from).add(e.to);
+    else for (const t of e.tags) hide(t.from, t.to);
+  }
 
   // In a list item, only the space between the item's marker and its text:
   // its other lines' indents are the item's (richMarkdown.ts).
@@ -259,12 +285,18 @@ function blockTexts(state: EditorState, doc: string, block: SyntaxNode, all: Fou
       const before = past(from, endsAt);
       // An image is drawn on a line of its own, and hides the spaces after it.
       if (images.has(before)) continue;
+      const after = past(to, startsAt);
+      const beside = tagAt.get(from) ?? tagAt.get(to);
+      if (breaksAt.has(before) || breaksAt.has(after)) {
+        out.push({ name: 'Space', from, to, text: '', beside });
+        continue;
+      }
       const leads = before <= lineStart;
       if (leads && item && line !== markLine) continue;
-      if (leads || isSpace(before - 1) || past(to, startsAt) >= lineEnd)
-        out.push({ name: 'Space', from, to, text: '' });
-      else if (doc[from] !== ' ') out.push({ name: 'Space', from, to, text: ' ' });
-      else if (to - from > 1) out.push({ name: 'Space', from: from + 1, to, text: '' });
+      if (leads || isSpace(before - 1) || after >= lineEnd)
+        out.push({ name: 'Space', from, to, text: '', beside });
+      else if (doc[from] !== ' ') out.push({ name: 'Space', from, to, text: ' ', beside });
+      else if (to - from > 1) out.push({ name: 'Space', from: from + 1, to, text: '', beside });
     }
   }
 }
