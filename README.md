@@ -1,6 +1,8 @@
 # <img src="public/favicon.svg" width="30" align="center" /> md-redline
 
 [![npm version](https://img.shields.io/npm/v/md-redline)](https://www.npmjs.com/package/md-redline)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-dejuknow-md-redline-7134d2b4/badge.svg)](https://www.tensorblock.co/mcp/servers/github-dejuknow-md-redline-7134d2b4)
+
 
 Inline review comments for markdown specs, prompts, and design docs.
 
