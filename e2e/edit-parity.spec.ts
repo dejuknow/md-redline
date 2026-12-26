@@ -1095,6 +1095,64 @@ test('what is wider than the column scrolls and fades alike in both views', asyn
   }).toPass({ timeout: 5000 });
 });
 
+// Boxes in columns, none level with its neighbours: the reading view used to
+// push them apart by rows, which bent the lines and left them short of a box.
+test('a diagram is drawn as Mermaid laid it out in both views', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const doc = [
+    '```mermaid',
+    'flowchart LR',
+    '  A[Order placed] --> B[Pack the seeds]',
+    '  A --> C[Ask the supplier]',
+    '  A -->|small| D[Grow in the nursery]',
+    '  B --> E[Courier]',
+    '  C --> E',
+    '  C --> F[Collect in person]',
+    '  D --> F',
+    '```',
+    '',
+    'After the diagram.',
+    '',
+  ].join('\n');
+  const drawn = () =>
+    page.evaluate(() => {
+      const svg = document.querySelector<SVGSVGElement>('.mermaid-block .mermaid-svg svg')!;
+      const box = (e: Element) => {
+        const r = e.getBoundingClientRect();
+        return [r.left, r.top, r.right, r.bottom];
+      };
+      const nodes = [...svg.querySelectorAll('.node .label-container')].map(box);
+      const lines = [...svg.querySelectorAll<SVGPathElement>('path[marker-end]')];
+      // How far each line ends from the nearest box.
+      const short = lines.map((line) => {
+        const p = line
+          .getPointAtLength(line.getTotalLength())
+          .matrixTransform(line.getScreenCTM()!);
+        return Math.min(
+          ...nodes.map(([l, t, r, b]) =>
+            Math.hypot(Math.max(l - p.x, 0, p.x - r), Math.max(t - p.y, 0, p.y - b)),
+          ),
+        );
+      });
+      return { size: box(svg), nodes, lines: lines.map(box), short };
+    });
+  await openForReading(page, { name: '', doc });
+  await expect(page.locator('.mermaid-block .mermaid-svg svg')).toBeVisible({ timeout: 15_000 });
+  // The reading view used to redraw a diagram for 200ms after it came in.
+  await page.waitForTimeout(300);
+  const reading = await drawn();
+  expect(reading.nodes).toHaveLength(6);
+  expect(reading.lines, 'one line and one arrowhead for each arrow').toHaveLength(7);
+  for (const gap of reading.short) expect(gap).toBeLessThan(8);
+
+  await openForEditing(page);
+  await expect(page.locator('.cm-md-block-mermaid .mermaid-svg svg')).toBeVisible();
+  const editing = await drawn();
+  expect(editing.lines).toHaveLength(7);
+  const flat = (d: typeof reading) => [d.size, ...d.nodes, ...d.lines].flat();
+  flat(editing).forEach((v, i) => expect(Math.abs(v - flat(reading)[i])).toBeLessThan(0.6));
+});
+
 // A system may round a character's width to a whole pixel (Linux does), so the
 // editor can't count on the font's own: here it is 8px, not 8.4px.
 test('code that fits does not scroll where its characters are narrower', async ({ page }) => {

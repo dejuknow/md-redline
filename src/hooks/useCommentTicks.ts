@@ -15,7 +15,7 @@ export interface CommentTick {
 /**
  * Geometry for the density strip: proportional positions of anchored comments
  * within the scroll content. Re-measures on highlight repaint and when the
- * rendered document's size changes (images, mermaid stabilization, a rewrap).
+ * rendered document's size changes (images, diagrams, a rewrap).
  */
 export function useCommentTicks(
   containerRef: React.RefObject<HTMLElement | null>,
@@ -91,7 +91,7 @@ export function useCommentTicks(
     });
   }, [containerRef, comments, enabled, paintTick, remeasureTick, measureAnchors, pageRef]);
 
-  // Late reflow (mermaid stabilization, image loads) shifts anchors after the
+  // Late reflow (diagrams, image loads) shifts anchors after the
   // paint signal; watch the prose wrapper's size and retrigger measurement
   // (its width too: text can wrap elsewhere and come out at the same height),
   // with equality guard to preserve array reference when nothing changed.

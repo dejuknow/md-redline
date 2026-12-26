@@ -27,7 +27,6 @@ import {
   applyMermaidHighlightStyles,
   applyMermaidSvgTextHighlight,
   getMermaidHighlightTheme,
-  scheduleMermaidLayoutStabilization,
 } from '../lib/mermaid-highlights';
 import {
   SELECTED_CHIP_ATTR,
@@ -1012,7 +1011,6 @@ export const MarkdownViewer = memo(
         }
         applyMermaidHighlightStyles(el, mermaidTheme, isActive);
       }
-      const cleanupMermaidLayout = scheduleMermaidLayoutStabilization(container);
       // --- Selection highlight ---
       // Painted as highlight ranges where the browser can (see
       // lib/selection-mark.ts for why not as a <mark>), else wrapped in marks
@@ -1198,7 +1196,6 @@ export const MarkdownViewer = memo(
       }
 
       return () => {
-        cleanupMermaidLayout?.();
         for (const fn of tableCleanups) fn();
         clearPendingSelection(container);
       };
