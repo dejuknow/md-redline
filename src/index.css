@@ -1922,6 +1922,13 @@ body {
   min-width: 0;
   caret-color: var(--theme-accent);
 }
+/* Below the last block the page has the block's margin, where the editor has
+   the blank line a file ends in, if it does (pageEnd in richMarkdown.ts). */
+.mdr-live-editor .cm-content { --mdr-end-line: 0px; margin-bottom: calc(var(--mdr-end-line) + var(--mdr-end-block, 0px)); }
+.mdr-live-editor .cm-md-ends-in-text { --mdr-end-line: var(--mdr-space-text); }
+.mdr-live-editor .cm-md-ends-in-table { --mdr-end-block: calc(var(--mdr-space-table) - var(--mdr-space-text)); }
+.mdr-live-editor .cm-md-ends-in-comment { --mdr-end-block: calc(var(--mdr-space-comment) - var(--mdr-space-text)); }
+.mdr-live-editor .cm-md-ends-in-comment-lines { --mdr-end-block: calc(var(--mdr-space-comment-pre) - var(--mdr-space-text)); }
 .mdr-live-editor .cm-line {
   padding: 0;
   /* The rendered view's body weight, which dark themes drop to 350 (see the

@@ -4424,8 +4424,33 @@ const hashInput = EditorView.inputHandler.of((view, from, to, text) => {
   return true;
 });
 
+/**
+ * The class for what the page has below its last block, where that is not the
+ * blank line a file ends in: the block's own margin, and nothing for the line
+ * when the file has none. With the page scrolled to its end, any difference
+ * would move the text on a switch between the views.
+ */
+function pageEnd(state: EditorState): string {
+  const { doc } = state;
+  let block = richTree(state).topNode.lastChild;
+  while (block && MARKER_GONE_LINE.test(state.sliceDoc(block.from, block.to))) {
+    block = block.prevSibling;
+  }
+  const classes: string[] = [];
+  if (!isBlank(doc.line(doc.lines).text)) classes.push('cm-md-ends-in-text');
+  if (block?.name === 'Table') classes.push('cm-md-ends-in-table');
+  if (block?.name === 'CommentBlock') {
+    const { from, to } = block;
+    const lines = doc.lineAt(from).number !== doc.lineAt(to).number;
+    if (!hiddenComments(state).some((h) => h.from >= from && h.to <= to))
+      classes.push(lines ? 'cm-md-ends-in-comment-lines' : 'cm-md-ends-in-comment');
+  }
+  return classes.join(' ');
+}
+
 export function richMarkdown(): Extension {
   return [
+    EditorView.contentAttributes.of((view) => ({ class: pageEnd(view.state) })),
     focusField,
     revealField,
     revealGuard,

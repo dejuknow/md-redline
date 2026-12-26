@@ -821,6 +821,31 @@ test("an item's marker stands left of the quote it opens with", async ({ page })
   }
 });
 
+// With the page scrolled to its end, any difference moves the text.
+test('the page is as tall in both views, whatever it ends in', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const height = () =>
+    page.evaluate(() => document.querySelector('[data-doc-page]')!.getBoundingClientRect().height);
+  for (const end of [
+    'The end.\n',
+    'The end.',
+    '- one\n- two',
+    '```\ncode\n```',
+    '| A |\n| - |\n| b |\n',
+    '<!-- a note -->\n',
+    '<!-- a\nnote -->\n',
+    '<!-- markdownlint-disable -->\n',
+  ]) {
+    await openForReading(page, { name: '', doc: `Text.\n\n${end}` });
+    await page.addStyleTag({ content: '[data-doc-page] { min-height: 0 !important; }' });
+    const reading = await height();
+    await openForEditing(page);
+    await expect(async () => {
+      expect(Math.abs((await height()) - reading), end).toBeLessThan(1);
+    }).toPass({ timeout: 5000 });
+  }
+});
+
 test('markers of lists that open on one line stand a level apart beside an image', async ({
   page,
 }) => {
