@@ -1,5 +1,5 @@
-import { type EditorState, StateEffect, StateField } from '@codemirror/state';
-import { Decoration, EditorView } from '@codemirror/view';
+import { type EditorState, type Extension, StateEffect, StateField } from '@codemirror/state';
+import { Decoration, type DecorationSet } from '@codemirror/view';
 import {
   findAnchorSpans,
   parseComments,
@@ -8,6 +8,7 @@ import {
 } from '../lib/comment-parser';
 import type { DraftSelection } from '../lib/comment-drafts';
 import type { Span } from './comments';
+import { nestedMarks } from './markNesting';
 
 /** The attribute a draft's mark carries its id in. Kept apart from
  *  data-comment-ids so the comment click and menu handlers never take a
@@ -83,17 +84,31 @@ export const draftField = StateField.define<Map<string, Span>>({
     }
     return out;
   },
-  provide: (f) =>
-    EditorView.decorations.from(f, (spans) =>
-      Decoration.set(
-        [...spans].map(([id, { from, to }]) =>
-          Decoration.mark({
-            tagName: 'mark',
-            class: 'comment-highlight-draft',
-            attributes: { [DRAFT_MARK]: id },
-          }).range(from, to),
-        ),
-        true,
-      ),
-    ),
 });
+
+/** The painted drafts' marks. */
+const draftMarks = StateField.define<{ spans: Map<string, Span>; decos: DecorationSet }>({
+  create: (state) => drawn(state.field(draftField)),
+  update(value, tr) {
+    const spans = tr.state.field(draftField);
+    return spans === value.spans ? value : drawn(spans);
+  },
+});
+
+function drawn(spans: Map<string, Span>) {
+  const decos = Decoration.set(
+    [...spans].map(([id, { from, to }]) =>
+      Decoration.mark({
+        tagName: 'mark',
+        class: 'comment-highlight-draft',
+        attributes: { [DRAFT_MARK]: id },
+      }).range(from, to),
+    ),
+    true,
+  );
+  return { spans, decos };
+}
+
+export function paintedDrafts(): Extension {
+  return [draftField, draftMarks, nestedMarks((state) => state.field(draftMarks).decos)];
+}

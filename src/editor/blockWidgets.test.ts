@@ -43,6 +43,13 @@ describe('blockWidgets', () => {
     expect(replacedSpans(v)).toHaveLength(1);
     v.destroy();
   });
+  it('shows no comment marker that is in the code of a cell', () => {
+    const marker =
+      '<!-- @comment{"id":"c1","anchor":"b","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
+    const v = make(`| A |\n|---|\n| \`a ${marker}b\` c |`);
+    expect(v.contentDOM.querySelector('td')?.textContent).toBe('a b c');
+    v.destroy();
+  });
   it("draws a table in a list item as its grid, set in to the item's text", () => {
     const v = make('- a\n  - b\n\n    | A | B |\n    |---|---|\n    | c | d |\n\n- two');
     const grid = v.contentDOM.querySelector<HTMLElement>('.cm-md-block-table')!;

@@ -43,6 +43,7 @@ import {
 import { isSecondaryClick } from '../lib/platform';
 import { watchTableOverflow } from '../lib/table-overflow';
 import { selectWordAtPoint } from '../lib/word-at-point';
+import { BLOCK_TAGS, type TextWrap, wrapInBlock } from '../lib/wrap-marks';
 import { codeBlockOf, codeBlockText } from './CodeCopyButton';
 import { PROSE_CLASS } from '../editor/proseClass';
 import { captureViewportAnchor, viewportAnchorScrollTop } from '../lib/viewport-anchor';
@@ -1494,98 +1495,7 @@ export function wrapText(
 
   // Process each group in reverse to avoid invalidating earlier positions
   for (let g = groups.length - 1; g >= 0; g--) {
-    const group = groups[g];
-    if (group.length > 1) {
-      // Multiple wraps in the same block — use Range to wrap them in a single
-      // <mark>.  extractContents() splits partially-selected inline elements
-      // (e.g. <strong>), preserving formatting while producing one mark (no seam).
-      const mark = document.createElement('mark');
-      configure(mark);
-
-      const firstWrap = group[0];
-      const lastWrap = group[group.length - 1];
-      const range = document.createRange();
-      range.setStart(firstWrap.node, firstWrap.start);
-      range.setEnd(lastWrap.node, lastWrap.end);
-
-      // extractContents() would split a chip the range only partly covers
-      // into two chips, each with its own padding, and the line reflows.
-      // Pull such an end of the range out to the chip's edge: a chip covered
-      // from its first (or to its last) character moves into the mark whole,
-      // and a chip covered partway gets its own mark inside it instead.
-      const innerRanges: Range[] = [];
-      const startChip = findChipAncestor(firstWrap.node);
-      if (startChip && !startChip.contains(lastWrap.node)) {
-        const inner = document.createRange();
-        inner.setStart(firstWrap.node, firstWrap.start);
-        inner.setEnd(startChip, startChip.childNodes.length);
-        const before = document.createRange();
-        before.setStart(startChip, 0);
-        before.setEnd(firstWrap.node, firstWrap.start);
-        if (before.toString() === '') {
-          range.setStartBefore(startChip);
-        } else {
-          innerRanges.push(inner);
-          range.setStartAfter(startChip);
-        }
-      }
-      const endChip = findChipAncestor(lastWrap.node);
-      if (endChip && !endChip.contains(firstWrap.node)) {
-        const inner = document.createRange();
-        inner.setStart(endChip, 0);
-        inner.setEnd(lastWrap.node, lastWrap.end);
-        const after = document.createRange();
-        after.setStart(lastWrap.node, lastWrap.end);
-        after.setEnd(endChip, endChip.childNodes.length);
-        if (after.toString() === '') {
-          range.setEndAfter(endChip);
-        } else {
-          innerRanges.push(inner);
-          range.setEndBefore(endChip);
-        }
-      }
-
-      for (const inner of innerRanges) {
-        const innerMark = document.createElement('mark');
-        configure(innerMark);
-        try {
-          const fragment = inner.extractContents();
-          innerMark.appendChild(fragment);
-          inner.insertNode(innerMark);
-        } catch {
-          // Skip if extraction fails
-        }
-      }
-
-      if (!range.collapsed) {
-        try {
-          const fragment = range.extractContents();
-          mark.appendChild(fragment);
-          range.insertNode(mark);
-        } catch {
-          // Skip if extraction fails
-        }
-      }
-    } else {
-      // Single wrap in this block — use surroundContents
-      const { node: tn, start, end } = group[0];
-      const range = document.createRange();
-      range.setStart(tn, start);
-      range.setEnd(tn, end);
-      const mark = document.createElement('mark');
-      configure(mark);
-      try {
-        range.surroundContents(mark);
-      } catch {
-        try {
-          const fragment = range.extractContents();
-          mark.appendChild(fragment);
-          range.insertNode(mark);
-        } catch {
-          // Skip if all wrapping fails
-        }
-      }
-    }
+    wrapInBlock(groups[g], configure);
   }
 
   if (indexed) {
@@ -1596,9 +1506,6 @@ export function wrapText(
   }
   return true;
 }
-
-/** A slice of one text node: the part of a match that falls in it. */
-type TextWrap = { node: Text; start: number; end: number };
 
 /**
  * Where `text` sits in the container's visible text, by the same rules
@@ -1900,40 +1807,6 @@ function settleIndexAfterWrap(index: WrapTextIndex, touched: WrapTextSegment[], 
     if (visibleTextOf(el).length !== seg.end - seg.start) valid = false;
   }
   if (!valid) index.segments = null;
-}
-
-const BLOCK_TAGS = new Set([
-  'P',
-  'LI',
-  'DIV',
-  'BLOCKQUOTE',
-  'TD',
-  'TH',
-  'DD',
-  'DT',
-  'PRE',
-  'H1',
-  'H2',
-  'H3',
-  'H4',
-  'H5',
-  'H6',
-  'SECTION',
-  'ARTICLE',
-]);
-
-/** Inline elements drawn as a box (padding, fill, radius). Splitting one in two
- *  draws two boxes, so a highlight must never cut through one. */
-const CHIP_TAGS = new Set(['CODE', 'KBD']);
-
-/** The outermost chip element holding `node`, stopping at its block. The code
- *  inside a fenced block is not a chip: it has no box of its own. */
-function findChipAncestor(node: Node): Element | null {
-  let chip: Element | null = null;
-  for (let el = node.parentElement; el && !BLOCK_TAGS.has(el.tagName); el = el.parentElement) {
-    if (CHIP_TAGS.has(el.tagName) && el.parentElement?.tagName !== 'PRE') chip = el;
-  }
-  return chip;
 }
 
 function getBlockParent(node: Node): Element | null {

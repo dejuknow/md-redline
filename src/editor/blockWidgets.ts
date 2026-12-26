@@ -20,6 +20,7 @@ import { isSecondaryClick } from '../lib/platform';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { stopWatchingTables, watchTablesIn } from '../lib/table-overflow';
 import { tableCellRange, tableSource, tableSourceField } from './tableCommands';
+import { getStrippedMarkerRanges } from '../lib/comment-parser';
 import { renderMarkdown, type HtmlCommentVisibility } from '../markdown/pipeline';
 import { commentVisibility } from './hiddenComments';
 import { isUndefinedReference } from './linkRefs';
@@ -132,6 +133,18 @@ function commentOptions(visibility: HtmlCommentVisibility) {
   };
 }
 
+/** What the reading view draws `source` from: a comment's marker in inline
+ *  code would be text otherwise, and show. */
+function withoutMarkers(source: string): string {
+  let out = '';
+  let at = 0;
+  for (const { start, end } of getStrippedMarkerRanges(source)) {
+    out += source.slice(at, start);
+    at = end;
+  }
+  return out + source.slice(at);
+}
+
 /**
  * A block rendered through the app's own markdown pipeline (tables, images),
  * so it looks exactly like the rendered view. Clicking it moves the cursor into
@@ -183,7 +196,8 @@ class HtmlBlockWidget extends WidgetType {
     if (this.items) dom.style.setProperty('--mdr-in', String(this.items));
     else dom.style.removeProperty('--mdr-in');
   }
-  private render(source: string) {
+  private render(text: string) {
+    const source = withoutMarkers(text);
     return renderMarkdown(this.refs ? `${source}\n\n${this.refs}` : source, this.filePath, {
       allowFrontmatter: false,
       keepLineBreaks: this.keepLineBreaks,
@@ -202,7 +216,8 @@ class HtmlBlockWidget extends WidgetType {
     // hook reads the context live, since this DOM outlives this widget.
     const cells =
       this.kind === 'table'
-        ? installTableCells(d, view, (src) => {
+        ? installTableCells(d, view, (text) => {
+            const src = withoutMarkers(text);
             const ctx = view.state.facet(richContext);
             const { state } = view;
             const tree = ensureSyntaxTree(state, state.doc.length, 200) ?? syntaxTree(state);
