@@ -39,7 +39,7 @@ export function createCommentMarkerRegex(): RegExp {
  */
 export const MDR_MARKER_PREFIX = ' @comment';
 
-interface CodeBlockRange {
+export interface CodeBlockRange {
   start: number;
   end: number;
 }
@@ -2026,6 +2026,117 @@ export function findAnchorSpans(
     from = first.start + 1;
   }
   return out;
+}
+
+/** How far past a range its blocks are read, in text with no blank lines. */
+const BLOCK_REACH = 4000;
+
+/** The blocks of `text` that [from, to) reaches into, blank line to blank
+ *  line, or the lines near it where those are too long to read on every key. */
+function blocksAround(text: string, from: number, to: number): CodeBlockRange {
+  const above = text.slice(Math.max(0, from - BLOCK_REACH), from);
+  const below = text.slice(to, to + BLOCK_REACH);
+  const before = above.lastIndexOf('\n\n');
+  const after = below.indexOf('\n\n');
+  const start = before >= 0 ? before + 2 : above.length < from ? above.indexOf('\n') + 1 : 0;
+  const end =
+    after >= 0
+      ? after
+      : to + below.length < text.length
+        ? Math.max(0, below.lastIndexOf('\n'))
+        : below.length;
+  return { start: from - above.length + start, end: to + end };
+}
+
+// The editor asks for the same blocks again on every key, one for each comment
+// on text the source writes another way.
+const blockTextMemo = new Map<string, StrippedText>();
+const BLOCK_TEXT_MEMO_SIZE = 1000;
+
+function strippedBlock(md: string): StrippedText {
+  let stripped = blockTextMemo.get(md);
+  if (!stripped) {
+    stripped = computeStrippedText(md);
+    if (blockTextMemo.size >= BLOCK_TEXT_MEMO_SIZE)
+      blockTextMemo.delete(blockTextMemo.keys().next().value as string);
+    blockTextMemo.set(md, stripped);
+  }
+  return stripped;
+}
+
+export interface RenderedAnchor {
+  start: number;
+  end: number;
+  /** It opens where the marker stands, nothing the page shows between them. */
+  atMarker: boolean;
+  /** No other place near the marker reads the same. */
+  only: boolean;
+}
+
+/**
+ * The source that an anchor taken from the rendered page covers, where the page
+ * shows it another way: over bold text, a link, code or a character reference,
+ * or over a line the source wraps. The one nearest `hint` in the blocks there,
+ * which are read alone (reading the whole document takes a parse of it).
+ */
+export function findRenderedAnchor(
+  cleanMarkdown: string,
+  anchor: string,
+  hint: number,
+): RenderedAnchor | null {
+  if (!/\S/.test(anchor)) return null;
+  const { start: base, end } = blocksAround(
+    cleanMarkdown,
+    hint,
+    Math.min(cleanMarkdown.length, hint + 2 * anchor.length + 200),
+  );
+  const source = cleanMarkdown.slice(base, end);
+  const { plain, toCleanOffset, toPlainOffset } = strippedBlock(source);
+  const found: { start: number; end: number }[] = [];
+  // Any run of spaces or line break between the words is the same to the page:
+  // a copy written with the anchor's own spaces is no better than one that wraps.
+  const words = anchor
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const copies = new RegExp(words.join('\\s+'), 'g');
+  for (let match = copies.exec(plain); match; match = copies.exec(plain)) {
+    found.push({ start: match.index, end: match.index + match[0].length });
+    copies.lastIndex = match.index + 1;
+  }
+  if (!found.length) found.push(...findAnchorSpans(plain, anchor));
+  // The page shows a comment's text as it is written, or not at all.
+  const notes = source.includes('<!--')
+    ? getHtmlCommentRanges(source, [...getCodeBlockRanges(source), ...getInlineCodeRanges(source)])
+    : [];
+  const marker = toPlainOffset(hint - base);
+  let best: RenderedAnchor | null = null;
+  for (const match of found) {
+    const start = toCleanOffset(match.start);
+    if (notes.some((n) => start >= n.start && start < n.end)) continue;
+    if (best && Math.abs(base + start - hint) >= Math.abs(best.start - hint)) continue;
+    const last = toCleanOffset(match.end - 1);
+    // A reference the page reads as one character ends where the next begins;
+    // in code each of its letters is one.
+    const reference = CHARACTER_REFERENCE_RE.exec(source.slice(last, last + 40))?.[0].length ?? 1;
+    const read = match.end >= plain.length || toCleanOffset(match.end) >= last + reference;
+    best = {
+      start: base + start,
+      end: base + last + (read ? reference : 1),
+      atMarker: match.start >= marker && !plain.slice(marker, match.start).trim(),
+      only: found.length === 1,
+    };
+  }
+  return best;
+}
+
+/** What the rendered page reads for [from, to) of the source. */
+export function renderedText(cleanMarkdown: string, from: number, to: number): string {
+  const { start, end } = blocksAround(cleanMarkdown, from, to);
+  const { plain, toPlainOffset } = strippedBlock(cleanMarkdown.slice(start, end));
+  return plain
+    .slice(toPlainOffset(from - start), toPlainOffset(to - start))
+    .replace(/[ \t]*\n[ \t]*/g, ' ');
 }
 
 /** Find ALL occurrences of ordered segments in text. */

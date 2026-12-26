@@ -5348,7 +5348,9 @@ Architecture, all under `src/editor/`:
   curly quotes go on the first and last paragraph of the quote and of each
   loose item, as the plugin's `p:first-of-type` and `p:last-of-type` rules
   put them, on a piece of the line that nothing splits (`glyphRange`: bold
-  text or code running on to the next line would draw the quote twice). A comment marker line is read as the reading view gets it once
+  text or code running on to the next line would draw the quote twice), with that
+  mark outside every other (`RichDecorations.outer`: a comment's highlight on some
+  of the text would split it). A comment marker line is read as the reading view gets it once
   the comment parser strips it: a marker alone from the first column goes,
   line break and all (transparent, and collapsed by `cm-md-marker-line`),
   while an indented one, or one with other markers or spaces beside it,
@@ -5461,13 +5463,16 @@ Architecture, all under `src/editor/`:
   table's widget renders its cells' comments with the same settings. Known
   gaps against the reading view: the editor reads comments off lezer, so one
   the two parsers disagree on (a `>` that a nested quote leaves at a comment
-  body's line start) or a comment inside a raw HTML block can differ, and a hidden
-  comment that runs over lines inside a paragraph leaves its line breaks. Known limits: a comment whose `<!--` shares its line with a
-  multi-line body still shows the delimiters there, where the rendered view
-  gives them lines of their own, and a line of several comments
+  body's line start) or a comment inside a raw HTML block can differ. A hidden
+  comment that runs over lines inside a paragraph is joined across them
+  (`softBreakRanges`, `unseen`: no space while it is hidden). A comment over
+  several lines has its `<!--` and `-->` on rows of their own, as the rendered
+  view has. In a tight list item, whose text is no paragraph, the rendered view
+  draws a one-line comment in the text's line, so its line is joined to the text
+  (`commentsInText`). Known limits: a line of several comments
   (`<!-- a --><!-- b -->`) is one line here where the rendered view stacks
-  them as block comments; both need a widget to match, so the line keeps the
-  comment font on one line. "every pair of
+  them as block comments, and one over several lines inside a paragraph stays in
+  the text where the rendered view breaks it out. "every pair of
   blocks is spaced as in the reading view" walks every ordered pair of
   block kinds, plus the no-blank-line cases, loose lists and headings as
   list items, at all three prose sizes in
@@ -7136,6 +7141,7 @@ Key exports from `src/lib/comment-parser.ts`:
 - `moveComment(rawMarkdown, id, newAnchor, hintOffset?)` — re-anchor an existing comment to `newAnchor`; preserves id, author, timestamp, replies, and status; refreshes context
 - `stripInlineFormatting(md)` — plain text with offset mapping. Decodes HTML character references like the renderer; code spans are copied verbatim, and an escaped character maps to its backslash so a marker lands before the whole escape; only the `*`, `_` and `~` the renderer pairs into emphasis or strikethrough are dropped, so an unpaired one (a glob, a trailing `*`, a lone `~~`) stays, and nested list markers are dropped as the renderer drops them
 - `stripAnchorFormatting(anchor)` — the plain readings of an anchor that may quote markdown: as rendered, then (when different) with every `*`, `_` and `~~` that looks like formatting dropped, for a quote that starts or stops inside emphasis or strikethrough. `detectMissingAnchors` and the viewer's stripped tier try each
+- `findRenderedAnchor(cleanMarkdown, anchor, hint)`: where edit mode paints a comment whose anchor the source writes another way (over bold text, a link, code, a character reference or a wrapped line): the anchor found in the stripped text of the blocks at `hint`, as source offsets, never inside an HTML comment. `locateAnchors` (`src/editor/comments.ts`) takes it when it stands right at the marker, or when the source has the anchor's own words nowhere. An edit there writes back the page's text (`renderedText`), not the source's, but only where the place is not in doubt and that text is the anchor; otherwise the marker is left alone, as for an anchor across list items.
 - `resolveAnchorOffset(cleanMarkdown, anchor, opts?)`: the anchor search half of `insertComment`: the clean-markdown offset where the marker goes, or `null`. `opts` takes `contextBefore`, `contextAfter`, `hintOffset`, and `hiddenRanges` (source ranges of the HTML comments the rendered view hides, see above). The last fallback needs every segment of a multi-line anchor
 - `canPlaceAnchor(cleanMarkdown, sel, hiddenRanges?)`: whether `resolveAnchorOffset` finds a place for a selection (`{ text, contextBefore?, contextAfter?, offset? }`); the UI's up-front check
 

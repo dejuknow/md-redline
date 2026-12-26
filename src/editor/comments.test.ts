@@ -15,7 +15,12 @@ import {
   moveGluedMarkers,
 } from './comments';
 import { externalSync } from './sync';
-import { findAnchorSpans, getCommentMarkerRanges, parseComments } from '../lib/comment-parser';
+import {
+  findAnchorSpans,
+  findRenderedAnchor,
+  getCommentMarkerRanges,
+  parseComments,
+} from '../lib/comment-parser';
 
 const MARKER =
   '<!-- @comment{"id":"c1","anchor":"used once","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
@@ -208,6 +213,133 @@ describe('resolved comments', () => {
     } finally {
       view.destroy();
     }
+  });
+});
+
+describe('a comment on text the source writes another way', () => {
+  const mark = (anchor: string) =>
+    `<!-- @comment${JSON.stringify({ id: 'c1', anchor, text: 't', author: 'A', timestamp: '2026-01-01T00:00:00.000Z' })} -->`;
+  const found = (before: string, anchor: string, after: string) => {
+    const doc = before + mark(anchor) + after;
+    const r = commentAnchorRanges(doc).get('c1');
+    return r && doc.slice(r.from, r.to);
+  };
+  it('is found over bold text, a link, code, a reference and a wrapped line', () => {
+    expect(found('A ', 'some bold words', 'some **bold** words.')).toBe('some **bold** words');
+    expect(found('A ', 'link here', '[link](https://x.test) here.')).toBe(
+      'link](https://x.test) here',
+    );
+    expect(found('A ', 'run code', 'run `code` now.')).toBe('run `code');
+    expect(found('A ', 'R&D', 'R&amp;D team')).toBe('R&amp;D');
+    expect(found('A ', 'words that wrap', 'words that\nwrap here')).toBe('words that\nwrap');
+  });
+  it('is the one by the marker, not a plain copy further on', () => {
+    expect(found('Say it. ', 'some words', 'some **words** here. Later some words.')).toBe(
+      'some **words',
+    );
+    expect(found('Say it. ', 'some words', 'some words here, some **words** later.')).toBe(
+      'some words',
+    );
+  });
+  it("keeps the page's text as its anchor when it is edited", () => {
+    const doc = `A ${mark('some bold words')}some **bold** words.`;
+    const s = state(doc);
+    const at = doc.indexOf('ld**');
+    const after = s.update({ changes: { from: at, insert: 'X' }, userEvent: 'input.type' }).state;
+    const [c] = parseComments(after.doc.toString()).comments;
+    expect(c.anchor).toBe('some boXld words');
+    expect(anchorRange(after.doc.toString(), 'c1')).not.toBeNull();
+  });
+  it('is never the text of an HTML comment, which the page does not rewrite', () => {
+    const doc = `<!-- alpha \\* -->\n${mark('alpha *')}\n\`\`\`txt\npadding\nalpha *\n\`\`\`\n`;
+    const r = anchorRange(doc, 'c1')!;
+    expect(doc.slice(r.from, r.to)).toBe('alpha *');
+    expect(r.from).toBeGreaterThan(doc.indexOf('padding'));
+  });
+  it('ends at an `&` that is one, and past a reference that reads as one', () => {
+    const code = `A ${mark('some bold &')}some **bold** \`&amp;\` here.`;
+    const inCode = anchorRange(code, 'c1')!;
+    expect(code.slice(inCode.from, inCode.to)).toBe('some **bold** `&');
+    const text = `A ${mark('some bold &')}some **bold** &amp; here.`;
+    const inText = anchorRange(text, 'c1')!;
+    expect(text.slice(inText.from, inText.to)).toBe('some **bold** &amp;');
+  });
+  /** The document after an `X` is typed at `at`, and what its comment is then on. */
+  const typed = (doc: string, at: number) => {
+    const after = state(doc)
+      .update({ changes: { from: at, insert: 'X' } })
+      .state.doc.toString();
+    const r = anchorRange(after, 'c1');
+    return { anchor: parseComments(after).comments[0].anchor, on: r && after.slice(r.from, r.to) };
+  };
+  it('leaves a comment on its own words, further off, to them', () => {
+    const doc = `A some **bold** words.\n${mark('some bold words')}\n\`\`\`txt\npadding padding\nsome bold words\n\`\`\`\n`;
+    const r = anchorRange(doc, 'c1')!;
+    expect(doc.slice(r.from, r.to)).toBe('some bold words');
+    expect(typed(doc, doc.indexOf('ld**')).anchor).toBe('some bold words');
+  });
+  it('follows its words when text is typed in front of them', () => {
+    const doc = `A ${mark('some bold words')}then some **bold** words.`;
+    expect(typed(doc, doc.indexOf('ld**'))).toEqual({
+      anchor: 'some boXld words',
+      on: 'some **boXld** words',
+    });
+  });
+  it('keeps an anchor that ends inside what the source writes as one', () => {
+    const doc = `A ${mark('some f')}some &fjlig; here.`;
+    expect(typed(doc, doc.indexOf('me &')).anchor).toBe('some f');
+  });
+  it('does not pass to another pair of lines when its own change', () => {
+    const doc = `- ${mark('one bold\ntwo')}one **bold**\n- two\n\n- one **bold**\n- two\n`;
+    expect(anchorRange(doc, 'c1')).not.toBeNull();
+    expect(typed(doc, doc.indexOf('ld**')).on).toBeNull();
+  });
+  it('keeps a comment on code in a list off the same words before it', () => {
+    for (const lead of ['- ', '> ', '1. ']) {
+      const pad = lead === '> ' ? '> ' : ' '.repeat(lead.length);
+      const code = ['', '```', 'some bold words', '```'].map((l) => (pad + l).trimEnd());
+      const doc = `${mark('some bold words')}\n${lead}some **bold** words\n${code.join('\n')}\n`;
+      expect(typed(doc, doc.indexOf('ld**')), lead).toEqual({
+        anchor: 'some bold words',
+        on: 'some bold words',
+      });
+    }
+  });
+  it('is in doubt between a copy that wraps and one that does not', () => {
+    const doc = `A ${mark('words that wrap')}words that\nwrap here. Later words **that** wrap.`;
+    expect(typed(doc, doc.indexOf('at** wrap')).anchor).toBe('words that wrap');
+    expect(typed(doc, doc.indexOf('at\nwrap')).anchor).toBe('words thXat wrap');
+  });
+  it('keeps its words when an edit makes a picture of them', () => {
+    const doc = `A ${mark('!xyz)')}!x**y**z).`;
+    const from = doc.indexOf('x**y**z');
+    const next = state(doc).update({ changes: { from, to: from + 7, insert: '[alt](url' } }).state;
+    expect(next.doc.toString()).toContain('"anchor":"!xyz)"');
+  });
+  it('is found in a long document without blank lines, reading only what is near', () => {
+    const line = 'Some text with **bold** words in it.\n';
+    const clean = `${line.repeat(3000)}A some **bold** words.\n${line.repeat(3000)}`;
+    const hint = clean.indexOf('some **bold**');
+    const start = performance.now();
+    const r = findRenderedAnchor(clean, 'some bold words', hint)!;
+    expect(clean.slice(r.start, r.end)).toBe('some **bold** words');
+    expect(performance.now() - start).toBeLessThan(300);
+  });
+  it('is painted on the text of each line, not on what opens it', () => {
+    const doc = `- ${mark('one bold\ntwo')}one **bold**\n- two\n`;
+    const v = new EditorView({ state: state(doc) });
+    expect([...v.contentDOM.querySelectorAll('mark')].map((m) => m.textContent)).toEqual([
+      'one **bold**',
+      'two',
+    ]);
+    v.destroy();
+  });
+  it('is painted on a dash that is the text of an HTML comment', () => {
+    const doc = `${mark('Alpha\n- Bravo')}\n<!--\nAlpha\n- Bravo\n-->\n`;
+    const v = new EditorView({ state: state(doc) });
+    const text = [...v.contentDOM.querySelectorAll('mark')].map((m) => m.textContent).join('|');
+    expect(text).toBe('Alpha|- Bravo');
+    v.destroy();
   });
 });
 

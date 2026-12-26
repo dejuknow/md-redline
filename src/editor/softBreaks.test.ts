@@ -48,6 +48,16 @@ function joined(doc: string, keep = false) {
   return softBreakRanges(s).map(({ from, to }) => s.sliceDoc(from, to));
 }
 
+describe('a comment on a line of its own in a tight list item', () => {
+  it('is one with the text beside it', () => {
+    expect(joined('- alpha\n  <!-- note -->\n  bravo\n- next\n')).toEqual(['\n  ', '\n  ']);
+  });
+  it('stays below a line that a `<br>` ends', () => {
+    for (const br of ['<br>', '<br />', '<br class="x">', '<br title="a>b">'])
+      expect(joined(`- alpha${br}\n  <!-- note -->\n  bravo\n- next\n`)).toEqual(['\n  ']);
+  });
+});
+
 function paragraphs(doc: string) {
   const s = state(doc);
   const out: string[] = [];

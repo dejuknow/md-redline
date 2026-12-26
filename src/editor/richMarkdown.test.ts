@@ -1362,6 +1362,30 @@ describe('HTML comments', () => {
     v.destroy();
   });
 
+  it('puts the delimiters of a comment over several lines on rows of their own', () => {
+    const rows = (doc: string) => {
+      const v = make(doc);
+      for (const br of v.contentDOM.querySelectorAll('br')) br.replaceWith('|');
+      const out = classed(v, 'cm-md-html-comment');
+      v.destroy();
+      return out;
+    };
+    expect(rows('One\n\n<!-- first\nsecond -->\n\nTwo')).toEqual(['<!--|first', 'second|-->']);
+    expect(rows('One\n\n<!--\nfirst\n-->\n\nTwo')).toEqual(['<!--', 'first', '-->']);
+    // Whatever stands beside the comment, or opens again inside it.
+    const marker = '<!-- @comment{"id":"a","anchor":"Two","text":"t"} -->';
+    expect(rows(`One\n\n<!--\nfirst\n-->${marker}\n\nTwo`)).toEqual([
+      '<!--',
+      'first',
+      expect.stringMatching(/^-->[^|]*$/),
+    ]);
+    expect(rows('One\n\n<!-- first\n<!-- second\n-->\n\nTwo')).toEqual([
+      '<!--|first',
+      '<!-- second',
+      '-->',
+    ]);
+  });
+
   it('styles only the run of a comment beside text or inside a container', () => {
     const v = make('Text <!-- inline --> here.\n\n> <!-- quoted -->\n\n<!-- a --> trailing');
     expect(classed(v, 'cm-md-html-comment')).toEqual([]);

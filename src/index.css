@@ -2540,6 +2540,9 @@ body {
 /* The join a soft break draws as a space would open the row after a drawn
    image; the reading view drops that space. */
 .mdr-live-editor .cm-md-after-image .cm-md-soft-break { display: none; }
+/* A line's end in a comment the page hides, unless that shows (softBreaks.ts). */
+.mdr-live-editor .cm-md-unseen { display: none; }
+.mdr-live-editor .cm-md-html-comment-text .cm-md-unseen { display: inline; }
 /* An empty source line between blocks is a paragraph gap, not a full line
    of text. (Blank lines inside a fence or a quote keep their block's own
    line height; richMarkdown.ts only tags the ones between blocks.) */

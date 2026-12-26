@@ -683,7 +683,40 @@ const RAW_HTML: ParityCase[] = [
   },
 ];
 
-for (const group of [TEXT_STYLES, CHARACTERS, HTML_IN_TEXT, STRUCTURE, IMAGES, RAW_HTML])
+const comment = (id: string, anchor: string) =>
+  `<!-- @comment${JSON.stringify({ id, anchor, text: 'Check', author: 'User', timestamp: '2026-01-01T00:00:00.000Z' })} -->`;
+
+const COMMENTS: Parity[] = [
+  {
+    name: 'comments on part of a quote',
+    doc: [
+      'Text.',
+      '',
+      `> ${comment('a', 'Alpha and')}Alpha and the rest of the quote, whose last line`,
+      `> ends ${comment('b', 'over here.')}over here.`,
+      '',
+      'Text.',
+      '',
+      `> - ${comment('c', 'one')}one **bold** item`,
+      '>',
+      `> - another ${comment('d', 'bold end')}**bold** end`,
+      '',
+      'The end.',
+      '',
+    ].join('\n'),
+  },
+  {
+    name: 'a hidden comment over two lines of a paragraph',
+    doc: 'Text.\n\nAlpha <!-- markdownlint-disable first\nsecond --> Bravo.\n\nThe end.\n',
+  },
+  {
+    name: 'a hidden comment over two lines of a paragraph, line breaks kept',
+    doc: 'Text.\n\nAlpha <!-- markdownlint-disable first\nsecond --> Bravo.\nCharlie.\n\nThe end.\n',
+    settings: { keepLineBreaks: true },
+  },
+];
+
+for (const group of [COMMENTS, TEXT_STYLES, CHARACTERS, HTML_IN_TEXT, STRUCTURE, IMAGES, RAW_HTML])
   for (const parity of group)
     test(`${parity.name}: both views draw the same page`, async ({ page, browserName }) => {
       for (const proseSize of ['small', 'default', 'large'] as const) {
@@ -831,6 +864,94 @@ test('a drag over raw HTML selects from the words it starts on', async ({ page }
   await page.mouse.up();
   await page.keyboard.type('gone');
   await expect.poll(() => readFileSync(DOC, 'utf8')).toBe('Above.\n\n<p title="needle">some gone');
+});
+
+/** Each comment's highlight, as the boxes it paints, one for each line. */
+const highlights = (page: Page, root: string) =>
+  page.evaluate((selector) => {
+    const out: Record<string, number[][]> = {};
+    for (const mark of document.querySelectorAll<HTMLElement>(`${selector} [data-comment-ids]`))
+      for (const { left, top, right, bottom } of mark.getClientRects()) {
+        const rows = (out[mark.dataset.commentIds!] ??= []);
+        const row = rows.find((r) => Math.abs(r[1] - top) < 1 && left <= r[2] + 1);
+        if (row) row[2] = Math.max(row[2], right);
+        else rows.push([left, top, right, bottom]);
+      }
+    return out;
+  }, root);
+
+test("a comment's highlight is on the same words in both views", async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const doc = [
+    'Text.',
+    '',
+    `Over ${comment('bold', 'some bold words')}some **bold** words, ${comment('link', 'a link and code')}a [link](https://example.com) and \`code\`,`,
+    `${comment('entity', 'R&D here')}R&amp;D here, ${comment('wrap', 'and a line that wraps')}and a line`,
+    'that wraps. Part of **some **' + `${comment('part', 'bold text')}**bold text**.`,
+    '',
+    `- ${comment('items', 'one bold\ntwo')}one **bold**`,
+    '- two',
+    '- three',
+    '',
+    comment('code', 'const x = 1;'),
+    '```js',
+    'const x = 1;',
+    'let y;',
+    '```',
+    '',
+    '| A | B |',
+    '| - | - |',
+    `| ${comment('cell', 'cell bold')}cell **bold** one | two |`,
+    '',
+  ].join('\n');
+  await openForReading(page, { name: '', doc });
+  await expect(page.locator('.prose [data-comment-ids]').first()).toBeVisible();
+  const reading = await highlights(page, '[data-doc-page] .prose');
+  expect(Object.keys(reading).sort()).toEqual(
+    ['bold', 'cell', 'code', 'entity', 'items', 'link', 'part', 'wrap'].sort(),
+  );
+  await openForEditing(page);
+  await expect(async () => {
+    const editing = await highlights(page, '[data-live-editor] .cm-content');
+    expect(Object.keys(editing).sort()).toEqual(Object.keys(reading).sort());
+    for (const [id, rows] of Object.entries(reading)) {
+      expect(editing[id].length, id).toBe(rows.length);
+      rows.forEach((row, i) =>
+        row.forEach((x, k) => expect(Math.abs(editing[id][i][k] - x), id).toBeLessThanOrEqual(1)),
+      );
+    }
+  }).toPass({ timeout: 5000 });
+  // Typing in it keeps the comment on the text the page shows.
+  await editor(page)
+    .locator('.cm-line', { hasText: 'Over some' })
+    .getByText('bold')
+    .first()
+    .click();
+  await page.keyboard.type('X');
+  await expect
+    .poll(() => /"id":"bold","anchor":"([^"]*)"/.exec(readFileSync(DOC, 'utf8'))?.[1])
+    .toMatch(/^some (?=.*X)[boldX]+ words$/);
+});
+
+// The reading view draws a comment's delimiters without them being text, so
+// only what is below one is compared.
+test('a comment the page shows takes the same room in both views', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  for (const note of [
+    '<!-- one\ntwo\nthree -->',
+    '<!--one\ntwo-->',
+    '> Text\n>\n> <!-- one\n> two -->',
+    '- a\n  <!-- note -->\n- b\n  <!-- first -->\n  <!-- second -->\n- c',
+  ]) {
+    await openForReading(page, { name: '', doc: `Text.\n\n${note}\n\nThe end.\n` });
+    const end = async () =>
+      (await page.getByText('The end.', { exact: true }).first().boundingBox())!.y;
+    const reading = await end();
+    await openForEditing(page);
+    await expect(async () => {
+      expect(Math.abs((await end()) - reading), note).toBeLessThan(1);
+    }).toPass({ timeout: 5000 });
+  }
 });
 
 // It is drawn with no height, over the list it holds.

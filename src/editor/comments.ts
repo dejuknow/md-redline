@@ -17,12 +17,16 @@ import {
   createCommentMarkerRegex,
   escapeMarkerJson,
   findAnchorSpans,
+  findRenderedAnchor,
   getCodeBlockRanges,
   getCommentMarkerRanges,
   getFrontmatterRange,
   parseComments,
+  renderedText,
+  type CodeBlockRange,
 } from '../lib/comment-parser';
 import { anchorWrapGaps } from './anchorWrapGaps';
+import { COMMENT_OR_MARKER } from './hiddenComments';
 import { externalSync, markerRepair } from './sync';
 import { displayAnchor, getEffectiveStatus } from '../types';
 
@@ -85,14 +89,25 @@ export function commentAnchorRanges(text: string): Map<string, Span> {
   return locateAnchors(text).anchors;
 }
 
+/**
+ * Whether `pos` is before a list or a quote, not in it. The parser puts the
+ * marker of a comment on code inside one there (`insertComment`), so the words
+ * the list or quote opens with are not what such a marker stands at.
+ */
+const beforeContainer = (text: string, pos: number): boolean =>
+  !/\S/.test(text.slice(text.lastIndexOf('\n', pos - 1) + 1, pos)) &&
+  /^[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t])/.test(text.slice(pos, pos + 40));
+
 function locateAnchors(text: string): {
   anchors: Map<string, Span>;
   frozen: Set<string>;
+  rendered: Set<string>;
   resolved: Set<string>;
 } {
   const { comments, cleanMarkdown, cleanToRawOffset } = parseComments(text);
   const out = new Map<string, Span>();
   const frozen = new Set<string>();
+  const rendered = new Set<string>();
   const resolved = new Set<string>();
   for (const c of comments) {
     if (c.recoveredAnchor) frozen.add(c.id);
@@ -114,12 +129,30 @@ function locateAnchors(text: string): {
         frozen.add(c.id);
       }
     }
+    // The anchor is the page's text, which the source can write another way.
+    // Where the source has the anchor's own words too, those are the comment's
+    // unless its marker stands at the others; so are ones over several lines.
+    if (at !== hint) {
+      const shown = findRenderedAnchor(cleanMarkdown, anchor, hint);
+      const lines = /[\n\t]/.test(anchor);
+      const atMarker = !!shown?.atMarker && !beforeContainer(cleanMarkdown, hint);
+      if (shown && (atMarker || (!span && !lines))) {
+        span = shown;
+        // An edit writes back what the page reads there, so only where that is
+        // the anchor, and the place is not in doubt.
+        const same = () =>
+          renderedText(cleanMarkdown, shown.start, shown.end).trim() ===
+          anchor.replace(/\s+/g, ' ').trim();
+        if (!lines && (atMarker || shown.only) && same()) rendered.add(c.id);
+        else frozen.add(c.id);
+      }
+    }
     if (!span) continue;
     const from = cleanToRawOffset(span.start);
     const to = cleanToRawOffset(span.end);
     if (to > from) out.set(c.id, { from, to });
   }
-  return { anchors: out, frozen, resolved };
+  return { anchors: out, frozen, rendered, resolved };
 }
 
 /** Clean-markdown offset for a raw position: the raw offset minus every
@@ -146,6 +179,9 @@ interface Layer {
    *  until the reader keeps the new text), or across lines with list or
    *  quote syntax between them. anchorSync leaves their markers alone. */
   frozen: Set<string>;
+  /** Comments on text the source writes another way than the page shows it
+   *  (over bold text, a link, a line's wrap): their anchor is the page's. */
+  rendered: Set<string>;
   /** Resolved comments: drawn as the rendered view's faint trace, and not
    *  at all where an open comment marks the same words. */
   resolved: Set<string>;
@@ -179,22 +215,64 @@ function anchorClass(
   return cls.join(' ');
 }
 
+/** What opens a line before its text, drawn in the margin or not at all: a
+ *  list's marker, a task box, a quote's `>`, a heading's hashes. */
+const LINE_OPENING = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)]|#{1,6}|\[[ xX]\])(?=[ \t])))*[ \t]*/;
+
+/** Where the page shows the source as it is: code blocks and HTML comments. */
+function literalRanges(text: string): CodeBlockRange[] {
+  const code = getCodeBlockRanges(text);
+  const comments = [...text.matchAll(COMMENT_OR_MARKER)]
+    .filter((m) => !m[1] && !code.some((c) => m.index >= c.start && m.index < c.end))
+    .map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  return [...code, ...comments];
+}
+
+/** The parts of an anchor to paint: all of it but what opens a later line of
+ *  it, which the page's highlight is not on. In code and in an HTML comment
+ *  (`literal`) that is text. A line that
+ *  only goes on with the text above (a quote's `>`, an indent) is one with it,
+ *  as the two may be drawn on one line, the space between them included. */
+function anchorParts(doc: Text, { from, to }: Span, literal: readonly CodeBlockRange[]): Span[] {
+  const out: Span[] = [];
+  const last = doc.lineAt(to).number;
+  let at = from;
+  for (let n = doc.lineAt(from).number + 1; n <= last; n++) {
+    const line = doc.line(n);
+    const opening = LINE_OPENING.exec(line.text)![0];
+    if (!/[^\s>]/.test(opening)) continue;
+    if (literal.some((c) => line.from >= c.start && line.from < c.end)) continue;
+    if (line.from - 1 > at) out.push({ from: at, to: line.from - 1 });
+    at = line.from + opening.length;
+  }
+  if (to > at) out.push({ from: at, to });
+  return out;
+}
+
 function buildAnchorDecos(
+  doc: Text,
   layer: Pick<Layer, 'anchors' | 'resolved'>,
   activeId: string | null,
   sent: ReadonlySet<string>,
 ): DecorationSet {
   const ranges = [];
+  let literal: readonly CodeBlockRange[] | null = null;
   for (const [id, { from, to }] of layer.anchors) {
     const cls = anchorClass(id, { from, to }, layer, activeId, sent);
     if (!cls) continue;
-    ranges.push(
-      Decoration.mark({
-        tagName: 'mark',
-        class: cls,
-        attributes: { 'data-comment-ids': id },
-      }).range(from, to),
-    );
+    const mark = Decoration.mark({
+      tagName: 'mark',
+      class: cls,
+      attributes: { 'data-comment-ids': id },
+      // Around what is drawn in place of text at its ends (an `&amp;`) too.
+      inclusive: true,
+    });
+    if (doc.lineAt(from).to >= to) ranges.push(mark.range(from, to));
+    else {
+      literal ??= literalRanges(doc.toString());
+      for (const part of anchorParts(doc, { from, to }, literal))
+        ranges.push(mark.range(part.from, part.to));
+    }
   }
   return Decoration.set(ranges, true);
 }
@@ -203,6 +281,7 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
   let markers: Span[];
   let anchors: Map<string, Span>;
   let frozen: Set<string>;
+  let rendered: Set<string>;
   let resolved: Set<string>;
   let markerDecos: DecorationSet;
   // A facet-only rebuild (active/sent id changed) only needs anchorDecos
@@ -210,7 +289,7 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
   if (docChanged || !prev) {
     const text = state.doc.toString();
     markers = markerRanges(text);
-    ({ anchors, frozen, resolved } = locateAnchors(text));
+    ({ anchors, frozen, rendered, resolved } = locateAnchors(text));
     // A marker that owns its whole line (the parser's placement for a bullet
     // or a fence) would otherwise draw as an empty line the rendered view
     // never shows; the line class lets the stylesheet collapse it.
@@ -226,6 +305,7 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
     markers = prev.markers;
     anchors = prev.anchors;
     frozen = prev.frozen;
+    rendered = prev.rendered;
     resolved = prev.resolved;
     markerDecos = prev.markerDecos;
   }
@@ -233,9 +313,11 @@ function build(state: EditorState, prev?: Layer, docChanged = true): Layer {
     markers,
     anchors,
     frozen,
+    rendered,
     resolved,
     markerDecos,
     anchorDecos: buildAnchorDecos(
+      state.doc,
       { anchors, resolved },
       state.facet(activeCommentFacet),
       state.facet(sentCommentsFacet),
@@ -392,8 +474,14 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
     if (!data) continue;
     const cleanFrom = rawToCleanOffset(from, markers);
     const cleanTo = rawToCleanOffset(to, markers);
-    const anchor = cleanDoc.slice(cleanFrom, cleanTo);
+    const anchor = layer.rendered.has(id)
+      ? renderedText(cleanDoc, cleanFrom, cleanTo)
+      : cleanDoc.slice(cleanFrom, cleanTo);
     if (anchor === data.anchor) continue;
+    // Where the edit leaves text the page reads as something else (a picture,
+    // which has no words), the comment keeps the words it was on.
+    if (layer.rendered.has(id) && !findRenderedAnchor(cleanDoc, anchor, cleanFrom)?.atMarker)
+      continue;
     const next: Record<string, unknown> = { ...data, anchor };
     if (typeof data.contextBefore === 'string') {
       next.contextBefore = cleanDoc.slice(Math.max(0, cleanFrom - CONTEXT_CHARS), cleanFrom);
