@@ -1,7 +1,13 @@
 import { type EditorState, Facet, Prec, type Extension } from '@codemirror/state';
 import { type EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { undo, redo } from '@codemirror/commands';
-import { tableAt, tableCellRange, rewriteTableAt, tableSourceField } from './tableCommands';
+import {
+  tableAt,
+  tableCellRange,
+  rewriteTableAt,
+  tableSource,
+  tableSourceField,
+} from './tableCommands';
 import { searchConfig } from './search';
 import { isApplePlatform } from '../lib/platform';
 import { DRAFT_MARK, draftField, draftSpansIn } from './drafts';
@@ -513,7 +519,7 @@ export function installTableCells(
   const refresh = () => {
     const t = tableAt(view.state, tablePos());
     if (!t) return;
-    const source = view.state.sliceDoc(t.from, t.to);
+    const source = tableSource(view.state, t.from, t.to);
     syncTableCells(dom, render(source), source);
     // An image a cell now holds has no height until it loads.
     measureOnLoad(view, dom);
@@ -669,14 +675,15 @@ export function installTableCells(
     const t = tableAt(view.state, tablePos());
     if (!t) return;
     const len = view.state.doc.length;
+    const start = view.state.doc.lineAt(t.from).from;
     // A table that starts or ends the file has no line outside it to put the
     // caret on (a caret on its edge would open its source), so one is added.
-    if (where === 'before' && t.from === 0) {
+    if (where === 'before' && start === 0) {
       view.dispatch({ changes: { from: 0, insert: '\n' }, selection: { anchor: 0 } });
     } else if (where === 'after' && t.to >= len) {
       view.dispatch({ changes: { from: len, insert: '\n' }, selection: { anchor: len + 1 } });
     } else {
-      const anchor = where === 'before' ? t.from - 1 : t.to + 1;
+      const anchor = where === 'before' ? start - 1 : t.to + 1;
       view.dispatch({ selection: { anchor }, scrollIntoView: true });
     }
     view.focus();
@@ -1082,7 +1089,7 @@ function stepIntoGrid(forward: boolean) {
     if (!next) return false;
     const t = tableAt(view.state, next.from);
     if (!t) return false;
-    if (forward ? t.from !== next.from : t.to !== next.to) return false;
+    if (forward ? doc.lineAt(t.from).from !== next.from : t.to !== next.to) return false;
     // Still inside a wrapped line: the arrow moves within it first.
     const moved = view.moveVertically(sel, forward);
     if (forward ? moved.head < t.from : moved.head > t.to) {

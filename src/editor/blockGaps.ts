@@ -11,7 +11,7 @@ import { Decoration, EditorView, type Command, type DecorationSet } from '@codem
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { invertedEffects } from '@codemirror/commands';
 import type { SyntaxNode, Tree } from '@lezer/common';
-import { isBlank } from './blank';
+import { isBlank, leadingBlanks } from './blank';
 import {
   frontmatterLines,
   markOpenLine,
@@ -21,6 +21,7 @@ import {
   openLineUndo,
   type OpenLineRecord,
 } from './richMarkdown';
+import { blockWidgetsField } from './blockWidgets';
 import { anchorRewrite } from './comments';
 import { codeStarts, fenceAt } from './nestedBlocks';
 import { type HiddenComment, hiddenComments } from './hiddenComments';
@@ -145,6 +146,13 @@ const gapClick = EditorView.domEventHandlers({
 const BLOCK_MARKER =
   /^(?:[ \t]*(?:>|[-*+]|\d{1,9}[.)])(?: (?:\[[ xX]\] )?|$))*(?:[ \t]*#{1,6}(?: |$))?/;
 
+/** A list item's line with its marker and no text. */
+const BARE_ITEM = /^[ \t>]*(?:[-*+]|\d{1,9}[.)])[ \t]*$/;
+/** The text alone could be a heading's underline or a line of code. */
+const isBareItem = (state: EditorState, line: Line): boolean =>
+  BARE_ITEM.test(line.text) &&
+  syntaxTree(state).resolveInner(line.from + line.text.trimEnd().length, -1).name === 'ListMark';
+
 /**
  * Up and Down step over a gap to the line beyond it, keeping the caret's
  * column, as they would over the space between paragraphs in a word
@@ -169,6 +177,17 @@ export function moveOverGap(forward: boolean) {
       const moved = view.moveVertically(range, forward);
       if (forward ? moved.head <= here.to : moved.head >= here.from) return false;
       gap = forward ? gapAt(state, here.to + 1) : gapAt(state, here.from - 1);
+      // An item with nothing but its marker may be drawn with no height, over
+      // the list it holds: the keys stop there all the same.
+      const beside = here.number + (forward ? 1 : -1);
+      if (!gap && beside >= 1 && beside <= doc.lines && isBareItem(state, doc.line(beside))) {
+        view.dispatch({
+          selection: { anchor: doc.line(beside).to },
+          scrollIntoView: true,
+          userEvent: 'select',
+        });
+        return true;
+      }
       if (!gap || (forward ? gap.from !== here.to : gap.to !== here.from)) return false;
     }
     // Below the last block there is no line to go to: stay at its end.
@@ -664,8 +683,23 @@ const caretPlacement = EditorState.transactionFilter.of((tr) => {
   const head = sel.main.head;
   const gap = head === doc.length ? gapAt(state, head) : null;
   if (gap && gap.to === doc.length) return [tr, { selection: { anchor: gap.from } }];
-  const line = doc.lineAt(head);
+  let line = doc.lineAt(head);
+  // Nor on the blank lines above the first block, which are not drawn.
+  const blanks = isBlank(line.text) && openLine(state)?.line.number !== line.number;
+  const lead = blanks ? leadingBlanks(doc) : 0;
+  const above = line.number <= lead;
+  if (above) {
+    line = doc.line(lead + 1);
+    // A caret at the start of a table, a diagram or an image would open its
+    // source, so it stays on the blank line, which opens to type into.
+    let drawn = false;
+    state.field(blockWidgetsField, false)?.between(line.from, line.from, () => {
+      drawn = true;
+    });
+    if (drawn) return tr;
+  }
   const end = line.from + markerEnd(doc, syntaxTree(state), line);
+  if (above) return [tr, { selection: { anchor: end }, sequential: true }];
   if (head >= end || end === line.from) return tr;
   const prev = state.selection.main.head;
   let anchor = end;
@@ -703,6 +737,65 @@ const foldExtraBlanks = EditorView.decorations.compute(
   },
 );
 
+/** Two or more blank lines, with the line break above them. */
+const BLANK_RUN = /\n(?:[ \t]*\n){2,}/g;
+
+/**
+ * The extra blank lines inside a list, each run of them after its first. The
+ * reading view closes those up as well, and the first draws the whole gap.
+ * (Not the blank lines of code in an item, which are its text.)
+ */
+function listBlanks(state: EditorState): DecorationSet {
+  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const out: Range<Decoration>[] = [];
+  for (let n = tree.topNode.firstChild; n; n = n.nextSibling) {
+    if (!/List$/.test(n.name)) continue;
+    const text = state.sliceDoc(n.from, n.to);
+    for (const m of text.matchAll(BLANK_RUN)) {
+      const first = n.from + m.index + 1;
+      if (inLeaf(tree, first, 1)) continue;
+      const from = first + m[0].indexOf('\n', 1) - 1;
+      out.push(Decoration.replace({}).range(from, first + m[0].length - 2));
+    }
+  }
+  return Decoration.set(out);
+}
+
+const listBlankField = StateField.define<DecorationSet>({
+  create: listBlanks,
+  update: (value, tr) =>
+    tr.docChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state)
+      ? listBlanks(tr.state)
+      : value,
+});
+
+/** All of them but the run the caret is in, and those below a line a key just
+ *  opened: that one is text in waiting, so the line under it draws the gap. */
+function foldedListBlanks(state: EditorState): DecorationSet {
+  const set = state.field(listBlankField, false);
+  if (!set?.size) return Decoration.none;
+  const { from, to } = state.selection.main;
+  const open = openLine(state)?.line;
+  const add: Range<Decoration>[] = [];
+  const filter = (a: number, b: number) => {
+    if (open?.to === a) {
+      const gap = state.doc.lineAt(a + 1);
+      if (gap.to < b) add.push(Decoration.replace({}).range(gap.to, b));
+      return false;
+    }
+    return !(a < to && from <= b);
+  };
+  const kept = set.update({ filter });
+  return add.length ? kept.update({ add }) : kept;
+}
+
+/** Folded, and stepped over: the caret would open them on its way past. */
+const foldListBlanks = () => [
+  listBlankField,
+  EditorView.decorations.compute(['selection', listBlankField, openLineField], foldedListBlanks),
+  EditorView.atomicRanges.of((view) => foldedListBlanks(view.state)),
+];
+
 /** The gap model: the field, its atomic ranges and folds, the click that
  *  lands in one, and the caret kept out of block markers. */
 export function blockGapNav() {
@@ -711,6 +804,7 @@ export function blockGapNav() {
     blockGapField,
     blockGapAtoms,
     foldExtraBlanks,
+    foldListBlanks(),
     gapClick,
     caretPlacement,
     tidyOnLeave,

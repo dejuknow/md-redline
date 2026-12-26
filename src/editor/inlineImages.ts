@@ -1,7 +1,8 @@
-import type { EditorState } from '@codemirror/state';
+import type { EditorState, Text } from '@codemirror/state';
 import { type EditorView, WidgetType } from '@codemirror/view';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { isBlank } from './blank';
+import { hiddenComments, type HiddenComment } from './hiddenComments';
 import { renderMarkdown } from '../markdown/pipeline';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
 import { createCommentMarkerRegex } from '../lib/comment-parser';
@@ -182,7 +183,8 @@ export function imageEdgeFlush(
     while (n >= 1 && n <= doc.lines && MARKER_GONE_LINE.test(doc.line(n).text)) n += dir;
     return n >= 1 && n <= doc.lines && isBlank(doc.line(n).text);
   };
-  return { top: top && blank(from - 1, -1), bottom: bottom && blank(to + 1, 1) };
+  const opens = from - 1 <= undrawnTop(state);
+  return { top: top && !opens && blank(from - 1, -1), bottom: bottom && blank(to + 1, 1) };
 }
 
 /**
@@ -191,6 +193,27 @@ export function imageEdgeFlush(
  * reading view never sees it, so it is transparent to its neighbours.
  */
 export const MARKER_GONE_LINE = new RegExp(`^${createCommentMarkerRegex().source}$`);
+
+const tops = new WeakMap<Text, { hidden: readonly HiddenComment[]; lines: number }>();
+
+/** How many lines above the first block the reading view draws nothing of:
+ *  blank ones, review markers, and hidden comments and link definitions. */
+export function undrawnTop(state: EditorState): number {
+  const { doc } = state;
+  const hidden = hiddenComments(state);
+  const hit = tops.get(doc);
+  // The list is made anew when the parse or the settings change.
+  if (hit && hit.hidden === hidden) return hit.lines;
+  const gone = new Set(hidden.flatMap((h) => h.lines));
+  let n = 1;
+  for (; n <= doc.lines; n++) {
+    const { text } = doc.line(n);
+    if (!isBlank(text) && !gone.has(n) && !MARKER_GONE_LINE.test(text)) break;
+  }
+  const lines = n <= doc.lines ? n - 1 : 0;
+  tops.set(doc, { hidden, lines });
+  return lines;
+}
 
 /** An image drawn in its line: the reading view's own `<img>` element. */
 export class ImageWidget extends WidgetType {

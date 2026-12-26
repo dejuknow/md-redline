@@ -438,7 +438,8 @@ describe('loose lists', () => {
   });
   it('reads two items opening one line as the outer one', () => {
     const out = spacing('- - a\n\n- b');
-    expect(out.items.get(1)).toEqual({ list: 0, loose: true, para: false, ulRoot: true });
+    expect(out.items.get(1)).toMatchObject({ list: 0, loose: true, para: false, ulRoot: true });
+    expect(out.items.get(1)?.inner).toMatchObject({ list: 2, loose: false, para: true, deeper: 1 });
     expect(out.items.get(3)?.list).toBe(0);
     expect(out.looseText.has(1)).toBe(false);
   });
@@ -1123,6 +1124,17 @@ describe('the reveal at the edges of quiet entry, composition and drags', () => 
     expect(v.state.doc.toString()).toBe(doc);
     expect(shown(v)).toBe(doc);
     v.destroy();
+    // The same for the spaces that make a line code.
+    const code = '    alpha\n\nEnd.';
+    v = make(code);
+    v.dispatch({ selection: { anchor: 4 }, effects: quietReveal() });
+    v.dispatch({ effects: setFocus.of(true) });
+    expect(v.contentDOM.querySelector('.cm-line')!.textContent).toBe('alpha');
+    key(v, 'Backspace');
+    expect(v.state.field(revealField).quiet).toBe(false);
+    expect(v.contentDOM.querySelector('.cm-line')!.textContent).toBe(code.split('\n')[0]);
+    expect(v.state.doc.toString()).toBe(code);
+    v.destroy();
     // Delete takes the visible `a`; its own edit ends quiet. (This editor
     // has no default keymap, so the command is run by hand.)
     v = enter();
@@ -1509,6 +1521,96 @@ describe('spacing the source writes in other ways', () => {
       expect(el?.classList).toContain('cm-md-h-flush');
       v.destroy();
     }
+  });
+  const lineClass = (v: EditorView, n: number) =>
+    v.contentDOM.querySelectorAll('.cm-line')[n - 1].classList;
+  it('gives blank lines at the top no room, but for the one the caret is on', () => {
+    const v = make('\n\nText.\n');
+    expect(lineClass(v, 1)).toContain('cm-md-hidden-fold');
+    expect(lineClass(v, 2)).toContain('cm-md-hidden-fold');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 1 } });
+    expect(lineClass(v, 1)).toContain('cm-md-hidden-fold');
+    expect(lineClass(v, 2)).not.toContain('cm-md-hidden-fold');
+    v.destroy();
+  });
+  it('hides link definitions until the caret is in one, and not a footnote', () => {
+    const v = make('See [b] and more.\n\n[b]: https://example.com\n\n[^1]: note\n');
+    expect(getVisibleTextContent(v.contentDOM)).not.toContain('example.com');
+    expect(v.contentDOM.textContent).toContain('note');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 22 } });
+    expect(lineOf(v, 'example.com').text).toBe('[b]: https://example.com');
+    v.destroy();
+  });
+  it('draws code set in by four spaces as a slab, its spaces shown while it is edited', () => {
+    const v = make('Run:\n\n    one\n      two\n\nEnd.\n');
+    expect(lineOf(v, 'one').text).toBe('one');
+    expect(lineOf(v, 'two').text).toBe('  two');
+    expect(lineClass(v, 3)).toContain('cm-md-code-opened');
+    expect(lineClass(v, 4)).toContain('cm-md-code-unclosed');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 12 } });
+    expect(lineOf(v, 'one').text).toBe('    one');
+    v.destroy();
+  });
+  it('keeps the marker of an item that opens with such code, or holds only a definition', () => {
+    const v = make('1.      code\n2. two\n\ntext\n\n- [a]: https://example.com\n- b\n');
+    expect(v.contentDOM.querySelector('.cm-line .cm-md-num')?.textContent).toBe('1.');
+    const item = v.contentDOM.querySelectorAll('.cm-line')[5];
+    expect(item.classList).not.toContain('cm-md-hidden-fold');
+    expect(item.querySelector('.cm-md-bullet')).not.toBeNull();
+    expect(getVisibleTextContent(item)).not.toContain('example');
+    v.destroy();
+  });
+  it("hides a quote's marks on every line of such code in it", () => {
+    const v = make('>     one\n>       two\n\nEnd.\n');
+    expect(lineOf(v, 'one').text).toBe('one');
+    expect(lineOf(v, 'two').text).toBe('  two');
+    v.destroy();
+  });
+  it('keeps the spaces before such code hidden as edit mode opens in it', () => {
+    const v = make('Run:\n\n    one\n\nEnd.\n');
+    v.dispatch({
+      effects: [setFocus.of(true), setRevealFreeze.of({ quiet: true })],
+      selection: { anchor: 12 },
+    });
+    expect(lineOf(v, 'one').text).toBe('one');
+    v.destroy();
+  });
+  it('sets every line of a heading over two lines as the heading', () => {
+    const v = make('One\ntwo\n---\n\nText.\n');
+    expect([...v.contentDOM.querySelectorAll('.cm-md-h2')].map((l) => l.textContent)).toEqual([
+      'One',
+      'two',
+    ]);
+    v.destroy();
+  });
+  it("counts a quote's levels on the lines of the inner one only", () => {
+    const v = make('> a\n>\n> > b\n> > > c\n');
+    const levels = [...v.contentDOM.querySelectorAll('.cm-line')].map(
+      (l) => /--mdr-quotes: (\d)/.exec(l.getAttribute('style') ?? '')?.[1],
+    );
+    expect(levels.slice(0, 4)).toEqual([undefined, undefined, '2', '3']);
+    v.destroy();
+  });
+  it('gives an item that holds only a list no height, until the caret is on it', () => {
+    const v = make('- one\n- \n  - in\n- two\n');
+    expect(lineClass(v, 2)).toContain('cm-md-li-bare');
+    v.dispatch({ effects: setFocus.of(true), selection: { anchor: 8 } });
+    expect(lineClass(v, 2)).not.toContain('cm-md-li-bare');
+    v.destroy();
+    // The caret edit mode opens with moves nothing.
+    const first = make('- \n  - in\n');
+    first.dispatch({ effects: [setFocus.of(true), setRevealFreeze.of({ quiet: true })] });
+    expect(lineClass(first, 1)).toContain('cm-md-li-bare');
+    first.destroy();
+    const plain = make('- one\n- \n- two\n');
+    expect(lineClass(plain, 2)).not.toContain('cm-md-li-bare');
+    plain.destroy();
+  });
+  it('spaces the item under two that open on one line as one of the inner list', () => {
+    const v = make('- - a\n  - b\n- c\n');
+    expect(lineClass(v, 2)).not.toContain('cm-md-li-nest-in');
+    expect(lineClass(v, 3)).toContain('cm-md-li-after-nest');
+    v.destroy();
   });
   it('links the same part of a bare address as the reading view', () => {
     for (const text of [

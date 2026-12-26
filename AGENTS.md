@@ -4258,7 +4258,9 @@ steps go out as one unfiltered transaction, one undo step. The space between two
 (their blank lines) is not a caret stop, the way a word processor treats
 the space after a paragraph (`src/editor/blockGaps.ts`: `blockGaps`, made
 atomic ranges by `blockGapField` and `blockGapAtoms`; blank lines inside a list, quote or
-code block are content and stay reachable). A click in it, or below the
+code block are content and stay reachable, though extra ones in a row in a
+top-level list fold into the first until the caret is among them:
+`foldListBlanks`). A click in it, or below the
 last block, puts the caret at the end of the block above (`gapClick`; left
 to the atomic range it could land at the start of the block below, which
 for a heading is before its hidden `##`). Up and Down step over it to the
@@ -4401,8 +4403,13 @@ first item (`cm-md-li-after-text`). A list that opens the document keeps
 its first item's margin above it (and that item's paragraph or heading
 margin, collapsed with it), since the reading view drops only the list's
 own top margin as the page's first block (#465), and a quote that opens it
-keeps its paragraph's. Not matched yet (#469): leading blank lines at the very
-top, and an empty item holding a nested list.
+keeps its paragraph's. A table or a diagram there keeps its own margin, as a
+transparent border (`cm-md-block-first`). Blank lines above the first block
+draw nothing (`leadingBlanks`, folded as a hidden comment's lines are) but
+for the one the caret is on. An item that holds only a list (`bare` in
+`listSpacing`) takes no height, so its marker sits beside the list's first
+item (`cm-md-li-bare`); the caret on its line gives the height back (not
+during quiet entry), and Up and Down stop there (`isBareItem` in `moveOverGap`).
 
 The code and revealed-table slabs (`cm-md-code`, `cm-md-source`) paint their
 background on a `::before` pseudo-element at `z-index: -3`, not on the line:
@@ -5293,7 +5300,8 @@ Architecture, all under `src/editor/`:
   one opening with a fence, quote or table is not, and one opening with a
   fence starts its first code line with a code-type copy of the strut
   (`fenceFirst`), since the rendered marker sits on the code's first line.
-  Two items opening one line (`- - a`) read as the outer one. In a quote, a
+  Two items opening one line (`- - a`) read as the outer one
+  from above and as the innermost (`inner`) from the line below (`lowerItem`). In a quote, a
   `>`-only line between two items (or two blocks of one item) is the list's
   blank line (`quoteGaps`), and the blocks beside it are spaced as inside
   the quote (`insideQuote`), the quote's 0.35em edges sitting only on its
@@ -5320,13 +5328,19 @@ Architecture, all under `src/editor/`:
   code are one gap each (`quoteBlanks`: drawn on the caret's line or the
   first), sized as if the blocks were outside it, and a heading or rule at the
   quote's edge collapses through it (`inner`). An h5 or h6 has no margins and
-  sets as body text, as the plugin leaves them. Not modelled: a table in a
-  list item or a quote (shown as source), and an empty `>` line at a quote's
-  own top or bottom, and how far a quote inside a quote is set in (it stays at the outer quote's text). A setext heading's
-  underline is stepped over like a hidden comment marker and takes no room
-  unless the caret is on it. Two or more blank
-  lines in a row still each draw a paragraph gap, where the rendered view
-  collapses them (a zero-height line would hide the caret). An ordinary HTML
+  sets as body text, as the plugin leaves them. A quote in a quote is set in one step more for each
+  level (`--mdr-quotes`, `cm-md-quote-nested`), with a rule of its own from
+  its first line's text. Not modelled: a table in a quote or one that opens a
+  list item (shown as source), an empty `>` line at a quote's own top or
+  bottom, code that opens a list item, and the gap above a list, a heading or
+  code that opens a quote in a quote (a few pixels out; the code is also set
+  in as in the outer quote). Every text line of a setext heading is set as
+  the heading (`cm-md-h-cont` after the first), joined as a paragraph's are.
+  Its underline is stepped over like a hidden comment marker and takes no room
+  unless the caret is on it. Code set in by four spaces is the slab a fence
+  draws, its spaces hidden until the selection touches the block. A link
+  definition (`[label]: url`, not a footnote's) draws nothing on the page, so
+  it is hidden and revealed as a hidden comment is (`isDefinition`, below). An ordinary HTML
   comment is set as the reading view sets it (mono, no ligatures; a
   standalone top-level one is not italic, while one beside text or in a quote
   inherits the italic and weight around it, in both views): one that is a
@@ -5471,7 +5485,9 @@ Architecture, all under `src/editor/`:
 - `blockWidgets.ts`: renders tables, Mermaid fences, and lone images as block
   widgets (a table inside a blockquote or opening a list item stays source,
   since the widget would render the quote marks as text or swallow the
-  bullet; only a three-backtick Mermaid fence, the one `collectMermaidBlocks`
+  bullet; one further down a list item is set in to the item's text, drawn
+  from its source without the indent, `tableSource`, and written back with
+  it, `TableAt.indent`; only a three-backtick Mermaid fence, the one `collectMermaidBlocks`
   indexes, gets a diagram widget), drawn until the selection (or an active
   search hit) opens them to source. A table's widget is wired as a grid by
   `tableCells.ts`. A diagram's widget paints its comments on the labels

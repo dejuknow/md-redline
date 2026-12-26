@@ -115,7 +115,7 @@ describe('text the reading view draws another way', () => {
   });
   it('leaves code blocks, tables and revealed images alone', () => {
     const doc = '```\na  b &amp; c\n```\n\n    x  y &amp;\n';
-    expect(editing(doc)).toEqual(['```', 'a  b &amp; c', '```', '    x  y &amp;']);
+    expect(editing(doc)).toEqual(['```', 'a  b &amp; c', '```', 'x  y &amp;']);
   });
 
   it('shows the source while the selection touches it', () => {

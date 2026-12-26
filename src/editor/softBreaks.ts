@@ -191,10 +191,12 @@ export function softBreakRanges(state: EditorState): { from: number; to: number 
   const out: { from: number; to: number }[] = [];
   tree.iterate({
     enter: (n) => {
-      if (n.name !== 'Paragraph' && n.name !== 'Task') return true;
+      const underline = n.name.startsWith('SetextHeading') ? n.node.getChild('HeaderMark') : null;
+      if (n.name !== 'Paragraph' && n.name !== 'Task' && !underline) return true;
       if (n.from <= fmEnd) return false;
       const first = doc.lineAt(n.from);
-      const last = doc.lineAt(n.to);
+      // An underlined heading's text ends on the line above its underline.
+      const last = underline ? doc.line(doc.lineAt(underline.from).number - 1) : doc.lineAt(n.to);
       if (first.number === last.number) return false;
       // A hard break can sit inside emphasis or a link, not only directly
       // in the paragraph.
