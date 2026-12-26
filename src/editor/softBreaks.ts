@@ -38,6 +38,8 @@ import {
 
 /** The start of a `<br>`. */
 const BREAK = /^<br[\s/>]/i;
+/** A line that a `<br>` ends. */
+const ENDS_IN_BREAK = /<br\s*\/?>[ \t]*$/i;
 
 /**
  * Soft line breaks, drawn the way the reading view draws them.
@@ -288,7 +290,8 @@ function commentsInText(
     if (!next || !(isNote(c) || isNote(next))) continue;
     const last = doc.lineAt(c.to).number;
     if ((isText(c) || isNote(c)) && (isText(next) || isNote(next)))
-      if (doc.lineAt(next.from).number === last + 1) out.push(last);
+      if (doc.lineAt(next.from).number === last + 1 && !ENDS_IN_BREAK.test(doc.line(last).text))
+        out.push(last);
   }
   return out;
 }

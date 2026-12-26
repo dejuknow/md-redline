@@ -2028,11 +2028,36 @@ export function findAnchorSpans(
   return out;
 }
 
+/** How far past a range its blocks are read, in text with no blank lines. */
+const BLOCK_REACH = 4000;
+
 /** The blocks of `text` that [from, to) reaches into, blank line to blank line. */
 function blocksAround(text: string, from: number, to: number): CodeBlockRange {
   const before = text.lastIndexOf('\n\n', Math.max(0, from - 1));
   const after = text.indexOf('\n\n', to);
-  return { start: before < 0 ? 0 : before + 2, end: after < 0 ? text.length : after };
+  let start = before < 0 ? 0 : before + 2;
+  let end = after < 0 ? text.length : after;
+  // Too long to read on every key: the lines near it.
+  if (from - start > BLOCK_REACH) {
+    const line = text.indexOf('\n', from - BLOCK_REACH) + 1;
+    start = line > 0 && line <= from ? line : from - BLOCK_REACH;
+  }
+  if (end - to > BLOCK_REACH) {
+    const line = text.lastIndexOf('\n', to + BLOCK_REACH);
+    end = line >= to ? line : to + BLOCK_REACH;
+  }
+  return { start, end };
+}
+
+/** Whether `at` is inside an HTML comment, whose text the page shows as it is
+ *  written or not at all. */
+function inHtmlComment(text: string, at: number): boolean {
+  const open = text.lastIndexOf('<!--', at);
+  if (open < 0 || text.lastIndexOf('-->', at) > open) return false;
+  // Not one that is code, nor one in a fence that has ended.
+  const line = text.lastIndexOf('\n', open) + 1;
+  if ((text.slice(line, open).match(/`/g)?.length ?? 0) % 2) return false;
+  return !getCodeBlockRanges(text).some((c) => open >= c.start && open < c.end);
 }
 
 // The editor asks for the same blocks again on every key.
@@ -2080,12 +2105,16 @@ export function findRenderedAnchor(
   let best: { start: number; end: number } | null = null;
   for (const match of found) {
     const last = toCleanOffset(match.end - 1);
-    const reference = CHARACTER_REFERENCE_RE.exec(source.slice(last, last + 40));
+    // A reference the page reads as one character ends where the next begins;
+    // in code each of its letters is one.
+    const reference = CHARACTER_REFERENCE_RE.exec(source.slice(last, last + 40))?.[0].length ?? 1;
+    const read = match.end >= plain.length || toCleanOffset(match.end) >= last + reference;
     const span = {
       start: base + toCleanOffset(match.start),
-      end: base + last + (reference?.[0].length ?? 1),
+      end: base + last + (read ? reference : 1),
     };
-    if (!best || Math.abs(span.start - hint) < Math.abs(best.start - hint)) best = span;
+    if (best && Math.abs(span.start - hint) >= Math.abs(best.start - hint)) continue;
+    if (!inHtmlComment(cleanMarkdown, span.start)) best = span;
   }
   return best;
 }

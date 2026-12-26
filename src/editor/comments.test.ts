@@ -15,7 +15,12 @@ import {
   moveGluedMarkers,
 } from './comments';
 import { externalSync } from './sync';
-import { findAnchorSpans, getCommentMarkerRanges, parseComments } from '../lib/comment-parser';
+import {
+  findAnchorSpans,
+  findRenderedAnchor,
+  getCommentMarkerRanges,
+  parseComments,
+} from '../lib/comment-parser';
 
 const MARKER =
   '<!-- @comment{"id":"c1","anchor":"used once","text":"t","author":"A","timestamp":"2026-01-01T00:00:00.000Z"} -->';
@@ -245,6 +250,29 @@ describe('a comment on text the source writes another way', () => {
     expect(c.anchor).toBe('some boXld words');
     expect(anchorRange(after.doc.toString(), 'c1')).not.toBeNull();
   });
+  it('is never the text of an HTML comment, which the page does not rewrite', () => {
+    const doc = `<!-- alpha \\* -->\n${mark('alpha *')}\n\`\`\`txt\npadding\nalpha *\n\`\`\`\n`;
+    const r = anchorRange(doc, 'c1')!;
+    expect(doc.slice(r.from, r.to)).toBe('alpha *');
+    expect(r.from).toBeGreaterThan(doc.indexOf('padding'));
+  });
+  it('ends at an `&` that is one, and past a reference that reads as one', () => {
+    const code = `A ${mark('some bold &')}some **bold** \`&amp;\` here.`;
+    const inCode = anchorRange(code, 'c1')!;
+    expect(code.slice(inCode.from, inCode.to)).toBe('some **bold** `&');
+    const text = `A ${mark('some bold &')}some **bold** &amp; here.`;
+    const inText = anchorRange(text, 'c1')!;
+    expect(text.slice(inText.from, inText.to)).toBe('some **bold** &amp;');
+  });
+  it('is found in a long document without blank lines, reading only what is near', () => {
+    const line = 'Some text with **bold** words in it.\n';
+    const clean = `${line.repeat(3000)}A some **bold** words.\n${line.repeat(3000)}`;
+    const hint = clean.indexOf('some **bold**');
+    const start = performance.now();
+    const r = findRenderedAnchor(clean, 'some bold words', hint)!;
+    expect(clean.slice(r.start, r.end)).toBe('some **bold** words');
+    expect(performance.now() - start).toBeLessThan(300);
+  });
   it('is painted on the text of each line, not on what opens it', () => {
     const doc = `- ${mark('one bold\ntwo')}one **bold**\n- two\n`;
     const v = new EditorView({ state: state(doc) });
@@ -252,6 +280,13 @@ describe('a comment on text the source writes another way', () => {
       'one **bold**',
       'two',
     ]);
+    v.destroy();
+  });
+  it('is painted on a dash that is the text of an HTML comment', () => {
+    const doc = `${mark('Alpha\n- Bravo')}\n<!--\nAlpha\n- Bravo\n-->\n`;
+    const v = new EditorView({ state: state(doc) });
+    const text = [...v.contentDOM.querySelectorAll('mark')].map((m) => m.textContent).join('|');
+    expect(text).toBe('Alpha|- Bravo');
     v.destroy();
   });
 });

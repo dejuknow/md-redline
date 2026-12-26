@@ -26,6 +26,7 @@ import {
   type CodeBlockRange,
 } from '../lib/comment-parser';
 import { anchorWrapGaps } from './anchorWrapGaps';
+import { COMMENT_OR_MARKER } from './hiddenComments';
 import { externalSync, markerRepair } from './sync';
 import { displayAnchor, getEffectiveStatus } from '../types';
 
@@ -201,11 +202,21 @@ function anchorClass(
  *  list's marker, a task box, a quote's `>`, a heading's hashes. */
 const LINE_OPENING = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)]|#{1,6}|\[[ xX]\])(?=[ \t])))*[ \t]*/;
 
+/** Where the page shows the source as it is: code blocks and HTML comments. */
+function literalRanges(text: string): CodeBlockRange[] {
+  const code = getCodeBlockRanges(text);
+  const comments = [...text.matchAll(COMMENT_OR_MARKER)]
+    .filter((m) => !m[1] && !code.some((c) => m.index >= c.start && m.index < c.end))
+    .map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  return [...code, ...comments];
+}
+
 /** The parts of an anchor to paint: all of it but what opens a later line of
- *  it, which the page's highlight is not on. In code that is text. A line that
+ *  it, which the page's highlight is not on. In code and in an HTML comment
+ *  (`literal`) that is text. A line that
  *  only goes on with the text above (a quote's `>`, an indent) is one with it,
  *  as the two may be drawn on one line, the space between them included. */
-function anchorParts(doc: Text, { from, to }: Span, code: readonly CodeBlockRange[]): Span[] {
+function anchorParts(doc: Text, { from, to }: Span, literal: readonly CodeBlockRange[]): Span[] {
   const out: Span[] = [];
   const last = doc.lineAt(to).number;
   let at = from;
@@ -213,7 +224,7 @@ function anchorParts(doc: Text, { from, to }: Span, code: readonly CodeBlockRang
     const line = doc.line(n);
     const opening = LINE_OPENING.exec(line.text)![0];
     if (!/[^\s>]/.test(opening)) continue;
-    if (code.some((c) => line.from >= c.start && line.from < c.end)) continue;
+    if (literal.some((c) => line.from >= c.start && line.from < c.end)) continue;
     if (line.from - 1 > at) out.push({ from: at, to: line.from - 1 });
     at = line.from + opening.length;
   }
@@ -228,7 +239,7 @@ function buildAnchorDecos(
   sent: ReadonlySet<string>,
 ): DecorationSet {
   const ranges = [];
-  let code: readonly CodeBlockRange[] | null = null;
+  let literal: readonly CodeBlockRange[] | null = null;
   for (const [id, { from, to }] of layer.anchors) {
     const cls = anchorClass(id, { from, to }, layer, activeId, sent);
     if (!cls) continue;
@@ -236,11 +247,13 @@ function buildAnchorDecos(
       tagName: 'mark',
       class: cls,
       attributes: { 'data-comment-ids': id },
+      // Around what is drawn in place of text at its ends (an `&amp;`) too.
+      inclusive: true,
     });
     if (doc.lineAt(from).to >= to) ranges.push(mark.range(from, to));
     else {
-      code ??= getCodeBlockRanges(doc.toString());
-      for (const part of anchorParts(doc, { from, to }, code))
+      literal ??= literalRanges(doc.toString());
+      for (const part of anchorParts(doc, { from, to }, literal))
         ranges.push(mark.range(part.from, part.to));
     }
   }
