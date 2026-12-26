@@ -26,8 +26,10 @@ import type { MermaidResult } from '../hooks/useMermaidRenderer';
 import { focusField, setFocus } from './focus';
 import { searchConfig } from './search';
 import {
+  detailsToggled,
   HtmlIslandWidget,
   htmlIslands,
+  islandPress,
   islandSource,
   renderIsland,
   type HtmlIsland,
@@ -595,6 +597,8 @@ function buildBlockWidgets(state: EditorState): DecorationSet {
         const rendered =
           n.from === within.from &&
           !shouldReveal(state, a, b) &&
+          // A comment's highlight is on the editor's own text.
+          !commentAnchorsIn(state, a, b).length &&
           renderIsland(state, tree, within, {
             filePath: ctx.filePath,
             keepLineBreaks: ctx.keepLineBreaks,
@@ -732,6 +736,7 @@ export const blockWidgetsField = StateField.define<DecorationSet>({
       tr.docChanged ||
       tr.selection ||
       focusChanged ||
+      tr.effects.some((e) => e.is(detailsToggled)) ||
       tr.startState.facet(richContext) !== tr.state.facet(richContext) ||
       tr.startState.facet(commentVisibility) !== tr.state.facet(commentVisibility) ||
       tr.startState.facet(searchConfig) !== tr.state.facet(searchConfig) ||
@@ -754,6 +759,7 @@ export function blockWidgets(): Extension {
     focusField,
     tableSourceField,
     blockWidgetsField,
+    islandPress(),
     diagramHighlights,
     Prec.high(
       keymap.of([

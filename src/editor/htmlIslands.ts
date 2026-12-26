@@ -1,4 +1,10 @@
-import type { EditorState, Text as Doc } from '@codemirror/state';
+import {
+  EditorSelection,
+  StateEffect,
+  type EditorState,
+  type Extension,
+  type Text as Doc,
+} from '@codemirror/state';
 import { EditorView, WidgetType } from '@codemirror/view';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import {
@@ -8,7 +14,7 @@ import {
 } from '../markdown/pipeline';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
 import { MDR_MARKER_PREFIX } from '../lib/comment-parser';
-import { setFocus } from './focus';
+import { detailsKey, detailsOpen, rememberDetails, type DetailsKey } from '../lib/details-state';
 import { frontmatterLines } from './frontmatter';
 import { isTextTag } from './inlineHtml';
 import { imageSpan, measureOnLoad, referenceDefinitions } from './inlineImages';
@@ -61,6 +67,23 @@ function readTags(html: string, out: Tag[]): void {
     const end = html.slice(TOKEN.lastIndex).search(new RegExp(`</${name}[\\s>]`, 'i'));
     if (end >= 0) TOKEN.lastIndex += end;
   }
+}
+
+/** Where each tag in the islands of the document is, in order. */
+export function islandTags(state: EditorState, tree: Tree): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  for (const { from, to } of htmlIslands(state, tree))
+    tree.iterate({
+      from,
+      to,
+      enter: (n) => {
+        if (n.name !== 'HTMLBlock' && n.name !== 'HTMLTag') return;
+        for (const m of state.sliceDoc(n.from, n.to).matchAll(TOKEN))
+          if (m[2]) out.push({ from: n.from + m.index, to: n.from + m.index + m[0].length });
+        return false;
+      },
+    });
+  return out;
 }
 
 /** The tags in `block`, in order: an HTML block's own, and those in text. */
@@ -125,17 +148,20 @@ export function drawsNothing(source: string, comments: HtmlCommentVisibility): b
 }
 
 const empties = new Map<string, string | null>();
+const MOST_EMPTIES = 1000;
 
 /** The margin of the empty element the page has for an island it draws
  *  nothing for, or null when it has none (the sanitizer drops a script). */
-export function emptyMargin(source: string): string | null {
+export function emptyMargin(html: string): string | null {
+  // An anchor's name makes no difference to it, and a page can have many.
+  const source = html.replace(/="[^"\n]*"/g, '=""');
   let margin = empties.get(source);
   if (margin === undefined) {
     const template = document.createElement('template');
     template.innerHTML = sanitizeRenderedMarkdown(renderMarkdown(source));
     const { content } = template;
     margin = content.querySelector('p') ? S('text') : content.firstElementChild ? '0px' : null;
-    if (empties.size > 1000) empties.clear();
+    if (empties.size >= MOST_EMPTIES) empties.delete(empties.keys().next().value!);
     empties.set(source, margin);
   }
   return margin;
@@ -314,11 +340,17 @@ export interface RenderedIsland {
   bottom: IslandEdge;
 }
 
-const cache = new Map<string, RenderedIsland | null>();
+/** An island's page HTML, and what each way its `<details>` stand makes of it. */
+interface CachedIsland {
+  html: string;
+  details: DetailsKey[];
+  drawn: Map<string, RenderedIsland>;
+}
+const cache = new Map<string, CachedIsland | null>();
 const CACHE_CHARS = 32_000_000;
 let cacheChars = 0;
-const entryChars = (key: string, island: RenderedIsland | null) =>
-  key.length + (island?.html.length ?? 0);
+const entryChars = (key: string, island: CachedIsland | null) =>
+  key.length + 2 * (island?.html.length ?? 0);
 const LABEL = /\[((?:\\.|[^[\]\\])+)\]/g;
 let defs: { of: string; byLabel: Map<string, string> } = { of: '', byLabel: new Map() };
 
@@ -366,58 +398,120 @@ export function renderIsland(
     refs,
     source,
   ]);
-  const hit = cache.get(key);
-  if (hit !== undefined) return hit;
-  const template = document.createElement('template');
-  template.innerHTML = sanitizeRenderedMarkdown(
-    renderMarkdown(refs ? `${source}\n\n${refs}` : source, filePath, {
-      allowFrontmatter: false,
-      keepLineBreaks,
-      renderHtmlComments: comments.renderHtmlComments,
-      hiddenCommentPrefixes: [...comments.hiddenCommentPrefixes],
-    }),
-  );
-  const root = template.content;
-  let out: RenderedIsland | null = null;
-  if (/\S/.test(root.textContent ?? '') || root.querySelector(DRAWN)) {
+  let hit = cache.get(key);
+  if (hit === undefined) {
+    // The definitions go first, as the first of a name is the one that counts
+    // and the island may hold another.
+    const before = refs ? `${refs}\n\n` : '';
+    const template = document.createElement('template');
+    template.innerHTML = sanitizeRenderedMarkdown(
+      renderMarkdown(before + source, filePath, {
+        allowFrontmatter: false,
+        keepLineBreaks,
+        renderHtmlComments: comments.renderHtmlComments,
+        hiddenCommentPrefixes: [...comments.hiddenCommentPrefixes],
+      }),
+    );
+    const root = template.content;
+    if (before)
+      for (const el of root.querySelectorAll('[data-src-start]'))
+        for (const name of ['data-src-start', 'data-src-end'])
+          if (el.hasAttribute(name))
+            el.setAttribute(name, String(Number(el.getAttribute(name)) - before.length));
+    hit =
+      /\S/.test(root.textContent ?? '') || root.querySelector(DRAWN)
+        ? {
+            html: template.innerHTML,
+            details: [...root.querySelectorAll('details')].map(detailsKey),
+            drawn: new Map(),
+          }
+        : null;
+    cacheChars += entryChars(key, hit);
+    cache.set(key, hit);
+    while (cacheChars > CACHE_CHARS && cache.size > 1) {
+      const oldest = cache.keys().next().value as string;
+      cacheChars -= entryChars(oldest, cache.get(oldest) ?? null);
+      cache.delete(oldest);
+    }
+  }
+  if (!hit) return null;
+  const states = hit.details.map(detailsOpen);
+  const as = states.map((open) => (open === undefined ? '-' : open ? 1 : 0)).join('');
+  let drawn = hit.drawn.get(as);
+  if (!drawn) {
+    const template = document.createElement('template');
+    template.innerHTML = hit.html;
+    const root = template.content;
+    root.querySelectorAll('details').forEach((d, i) => {
+      if (states[i] !== undefined) d.toggleAttribute('open', states[i]);
+    });
     const top = takeEdge(root, 0);
     const bottom = takeEdge(root, 1);
-    out = { html: template.innerHTML, top, bottom };
+    drawn = { html: template.innerHTML, top, bottom };
+    if (hit.drawn.size > 8) hit.drawn.clear();
+    hit.drawn.set(as, drawn);
   }
-  cacheChars += entryChars(key, out);
-  cache.set(key, out);
-  while (cacheChars > CACHE_CHARS && cache.size > 1) {
-    const oldest = cache.keys().next().value as string;
-    cacheChars -= entryChars(oldest, cache.get(oldest) ?? null);
-    cache.delete(oldest);
+  return drawn;
+}
+
+/** `source` with everything the page shows no text for blanked out, each
+ *  character in its place: tags, and where a link goes. */
+function shownSource(source: string): string {
+  const blank = (m: string) => '\0'.repeat(m.length);
+  return source.replace(TOKEN, blank).replace(/\]\([^()\n]*\)/g, blank);
+}
+
+/** Where the `nth` (from 0) `words` in `text` is, or the last there is. */
+function nthIndex(text: string, words: string, nth: number, from: number): number {
+  let at = -1;
+  for (let i = text.indexOf(words, from); i >= 0 && nth >= 0; nth--) {
+    at = i;
+    i = text.indexOf(words, i + words.length);
   }
-  return out;
+  return at;
 }
 
 /**
- * Where in an island's source (islandSource) a press on its drawing goes: the
- * words under it, looked for from the start of the block they are in.
+ * Where in an island's source (islandSource) a place in its drawing is: the
+ * words there, looked for from the start of the block they are in, past as
+ * many of the same as the drawing has before them.
  */
-function sourceAt(dom: HTMLElement, source: string, e: MouseEvent): number {
-  const at = (e.target as Element | null)?.closest?.('[data-src-start]');
-  const start = at && dom.contains(at) ? Number(at.getAttribute('data-src-start')) : 0;
-  const doc = dom.ownerDocument as Document & {
+export function sourceAt(dom: HTMLElement, source: string, node: Node, offset: number): number {
+  const el = node instanceof Element ? node : node.parentElement;
+  const at = el?.closest('[data-src-start]');
+  const block = at && dom.contains(at) ? at : dom;
+  const start = Math.min(Number(block.getAttribute('data-src-start') ?? 0), source.length);
+  if (node.nodeType !== Node.TEXT_NODE || !dom.contains(node)) return start;
+  const { data } = node as Text;
+  let before = '';
+  const texts = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  for (let t = texts.nextNode(); t && t !== node; t = texts.nextNode()) before += (t as Text).data;
+  const shown = shownSource(source);
+  // The line of text it is on (a node's text may run over several), or, where
+  // that is written another way, the word.
+  for (const end of [/\n/, /\s/]) {
+    let from = offset;
+    while (from > 0 && !end.test(data[from - 1])) from--;
+    let to = offset;
+    while (to < data.length && !end.test(data[to])) to++;
+    const words = data.slice(from, to);
+    if (!words.trim()) continue;
+    const earlier = (before + data.slice(0, from)).split(words).length - 1;
+    const found = nthIndex(shown, words, earlier, start);
+    if (found >= 0) return found + offset - from;
+  }
+  return start;
+}
+
+/** The place in the page under a press: a text node and how far in. */
+function placeAt(e: MouseEvent): { node: Node; offset: number } | null {
+  const doc = (e.target as Node).ownerDocument as Document & {
     caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
   };
   const caret = doc.caretPositionFromPoint?.(e.clientX, e.clientY);
-  const range = caret ? null : doc.caretRangeFromPoint?.(e.clientX, e.clientY);
-  const node = caret?.offsetNode ?? range?.startContainer;
-  const offset = caret?.offset ?? range?.startOffset ?? 0;
-  if (node?.nodeType === Node.TEXT_NODE && dom.contains(node)) {
-    // The line of text the press is on: a node's text may run over several.
-    const text = (node as Text).data;
-    const lineStart = offset ? text.lastIndexOf('\n', offset - 1) + 1 : 0;
-    const lineEnd = text.indexOf('\n', offset);
-    const words = text.slice(lineStart, lineEnd < 0 ? undefined : lineEnd);
-    const found = words.trim() ? source.indexOf(words, start) : -1;
-    if (found >= 0) return found + offset - lineStart;
-  }
-  return Math.min(start, source.length);
+  if (caret) return { node: caret.offsetNode, offset: caret.offset };
+  const range = doc.caretRangeFromPoint?.(e.clientX, e.clientY);
+  return range ? { node: range.startContainer, offset: range.startOffset } : null;
 }
 
 /** The document's position for `at` in the source of the island drawn from
@@ -470,28 +564,24 @@ export class HtmlIslandWidget extends WidgetType {
     const kept = tag === 'H2' || tag === 'TABLE' ? [own, ...inner] : inner;
     if (this.first && kept.length) d.style.paddingTop = `max(0px, ${kept.join(', ')})`;
     measureOnLoad(view, d);
-    // One that opens and closes changes height (`toggle` does not bubble).
-    d.addEventListener('toggle', () => view.requestMeasure(), true);
-    d.addEventListener('mousedown', (e) => {
-      const summary = (e.target as Element | null)?.closest?.('summary');
-      // On its triangle a press opens and closes it, as in the reading view.
-      if (summary && e.clientX < summary.getBoundingClientRect().left + TRIANGLE) return;
-      e.preventDefault();
-      if (e.button !== 0) return;
-      const { doc, selection } = view.state;
-      const head = docPos(doc, view.posAtDOM(d), this.source, sourceAt(d, this.source, e));
-      view.focus();
-      view.dispatch({
-        selection: { anchor: e.shiftKey ? selection.main.anchor : head, head },
-        effects: setFocus.of(true),
-      });
-    });
+    sources.set(d, this.source);
+    // One that opens or closes is drawn again: what it ends in, and so the gap
+    // below it, is not the same. (`toggle` does not bubble. One drawn open
+    // sends it too.)
+    const stood = new Map([...d.querySelectorAll('details')].map((el) => [el, el.open]));
+    d.addEventListener(
+      'toggle',
+      (e) => {
+        const el = e.target as HTMLDetailsElement;
+        if (stood.get(el) === el.open) return;
+        rememberDetails(detailsKey(el), el.open);
+        view.dispatch({ effects: detailsToggled.of(null) });
+      },
+      true,
+    );
     // The press has opened the source; nothing in the drawing acts on it too.
     d.addEventListener('click', (e) => {
-      const target = e.target as Element | null;
-      const summary = target?.closest?.('summary');
-      if (summary && e.clientX < summary.getBoundingClientRect().left + TRIANGLE) return;
-      e.preventDefault();
+      if (!onTriangle(e)) e.preventDefault();
     });
     return d;
   }
@@ -500,9 +590,59 @@ export class HtmlIslandWidget extends WidgetType {
       other.rendered === this.rendered && other.first === this.first && other.items === this.items
     );
   }
-  ignoreEvent() {
-    return true;
+  ignoreEvent(e: Event) {
+    // A press goes on to the editor (islandPress), but for one on a triangle.
+    return !(
+      e.type === 'mousedown' &&
+      (e as MouseEvent).button === 0 &&
+      !onTriangle(e as MouseEvent)
+    );
   }
 }
+
+/** Sent when the reader opens or closes a `<details>`: islands are drawn as
+ *  they now stand (details-state.ts). */
+export const detailsToggled = StateEffect.define<null>();
+
+/** The source each island on the page is drawn from. */
+const sources = new WeakMap<Element, string>();
+
 /** The width of a `<summary>`'s triangle, in px. */
 const TRIANGLE = 18;
+/** On its triangle a press opens and closes a `<details>`, as in the reading
+ *  view. */
+function onTriangle(e: MouseEvent): boolean {
+  const summary = (e.target as Element | null)?.closest?.('summary');
+  return !!summary && e.clientX < summary.getBoundingClientRect().left + TRIANGLE;
+}
+
+/** How far a press moves before it selects, in px. */
+const DRAG = 5;
+
+/**
+ * A press on an island opens its source with the caret at the words pressed,
+ * and a drag from there selects. The source takes the drawing's place at once,
+ * so what is under the pointer changes; a press that hardly moves is a click.
+ */
+export function islandPress(): Extension {
+  return EditorView.mouseSelectionStyle.of((view, press) => {
+    const dom = (press.target as Element | null)?.closest?.<HTMLElement>('.cm-md-block-html');
+    const source = dom ? sources.get(dom) : undefined;
+    if (!dom || source === undefined || press.button !== 0) return null;
+    const place = placeAt(press);
+    const at = place ? sourceAt(dom, source, place.node, place.offset) : 0;
+    let start = docPos(view.state.doc, view.posAtDOM(dom), source, at);
+    const before = view.state.selection;
+    return {
+      get(e, extend) {
+        const moved = Math.hypot(e.clientX - press.clientX, e.clientY - press.clientY) >= DRAG;
+        const head = moved ? view.posAtCoords({ x: e.clientX, y: e.clientY }, false) : start;
+        if (extend) return EditorSelection.single(before.main.anchor, head);
+        return EditorSelection.single(start, head);
+      },
+      update(u) {
+        if (u.docChanged) start = u.changes.mapPos(start);
+      },
+    };
+  });
+}

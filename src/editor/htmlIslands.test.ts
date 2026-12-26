@@ -1,19 +1,22 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { EditorState } from '@codemirror/state';
+import { EditorState, type Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { blockWidgets } from './blockWidgets';
+import { commentLayer } from './comments';
 import { setFocus } from './focus';
-import { drawsNothing, htmlIslands, islandSource } from './htmlIslands';
+import { captureDetails, restoreDetails } from '../lib/details-state';
+import { drawsNothing, htmlIslands, islandSource, sourceAt } from './htmlIslands';
 import { richMarkdown } from './richMarkdown';
+import { searchConfig, searchExtension, searchField } from './search';
 
-function make(doc: string) {
+function make(doc: string, more: Extension = []) {
   const v = new EditorView({
     state: EditorState.create({
       doc,
-      extensions: [markdown({ base: markdownLanguage }), blockWidgets(), richMarkdown()],
+      extensions: [markdown({ base: markdownLanguage }), blockWidgets(), richMarkdown(), more],
     }),
     parent: document.body,
   });
@@ -161,6 +164,77 @@ describe('raw HTML in edit mode', () => {
     expect(image()).toContain('cm-md-image-flush-bottom');
     v.dispatch({ selection: { anchor: doc.indexOf('<div>') + 2 } });
     expect(image()).not.toContain('cm-md-image-flush-bottom');
+    v.destroy();
+  });
+
+  it('keeps a definition the document has first over one inside it', () => {
+    const v = make(
+      '[r]: https://a.test/outer\n\n<div>\n\n[r]: https://a.test/inner\n\n[Link][r]\n\n</div>\n\nEnd.',
+    );
+    const [island] = drawn(v);
+    expect(island.querySelector('a')?.getAttribute('href')).toBe('https://a.test/outer');
+    // Its blocks are still counted from where its own source starts.
+    const text = [...island.querySelectorAll('p')].find((p) => p.textContent === 'Link')!;
+    expect(text.dataset.srcStart).toBe(String('<div>\n\n[r]: https://a.test/inner\n\n'.length));
+    v.destroy();
+  });
+
+  it('stays source where a comment beside it is on its text', () => {
+    const marker = '<!-- @comment{"id":"c","anchor":"Needle","text":"t","author":"User"} -->';
+    const v = make(`${marker}\n<div>Needle</div>\n\n<div>Other</div>\n\nEnd.`, commentLayer());
+    expect(drawn(v).map((d) => d.textContent)).toEqual(['Other']);
+    expect(v.contentDOM.querySelector('mark')?.textContent).toBe('Needle');
+    v.destroy();
+  });
+
+  it('finds the clicked words in the source, not in an attribute or an earlier copy', () => {
+    const at = (source: string, text: string, offset: number, nth = 0) => {
+      const v = make(`${source}\n\nEnd.`);
+      const [dom] = drawn(v) as HTMLElement[];
+      const texts = document.createTreeWalker(dom, NodeFilter.SHOW_TEXT);
+      let node = texts.nextNode();
+      for (; node; node = texts.nextNode())
+        if ((node as Text).data.includes(text) && nth-- === 0) break;
+      const pos = sourceAt(dom, source, node!, (node as Text).data.indexOf(text) + offset);
+      v.destroy();
+      return `${source.slice(0, pos)}|${source.slice(pos)}`;
+    };
+    expect(at('<p title="needle">needle</p>', 'needle', 2)).toBe('<p title="needle">ne|edle</p>');
+    expect(at('<div>a <b>word</b> and <i>word</i></div>', 'word', 1, 1)).toBe(
+      '<div>a <b>word</b> and <i>w|ord</i></div>',
+    );
+    expect(at('<div>\n\n[a](https://x.test/docs) docs\n\n</div>', 'docs', 0)).toBe(
+      '<div>\n\n[a](https://x.test/docs) |docs\n\n</div>',
+    );
+    // Text written another way: the word alone.
+    expect(at('<div>one &amp; two</div>', 'two', 1)).toBe('<div>one &amp; t|wo</div>');
+  });
+
+  it('draws a `<details>` as the reader left it in the other view', () => {
+    const page = document.createElement('div');
+    page.innerHTML =
+      '<details open><summary>More</summary><p>One</p></details><details><summary>More</summary><p>Two</p></details>';
+    captureDetails(page);
+    const v = make(
+      '<details>\n<summary>More</summary>\n\nOne\n\n</details>\n\nMid.\n\n<details>\n<summary>More</summary>\n\nTwo\n\n</details>\n\nEnd.',
+    );
+    const open = () => [...v.contentDOM.querySelectorAll('details')].map((d) => d.open);
+    expect(open()).toEqual([true, false]);
+    // An open one ends in its text, whose margin is the gap below it.
+    expect(gap(v, 0)).toContain('--mdr-space-text');
+    v.destroy();
+    for (const d of page.querySelectorAll('details')) d.open = !d.open;
+    restoreDetails(page);
+    expect([...page.querySelectorAll('details')].map((d) => d.open)).toEqual([true, false]);
+  });
+
+  it('is searched by the text the page has', () => {
+    const v = make('<div title="Alpha">Alpha<strong>Beta</strong></div>\n\nEnd.', [
+      searchExtension(),
+      searchConfig.of({ query: 'AlphaBeta', activeIndex: -1 }),
+    ]);
+    const { matches } = v.state.field(searchField);
+    expect(matches.map((m) => v.state.sliceDoc(m.from, m.to))).toEqual(['Alpha<strong>Beta']);
     v.destroy();
   });
 });

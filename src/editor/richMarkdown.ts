@@ -235,6 +235,23 @@ const hiddenSpan = (h: HiddenComment): RevealSpan => ({
   name: 'HiddenComment',
 });
 
+/** The first of `items`, in order of `key`, whose key is past `at`. */
+function firstPast<T>(items: readonly T[], key: (item: T) => number, at: number): number {
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (key(items[mid]) <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** The last of `spans` (in order, apart) that starts at or before `pos`: the
+ *  only one that can hold it. */
+const lastFrom = <T extends Span>(spans: readonly T[], pos: number): T | undefined =>
+  spans[firstPast(spans, (s) => s.from, pos) - 1];
+
 /** The comments of `hidden` (in order) that lie within `from`..`to`, or with
  *  `overlapping` that reach into it: found by a binary search, as every
  *  comment node asks. */
@@ -1535,9 +1552,11 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     const widget = value.spec.widget as { kind?: string; rendered?: RenderedIsland } | undefined;
     replaced.push({ from, to, kind: widget?.kind ?? 'block', island: widget?.rendered });
   });
-  const inReplaced = (pos: number) => replaced.some((r) => pos >= r.from && pos < r.to);
-  const htmlDrawnAt = (pos: number) =>
-    replaced.some((r) => r.island && pos >= r.from && pos < r.to);
+  const inReplaced = (pos: number) => pos < (lastFrom(replaced, pos)?.to ?? 0);
+  const htmlDrawnAt = (pos: number) => {
+    const r = lastFrom(replaced, pos);
+    return !!r?.island && pos < r.to;
+  };
   const onActiveLine = (pos: number) => active.has(state.doc.lineAt(pos).number);
   // A quote's `>`. Off the caret's line it is hidden with the space after it.
   // On the caret's line the one that opens the line is real, editable text,
@@ -1741,8 +1760,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
         if (fmRange && n.from >= fmRange.from && n.to <= fmRange.to) return false;
         // A node a block widget draws whole; not one that only starts with
         // it (the Document, under a widget at the file's first character).
-        if (replaced.some((r) => n.from >= r.from && n.to <= r.to)) return false;
-        if (undrawn.some((h) => n.from >= h.from && n.to <= h.to)) return false;
+        if (n.to <= (lastFrom(replaced, n.from)?.to ?? -1)) return false;
+        if (n.to <= (lastFrom(undrawn, n.from)?.to ?? -1)) return false;
 
         if (name === 'Table') {
           addLineClassRange(n.from, n.to, 'cm-md-source');
@@ -3914,8 +3933,13 @@ function addContextClasses(
 
   // The margins of the empty elements between lines `a` and `b`, which part a
   // heading from what follows it.
-  const between = (a: number, b: number) =>
-    empties.filter((e) => e.line > a && e.line < b).map((e) => e.margin);
+  const between = (a: number, b: number) => {
+    const out: string[] = [];
+    for (let i = b - a > 1 ? firstPast(empties, (e) => e.line, a) : empties.length; ; i++) {
+      if (i >= empties.length || empties[i].line >= b) return out;
+      out.push(empties[i].margin);
+    }
+  };
   const parted = (k: LineKind, a: number, b: number): LineKind =>
     dropsNextMargin(k) && between(a, b).length ? ({ ...k, ends: true } as LineKind) : k;
 

@@ -4659,15 +4659,18 @@ but tags) to the one that closes it, markdown between them included, since the
 page nests all of it. The run goes through `renderMarkdown` and the sanitizer
 whole, with the document's reference definitions, and is one block widget
 (`HtmlIslandWidget`); it is source while the selection touches it, and the arrow
-keys step in. A click opens the source with the caret at the clicked words
-(`sourceAt`); one on a `<summary>`'s triangle opens and closes it. The margins at
+keys step in. A press opens the source with the caret at the pressed words
+(`sourceAt`) and a drag selects from there (`islandPress`); one on a
+`<summary>`'s triangle opens and closes it. Which `<details>` stand open is kept
+for the page's life by their text (`src/lib/details-state.ts`), so they stay as
+they were across a view switch and an edit. The margins at
 its two edges are taken off the drawn elements (`takeEdge`) and counted by the
 spacing pass (`LineKind` `html`), as they collapse with the neighbours' on the
 page. In a list item it is set in with the item. HTML the page draws nothing for
 (`<a id="top"></a>`, a script) is hidden as a hidden comment is, with the margin
 of the empty paragraph it may leave (`emptyMargin`). Kept as source: an element
 nothing closes, one in a quote or on a list item's own line, and an island with a
-review comment, a diagram or a footnote in it. Each is rendered with only the
+review comment (or text one is on), a diagram or a footnote in it. Each is rendered with only the
 definitions it uses (`usedDefinitions`), and cached by its source.
 
 HTML tags in a line of text (`src/editor/inlineHtml.ts`) hide the same way, and

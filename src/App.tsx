@@ -113,6 +113,7 @@ import { LiveEditor, type LiveEditorHandle } from './editor/LiveEditor';
 import { SourceEditor } from './editor/SourceEditor';
 import { handoffFits, type EditorHandoff } from './editor/handoff';
 import type { ViewMode } from './lib/view-mode';
+import { captureDetails, restoreDetails } from './lib/details-state';
 import { captureRenderedAnchor, applyRenderedAnchor, type ScrollAnchor } from './lib/scroll-anchor';
 import { PROSE_CLASS } from './editor/proseClass';
 import { RenderedDiffView, type RenderedDiffViewHandle } from './components/RenderedDiffView';
@@ -1877,6 +1878,7 @@ export default function App() {
           rawPlaceRef.current = liveEditorRef.current?.rawPlace?.(scrollEl) ?? null;
         }
       } else if (scrollEl && prose) {
+        if (on) captureDetails(prose);
         scrollAnchorRef.current = on
           ? captureRenderedAnchor(scrollEl, prose)
           : (liveEditorRef.current?.viewportAnchor(scrollEl) ?? null);
@@ -1898,6 +1900,7 @@ export default function App() {
   // commit. Leaving edit mode: the rendered DOM is static, apply directly.
   useLayoutEffect(() => {
     if (editMode) return;
+    if (proseRef.current) restoreDetails(proseRef.current);
     const anchor = scrollAnchorRef.current;
     if (!anchor) return;
     scrollAnchorRef.current = null;

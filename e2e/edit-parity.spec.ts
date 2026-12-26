@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -781,6 +781,56 @@ test('raw HTML opens to its source where it is clicked, and folds on its triangl
   await expect(drawn).toHaveCount(1);
   await page.keyboard.press('ArrowDown');
   await expect(drawn).toHaveCount(0);
+});
+
+test('a `<details>` opened in one view is open in the other', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const fold = (text: string) => `<details>\n<summary>More</summary>\n\n${text}\n\n</details>\n\n`;
+  await openForReading(page, {
+    name: '',
+    doc: `Above.\n\n${fold('First.')}Between.\n\n${fold('Second.')}Below.\n`,
+  });
+  const top = async (text: string) =>
+    (await page.getByText(text, { exact: true }).boundingBox())!.y;
+  const openIn = (view: Locator) =>
+    view.locator('details').evaluateAll((all) => all.map((d) => (d as HTMLDetailsElement).open));
+  const reading = page.locator('.prose').first();
+  await reading.locator('summary').nth(1).click();
+  await expect.poll(() => openIn(reading)).toEqual([false, true]);
+  const before = [await top('Second.'), await top('Below.')];
+  await openForEditing(page);
+  await expect.poll(() => openIn(editor(page))).toEqual([false, true]);
+  const after = [await top('Second.'), await top('Below.')];
+  after.forEach((y, i) => expect(Math.abs(y - before[i])).toBeLessThan(1));
+  // One closed here is closed there.
+  const summary = editor(page).locator('summary').nth(1);
+  await summary.click({ position: { x: 6, y: (await summary.boundingBox())!.height / 2 } });
+  await expect.poll(() => openIn(editor(page))).toEqual([false, false]);
+  await page.getByTestId('live-edit-toggle').click();
+  await expect.poll(() => openIn(page.locator('.prose').first())).toEqual([false, false]);
+});
+
+test('a drag over raw HTML selects from the words it starts on', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const doc = 'Above.\n\n<p title="needle">some needle here</p>\n\nBelow.\n';
+  await openForReading(page, { name: '', doc });
+  await openForEditing(page);
+  const drawn = editor(page).locator('.cm-md-block-html');
+  const at = await drawn.evaluate((el) => {
+    const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!;
+    const range = document.createRange();
+    range.setStart(text, 5);
+    range.setEnd(text, 6);
+    const box = range.getBoundingClientRect();
+    return { x: box.left + 1, y: box.top + box.height / 2 };
+  });
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  // Far to the right and below: to the end of the last line.
+  await page.mouse.move(at.x + 500, at.y + 400, { steps: 5 });
+  await page.mouse.up();
+  await page.keyboard.type('gone');
+  await expect.poll(() => readFileSync(DOC, 'utf8')).toBe('Above.\n\n<p title="needle">some gone');
 });
 
 // It is drawn with no height, over the list it holds.
