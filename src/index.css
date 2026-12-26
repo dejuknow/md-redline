@@ -2291,7 +2291,14 @@ body {
 .mdr-live-editor .cm-line.cm-md-li.cm-md-nested { text-indent: 0; }
 /* A quote that opens on its item's own line: the text is where the item's
    classes put it, and the rule moves past the marker. */
-.mdr-live-editor .cm-md-quote-at-mark::before { left: calc(var(--mdr-hang) * 1em); }
+.mdr-live-editor .cm-md-quote-at-mark::before { left: calc(var(--mdr-hang) * var(--mdr-prose)); }
+/* The marker stays out of the quote: left of its rule, and in the item's type. */
+.mdr-live-editor .cm-md-quote-at-mark > :is(.cm-md-gutter, .cm-md-bullet, .cm-md-num) {
+  position: relative;
+  left: calc(-1 * var(--mdr-prose) - 0.25rem);
+  font-style: normal;
+  font-weight: 400;
+}
 /* Code in a quote: the quote's rule runs down the line's own background (its
    ::before is the code's slab), and the slab starts past it. */
 .mdr-live-editor .cm-line.cm-md-quote.cm-md-code {

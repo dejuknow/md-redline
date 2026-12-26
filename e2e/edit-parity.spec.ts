@@ -800,6 +800,27 @@ test('a list number keeps clear of its text, whatever its length', async ({ page
   expect(gaps[1]).toBe(gaps[0]);
 });
 
+test("an item's marker stands left of the quote it opens with", async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  await openForReading(page, {
+    name: '',
+    doc: 'Text.\n\n1. > One\n2. two\n\n- > Three\n- four\n',
+  });
+  await openForEditing(page);
+  const markers = await editor(page).evaluate((root) =>
+    [...root.querySelectorAll<HTMLElement>('.cm-md-num, .cm-md-bullet')].map((e) => ({
+      left: e.getBoundingClientRect().left,
+      style: getComputedStyle(e).fontStyle,
+    })),
+  );
+  expect(markers).toHaveLength(4);
+  // Each in line with the plain item's below it.
+  for (const [quoted, plain] of [markers.slice(0, 2), markers.slice(2)]) {
+    expect(Math.abs(quoted.left - plain.left)).toBeLessThan(0.5);
+    expect(quoted.style).toBe('normal');
+  }
+});
+
 test('markers of lists that open on one line stand a level apart beside an image', async ({
   page,
 }) => {
