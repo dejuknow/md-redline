@@ -1313,9 +1313,10 @@ function runsOn(state: EditorState, line: Line, pos: number): boolean {
  * one that ends its line, or one with the spaces after it. Safari's engine
  * breaks the line at one. So with the line's own break after it the page has
  * an empty row there, which a line of its own in the editor has not, and the
- * spaces after one start a row, where the page draws none.
+ * spaces after one start a row, where the page draws none. (Not `$` for the
+ * line's end: to it a separator is one too.)
  */
-const SEPARATOR = /\u2028(?:(?=[ \t]*$)|([ \t]+))/gm;
+const SEPARATOR = /\u2028(?:(?=[ \t]*(?![^\n]))|([ \t]+))/g;
 const separators = new WeakMap<Text, { at: number; to: number }[]>();
 
 /** The separators of `doc` that need drawing: `to` is the end of the spaces

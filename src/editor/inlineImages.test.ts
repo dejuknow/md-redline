@@ -459,6 +459,8 @@ describe('images in a line', () => {
     expect(rows('One\u2028\ntwo\u2028\nthree\u2028')).toBe(2);
     expect(rows('Mid\u2028dle\ntwo')).toBe(0);
     expect(rows('Mid\u2028 dle\ntwo')).toBe(0);
+    expect(rows('Mid\u2028\u2028dle\u2028 \u2028 end\ntwo')).toBe(0);
+    expect(rows('One\u2028\u2028\ntwo')).toBe(1);
     // Joined to the next line, there is no break after it.
     expect(rows('One\u2028\ntwo', false)).toBe(0);
   });
