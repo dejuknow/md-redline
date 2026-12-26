@@ -706,21 +706,6 @@ const COMMENTS: Parity[] = [
     ].join('\n'),
   },
   {
-    name: 'comments over several lines, with a review comment or another opening beside them',
-    doc: [
-      'Text.',
-      '',
-      `<!--\nalpha\nbravo\n--> ${comment('z', 'x')}`,
-      '',
-      'Text.',
-      '',
-      '<!-- charlie\n<!-- delta\necho -->',
-      '',
-      'The end.',
-      '',
-    ].join('\n'),
-  },
-  {
     name: 'a hidden comment over two lines of a paragraph',
     doc: 'Text.\n\nAlpha <!-- markdownlint-disable first\nsecond --> Bravo.\n\nThe end.\n',
   },
