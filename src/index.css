@@ -2519,6 +2519,9 @@ body {
 .mdr-live-editor .cm-md-block-image.cm-md-image-flush-top img { margin-top: 0; }
 .mdr-live-editor img.cm-md-image-flush-bottom,
 .mdr-live-editor .cm-md-block-image.cm-md-image-flush-bottom img { margin-bottom: 0; }
+/* The alt text of one that did not load takes the hanging indent of a list's
+   line, which would start it under the icon. */
+.mdr-live-editor img.cm-md-image { text-indent: 0; }
 /* One that opens a list item, with the marker beside it (imageLayout): the
    marker takes no row, so its nesting is a margin of its own. */
 .mdr-live-editor .cm-line.cm-md-li-image > .cm-md-indent { display: none; }
