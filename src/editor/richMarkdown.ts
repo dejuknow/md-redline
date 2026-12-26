@@ -31,6 +31,7 @@ import { deleteSoftBreak, joinedLines } from './softBreaks';
 import {
   ImageWidget,
   imageEdgeFlush,
+  imageLayout,
   imageHtml,
   imageSpan,
   isReferenceImage,
@@ -1251,7 +1252,7 @@ class BreakWidget extends WidgetType {
     const s = document.createElement('span');
     s.append(document.createElement('br'));
     // With nothing after it a break makes no row: something to put on it.
-    if (this.atEnd) s.append('\u200b');
+    if (this.atEnd) s.className = 'cm-md-empty-row';
     return s;
   }
   eq(other: BreakWidget) {
@@ -1485,6 +1486,15 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
   const imageEdges: ImageEdge[] = [];
   // The hidden spaces after drawn images.
   const imageGaps: Span[] = [];
+  let joined: Set<number> | null = null;
+  // The lines of text the page's markers go to, past the image an item opens
+  // with.
+  const markerLines = new Set<number>();
+  // The last line that ends in an image and a break (imageBreak).
+  let brokenLine = 0;
+  // Where the paragraphs start and end that a curly quote opens and closes.
+  const quoteOpens = new Set<number>();
+  const quoteCloses = new Set<number>();
   const addBlockMark = (mark: BlockMark) => blockMarks.push(mark);
   // The single space after a block marker is the gutter's job: hidden, and
   // atomic so the caret steps from the content straight onto the marker.
@@ -1871,6 +1881,8 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             }
             if (!loose || !paras.length) return;
             const open = paras[0];
+            quoteOpens.add(open.from);
+            quoteCloses.add(paras[paras.length - 1].to);
             const o = glyphRange(state, concealed, open, state.doc.lineAt(open.from).to, false);
             if (o.from < o.to)
               decos.push(Decoration.mark({ class: 'cm-md-quote-open' }).range(o.from, o.to));
@@ -2010,25 +2022,55 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
             const link = badgeLink(state, node);
             if (link && !revealed.has(spanKey({ from: link.from, to: link.to, name: link.name })))
               run = link;
-            // At the top or bottom edge of a top-level block, the gap
-            // beside the block takes over the image's margin there.
+            // At the top or bottom edge of a block, the gap beside the
+            // block takes over the image's margin there.
             let flush = { top: false, bottom: false };
             const block = name === 'HTMLBlock' ? node : (run === span ? node : link!).parent;
-            if (block && block.parent?.name === 'Document') {
+            if (block) {
               const edge = blockImageEdge(state, block, run);
               if (edge) {
+                // A quote's curly quote is text before its first image, or
+                // after its last: a row of its own on the page.
+                if (edge.top && quoteOpens.has(block.from)) {
+                  decos.push(quoteGlyph('open').range(run.from));
+                  edge.top = false;
+                }
+                if (edge.bottom && quoteCloses.has(block.to)) {
+                  decos.push(quoteGlyph('close').range(run.to));
+                  edge.bottom = false;
+                }
                 const first = state.doc.lineAt(block.from).number;
                 const last = state.doc.lineAt(block.to).number;
-                flush = imageEdgeFlush(state, first, last, edge.top, edge.bottom);
+                if (edge.top && block.prevSibling?.name === 'ListMark') {
+                  // In a loose item the page's marker goes to the first line
+                  // of text there is, in a later block, which grows by it as
+                  // the line of any loose item does.
+                  const later = lists.items.get(first)?.loose ? laterText(block) : null;
+                  if (later?.name === 'Paragraph')
+                    markerLines.add(state.doc.lineAt(later.from).from);
+                  if (run === span && !later && imageLayout().markerRow) edge.top = false;
+                  else addLineClass(state.doc.line(first).from, 'cm-md-li-image');
+                }
+                flush = imageEdgeFlush(state, block, edge.top, edge.bottom);
                 const margin = imageMargin(block.name);
                 // An HTML block that is only an image is the image itself
                 // on the page, a block with its own margins (blockMargins).
-                if (name === 'HTMLBlock') addLineClass(n.from, 'cm-md-html-image');
+                if (name === 'HTMLBlock' && block.parent?.name === 'Document')
+                  addLineClass(n.from, 'cm-md-html-image');
                 else {
                   if (flush.top) imageEdges.push({ line: first, side: 'top', margin });
                   if (flush.bottom) imageEdges.push({ line: last, side: 'bottom', margin });
                 }
               }
+            }
+            if (run !== span && brokenLine) {
+              const line = state.doc.lineAt(run.from);
+              if (
+                line.number === brokenLine + 1 &&
+                /^[ \t>]*$/.test(state.sliceDoc(line.from, run.from)) &&
+                imageLayout().linkAfterBreak
+              )
+                flush.top = true;
             }
             const deco = Decoration.replace({
               widget: new ImageWidget(html, flush.top, flush.bottom),
@@ -2052,6 +2094,29 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
                 decos.push(space);
                 atomic.push(space);
                 imageGaps.push({ from: end, to: end + gap[0].length });
+              }
+              // A line break right after an image breaks a line that is
+              // empty by then, which the page gives its height.
+              const rest = state.sliceDoc(end, line.to).replace(MARKER_ANYWHERE, '');
+              const joins = (joined ??= joinedLines(state)).has(line.number + 1);
+              // The space a joined one draws would open the row after the
+              // image instead (index.css hides it).
+              if (joins && isBlank(rest)) {
+                const next = state.doc.line(line.number + 1);
+                const prefix = /^[ \t>]*/.exec(next.text)![0].length;
+                decos.push(afterImage.range(end, next.from + prefix));
+              }
+              if (
+                (/^[ \t]*\\?$/.test(rest) ||
+                  // (With line breaks kept, the tag draws the row: breakAt.)
+                  (/^[ \t]*<br\s*\/?>[ \t]*$/i.test(rest) &&
+                    !state.facet(richContext).keepLineBreaks)) &&
+                /^(Paragraph|Task|SetextHeading\d)$/.test(block?.name ?? '') &&
+                line.to < blockTextEnd(state, block!) &&
+                !joins
+              ) {
+                decos.push(imageBreak.range(line.to));
+                brokenLine = line.number;
               }
             }
             return false;
@@ -2333,10 +2398,14 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
     onActiveLine,
   );
 
+  for (const pos of markerLines)
+    if (!inReplaced(pos))
+      decos.push(Decoration.widget({ widget: new LooseItemStrut(), side: -1 }).range(pos));
   for (const [pos, classes] of lineDecos) {
     if (inReplaced(pos)) continue;
     if (
       classes.includes('cm-md-li') &&
+      !classes.includes('cm-md-li-image') &&
       (classes.includes('cm-md-li-loose') ||
         classes.includes('cm-md-quote-at-mark') ||
         classes.some((c) => /^cm-md-h[1-4]$/.test(c)))
@@ -2589,7 +2658,64 @@ function imageMargin(block: string): string {
   return `calc(2 * ${P})`;
 }
 
-/** An image at the top or bottom edge of a top-level block, on that block's
+/** Where a block's text ends: a setext heading's underline is none of it. */
+function blockTextEnd(state: EditorState, block: SyntaxNode): number {
+  return block.name.startsWith('Setext') ? state.doc.lineAt(block.to).from - 1 : block.to;
+}
+
+/** The first block after `block`, in its list item, that has a line of text
+ *  for the item's marker: not another image alone, nor a table, which ends the
+ *  search. */
+function laterText(block: SyntaxNode): SyntaxNode | null {
+  for (let n = block.nextSibling; n && n.name !== 'Table'; n = n.nextSibling) {
+    const image = n.name === 'Paragraph' && n.firstChild?.name === 'Image' ? n.firstChild : null;
+    if (n.name !== 'QuoteMark' && !(image?.from === n.from && image.to === n.to)) return n;
+  }
+  return null;
+}
+
+/** A quote's curly quote beside an image, which has no text to hold it. */
+class QuoteGlyphWidget extends WidgetType {
+  readonly side: 'open' | 'close';
+  constructor(side: 'open' | 'close') {
+    super();
+    this.side = side;
+  }
+  eq(other: QuoteGlyphWidget) {
+    return other.side === this.side;
+  }
+  toDOM() {
+    const glyph = document.createElement('span');
+    glyph.className = `cm-md-quote-${this.side}`;
+    glyph.setAttribute('aria-hidden', 'true');
+    return glyph;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+const quoteGlyph = (side: 'open' | 'close') =>
+  Decoration.widget({ widget: new QuoteGlyphWidget(side), side: side === 'open' ? -1 : 1 });
+
+/** The empty line a break right after an image makes on the page. */
+class ImageBreakWidget extends WidgetType {
+  eq() {
+    return true;
+  }
+  toDOM() {
+    const row = document.createElement('span');
+    row.className = 'cm-md-empty-row';
+    row.setAttribute('aria-hidden', 'true');
+    return row;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+const afterImage = Decoration.mark({ class: 'cm-md-after-image', inclusive: true });
+const imageBreak = Decoration.widget({ widget: new ImageBreakWidget(), side: 1 });
+
+/** An image at the top or bottom edge of a block, on that block's
  *  first or last line, whose margin the gap beside the block takes over. */
 interface ImageEdge {
   line: number;
@@ -2608,7 +2734,7 @@ function blockImageEdge(
   run: Span,
 ): { top: boolean; bottom: boolean } | null {
   if (block.name === 'HTMLBlock') return { top: true, bottom: true };
-  if (!/^(Paragraph|ATXHeading\d|SetextHeading\d)$/.test(block.name)) return null;
+  if (!/^(Paragraph|Task|ATXHeading\d|SetextHeading\d)$/.test(block.name)) return null;
   let start = block.from;
   // A heading's text starts past its hashes and the space after them.
   const hashes = block.name.startsWith('ATX') ? block.getChild('HeaderMark') : null;
@@ -2616,9 +2742,7 @@ function blockImageEdge(
     start = hashes.to;
     while (/[ \t]/.test(state.sliceDoc(start, start + 1))) start++;
   }
-  // A setext heading's underline is not its text.
-  const textEnd = block.name.startsWith('Setext') ? state.doc.lineAt(block.to).from - 1 : block.to;
-  let end = textEnd;
+  let end = blockTextEnd(state, block);
   while (end > start && /\s/.test(state.sliceDoc(end - 1, end))) end--;
   return { top: run.from === start, bottom: run.to === end };
 }
@@ -2652,6 +2776,7 @@ const ITEM_GAP = `calc(0.5 * ${P})`;
 function widest(gaps: string[]): string {
   const ranked = [ITEM_GAP, NEST_GAP, S('text')];
   const all = [...new Set(gaps)];
+  if (all.length === 1) return all[0];
   if (all.every((g) => ranked.includes(g)))
     return ranked[Math.max(...all.map((g) => ranked.indexOf(g)))];
   return `max(${all.join(', ')})`;
@@ -2840,27 +2965,29 @@ function edgeExtra(k: LineKind, classes: readonly string[], side: 'top' | 'botto
  * them (adjacent margins collapse, so the larger one), less what the two
  * edge lines already draw. Null leaves the blank line at its default, a
  * paragraph gap: next to raw HTML, an edge of the document or
- * another blank line.
+ * another blank line. `images` are the margins of the images at the two
+ * blocks' edges, which the gap takes over (ImageEdge): on the page they
+ * collapse with the blocks' own.
  */
 function blankGap(
   prev: LineKind,
   prevClasses: readonly string[],
   next: LineKind,
   nextClasses: readonly string[],
+  images: readonly string[],
 ): string | null {
   // Between two items the blank line is the whole gap between them; the
   // item below it adds none (see addContextClasses), but for the room a
   // hidden fence keeps.
   const items = listGap(prev, next);
-  if (items)
+  if (items) {
+    const gap = widest([items, ...images]);
     return next.t === 'li' && next.opensCode
-      ? `max(0px, calc(${items} - ${edgeExtra(next, nextClasses, 'top')}))`
-      : items;
+      ? `max(0px, calc(${gap} - ${edgeExtra(next, nextClasses, 'top')}))`
+      : gap;
+  }
   const above = blockMargins(prev);
   const below = blockMargins(next);
-  // The margins of images at the blocks' edges, which the gap takes over:
-  // they collapse with the blocks' own on the page.
-  const images = imageMargins(prev, next);
   if (!above || !below) return images.length ? `max(${[S('text'), ...images].join(', ')})` : null;
   const top = topMarginAfter(prev, next, below.top);
   // The flush class is added to the heading after this line is read.
@@ -2869,12 +2996,6 @@ function blankGap(
   const extraBelow = flush ? '0px' : edgeExtra(next, nextClasses, 'top');
   const gap = [above.bottom, top, ...images].join(', ');
   return `max(0px, calc(max(${gap}) - ${extraAbove} - ${extraBelow}))`;
-}
-
-/** The margins of the images at the bottom of `prev` and the top of `next`
- *  that the gap between them takes over. */
-function imageMargins(prev: LineKind, next: LineKind): string[] {
-  return [prev.imgBottom, next.imgTop].filter((m): m is string => !!m);
 }
 
 /**
@@ -2893,6 +3014,7 @@ function tightGap(
   prevClasses: readonly string[],
   next: LineKind,
   nextClasses: readonly string[],
+  images: readonly string[],
 ): { side: 'above' | 'below'; style: string } | null {
   // Text straight before a list has its own class (cm-md-li-after-text), and
   // two items' lines are spaced by theirs.
@@ -2918,7 +3040,7 @@ function tightGap(
   const above = blockMargins(prev);
   const below = blockMargins(next);
   if (!above || !below) return null;
-  const gap = `max(${above.bottom}, ${topMarginAfter(prev, next, below.top)})`;
+  const gap = `max(${[above.bottom, topMarginAfter(prev, next, below.top), ...images].join(', ')})`;
   const flush = dropsNextMargin(prev) && ((next.t === 'h' && next.level >= 3) || next.t === 'hr');
   const extraBelow = flush ? '0px' : edgeExtra(next, nextClasses, 'top');
   const rest = `max(0px, calc(${gap} - ${extraBelow}))`;
@@ -2952,6 +3074,8 @@ function tightGap(
   if (prev.t === 'comment') return { side: 'above', style: `padding-bottom: ${rest}` };
   // Code in a quote draws nothing outside its slab.
   if (prev.t === 'code' && quoted) return gapAbove(next, nextClasses, gap, quoted);
+  // An image that is a block of its own takes no padding.
+  if (prev.t === 'image') return gapAbove(next, nextClasses, gap, quoted);
   return null;
 }
 
@@ -2996,11 +3120,8 @@ function fenceEdge(
     : border;
 }
 
-/** What a line is, as far as the spacing between blocks is concerned, and
- *  the margin of an image at its block's top or bottom edge that the gap
- *  there takes over (ImageEdge). */
-type LineKind = BlockKind & { imgTop?: string; imgBottom?: string };
-type BlockKind =
+/** What a line is, as far as the spacing between blocks is concerned. */
+type LineKind =
   | { t: 'edge' }
   | { t: 'h'; level: number }
   | {
@@ -3028,7 +3149,7 @@ type BlockKind =
     }
   /** A quote's line. `inner` is what it holds when that is not a paragraph
    *  and its margins may be the wider; `nested` for a quote in a quote. */
-  | { t: 'quote'; inner?: BlockKind; nested?: boolean }
+  | { t: 'quote'; inner?: LineKind; nested?: boolean }
   /** A line of a top-level HTML comment: `pre` when its body spans lines,
    *  `first` on the line it opens on, which tells two adjacent ones apart. */
   | { t: 'comment'; pre: boolean; first: boolean }
@@ -3350,12 +3471,15 @@ function addContextClasses(
   for (const r of replaced) {
     if (r.kind !== 'image') continue;
     // A paragraph that is only an image (blockWidgets.ts): its margins.
+    const block = syntaxTree(state).topNode.childAfter(r.from);
+    if (!block) continue;
+    const flush = imageEdgeFlush(state, block, true, true);
     const first = doc.lineAt(r.from).number;
     const last = doc.lineAt(Math.max(r.from, r.to - 1)).number;
-    const flush = imageEdgeFlush(state, first, last, true, true);
     if (flush.top) imgTop.set(first, imageMargin('Paragraph'));
     if (flush.bottom) imgBottom.set(visualLast(last), imageMargin('Paragraph'));
   }
+  const hasImages = imgTop.size > 0 || imgBottom.size > 0;
   // The lines around a hidden comment's own (cm-md-hidden-line) outside a
   // quote (quoteGapLines spaces those): the reading view drops the comment,
   // so it and the blank and marker lines beside it are one space between the
@@ -3437,11 +3561,8 @@ function addContextClasses(
     const cached = kinds.get(n);
     if (cached) return cached;
     const kind = baseKindOf(n);
-    const top = imgTop.get(n);
-    const bottom = imgBottom.get(n);
-    const out = top || bottom ? { ...kind, imgTop: top, imgBottom: bottom } : kind;
-    kinds.set(n, out);
-    return out;
+    kinds.set(n, kind);
+    return kind;
   };
   const baseKindOf = (n: number): LineKind => {
     const run = hiddenRuns.get(n);
@@ -3554,6 +3675,25 @@ function addContextClasses(
     );
   };
 
+  // The image margins the gap between lines `up` and `down` takes over: the
+  // one at the bottom of the block that ends above it and the one at the top
+  // of the block that starts below, past what neither draws.
+  const gapImages = (up: number, down: number): string[] => {
+    if (!hasImages) return [];
+    const passed = (n: number) =>
+      n >= 1 &&
+      n <= doc.lines &&
+      (hiddenRuns.has(n) ||
+        MARKER_GONE_LINE.test(doc.line(n).text) ||
+        kindOf(n).t === 'blank' ||
+        classesAt(n).some((c) => /^cm-md-quote-(fold|gap)$/.test(c)));
+    while (passed(up)) up--;
+    while (passed(down)) down++;
+    return [up < 1 ? undefined : imgBottom.get(visualLast(up)), imgTop.get(down)].filter(
+      (m): m is string => !!m,
+    );
+  };
+
   // The block above a run of blank lines, which draws as one.
   const aboveBlanks = (prev: { n: number; kind: LineKind }) => {
     while (prev.kind.t === 'blank') prev = step(prev.n, -1);
@@ -3582,6 +3722,12 @@ function addContextClasses(
       const line = doc.line(n);
       const k = kindOf(n);
       if (hiddenRuns.get(n) === 'fold') addLineClass(line.from, 'cm-md-hidden-fold');
+      // The gap between two of a quote's paragraphs (quoteGapLines).
+      const quoteGap = classesAt(n).find((c) => /^cm-md-quote-(gap|tight)/.test(c));
+      if (quoteGap && hasImages) {
+        const images = gapImages(n - 1, quoteGap === 'cm-md-quote-gap' ? n + 1 : n);
+        if (images.length) addLineStyle(line.from, `--mdr-image-gap: ${widest(images)}`);
+      }
       if (quoteBlanks.get(n) === 'fold') addLineClass(line.from, 'cm-md-quote-fold');
       if (k.t !== 'blank' && k.t !== 'marker') {
         // Two blocks with no blank line between them (a heading straight
@@ -3595,6 +3741,7 @@ function addContextClasses(
           classesAt(prev.n),
           both ? insideQuote(n, k) : k,
           classesAt(n),
+          gapImages(n - 1, n),
         );
         // An item's text may end on a later line than the one it starts on.
         let last = prev.kind.t === 'li' ? n - 1 : prev.n;
@@ -3643,16 +3790,16 @@ function addContextClasses(
             };
         }
         // A second paragraph in an item: the paragraphs' margins.
+        const images = gapImages(n - 1, end + 1);
         const gap =
           prev.kind.t === 'li' && item !== undefined
-            ? prev.kind.opensQuote
-              ? S('quote')
-              : itemParagraph(prev.kind)
+            ? widest([prev.kind.opensQuote ? S('quote') : itemParagraph(prev.kind), ...images])
             : blankGap(
                 prev.kind,
                 lineDecos.get(doc.line(Math.max(prev.n, 1)).from) ?? [],
                 next.kind,
                 lineDecos.get(doc.line(Math.min(next.n, doc.lines)).from) ?? [],
+                images,
               );
         if (gap) addLineStyle(line.from, `--mdr-gap: ${gap}`);
       } else if (k.t === 'h' && k.level === 2) {
@@ -3683,7 +3830,10 @@ function addContextClasses(
           addLineClass(line.from, 'cm-md-quote-first');
           // The page's first block loses its margin, not its text's.
           if (prev.kind.t === 'edge')
-            addLineStyle(line.from, `--mdr-quote-top: ${blockMargins(inner)?.top ?? S('text')}`);
+            addLineStyle(
+              line.from,
+              `--mdr-quote-top: ${widest([blockMargins(inner)?.top ?? S('text'), ...gapImages(n - 1, n)])}`,
+            );
         }
         if (last) addLineClass(line.from, 'cm-md-quote-last');
         if (drawnRule(inner, classesAt(n))) {
@@ -3733,8 +3883,10 @@ function addContextClasses(
         // The quote or fence nested in the item above, straight above this
         // one, has its own gap already (tightGap).
         const underBlock = prev.t !== 'li' && prev.t !== 'text' && prev.t !== 'blank' && !docTop;
+        const images = prev.t === 'blank' ? [] : gapImages(n - 1, n);
         if (
           (k.loose ||
+            images.length > 0 ||
             k.h ||
             k.opensQuote ||
             k.opensCode ||
@@ -3744,7 +3896,7 @@ function addContextClasses(
             newList) &&
           !(underBlock && !quoteTop)
         ) {
-          const gap =
+          const own =
             (newList
               ? widest([
                   k.depth === 0 ? S('text') : NEST_GAP,
@@ -3761,6 +3913,7 @@ function addContextClasses(
                     ? S('text')
                     : widest([ITEM_GAP, itemEdge(k, 'top', false)])
                   : null);
+          const gap = own && images.length ? widest([own, ...images]) : own;
           // The quote's rule starts at its first line's text.
           if (quoteTop)
             addLineStyle(

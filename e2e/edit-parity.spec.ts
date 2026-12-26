@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { drawnDifferences, drawnPage } from './helpers/edit-parity';
@@ -14,7 +14,9 @@ import { clearPersistedPreferences, resetTestAppState } from './helpers/test-sta
 
 // Wiped with the test home before each run, and inside the folder the server
 // may read.
-const DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '.playwright-home', 'parity');
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURES = resolve(HERE, 'fixtures', 'edit-images');
+const DIR = resolve(HERE, '..', '.playwright-home', 'parity');
 const DOC = resolve(DIR, 'doc.md');
 
 interface ParityCase {
@@ -29,7 +31,11 @@ interface ParityCase {
 const pencil = (page: Page) => page.getByTestId('live-edit-toggle');
 const editor = (page: Page) => page.locator('[data-live-editor] .cm-content');
 
-test.beforeAll(() => mkdirSync(DIR, { recursive: true }));
+test.beforeAll(() => {
+  mkdirSync(DIR, { recursive: true });
+  for (const name of ['photo.png', 'badge.png'])
+    copyFileSync(resolve(FIXTURES, name), resolve(DIR, name));
+});
 test.afterAll(() => clearPersistedPreferences());
 
 async function openForReading(page: Page, { doc, theme }: ParityCase) {
@@ -333,7 +339,77 @@ const STRUCTURE: ParityCase[] = [
   },
 ];
 
-for (const group of [TEXT_STYLES, CHARACTERS, HTML_IN_TEXT, STRUCTURE])
+const IMAGES: ParityCase[] = [false, true].flatMap((keepLineBreaks) => {
+  const settings = { keepLineBreaks };
+  const breaks = keepLineBreaks ? 'with line breaks kept' : 'with lines joined';
+  return [
+    {
+      name: `images above captions and on lines of their own, ${breaks}`,
+      settings,
+      doc: [
+        '![one](photo.png)',
+        'A caption.',
+        '',
+        '[![one](badge.png)](https://example.com)',
+        '[![two](badge.png)](https://example.com)',
+        '',
+        '![one](badge.png)  ',
+        '![two](badge.png)',
+        '*Another caption.*',
+        '',
+        'Text ![one](badge.png)<br>',
+        'after a tag.',
+        '',
+        '![one](photo.png)',
+        '## A heading',
+        '![two](photo.png)',
+        '- a list',
+        '',
+        'The end.',
+        '',
+      ].join('\n'),
+    },
+    {
+      name: `images in lists and quotes, ${breaks}`,
+      settings,
+      doc: [
+        '- ![one](photo.png)',
+        '- two',
+        '',
+        'Text.',
+        '',
+        '1. Open it.',
+        '   ![one](photo.png)',
+        '2. Close it. ![one](badge.png)',
+        '   - ![one](photo.png)',
+        '   - nested',
+        '3. Done.',
+        '',
+        '- Loose.',
+        '',
+        '  ![one](photo.png)',
+        '',
+        '- ![one](photo.png)',
+        '',
+        '  After it.',
+        '',
+        '> ![one](photo.png)',
+        '>',
+        '> Text.',
+        '>',
+        '> ![one](badge.png)',
+        '> A caption.',
+        '',
+        '> ![one](photo.png)',
+        '',
+        'The end.',
+        '',
+      ].join('\n'),
+    },
+  ];
+});
+
+for (const group of [TEXT_STYLES, CHARACTERS, HTML_IN_TEXT, STRUCTURE, IMAGES])
   for (const parity of group)
     test(`${parity.name}: both views draw the same page`, async ({ page, browserName }) => {
       for (const proseSize of ['small', 'default', 'large'] as const) {
@@ -397,6 +473,28 @@ test('the arrow keys reach an item that holds only a list', async ({ page }) => 
   await page.keyboard.press('End');
   await page.keyboard.type('!');
   await expect(lines.nth(4)).toContainText('inner!');
+});
+
+// An image's margin has to be height the editor knows of (index.css).
+test('a click on a picture in a list, and below it, goes where it is', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true, keepLineBreaks: true });
+  await openForReading(page, {
+    name: '',
+    doc: 'Text.\n\n- item\n  ![one](badge.png)\n- two\n  ![two](badge.png)\n- three\n\nThe end.\n',
+  });
+  await openForEditing(page);
+  const lines = editor(page).locator('.cm-line');
+  const box = (await editor(page).locator('img[alt="two"]').boundingBox())!;
+  await page.mouse.click(box.x + box.width - 3, box.y + box.height / 2);
+  await expect(lines.nth(5)).toHaveText('![two](badge.png)');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' here');
+  await expect(lines.nth(5)).toContainText('here');
+  await expect
+    .poll(() => readFileSync(DOC, 'utf8'))
+    .toBe(
+      'Text.\n\n- item\n  ![one](badge.png)\n- two\n  ![two](badge.png) here\n- three\n\nThe end.\n',
+    );
 });
 
 test('a table in a list item is edited in its grid and stays in the item', async ({ page }) => {

@@ -434,6 +434,41 @@ describe('images in a line', () => {
     v.destroy();
   });
 
+  it('draws the row a break leaves after an image, as no text of its own', () => {
+    const rows = (doc: string) => {
+      const v = make(doc);
+      const n = v.contentDOM.querySelectorAll('.cm-md-empty-row').length;
+      const text = v.contentDOM.textContent;
+      v.destroy();
+      return [n, text];
+    };
+    expect(rows('![a](x.png)\\\nCaption.')).toEqual([1, 'Caption.']);
+    expect(rows('Text ![a](x.png)\\\nCaption.')[0]).toBe(1);
+    expect(rows('![a](x.png) text  \nCaption.')[0]).toBe(0);
+    expect(rows('Text  \n![a](x.png)\n\nEnd.')[0]).toBe(0);
+  });
+
+  it('gives a quote that opens or closes with an image its curly quotes', () => {
+    const v = make('> ![a](x.png)\n>\n> Text ![b](x.png)\n\nEnd.');
+    const [first, , last] = v.contentDOM.querySelectorAll('.cm-line');
+    expect(first.querySelector('.cm-md-quote-open + img')).toBeTruthy();
+    expect(last.querySelector('.cm-md-quote-close')).toBeTruthy();
+    v.destroy();
+  });
+
+  it('draws an image in a list item in its line, its margin in the gap below', () => {
+    const v = make('- one\n\n  ![a](x.png)\n- ![b](x.png)\n- two\n\nEnd.');
+    const lines = v.contentDOM.querySelectorAll<HTMLElement>('.cm-line');
+    const flush = (n: number) =>
+      [...lines[n].querySelector('img.cm-md-image')!.classList].filter((c) => /flush/.test(c));
+    expect(flush(2)).toEqual(['cm-md-image-flush-top', 'cm-md-image-flush-bottom']);
+    expect(flush(3)).toEqual(['cm-md-image-flush-top', 'cm-md-image-flush-bottom']);
+    expect(lines[3].classList).toContain('cm-md-li-image');
+    for (const n of [1, 3, 4])
+      expect(lines[n].getAttribute('style')).toContain('calc(2 * var(--mdr-prose))');
+    v.destroy();
+  });
+
   it('a selection that ends where an image starts leaves it drawn', () => {
     const doc = 'Intro line\n![a](a.png) text';
     const v = make(doc);
