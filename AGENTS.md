@@ -74,6 +74,9 @@ while it lacks a type or an audience and clears the mark once both are set.
 `changed-specs`) to pass before a PR merges, without requiring the branch to
 be up to date.
 Admins are exempt, so the release script can push its version commit.
+`checks` only reports whether `static` (format, lint, build, eval fixtures)
+and both halves of the Chromium suite (`e2e`, split with `--shard`) passed, so
+look in those jobs for a failure.
 
 - **Flaky tests are bugs.** The full e2e run keeps one Playwright retry, and
   `scripts/flaky-e2e.mjs` lists every test that passed only on that retry as a
@@ -90,8 +93,11 @@ Admins are exempt, so the release script can push its version commit.
   let each merge's run on main finish before the next one. A red main gets a
   fix or a revert before anything else merges.
 - **Runner failures are not test failures.** A job GitHub could not give a
-  runner ("not acquired by Runner", common on macOS) runs no steps. Rerun the
-  failed jobs.
+  runner ("not acquired by Runner", common on macOS) runs no steps. When that
+  is a run's only problem, `rerun-no-runner.yml` reruns those jobs, up to four
+  times, once the run ends: expect the run to show as failed and then start
+  again. Rerun them yourself only after the fourth, or when a job that ran
+  failed too and turned out to be a known flake.
 
 ## High-value files
 

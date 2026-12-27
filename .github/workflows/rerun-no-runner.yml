@@ -1,0 +1,96 @@
+name: Rerun jobs that got no runner
+
+# GitHub often has no macOS machine free. After 15 minutes it cancels the job
+# with "The job was not acquired by Runner of type hosted even after multiple
+# attempts": no step ran, so nothing was tested. This reruns those jobs once
+# the CI run ends, which is the earliest GitHub allows it.
+#
+# It acts only when every job that did not pass is one of those. A run with a
+# real failure, a timeout or a hand-cancelled job is left for a person.
+#
+# workflow_run takes this file from main and runs it with a write token, for
+# fork PRs too. So it checks out nothing and runs no code from the PR.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write # rerun the jobs
+  checks: read # a job's annotations, where the "not acquired" message is
+  pull-requests: read # whether the PR is still open
+
+jobs:
+  rerun:
+    # Four reruns at most. Each waits up to 15 minutes for a machine, so they
+    # space themselves out.
+    if: >-
+      github.event.workflow_run.run_attempt < 5 &&
+      (github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Rerun if a missing runner is the only problem
+        # This job's check lands on main's latest commit, where the release
+        # script wants every check green. The CI run it failed to rerun stays
+        # red, so nothing is hidden.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+        run: |
+          # A newer push has its own run. Don't take machines from it. Forks can
+          # share a branch name, so compare the repository too.
+          newest=$(gh api --method GET "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -F per_page=100 \
+            --jq '[.workflow_runs[] | select(.head_repository.full_name == env.HEAD_REPO)][0].id')
+          if [ "$newest" != "$RUN" ]; then
+            echo "Run $RUN was replaced by run $newest. Nothing to do."
+            exit 0
+          fi
+
+          if [ "$EVENT" = pull_request ]; then
+            open=$(gh api --method GET "repos/$GH_REPO/pulls" \
+              -f state=open -f head="$HEAD_OWNER:$BRANCH" --jq length)
+            if [ "$open" = 0 ]; then
+              echo "The PR is closed. Nothing to do."
+              exit 0
+            fi
+          fi
+
+          # `checks` only repeats the result of the jobs it needs, and reruns
+          # with them, so it counts here only when it got no runner itself.
+          jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+                  | select(.name != "checks" or (.steps | length) == 0)
+                  | "\(.id) \(.conclusion) \(.steps | length) \(.name)"')
+          if [ -z "$jobs" ]; then
+            echo "No job failed. Nothing to do."
+            exit 0
+          fi
+
+          while read -r id conclusion steps name; do
+            notes=$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')
+            if [ "$conclusion" != cancelled ] || [ "$steps" != 0 ] ||
+              [[ "$notes" != *"not acquired by Runner"* ]]; then
+              echo "'$name' ended as $conclusion for another reason. Leaving the run as it is."
+              exit 0
+            fi
+            echo "'$name' got no runner."
+          done <<<"$jobs"
+
+          if ! gh run rerun "$RUN" --failed; then
+            # Someone may have rerun it by hand a moment earlier.
+            now=$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .run_attempt)
+            [ "$now" -gt "$ATTEMPT" ] || exit 1
+            echo "Run $RUN is already on attempt $now."
+          fi
