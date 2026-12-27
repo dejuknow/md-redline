@@ -103,11 +103,16 @@ jobs:
   # macOS, not Linux: the behaviours behind #228 and #229 (the word a
   # right-click selects, the mouseup a context menu swallows) are WebKit's
   # macOS editing behaviour, and Linux WebKit would pass without the fixes.
-  webkit:
+  #
+  # In two halves like `e2e`: on one machine it took 32 to 38 minutes. Not
+  # more, because GitHub is often short of macOS machines.
+  webkit-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: macos-latest
-    # The suite takes 20 to 25 minutes, and a slow macOS runner has needed
-    # more than 30.
-    timeout-minutes: 45
+    timeout-minutes: 35
 
     steps:
       - name: Check out repository
@@ -126,7 +131,7 @@ jobs:
         run: npx playwright install webkit
 
       - name: End-to-end tests (WebKit)
-        run: npx playwright test --project=webkit --reporter=dot,json
+        run: npx playwright test --project=webkit --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=dot,json
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: playwright-report/results.json
 
@@ -140,10 +145,26 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: webkit-test-results
+          name: webkit-test-results-${{ matrix.shard }}
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  # The required check for both WebKit halves, `always()` for the same reason
+  # as `checks`.
+  webkit:
+    if: always()
+    needs: webkit-e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Require both halves to have passed
+        env:
+          WEBKIT: ${{ needs.webkit-e2e.result }}
+        run: |
+          echo "webkit-e2e: $WEBKIT"
+          [ "$WEBKIT" = success ]
 
   # The e2e spec files a PR adds or changes, five times over with no retries,
   # on the Linux Chromium leg where flakes have shown up. Most flaky tests

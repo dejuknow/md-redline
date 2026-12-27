@@ -67,11 +67,12 @@ jobs:
             fi
           fi
 
-          # `checks` only repeats the result of the jobs it needs, and reruns
-          # with them, so it counts here only when it got no runner itself.
+          # `checks` and `webkit` only repeat the result of the jobs they need,
+          # and rerun with them, so they count here only when they got no
+          # runner themselves.
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
-                  | select(.name != "checks" or (.steps | length) == 0)
+                  | select((.name != "checks" and .name != "webkit") or (.steps | length) == 0)
                   | "\(.id) \(.conclusion) \(.steps | length) \(.name)"')
           if [ -z "$jobs" ]; then
             echo "No job failed. Nothing to do."
