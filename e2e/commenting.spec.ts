@@ -1,9 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { clickCardAction, clickReplyAction, getCard } from './helpers/comments';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
+import { removeDir } from './helpers/remove-dir';
 import { resetTestAppState } from './helpers/test-state';
 import { withMod } from './helpers/shortcuts';
 import { openCommentOptions, setRailDensity, switchView } from './helpers/strip';
@@ -34,12 +35,7 @@ test.beforeEach(async ({ page }, testInfo) => {
 });
 
 test.afterEach(async () => {
-  // maxRetries/retryDelay: the app persists the doc via an atomic write
-  // (temp file + rename under a lock), so a debounced save can land in
-  // fixtureDir between readdir and rmdir and raise ENOTEMPTY. Retrying lets
-  // the in-flight write settle before the directory is removed.
-  if (fixtureDir)
-    rmSync(fixtureDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  if (fixtureDir) await removeDir(fixtureDir);
 });
 
 /** Open the test fixture file and wait for it to render */
@@ -727,10 +723,10 @@ test.describe('Comment form placement', () => {
     // the value directly is the nearest Chromium gets: the text wraps while
     // React's value stays the same, so nothing that waits on it re-measures.
     // The box used to stay one line tall with the second line clipped.
-    const clipped = await textarea.evaluate(async (el: HTMLTextAreaElement) => {
+    // Measured at once: a re-render would put React's shorter value back.
+    const clipped = await textarea.evaluate((el: HTMLTextAreaElement) => {
       const oneLine = el.clientHeight;
       el.value = `${el.value} reliable enough to act on, and which ones are hours old`;
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       return { oneLine, now: el.clientHeight, content: el.scrollHeight };
     });
     expect(clipped.now).toBeGreaterThan(clipped.oneLine);
