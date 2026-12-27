@@ -1,8 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
+import { removeDir } from './helpers/remove-dir';
 import { resetTestAppState } from './helpers/test-state';
 import { addComment, commentsDrawer, openCommentsDrawer } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
@@ -39,7 +40,7 @@ test.beforeEach(async ({ page }, testInfo) => {
 });
 
 test.afterEach(async () => {
-  if (fixtureDir) rmSync(fixtureDir, { recursive: true, force: true });
+  if (fixtureDir) await removeDir(fixtureDir);
 });
 
 async function openFixture(page: Page) {
@@ -122,8 +123,8 @@ test.describe('Stranded focus requests route to the drawer', () => {
   // see the note at the top of agent-asks.spec.ts.
   const ASK_FIXTURE_DIR = resolve(__dirname, 'fixtures', 'comments-drawer-asks-tmp');
 
-  test.afterAll(() => {
-    rmSync(ASK_FIXTURE_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  test.afterAll(async () => {
+    await removeDir(ASK_FIXTURE_DIR);
   });
 
   test('raw view: jump to agent question opens the drawer and focuses the card', async ({

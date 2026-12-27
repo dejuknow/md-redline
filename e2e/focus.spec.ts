@@ -1,8 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
-import { rm } from 'fs/promises';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { removeDir } from './helpers/remove-dir';
 import { withMod } from './helpers/shortcuts';
 import { commentsDrawer, openCommentsDrawer, selectText } from './helpers/comments';
 import { clearPersistedPreferences, setPersistedSettings } from './helpers/test-state';
@@ -15,14 +15,6 @@ function makeFixtureDir(name: string): string {
   const dir = resolve(TEMP_FIXTURE_DIR, `${name}-${process.pid}-${Date.now()}`);
   mkdirSync(dir, { recursive: true });
   return dir;
-}
-
-// An answer picked last in a test is still being saved when the test ends, and
-// the save's temp file can land while the directory is being emptied
-// (ENOTEMPTY). Retrying lets that write finish first. Not rmSync: on Node 22
-// its retries don't empty the directory again, so they fail the same way.
-async function removeFixtures(dir: string) {
-  await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 async function abortAllSessions(
@@ -46,7 +38,7 @@ test.describe('Focus', () => {
   let fixtureDir = '';
   test.beforeAll(() => mkdirSync(TEMP_FIXTURE_DIR, { recursive: true }));
   test.afterAll(async () => {
-    await removeFixtures(TEMP_FIXTURE_DIR);
+    await removeDir(TEMP_FIXTURE_DIR);
     // The prefs file is shared across specs; leave it as the default.
     clearPersistedPreferences();
   });
@@ -56,7 +48,7 @@ test.describe('Focus', () => {
     await abortAllSessions(baseURL!, request);
   });
   test.afterEach(async () => {
-    if (fixtureDir) await removeFixtures(fixtureDir);
+    if (fixtureDir) await removeDir(fixtureDir);
     fixtureDir = '';
   });
 
@@ -1354,7 +1346,7 @@ test.describe('Focus beta gate', () => {
   let fixtureDir = '';
   test.afterAll(() => clearPersistedPreferences());
   test.afterEach(async () => {
-    if (fixtureDir) await removeFixtures(fixtureDir);
+    if (fixtureDir) await removeDir(fixtureDir);
     fixtureDir = '';
   });
 
