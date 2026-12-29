@@ -53,6 +53,43 @@ describe('minimalReplaces', () => {
       { from: replied.indexOf(',"replies'), to: replied.indexOf('} -->'), insert: '' },
     ]);
   });
+  it('takes an insertion for what it is beside a marker that changed too', () => {
+    const [bare, replied] = ['', ',"replies":[]'].map((r) => `<!-- @comment{"id":"1"${r}} -->`);
+    expect(minimalReplaces(`foobar bar tail${bare}`, `foo bar bar tail${replied}`)).toEqual([
+      { from: 3, to: 3, insert: ' ' },
+      { from: 15 + bare.indexOf('} -->'), to: 15 + bare.indexOf('} -->'), insert: ',"replies":[]' },
+    ]);
+  });
+  it('changes a marker by whole fields', () => {
+    const marker = (fields: string) => `a <!-- @comment{${fields}} -->b`;
+    const cur = marker('"id":"1","text":"A\\nB, \\"c\\"","resolved":false');
+    const at = (field: string) => ({
+      from: cur.indexOf(field),
+      to: cur.indexOf(field) + field.length,
+    });
+    expect(
+      minimalReplaces(cur, marker('"id":"1","text":"A\\"B, \\"c\\"","resolved":false')),
+    ).toEqual([{ ...at(',"text":"A\\nB, \\"c\\""'), insert: ',"text":"A\\"B, \\"c\\""' }]);
+    expect(
+      minimalReplaces(cur, marker('"id":"1","text":"A\\nB, \\"c\\"","resolved":true')),
+    ).toEqual([{ ...at(',"resolved":false'), insert: ',"resolved":true' }]);
+    // The first has no comma to go with it.
+    const turned = marker('"text":"A","id":"1"');
+    expect(minimalReplaces(cur, turned)).toEqual([
+      { from: 2, to: cur.length - 1, insert: turned.slice(2, -1) },
+    ]);
+  });
+  it('never cuts a marker in two, over several lines or beside another', () => {
+    const marker = (id: string) => `<!-- @comment{\n  "id": "${id}",\n  "text": "a"\n} -->`;
+    const [one, two] = [marker('1'), marker('2')];
+    expect(minimalReplaces(`on ${one}${two}word`, `on ${two}word`)).toEqual([
+      { from: 3, to: 3 + one.length, insert: '' },
+    ]);
+    // A text with the characters that stand for markers in it, and two of one comment.
+    const cur = `\ue000 ${one}x\ue001${one.replace('"a"', '"b"')}`;
+    const next = `\ue001 x${one}\ue000`;
+    expect(apply(cur, next)).toBe(next);
+  });
   it('leaves what lies between two changed places alone, on other lines or the same one', () => {
     expect(minimalReplaces('one\ntwo\nthree\nfour\n', 'ONE\ntwo\nthree\nFOUR\n')).toEqual([
       { from: 0, to: 3, insert: 'ONE' },
@@ -64,7 +101,12 @@ describe('minimalReplaces', () => {
     ]);
   });
   it('turns any text into any other', () => {
-    const words = ['a', 'b ', 'cc', '\n', '\n\n', ' ', 'd'];
+    const markers = ['"1"', '"2"', '"1","text":"a, \\"b"', '"2","replies":[{"id":"3"}],"text":""'];
+    const words = ['a', 'b ', 'cc', '\n', '\n\n', ' ', 'd'].concat(
+      markers.map((m) => `<!-- @comment{"id":${m}} -->`),
+      '<!-- @comment{"id":} -->',
+      '\ue000',
+    );
     let seed = 7;
     const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     const make = () => Array.from({ length: pick(14) }, () => words[pick(words.length)]).join('');

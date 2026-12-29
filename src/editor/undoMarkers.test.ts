@@ -151,6 +151,35 @@ describe('undo after the file changed on disk', () => {
     expect(replies()).toEqual([[]]);
   });
 
+  it('keeps a reworded comment whole both ways, whatever characters it has', () => {
+    const bodies = ['A\nB', 'A"B', 'A\\B', 'A\\"B', 'x --> y', '"b": {1}, [', 'true', '\ue000'];
+    for (const from of bodies) {
+      for (const to of bodies) {
+        open(editComment(DOC, 'c1', from));
+        type('email within', 'XX', 2);
+        fromDisk(editComment(text(), 'c1', to));
+        for (const step of [undo, redo, undo, redo]) {
+          step(view);
+          const typed = step === redo;
+          expect(clean()).toBe(typed ? BASE.replace('email', 'emXXail') : BASE);
+          expect(comments()).toMatchObject([
+            { id: 'c1', text: to, anchor: `verification em${typed ? 'XX' : ''}ail` },
+          ]);
+        }
+        view.destroy();
+      }
+    }
+  });
+
+  it('gives a typed word back when an agent has replied on the same line', () => {
+    open(note('foo bar tail\n', 'tail', 'c1'));
+    type(' bar', 'bar');
+    fromDisk(addReply(text(), 'c1', 'Yes.', 'Claude').replace('foobar', 'foo bar'));
+    undo(view);
+    expect(clean()).toBe('foo  bar tail\n');
+    expect(replies()).toEqual([['Yes.']]);
+  });
+
   it('does not bring back a comment deleted since', () => {
     open();
     cut('We send', 'The second');
@@ -243,6 +272,20 @@ describe('undo after the file changed on disk', () => {
     expect(comments()).toMatchObject([{ id: 'c1', anchor: 'welcome message' }]);
   });
 
+  it('leaves it on words an agent put it on that its marker cannot stand at', () => {
+    const inside = (block: string, was: string, now: string) => {
+      open(note(block, was, 'c1'));
+      type(was, 'XX', 2);
+      fromDisk(moveComment(text(), 'c1', now));
+      undo(view);
+      expect(clean()).toBe(block);
+      expect(comments()).toMatchObject([{ id: 'c1', anchor: now }]);
+    };
+    inside('---\ntitle: Launch\nowner: Support\n---\n\nText.\n', 'Launch', 'Support');
+    view.destroy();
+    inside('Text.\n\n```\nfirst line\nsecond line\n```\n', 'first line', 'second line');
+  });
+
   it('leaves it on the part of the words an agent put it on', () => {
     open();
     type('email within', 'XX', 2);
@@ -330,6 +373,22 @@ describe('undo after the file changed on disk', () => {
       expect(text().match(/<!-- @comment/g)).toHaveLength(2);
     });
 
+    it('does not give back the one an agent took out', () => {
+      for (const gone of [0, 1]) {
+        open(TWICE);
+        cut('We send', '- The first');
+        const both = [...text().matchAll(/<!-- @comment.*? -->/g)].map((m) => m[0]);
+        expect(both).toHaveLength(2);
+        fromDisk(text().replace(both[gone], ''));
+        undo(view);
+        const now = [...text().matchAll(/<!-- @comment.*? -->/g)].map((m) => m[0]);
+        expect(now).toEqual([both[1 - gone]]);
+        expect(text().indexOf(now[0]) < text().indexOf('The second')).toBe(gone === 1);
+        view.destroy();
+      }
+      open();
+    });
+
     it('gives back each with its own reply when an agent has replied on both', () => {
       open(TWICE);
       type('email within', 'XX', 2);
@@ -349,6 +408,16 @@ describe('undo after the file changed on disk', () => {
       expect(now[1]).toContain('Only on the second.');
       expect(now[1]).toContain('Two.');
     });
+  });
+
+  it('keeps the reply on a comment whatever its id is', () => {
+    open(note(BASE, 'verification email', '__proto__'));
+    type('email within', 'XX', 2);
+    agentReplies('__proto__');
+    switchView();
+    undo(view);
+    expect(clean()).toBe(BASE);
+    expect(replies()).toEqual([['The welcome one.']]);
   });
 
   it('takes back and gives again a marker typed by hand', () => {
