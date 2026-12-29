@@ -1439,74 +1439,86 @@ export function useTabs(options?: {
   }, [activeFilePath, sync, takeDisk, updateTab, refetchTab]);
 
   /**
-   * Retry from a failed reload's page notice. Unlike `reloadFile` it never
-   * replaces the tab's text: the read goes to the store like a watcher
-   * sighting, so a file that changed is taken in when nothing is unsaved and
-   * held beside the edits (the conflict choices) when something is. The error
-   * stays up until the read answers, so the notice does not blink out and back
-   * on a retry that fails again.
+   * Reads a loaded tab's file again behind the page, after a reload failed.
+   * Unlike `reloadFile` it never replaces the tab's text: the read goes to the
+   * store like a watcher sighting, so a file that changed is taken in when
+   * nothing is unsaved and held beside the edits (the conflict choices) when
+   * something is. The error stays up until the read answers, so the notice
+   * does not blink out and back on a retry that fails again. The tab keeps its
+   * text even when FileSync does not track it (rare): the read then only tells
+   * whether the server reads the file again.
    */
+  const rereadTab = useCallback(
+    async (path: string) => {
+      const key = findTabKey(tabDataRef.current, path) ?? path;
+      const instanceId = tabDataRef.current.get(key)?.instanceId;
+      const genOf = () =>
+        instanceId === undefined ? 0 : (reloadGenRef.current.get(instanceId) ?? 0);
+      const gen = genOf();
+      const startedAt = performance.now();
+      // A read that hangs would leave Retry spinning: give up like a failure.
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), RETRY_READ_TIMEOUT_MS);
+      const { version, accessDenied } = await readDisk(key, controller.signal)
+        .catch((): DiskRead => ({ version: null }))
+        .finally(() => clearTimeout(timer));
+      // A failed read leaves the error up. A tab closed meanwhile, or closed
+      // and opened again (a new instance, with its own load), is not this one;
+      // a Reload run meanwhile has the say. A newer error stays: observeDisk
+      // clears only one raised before this read started.
+      const tab = tabDataRef.current.get(key);
+      if (!tab || tab.instanceId !== instanceId) return;
+      if (genOf() !== gen) return;
+      if (!version) {
+        // The notice follows what this read ran into, a refused folder (Allow)
+        // or anything else (Retry), unless a newer failure is up or a read begun
+        // since got the file.
+        const errorKind = accessDenied ? 'access-denied' : 'generic';
+        const outrun = (goodReadRef.current.get(tab.instanceId) ?? -Infinity) > startedAt;
+        if (
+          !outrun &&
+          isReloadError(tab) &&
+          tab.errorKind !== errorKind &&
+          (tab.errorAt ?? -Infinity) < startedAt
+        ) {
+          updateTab(key, {
+            error: accessDenied ?? 'Failed to reload file',
+            errorKind,
+            errorAt: performance.now(),
+          });
+        }
+        return;
+      }
+      observeDisk(key, version, startedAt);
+    },
+    [readDisk, observeDisk, updateTab],
+  );
+
+  /** Retry from a failed reload's page notice. */
   const retryReload = useCallback(async () => {
     if (!activeFilePath) return;
-    const path = activeFilePath;
-    // A tab that never loaded has no text to keep: a first load again. One
-    // that loaded keeps its text even when FileSync does not track it (rare):
-    // the read below only tells whether the server reads it again.
-    if (!tabDataRef.current.get(path)?.lastSaved) {
-      // Bounded like the read below, so Retrying... always ends.
-      await Promise.race([
-        refetchTab(path, { keepError: true }),
-        new Promise<void>((resolve) => setTimeout(resolve, RETRY_READ_TIMEOUT_MS)),
-      ]);
+    if (tabDataRef.current.get(activeFilePath)?.lastSaved) {
+      await rereadTab(activeFilePath);
       return;
     }
-    const key = findTabKey(tabDataRef.current, path) ?? path;
-    const instanceId = tabDataRef.current.get(key)?.instanceId;
-    const genOf = () =>
-      instanceId === undefined ? 0 : (reloadGenRef.current.get(instanceId) ?? 0);
-    const gen = genOf();
-    const startedAt = performance.now();
-    // A read that hangs would leave Retry spinning: give up like a failure.
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), RETRY_READ_TIMEOUT_MS);
-    const { version, accessDenied } = await readDisk(key, controller.signal)
-      .catch((): DiskRead => ({ version: null }))
-      .finally(() => clearTimeout(timer));
-    // A failed read leaves the error up. A tab closed meanwhile, or closed
-    // and opened again (a new instance, with its own load), is not this one;
-    // a Reload run meanwhile has the say. A newer error stays: observeDisk
-    // clears only one raised before this read started.
-    const tab = tabDataRef.current.get(key);
-    if (!tab || tab.instanceId !== instanceId) return;
-    if (genOf() !== gen) return;
-    if (!version) {
-      // A refused folder: the failed reload becomes the ask for it, unless a
-      // newer failure is up or a read begun since got the file.
-      const outrun = (goodReadRef.current.get(tab.instanceId) ?? -Infinity) > startedAt;
-      if (
-        accessDenied &&
-        !outrun &&
-        tab.errorKind === 'generic' &&
-        (tab.errorAt ?? -Infinity) < startedAt
-      ) {
-        updateTab(key, {
-          error: accessDenied,
-          errorKind: 'access-denied',
-          errorAt: performance.now(),
-        });
-      }
-      return;
-    }
-    observeDisk(key, version, startedAt);
-  }, [activeFilePath, refetchTab, readDisk, observeDisk, updateTab]);
+    // A tab that never loaded has no text to keep: a first load again. Bounded
+    // like the read above, so Retrying... always ends.
+    await Promise.race([
+      refetchTab(activeFilePath, { keepError: true }),
+      new Promise<void>((resolve) => setTimeout(resolve, RETRY_READ_TIMEOUT_MS)),
+    ]);
+  }, [activeFilePath, refetchTab, rereadTab]);
 
+  /** Every tab waiting on a folder, once one has been allowed. */
   const retryAllAccessDenied = useCallback(async () => {
-    // Clear the error so each tab re-enters the loading state. Not through
-    // openTab, which short-circuits when the tab already exists.
     for (const path of findAccessDeniedTabs(tabDataRef.current)) {
-      await refetchTab(path, { keepError: false });
+      // One that loaded before the folder went away keeps its text and edits.
+      if (tabDataRef.current.get(path)?.lastSaved) await rereadTab(path);
+      // Clear the error so the tab re-enters the loading state. Not through
+      // openTab, which short-circuits when the tab already exists.
+      else await refetchTab(path, { keepError: false });
     }
-  }, [refetchTab]);
+  }, [refetchTab, rereadTab]);
 
   /** Try a tab whose first load failed again, keeping its error up meanwhile. */
   const retryLoad = useCallback(

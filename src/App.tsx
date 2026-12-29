@@ -30,7 +30,12 @@ import { smoothScrollTo } from './lib/smooth-scroll';
 import { composerAnchorViewportTop } from './lib/anchor-measure';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts';
-import { commentLoss, isCommentOnlyChange, type CommentLoss } from './lib/comment-yield';
+import {
+  carryCommentWork,
+  commentYieldMessage,
+  isCommentOnlyChange,
+  wordsOf,
+} from './lib/comment-yield';
 import { remapSelection } from './lib/selection-remap';
 import { useCardDrafts } from './hooks/useCardDrafts';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
@@ -411,28 +416,6 @@ const reopenTabShortcut = desktopApp ? `${modKey}+Shift+T` : undefined;
 const SAVE_SHOWN_AFTER_MS = 400;
 /** How long the check stays once a save the clock showed has landed. */
 const SAVED_SHOWN_FOR_MS = 2000;
-
-/** What the toast says when a newer version of the file took the place of the reader's comment work. */
-function commentYieldMessage({ newIds, otherChanges }: CommentLoss, fileName?: string): string {
-  const body = yieldBody({ newIds, otherChanges });
-  return fileName ? `${fileName}: ${body}` : body;
-}
-
-function yieldBody({ newIds, otherChanges }: CommentLoss): string {
-  const n = newIds.length;
-  if (n > 0 && otherChanges > 0) {
-    return `The file changed on disk before your changes saved. Your new ${n === 1 ? 'comment is' : 'comments are'} back as ${n === 1 ? 'a draft' : 'drafts'}. Make the rest again.`;
-  }
-  if (n > 0) {
-    return n === 1
-      ? "The file changed on disk before your comment saved. It's back as a draft."
-      : "The file changed on disk before your comments saved. They're back as drafts.";
-  }
-  if (otherChanges > 0) {
-    return `The file changed on disk before your ${otherChanges === 1 ? 'change' : 'changes'} saved. Make ${otherChanges === 1 ? 'it' : 'them'} again on the new version.`;
-  }
-  return 'The file changed on disk. Showing the new version.';
-}
 
 /**
  * What an unsent draft's selection reads against: the file's markdown without
@@ -5078,6 +5061,7 @@ export default function App() {
     api: cardDraftsApi,
     setAside: setAsideCardDrafts,
     discardSetAside: discardSetAsideCardDraft,
+    keepUnsaved: keepUnsavedCardText,
     renameFile: renameCardDraftsFile,
     forgetFile: forgetCardDraftsFile,
   } = useCardDrafts({
@@ -5341,8 +5325,9 @@ export default function App() {
   // When all the reader changed is comment work, nothing of theirs has to go
   // over the newer version, and offering to (Keep my edits) would write an
   // older copy of the prose over someone else's: the new version is taken in
-  // at once instead, a new comment comes back as its draft, and a toast says
-  // what else to make again.
+  // at once instead and the comment work is made again on it. A new comment
+  // comes back as its draft, and the words of a reply whose comment is gone
+  // are kept aside like an unsent one's.
   diskHoldRef.current = (path, version) => {
     const snapshot = getTabSnapshot(path);
     if (!snapshot || snapshot.isLoading || isGone(version)) return;
@@ -5361,32 +5346,57 @@ export default function App() {
       for (let tries = 0; tries < 3; tries++) {
         const work = heldCommentWork(path);
         if (!work) return;
-        const found = commentLoss(work.base, work.local, work.disk);
         // Only a comment posted from the comment box has a draft that outlives
         // its refused save; one put back by an undo, say, has none.
         const drafted = new Set(draftStore.draftsFor(path).map((d) => d.commentId));
-        const newIds = found.newIds.filter((id) => drafted.has(id));
-        const loss = {
-          newIds,
-          otherChanges: found.otherChanges + found.newIds.length - newIds.length,
-        };
+        const comingBack = carryCommentWork(work.base, work.local, work.disk)
+          .added.map((c) => c.id)
+          .filter((id) => drafted.has(id));
         // Only the active file's yield touches the one pending re-anchor: a
         // background tab's must not clear the active tab's while it waits.
         if (path === activeFilePathRef.current) {
           reanchorRef.current =
-            loss.newIds.length > 0
+            comingBack.length > 0
               ? {
                   path,
                   oldPage: readActivePageText(),
                   oldDocHash: draftDocHashRef.current,
-                  ids: new Set(loss.newIds),
+                  ids: new Set(comingBack),
                 }
               : null;
         }
         const result = await takeDisk(path, work.key);
         if (result === 'installed') {
+          // Onto the text the tab has now: the read can be newer than the
+          // version that was held.
+          const taken = fileSync.textOf(path) ?? work.disk;
+          const carried = carryCommentWork(work.base, work.local, taken);
+          if (carried.text !== taken) saveCarried(path, carried.text);
+          if (carried.stranded.length > 0) {
+            const { comments: there } = parseComments(carried.text);
+            for (const { target, text, base } of carried.stranded) {
+              keepUnsavedCardText(path, target, text, base, there);
+            }
+          }
+          const backAsDrafts = carried.added.filter((c) => drafted.has(c.id));
+          // Reworded or replied to since it was posted: its draft still holds
+          // what was posted.
+          for (const c of backAsDrafts) {
+            const draft = draftStore.draftsFor(path).find((d) => d.commentId === c.id);
+            const text = wordsOf(c);
+            if (draft && text !== '' && draft.text.trim() !== text) {
+              draftStore.upsert({ ...draft, text }, { immediate: true });
+            }
+          }
+          const message = commentYieldMessage({
+            unchanged: work.base === work.local,
+            drafts: backAsDrafts.length,
+            stranded: carried.stranded,
+            keptDeletes: carried.keptDeletes,
+            dropped: carried.dropped + carried.added.length - backAsDrafts.length,
+          });
           const name = path === activeFilePathRef.current ? undefined : path.split(/[\\/]/).pop();
-          showToast(commentYieldMessage(loss, name), 'info');
+          if (message) showToast(name ? `${name}: ${message}` : message, 'info');
           return;
         }
         if (reanchorRef.current?.path === path) reanchorRef.current = null;
@@ -5401,6 +5411,16 @@ export default function App() {
       yieldingRef.current.delete(path);
     }
   };
+  /** The reader's comment work, made again on a version just taken from disk. */
+  function saveCarried(path: string, text: string) {
+    if (path === activeFilePathRef.current) {
+      discardPendingEditorSave();
+      rawMarkdownRef.current = text;
+      if (editMode) liveEditorRef.current?.syncText(text);
+    }
+    updateTab(path, { rawMarkdown: text });
+    saveFileAt(path, text);
+  }
   heldCommentWorkRef.current = heldCommentWork;
   /** The held version and the reader's text, when all they changed is comment work. */
   function heldCommentWork(path: string) {

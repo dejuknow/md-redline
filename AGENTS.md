@@ -1573,8 +1573,13 @@ it can span several files.
   `readVersion` (the watcher's and background reads) still answers just
   null. A 404 stays a failed reload: a deleted file reaches the tab as the
   watcher's "gone" sighting. Allow retries every such tab
-  (`retryAllAccessDenied`); on a loaded tab the answer is a sighting of the
-  file for its record (`applyLoadedTabState` keeps the tab).
+  (`retryAllAccessDenied`). A loaded tab is read again the way Retry does it
+  (`rereadTab`, shared by both): the notice stays up until the read answers,
+  unsaved edits are kept, a newer version is held beside them, and a read that
+  fails for another reason turns the notice into the failed reload with its
+  Retry. Only a tab that never loaded goes back through the first-load path. A
+  refused tab's tooltip says "Folder not allowed yet", or "Folder no longer
+  allowed" once the tab had loaded.
 
 "Loading..." stays a 32px line at the top of the page card (`PageLoadingLine`,
 `[data-page-loading]`), only for a file's first load (`firstLoadInProgress`;
@@ -1781,16 +1786,16 @@ instead of a claim. The session carries what it needs (`server/review-sessions.t
 All three survive a server restart. A pending question or critique is read from the
 file's markers, which are ahead of the session list, and always makes it the reader's turn.
 
-| Row | When | Primary |
-| --- | --- | --- |
-| **Your turn.** Review `plan.md` | the agent asked for a review, nothing sent yet | **Send N comments** |
-| **Claude's turn.** You sent 3 comments 4 minutes ago | sent, and the agent has not come back | **Send N comments** once there are new ones |
-| **Your turn.** Claude is ready for more feedback | it has come back | **Send N comments** once there are new ones |
-| **Claude's turn.** Reviewing `plan.md` | a review the agent opened, nothing posted yet | none |
-| **Claude's turn.** Claude left 4 comments on `plan.md` 3 minutes ago | posted, but not stopped to wait (it may never) | none |
-| **Your turn.** Claude left 4 comments on `plan.md` | posted, and waiting ("replied in `plan.md`" when it only replied) | none |
-| **Your turn.** Claude asked you a question | a pending `mdr_ask` | **Go to question** |
-| **Your turn.** 2 of 3 decisions answered | a pending critique | **Open critique**, or **Go to summary** once it is open or all are answered |
+| Row                                                                  | When                                                              | Primary                                                                     |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| **Your turn.** Review `plan.md`                                      | the agent asked for a review, nothing sent yet                    | **Send N comments**                                                         |
+| **Claude's turn.** You sent 3 comments 4 minutes ago                 | sent, and the agent has not come back                             | **Send N comments** once there are new ones                                 |
+| **Your turn.** Claude is ready for more feedback                     | it has come back                                                  | **Send N comments** once there are new ones                                 |
+| **Claude's turn.** Reviewing `plan.md`                               | a review the agent opened, nothing posted yet                     | none                                                                        |
+| **Claude's turn.** Claude left 4 comments on `plan.md` 3 minutes ago | posted, but not stopped to wait (it may never)                    | none                                                                        |
+| **Your turn.** Claude left 4 comments on `plan.md`                   | posted, and waiting ("replied in `plan.md`" when it only replied) | none                                                                        |
+| **Your turn.** Claude asked you a question                           | a pending `mdr_ask`                                               | **Go to question**                                                          |
+| **Your turn.** 2 of 3 decisions answered                             | a pending critique                                                | **Open critique**, or **Go to summary** once it is open or all are answered |
 
 An agent that has not named itself is "the agent". Several files read "`a.md` and 2 more",
 or "in 3 files" after a count; the row's tooltip lists them all. In the Other reviews list,
@@ -1806,14 +1811,14 @@ reader's turn. Crimson fill is only on the primary (and Hand off, when no review
 the active file).
 
 **End review asks when something would be left behind** (`reviewLeftover`,
-`EndReviewDialog`), and Enter never loses anything (the focused button is marked *):
+`EndReviewDialog`), and Enter never loses anything (the focused button is marked \*):
 
-| Left over | Asks | Buttons |
-| --- | --- | --- |
-| unsent comments (a review the agent asked for) | "Send your 3 comments before ending?" | Keep reviewing, End without sending, **Send and end*** |
-| answered decisions never sent | "Send your 2 decisions before ending?" | End without sending, **Go to summary*** |
-| an unanswered question or critique | "End without answering Claude's question?" | Keep reviewing*, **End review** |
-| a file of the review with no tab here, whose comments this page cannot see | "b.md isn't open here" | Keep reviewing*, **End review** |
+| Left over                                                                  | Asks                                       | Buttons                                                 |
+| -------------------------------------------------------------------------- | ------------------------------------------ | ------------------------------------------------------- |
+| unsent comments (a review the agent asked for)                             | "Send your 3 comments before ending?"      | Keep reviewing, End without sending, **Send and end\*** |
+| answered decisions never sent                                              | "Send your 2 decisions before ending?"     | End without sending, **Go to summary\***                |
+| an unanswered question or critique                                         | "End without answering Claude's question?" | Keep reviewing\*, **End review**                        |
+| a file of the review with no tab here, whose comments this page cannot see | "b.md isn't open here"                     | Keep reviewing\*, **End review**                        |
 
 With both unsent comments and something the agent asked, the first one also says what the
 agent will hear it did not get, and each of the first three names a file that is not open.
@@ -5246,7 +5251,24 @@ markers (`isCommentOnlyChange`, `src/lib/comment-yield.ts`: a comment added,
 replied to, edited, resolved or deleted, and no prose), the held version is
 taken in at once (`yieldCommentsToDisk` in App, run from the hold hook) and
 no notice offers to keep the reader's text: Keep my edits would write an
-older copy of the prose over someone else's. A new comment's draft record
+older copy of the prose over someone else's. The comment work is then made
+again on the new version and saved (`carryCommentWork`, a three-way merge per
+comment id): replies, edits, resolves, moves and deletes go onto the comment
+as it is there now, beside whatever someone else did to it. What cannot go
+back:
+
+- a reply or an edit whose comment or reply is gone, or was reworded by
+  someone else too, is kept aside like an unsent one (`keepUnsaved` in
+  `useCardDrafts`, shown by `CardDraftNotice` with Copy and Discard; in memory
+  only, and back in its card by itself if the comment returns);
+- a delete of a comment someone has changed since (a new reply, say) is not
+  made: the comment stays;
+- a move whose words do not occur exactly once, an answer without words whose
+  comment is gone, and the like are counted, for the toast to say so;
+- a comment that was never on disk is the one thing not merged: its place in
+  the new text is its draft's to find.
+
+A new comment's draft record
 outlives its refused post (it is removed only once a save carrying the
 comment lands, read against FileSync's text rather than the last render,
 which a version just taken from disk has not reached yet), so it comes back
@@ -5261,9 +5283,11 @@ record count as coming back; one put back by an undo has none and is named
 as a change to make again); for the active file it is moved
 onto the new text before paint when the diff between the page before and
 after shows its words came through (`remapSelection`), and otherwise stays
-to be placed again. A toast says so (`commentYieldMessage`, prefixed with the file's name for a
-background tab), and names any other comment change (reply, resolve, delete)
-to make again. The yield also runs when the tab loads with a version already
+to be placed again. If the reader reworded the comment or replied to it before
+it saved, the draft takes those words too (`wordsOf`). A toast says what came
+back as a draft, was kept aside, was kept or has to be made again
+(`commentYieldMessage`, prefixed with the file's name for a background tab),
+and nothing when everything was put back. The yield also runs when the tab loads with a version already
 held and when the reader's edits are undone back to the base (keyed on
 FileSync's text, which typing reaches when its debounce sends it), keeps going
 (up to three tries) while newer versions or more edits arrive, and Use the

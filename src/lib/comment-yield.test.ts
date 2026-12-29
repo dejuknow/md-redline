@@ -1,9 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import { addReply, insertComment, removeComment, resolveComment } from './comment-parser';
-import { commentLoss, isCommentOnlyChange } from './comment-yield';
+import {
+  addReply,
+  editComment,
+  insertComment,
+  moveComment,
+  parseComments,
+  removeComment,
+  resolveComment,
+  transformCommentMarkers,
+} from './comment-parser';
+import {
+  carryCommentWork,
+  commentYieldMessage,
+  isCommentOnlyChange,
+  wordsOf,
+} from './comment-yield';
+import type { CommentReply, MdComment } from '../types';
 
 const base = '# Plan\n\nThe first paragraph.\n\nThe second paragraph.\n';
-const withA = insertComment(base, 'first', 'Why?', 'Dennis', undefined, undefined, undefined, 'a');
+const add = (raw: string, id: string, anchor = 'first', text = 'Why?') =>
+  insertComment(raw, anchor, text, 'Dennis', undefined, undefined, undefined, id);
+const withA = add(base, 'a');
+/** The same file, with prose an agent rewrote. */
+const byAgent = (raw: string) => raw.replace('The second paragraph.', 'An agent rewrote this.');
+const get = (raw: string, id = 'a') => parseComments(raw).comments.find((c) => c.id === id);
+const replies = (raw: string, id = 'a') => (get(raw, id)?.replies ?? []).map((r) => r.text);
+const change = (raw: string, id: string, fn: (c: MdComment) => MdComment) =>
+  transformCommentMarkers(raw, (c) =>
+    c?.id === id ? { type: 'replace', comment: fn(c) } : { type: 'keep' },
+  );
+const clean = { added: [], stranded: [], keptDeletes: 0, dropped: 0 };
 
 describe('isCommentOnlyChange', () => {
   it('is true for a comment added, replied to, resolved or deleted', () => {
@@ -20,35 +46,223 @@ describe('isCommentOnlyChange', () => {
   });
 });
 
-describe('commentLoss', () => {
-  const disk = base.replace('The second paragraph.', 'An agent rewrote this.');
-
-  it('names a new comment the disk version lacks', () => {
-    expect(commentLoss(base, withA, disk)).toEqual({ newIds: ['a'], otherChanges: 0 });
+describe('carryCommentWork', () => {
+  it('hands back a new comment the disk version lacks, and leaves the text alone', () => {
+    const disk = byAgent(base);
+    const out = carryCommentWork(base, withA, disk);
+    expect(out).toMatchObject({ ...clean, added: [{ id: 'a', text: 'Why?' }], text: disk });
   });
 
-  it('counts replies, resolves and deletes on comments the disk still has', () => {
-    const diskA = insertComment(
-      disk,
-      'first',
-      'Why?',
-      'Dennis',
-      undefined,
-      undefined,
-      undefined,
-      'a',
-    );
-    expect(commentLoss(withA, resolveComment(withA, 'a'), diskA).otherChanges).toBe(1);
-    expect(commentLoss(withA, addReply(withA, 'a', 'Ok.', 'Dennis'), diskA).otherChanges).toBe(1);
-    expect(commentLoss(withA, removeComment(withA, 'a'), diskA).otherChanges).toBe(1);
+  it('puts a reply, an edit, a resolve and a delete back on the new version', () => {
+    const two = add(withA, 'b', 'second paragraph', 'Shorter?');
+    const disk = two.replace('# Plan', '# Plan by the agent');
+    const reply = carryCommentWork(two, addReply(two, 'a', 'Ok.', 'Dennis'), disk);
+    expect(reply).toMatchObject(clean);
+    expect(replies(reply.text)).toEqual(['Ok.']);
+    expect(reply.text).toContain('# Plan by the agent');
+
+    const edit = carryCommentWork(two, editComment(two, 'a', 'Why this?'), disk);
+    expect(edit).toMatchObject(clean);
+    expect(get(edit.text)?.text).toBe('Why this?');
+
+    const resolve = carryCommentWork(two, resolveComment(two, 'a'), disk);
+    expect(resolve).toMatchObject(clean);
+    expect(get(resolve.text)?.status).toBe('resolved');
+
+    const gone = carryCommentWork(two, removeComment(two, 'a'), disk);
+    expect(gone).toMatchObject(clean);
+    expect(gone.text).toBe(removeComment(disk, 'a'));
   });
 
-  it('does not count a change the disk version already has, or a delete it also made', () => {
+  it('keeps what an agent did to the same comment beside the reader’s change', () => {
+    const disk = byAgent(addReply(withA, 'a', 'Agent answer.', 'Claude'));
+    const reply = carryCommentWork(withA, addReply(withA, 'a', 'Mine.', 'Dennis'), disk);
+    expect(reply).toMatchObject(clean);
+    expect(replies(reply.text)).toEqual(['Agent answer.', 'Mine.']);
+    const edit = carryCommentWork(withA, editComment(withA, 'a', 'Why this?'), disk);
+    expect(edit).toMatchObject(clean);
+    expect(get(edit.text)?.text).toBe('Why this?');
+    expect(replies(edit.text)).toEqual(['Agent answer.']);
+  });
+
+  it('keeps a deleted comment someone has replied to since', () => {
+    const disk = addReply(withA, 'a', 'Agent answer.', 'Claude');
+    const out = carryCommentWork(withA, removeComment(withA, 'a'), disk);
+    expect(out).toMatchObject({ ...clean, keptDeletes: 1, text: disk });
+  });
+
+  it('does nothing about a change the disk version already has, or a delete it also made', () => {
     const resolved = resolveComment(withA, 'a');
-    expect(commentLoss(withA, resolved, resolved)).toEqual({ newIds: [], otherChanges: 0 });
-    expect(commentLoss(withA, removeComment(withA, 'a'), disk)).toEqual({
-      newIds: [],
-      otherChanges: 0,
+    expect(carryCommentWork(withA, resolved, resolved)).toEqual({ ...clean, text: resolved });
+    const replied = addReply(withA, 'a', 'Ok.', 'Dennis');
+    expect(carryCommentWork(withA, replied, replied)).toEqual({ ...clean, text: replied });
+    const disk = byAgent(base);
+    expect(carryCommentWork(withA, removeComment(withA, 'a'), disk)).toEqual({
+      ...clean,
+      text: disk,
     });
+    expect(carryCommentWork(base, withA, withA)).toEqual({ ...clean, text: withA });
+  });
+
+  it('hands back a reply or an edit whose comment is gone, and lets a resolve go', () => {
+    const disk = byAgent(base);
+    const reply = carryCommentWork(withA, addReply(withA, 'a', 'Ok.', 'Dennis'), disk);
+    expect(reply).toMatchObject({
+      ...clean,
+      text: disk,
+      stranded: [{ target: { mode: 'reply-compose', commentId: 'a' }, text: 'Ok.', base: '' }],
+    });
+    const edit = carryCommentWork(withA, editComment(withA, 'a', 'Why this?'), disk);
+    expect(edit).toMatchObject({
+      ...clean,
+      stranded: [
+        { target: { mode: 'comment-edit', commentId: 'a' }, text: 'Why this?', base: 'Why?' },
+      ],
+    });
+    expect(carryCommentWork(withA, resolveComment(withA, 'a'), disk)).toEqual({
+      ...clean,
+      text: disk,
+    });
+  });
+
+  it('hands back an edit to a comment both reworded, keeping theirs in the file', () => {
+    const disk = editComment(withA, 'a', 'Theirs.');
+    const out = carryCommentWork(withA, editComment(withA, 'a', 'Mine.'), disk);
+    expect(out).toMatchObject({
+      ...clean,
+      text: disk,
+      stranded: [{ target: { mode: 'comment-edit' }, text: 'Mine.', base: 'Why?' }],
+    });
+  });
+
+  it('puts back an edited or deleted reply, and hands back one both reworded', () => {
+    const mine: CommentReply = {
+      id: 'r1',
+      text: 'Ok.',
+      author: 'Dennis',
+      timestamp: '2026-01-01T00:00:00.000Z',
+    };
+    const before = change(withA, 'a', (c) => ({ ...c, replies: [mine] }));
+    const reword = (raw: string, text: string) =>
+      change(raw, 'a', (c) => ({
+        ...c,
+        replies: c.replies?.map((r) => (r.id === 'r1' ? { ...r, text } : r)),
+      }));
+    const without = change(before, 'a', (c) => ({ ...c, replies: undefined }));
+    const disk = byAgent(before);
+    const edited = carryCommentWork(before, reword(before, 'Fine.'), disk);
+    expect(edited).toMatchObject(clean);
+    expect(replies(edited.text)).toEqual(['Fine.']);
+    const deleted = carryCommentWork(before, without, disk);
+    expect(deleted).toMatchObject(clean);
+    expect(replies(deleted.text)).toEqual([]);
+    const both = carryCommentWork(before, reword(before, 'Fine.'), reword(before, 'Theirs.'));
+    expect(both).toMatchObject({
+      ...clean,
+      stranded: [{ target: { mode: 'reply-edit', replyId: 'r1' }, text: 'Fine.', base: 'Ok.' }],
+    });
+    expect(replies(both.text)).toEqual(['Theirs.']);
+    // Edited here, deleted there.
+    expect(carryCommentWork(before, reword(before, 'Fine.'), without)).toMatchObject({
+      ...clean,
+      text: without,
+      stranded: [{ target: { mode: 'reply-edit', replyId: 'r1' }, text: 'Fine.', base: 'Ok.' }],
+    });
+    // Deleted here, reworded there: theirs stays, and the reader is told.
+    expect(carryCommentWork(before, without, reword(before, 'Theirs.'))).toMatchObject({
+      ...clean,
+      dropped: 1,
+    });
+  });
+
+  it('says nothing of a reply whose time alone was put right', () => {
+    const reply = (timestamp: string) => ({ id: 'r1', text: 'Done.', author: 'Claude', timestamp });
+    const before = change(withA, 'a', (c) => ({ ...c, replies: [reply('soon')] }));
+    const local = change(withA, 'a', (c) => ({
+      ...c,
+      replies: [reply('2026-01-01T00:00:00.000Z')],
+    }));
+    expect(carryCommentWork(before, local, byAgent(base))).toMatchObject(clean);
+    expect(carryCommentWork(before, local, byAgent(withA))).toMatchObject(clean);
+  });
+
+  it('puts back an answer given by a button, which has no words, or counts it', () => {
+    const verdict: CommentReply = {
+      id: 'r1',
+      text: '',
+      author: 'Dennis',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      verdict: { option: 0, label: 'Yes' },
+    };
+    const asking = change(withA, 'a', (c) => ({ ...c, expectsReply: true }));
+    const answered = change(withA, 'a', (c) => ({
+      ...c,
+      replies: [verdict],
+    }));
+    const out = carryCommentWork(asking, answered, byAgent(asking));
+    expect(out).toMatchObject(clean);
+    expect(get(out.text)).toMatchObject({ replies: [{ verdict: verdict.verdict }] });
+    expect(get(out.text)).not.toHaveProperty('expectsReply');
+    expect(carryCommentWork(asking, answered, byAgent(base))).toMatchObject({
+      ...clean,
+      dropped: 1,
+    });
+  });
+
+  it('moves a comment again only where its new words mean one place', () => {
+    const local = moveComment(withA, 'a', 'second');
+    const moved = carryCommentWork(withA, local, withA.replace('# Plan', '# A plan'));
+    expect(moved).toMatchObject(clean);
+    expect(get(moved.text)?.anchor).toBe('second');
+    const twice = withA.replace('# Plan', '# The second plan');
+    expect(carryCommentWork(withA, local, twice)).toMatchObject({
+      ...clean,
+      dropped: 1,
+      text: twice,
+    });
+  });
+});
+
+describe('wordsOf', () => {
+  it('is the comment and the replies on it, for a draft to hold', () => {
+    const c = get(addReply(withA, 'a', 'And how?', 'Dennis'))!;
+    expect(wordsOf(c)).toBe('Why?\n\nAnd how?');
+    expect(wordsOf(get(withA)!)).toBe('Why?');
+  });
+});
+
+describe('commentYieldMessage', () => {
+  const none = { unchanged: false, drafts: 0, stranded: [], keptDeletes: 0, dropped: 0 };
+  const stranded = (mode: 'reply-compose' | 'comment-edit') => ({
+    target: { mode, commentId: 'a' },
+    text: 'x',
+    base: '',
+  });
+
+  it('says nothing when all of it was put back', () => {
+    expect(commentYieldMessage(none)).toBeNull();
+  });
+
+  it('says what came back as a draft, what was kept and what to make again', () => {
+    expect(commentYieldMessage({ ...none, unchanged: true })).toBe(
+      'The file changed on disk. Showing the new version.',
+    );
+    expect(commentYieldMessage({ ...none, drafts: 1 })).toBe(
+      "The file changed on disk before your comment saved. It's back as a draft.",
+    );
+    expect(commentYieldMessage({ ...none, stranded: [stranded('reply-compose')] })).toBe(
+      'The file changed on disk before your change saved. Your reply is kept aside at the top of the page.',
+    );
+    expect(
+      commentYieldMessage({ ...none, stranded: [stranded('comment-edit')], keptDeletes: 1 }),
+    ).toBe(
+      'The file changed on disk before your changes saved. Your edit is kept aside at the top of the page. A comment you deleted has changed since, so it was kept.',
+    );
+    expect(commentYieldMessage({ ...none, dropped: 1 })).toBe(
+      'The file changed on disk before your change saved. Make it again on the new version.',
+    );
+    expect(commentYieldMessage({ ...none, drafts: 2, dropped: 1 })).toBe(
+      'The file changed on disk before your changes saved. Your new comments are back as drafts. Make the rest again.',
+    );
   });
 });
