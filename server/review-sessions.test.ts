@@ -2769,3 +2769,104 @@ describe('restoring against the current trusted folders (#255)', () => {
     after.dispose();
   });
 });
+
+describe("the reader's own edits", () => {
+  let store: ReviewSessionStore;
+
+  beforeEach(() => {
+    store = new ReviewSessionStore();
+  });
+  afterEach(() => store.dispose());
+
+  const open = (origin: 'user' | 'agent' = 'user', filePaths = ['/tmp/a.md', '/tmp/b.md']) =>
+    store.createSession({ filePaths, enableResolve: false, origin }).id;
+
+  it('a finish names the edited files, with and without comments', async () => {
+    const quiet = open();
+    const commented = open();
+    store.recordReaderEdit('/tmp/b.md', 'Q2\n', 'Q3\n');
+    const results = [store.waitForSession(quiet), store.waitForSession(commented)];
+    store.finish(quiet);
+    store.finish(commented, 'PROMPT', ['c1']);
+    expect(await Promise.all(results)).toEqual([
+      { status: 'done', editedFiles: ['/tmp/b.md'] },
+      { status: 'done', prompt: 'PROMPT', editedFiles: ['/tmp/b.md'] },
+    ]);
+  });
+
+  it('says nothing when only comments changed, or the file is not in the review', async () => {
+    const id = open();
+    const marker = '<!-- @comment{"id":"c1","anchor":"Q2","text":"t","author":"a"} -->';
+    store.recordReaderEdit('/tmp/a.md', 'Q2\n', `${marker}Q2\n`);
+    store.recordReaderEdit('/tmp/other.md', 'Q2\n', 'Q3\n');
+    const result = store.waitForSession(id);
+    store.finish(id);
+    expect(await result).toEqual({ status: 'done' });
+  });
+
+  it('a batch tells the agent once; the next names only later edits', async () => {
+    const id = open();
+    store.recordReaderEdit('/tmp/a.md', 'one\n', 'two\n');
+    store.beginWaitPark(id);
+    const first = store.waitForSession(id);
+    expect(store.sendBatch(id, 'P1', ['c1'])).toBe(true);
+    expect(await first).toMatchObject({ status: 'batch', editedFiles: ['/tmp/a.md'] });
+
+    const second = store.waitForSession(id);
+    store.recordReaderEdit('/tmp/b.md', 'one\n', 'two\n');
+    expect(store.sendBatch(id, 'P2', ['c2'])).toBe(true);
+    expect(await second).toMatchObject({ status: 'batch', editedFiles: ['/tmp/b.md'] });
+  });
+
+  it('a queued batch names what was edited up to its delivery', async () => {
+    const id = open();
+    store.queueBatch(id, ['c1'], new Map([['/tmp/a.md', 1]]));
+    store.recordReaderEdit('/tmp/a.md', 'one\n', 'two\n');
+    expect(await store.waitForSession(id)).toMatchObject({
+      status: 'batch',
+      editedFiles: ['/tmp/a.md'],
+    });
+    expect(store.getEditedFiles(id)).toEqual([]);
+  });
+
+  it('a cancelled review still names them', async () => {
+    const id = open();
+    store.recordReaderEdit('/tmp/a.md', 'one\n', 'two\n');
+    const result = store.waitForSession(id);
+    store.abort(id, 'user_cancelled');
+    expect(await result).toEqual({
+      status: 'aborted',
+      reason: 'user_cancelled',
+      editedFiles: ['/tmp/a.md'],
+    });
+  });
+
+  it("an agent's review keeps them after End review, for a poll that comes late", () => {
+    const id = open('agent');
+    store.recordReaderEdit('/tmp/a.md', 'one\n', 'two\n');
+    store.setSessionDone(id);
+    expect(store.getEditedFiles(id)).toEqual(['/tmp/a.md']);
+    // Ended: what the reader does next is not part of this review.
+    store.recordReaderEdit('/tmp/b.md', 'one\n', 'two\n');
+    expect(store.getEditedFiles(id)).toEqual(['/tmp/a.md']);
+  });
+
+  it('survives a restart, except in a file no longer trusted', () => {
+    const id = open();
+    store.recordReaderEdit('/tmp/a.md', 'one\n', 'two\n');
+    store.recordReaderEdit('/tmp/b.md', 'one\n', 'two\n');
+    const state = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+    const restored = new ReviewSessionStore();
+    const now = new Date();
+    restored.restoreState(state, {
+      now,
+      savedAt: now.getTime(),
+      isPathAllowed: (p) => p !== '/tmp/b.md',
+    });
+    expect(restored.getEditedFiles(id)).toEqual(['/tmp/a.md']);
+    // The restored record still knows where the reader started.
+    restored.recordReaderEdit('/tmp/a.md', 'two\n', 'one\n');
+    expect(restored.getEditedFiles(id)).toEqual([]);
+    restored.dispose();
+  });
+});

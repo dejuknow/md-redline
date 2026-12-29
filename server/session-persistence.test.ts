@@ -454,6 +454,7 @@ describe('loadPersistedState', () => {
   });
 
   it.each([
+    ['readerEdits entry', { readerEdits: [['/a.md', { before: 1, after: 'x' }]] }],
     [
       'closedQuestions afterReplyId',
       { closedQuestions: [{ commentId: 'c', filePath: '/a.md', afterReplyId: 1 }] },

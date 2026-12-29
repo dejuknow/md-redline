@@ -25,11 +25,12 @@ interface ReviewBannerProps {
   /** Called after a send that handed comments to the agent. */
   onHandoffSuccess?: (session: ReviewSession) => void;
   /**
-   * Run at the click, before anything is posted. Reads the files' text as it
-   * is now, waits for any write still out on them, and resolves to a commit
-   * that records that text as the diff reference once the send succeeds, or
-   * to null (after telling the reviewer why) if a write failed. The agent
-   * reads the files on disk, so a send then would miss the latest comments.
+   * Run at the click of anything that hands the files back to the agent (a
+   * send, a finish, End review), before it is posted. Reads the files' text as
+   * it is now, waits for any write still out on them, and resolves to a commit
+   * that records that text as the diff reference once a send succeeds, or to
+   * null (after telling the reviewer why) if a write failed. The agent reads
+   * the files on disk, so going on then would miss the latest changes.
    */
   prepareSend?: (filePaths: string[]) => Promise<(() => void) | null>;
   onResolved: () => void;
@@ -61,12 +62,15 @@ interface ReviewBannerProps {
   onOpenFocus?: (sessionId: string) => void;
   /** Open Focus on the session's deck, on its summary: the one place a deck is sent from. */
   onReviewAndSend?: (sessionId: string) => void;
+  /** The file the reader has open: its review takes the header's row. */
+  activeFilePath?: string | null;
   /** The session whose deck is open in Focus right now, if any. */
   openDeckSessionId?: string | null;
   /**
    * `'banner'` (the default) is a bar of its own with one row per review.
    * `'header'` sits inside the app header: no bar styling, one row for the
-   * review that needs the reviewer most (`pickHeaderSessions`), and a "+N"
+   * open file's review or the one that needs the reviewer most
+   * (`pickHeaderSessions`), and a "+N"
    * button that lists the others in a popover with their full actions.
    */
   layout?: 'banner' | 'header';
@@ -175,6 +179,7 @@ export function ReviewBanner({
   decisionCountsBySession,
   onOpenFocus,
   onReviewAndSend,
+  activeFilePath = null,
   openDeckSessionId,
   layout = 'banner',
   compact = false,
@@ -236,23 +241,6 @@ export function ReviewBanner({
   // must not post the same batch. Keyed by session, so another review's
   // buttons keep working meanwhile.
   const sendingRef = useRef(new Set<string>());
-  // Sessions whose Send the server queued, mapped to how many sent ids the
-  // session reported then. A finish right after must still wait on saves, and
-  // the poll only reports `hasQueuedBatch` a few seconds later. Once a poll
-  // shows more sent ids, its own flag is current and the entry goes.
-  const [queuedHere, setQueuedHere] = useState<ReadonlyMap<string, number>>(new Map());
-  useEffect(() => {
-    setQueuedHere((prev) => {
-      if (prev.size === 0) return prev;
-      const next = new Map(prev);
-      for (const [id, sentAtQueue] of prev) {
-        const live = sessions.find((x) => x.id === id);
-        if (!live || live.sentCommentIds.length > sentAtQueue) next.delete(id);
-      }
-      return next.size === prev.size ? prev : next;
-    });
-  }, [sessions]);
-
   // `stayingOpen` is false for Send & finish: the session closes with that
   // send, so the prompt must not offer mdr_ask on it.
   const buildPromptForSession = useCallback(
@@ -315,7 +303,6 @@ export function ReviewBanner({
         onHandoffSuccess?.(s);
         onBatchSent?.(unsentIds, replyKeys);
         if (data.queued) {
-          setQueuedHere((prev) => new Map(prev).set(s.id, s.sentCommentIds.length));
           showToast?.(
             `Queued ${unsentIds.length} comment${unsentIds.length === 1 ? '' : 's'}: will send after your reply`,
             'success',
@@ -347,15 +334,13 @@ export function ReviewBanner({
   const handleSendAndFinish = useCallback(
     async (s: ReviewSession) => {
       const unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
-      // The agent reads the files when this finish carries comments: ours, or
-      // a batch the server queued while the agent was busy (it folds that in).
-      const carriesComments =
-        unsentIds.length > 0 || s.hasQueuedBatch === true || queuedHere.has(s.id);
       if (sendingRef.current.has(s.id)) return;
       sendingRef.current.add(s.id);
       setBusyId(s.id);
       try {
-        const commit = carriesComments && prepareSend ? await prepareSend(s.filePaths) : NO_COMMIT;
+        // With nothing to send too: the reader may have edited the text, and
+        // the agent goes back to work on these files either way.
+        const commit = prepareSend ? await prepareSend(s.filePaths) : NO_COMMIT;
         if (!commit) return;
         const replyKeys = replyKeysFor(unsentIds, userRepliedLast);
         // A batch queued behind a busy agent is delivered with the finish, so
@@ -406,7 +391,6 @@ export function ReviewBanner({
     [
       buildPromptForSession,
       prepareSend,
-      queuedHere,
       commentIdsByFile,
       commentCounts,
       userRepliedLast,
@@ -420,8 +404,12 @@ export function ReviewBanner({
 
   const handleDone = useCallback(
     async (s: ReviewSession) => {
+      if (sendingRef.current.has(s.id)) return;
+      sendingRef.current.add(s.id);
       setBusyId(s.id);
       try {
+        // Replies, verdicts and edits reach the agent through the file.
+        if (prepareSend && !(await prepareSend(s.filePaths))) return;
         let res: Response;
         try {
           res = await fetch(`/api/review-sessions/${s.id}/agent-done`, {
@@ -440,10 +428,11 @@ export function ReviewBanner({
         }
         onResolved();
       } finally {
+        sendingRef.current.delete(s.id);
         setBusyId(null);
       }
     },
-    [onResolved, showToast],
+    [prepareSend, onResolved, showToast],
   );
 
   const handleCancel = useCallback(
@@ -633,6 +622,7 @@ export function ReviewBanner({
           rowFocused ||
           (busyId !== null && busyId === shownId),
       },
+      activeFilePath,
     );
     const primaryId = primary?.id ?? null;
     shownReviewRef.current = primary

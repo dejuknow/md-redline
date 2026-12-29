@@ -19,11 +19,6 @@ export interface ReviewSession {
    * that predates it, which never notifies a finished round.
    */
   agentRounds?: number;
-  /**
-   * A batch sent while the agent was busy waits on the server; a finish
-   * folds it in. Absent from a server that predates the field.
-   */
-  hasQueuedBatch?: boolean;
   origin: 'user' | 'agent';
   /** ISO timestamp when the session was created. Always populated by the server's toPublic; used to tiebreak overlapping sessions for the same file. */
   createdAt: string;
@@ -53,7 +48,6 @@ function sessionsEqual(a: ReviewSession[], b: ReviewSession[]): boolean {
       x.enableResolve !== y.enableResolve ||
       x.waitingForAgent !== y.waitingForAgent ||
       x.agentRounds !== y.agentRounds ||
-      x.hasQueuedBatch !== y.hasQueuedBatch ||
       x.lastAgentActivityAt !== y.lastAgentActivityAt ||
       x.author !== y.author ||
       x.lastDeck?.sentAt !== y.lastDeck?.sentAt ||

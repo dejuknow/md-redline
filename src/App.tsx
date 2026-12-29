@@ -9202,6 +9202,7 @@ export default function App() {
                           sessions={shownReviewSessions}
                           commentCounts={commentCounts}
                           agentCommentCounts={agentCommentCounts}
+                          activeFilePath={activeFilePath}
                           prepareSend={prepareBannerSend}
                           onResolved={handleReviewResolved}
                           onBatchSent={handleBatchSent}

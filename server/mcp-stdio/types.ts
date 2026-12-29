@@ -28,10 +28,19 @@ export interface CreateSessionResult {
   origin?: 'user' | 'agent';
 }
 
+/**
+ * `editedFiles` names the files whose text the user changed themselves, on
+ * every result below that sends the agent back to work. Absent when there are
+ * none, and from a server that predates it.
+ */
+interface WithEditedFiles {
+  editedFiles?: string[];
+}
+
 export type WaitResult =
-  | { status: 'batch'; prompt: string; commentIds: string[] }
-  | { status: 'done'; prompt?: string }
-  | { status: 'aborted'; reason: string }
+  | ({ status: 'batch'; prompt: string; commentIds: string[] } & WithEditedFiles)
+  | ({ status: 'done'; prompt?: string } & WithEditedFiles)
+  | ({ status: 'aborted'; reason: string } & WithEditedFiles)
   | { status: 'pending' };
 
 export interface CreateSessionInput {
@@ -78,15 +87,19 @@ import type { AskNoReplyReason, CarriedComment, DecidedDecision } from '../revie
 export type { AskNoReplyReason, CarriedComment, DecidedDecision };
 
 export type AskWaitResult =
-  | {
+  | ({
       status: 'reply';
       replies: Array<{ questionIndex: number; text: string }>;
       totalQuestions: number;
-    }
-  | { status: 'no_reply'; reason: AskNoReplyReason }
+    } & WithEditedFiles)
+  | ({ status: 'no_reply'; reason: AskNoReplyReason } & WithEditedFiles)
   /** The long-poll timeout elapsed with the ask still open; poll again. */
   | { status: 'pending' }
-  | { status: 'decided'; decisions: DecidedDecision[]; comments?: CarriedComment[] };
+  | ({
+      status: 'decided';
+      decisions: DecidedDecision[];
+      comments?: CarriedComment[];
+    } & WithEditedFiles);
 
 export interface FocusDecisionInput {
   anchor: string;
@@ -210,7 +223,7 @@ export interface ListBaselinesResult {
 }
 
 export type WaitForReviewResult =
-  | { status: 'done' }
+  | ({ status: 'done' } & WithEditedFiles)
   | { status: 'pending' }
   /**
    * The session ended without the user explicitly clicking Done — they
@@ -218,10 +231,10 @@ export type WaitForReviewResult =
    * or the agent invoked /finish from the legacy user-batch flow. The agent
    * should treat this as "no engagement" rather than "user finished".
    */
-  | {
+  | ({
       status: 'aborted';
       reason: 'user_cancelled' | 'browser_disconnected' | 'agent_silent' | 'finished';
-    };
+    } & WithEditedFiles);
 
 export interface PostReviewResult {
   askId?: string;

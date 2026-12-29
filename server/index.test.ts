@@ -8234,3 +8234,96 @@ describe('.markdown extension support', () => {
     expect(rejected.body).toEqual({ error: `Not a markdown file (.md, .markdown): ${bad}` });
   });
 });
+
+describe("the reader's own edits reach the agent", () => {
+  const file = () => join(docsDir, 'reader-edits.md');
+  const BASE = '# Plan\n\nShip in Q2.\n';
+  const post = (path: string, payload: unknown = {}) =>
+    requestJson(app, path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  const save = async (content: string, extra: Record<string, unknown> = {}) => {
+    const rev = createHash('sha256')
+      .update(await readFile(file()).catch(() => ''))
+      .digest('hex');
+    const { response } = await requestJson(app, '/api/file', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: file(), content, expectedRev: rev, ...extra }),
+    });
+    expect(response.status).toBe(200);
+  };
+  const review = async (origin: 'user' | 'agent') => {
+    const { body } = await post('/api/review-sessions', {
+      filePaths: [file()],
+      enableResolve: false,
+      origin,
+      clientId: `edits-${origin}-${Math.random()}`,
+    });
+    return (body as { sessionId: string }).sessionId;
+  };
+  const answer = async (path: string) =>
+    (await requestJson(app, `/api/review-sessions/${path}?timeout=5`)).body as {
+      status: string;
+      editedFiles?: string[];
+    };
+
+  beforeEach(() => writeFile(file(), BASE, 'utf-8'));
+
+  it('names a file edited before an empty finish', async () => {
+    const id = await review('user');
+    await save(BASE.replace('Q2', 'Q3'));
+    await post(`/api/review-sessions/${id}/finish`, { commentCounts: {} });
+    expect(await answer(`${id}/wait`)).toEqual({
+      status: 'done',
+      editedFiles: [await realpath(file())],
+    });
+  });
+
+  it('says nothing for a save that only adds a comment, or an agent write', async () => {
+    const id = await review('user');
+    const marker = '<!-- @comment{"id":"c1","anchor":"Q2","text":"t","author":"a"} -->';
+    await save(BASE.replace('Q2', `${marker}Q2`));
+    await writeFile(file(), BASE.replace('Q2', 'Q4'), 'utf-8');
+    await post(`/api/review-sessions/${id}/finish`, { commentCounts: {} });
+    expect(await answer(`${id}/wait`)).toEqual({ status: 'done' });
+  });
+
+  it('names a deleted file the reader put back', async () => {
+    const id = await review('user');
+    await rm(file());
+    await save(BASE, { expectedRev: undefined, expectedAbsent: true });
+    await post(`/api/review-sessions/${id}/finish`, { commentCounts: {} });
+    expect(await answer(`${id}/wait`)).toHaveProperty('editedFiles');
+  });
+
+  it('End review names it on every agent-wait poll', async () => {
+    const id = await review('agent');
+    await save(BASE.replace('Q2', 'Q3'));
+    await post(`/api/review-sessions/${id}/agent-done`);
+    for (let i = 0; i < 2; i++) {
+      expect(await answer(`${id}/agent-wait`)).toMatchObject({
+        status: 'done',
+        editedFiles: [await realpath(file())],
+      });
+    }
+  });
+
+  it('an answered question names it too', async () => {
+    const id = await review('agent');
+    const asked = await post(`/api/review-sessions/${id}/agent-comments`, {
+      mode: 'ask',
+      questions: [{ filePath: file(), anchor: 'Ship', text: 'When?' }],
+      expectsReply: true,
+    });
+    const { askId } = asked.body as { askId: string };
+    const [question] = parseComments(await readFile(file(), 'utf-8')).comments;
+    await save((await readFile(file(), 'utf-8')).replace('Q2.', 'Q3.'));
+    await post(`/api/review-sessions/${id}/asks/${askId}/reply`, {
+      replies: [{ commentId: question.id, text: 'Q3' }],
+    });
+    expect(await answer(`${id}/asks/${askId}/wait`)).toHaveProperty('editedFiles');
+  });
+});

@@ -66,7 +66,7 @@ export function useHandoff({
       const failed = filePaths.find((path) => getSaveState(path) === 'failed');
       if (failed === undefined) return true;
       showToast(
-        `${getPathBasename(failed)} didn't save, so an agent would miss your latest comments.`,
+        `${getPathBasename(failed)} didn't save, so an agent would miss your latest changes.`,
         'error',
       );
       return false;
@@ -131,7 +131,7 @@ export function useHandoff({
   );
 
   /**
-   * The banner's Send, run at the click: read the session files' text now
+   * The banner's sends and finishes, run at the click: read the session files' text now
    * (the active tab may change while the request is out), wait for their
    * saves, and hand back the commit that records that text once the send
    * succeeds. Only the session's files move, never the active tab as such.

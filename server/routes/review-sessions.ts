@@ -4,6 +4,7 @@ import { extname } from 'path';
 import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import type {
   AskQuestion,
+  AskResult,
   PendingAsk,
   ReopenedFrom,
   ReviewSessionStore,
@@ -1661,7 +1662,14 @@ export function registerReviewSessionRoutes(
     // Before the session check: a re-poll can arrive after the ask ended, and
     // after its session ended too, and must still get the result (#131).
     const settled = reviewSessions.getSettledAsk(sessionId, askId);
-    if (settled) return c.json(settled);
+    // An answer sends the agent back to work on the file, so it also names
+    // what the reader edited. The review's own end or next batch still says
+    // so too: this only reads the record.
+    const answered = (result: AskResult) => {
+      const editedFiles = reviewSessions.getEditedFiles(sessionId);
+      return c.json(editedFiles.length > 0 ? { ...result, editedFiles } : result);
+    };
+    if (settled) return answered(settled);
     if (!reviewSessions.getSession(sessionId)) {
       return c.json({ error: 'Session not found' }, 404);
     }
@@ -1714,14 +1722,13 @@ export function registerReviewSessionRoutes(
       });
       try {
         const winner = await Promise.race([waiter, pending, dropped]);
-        return c.json(winner === 'pending' ? { status: 'pending' } : winner);
+        return winner === 'pending' ? c.json({ status: 'pending' }) : answered(winner);
       } finally {
         clearTimeout(timer);
       }
     }
 
-    const result = await waiter;
-    return c.json(result);
+    return answered(await waiter);
   });
 
   app.post('/api/review-sessions/:id/asks/:askId/reply', async (c) => {
@@ -2125,10 +2132,12 @@ export function registerReviewSessionRoutes(
     // clicked Done" when they actually cancelled or disconnected.
     const buildSettledResponse = () => {
       const reason = reviewSessions.getTerminalReason(id);
+      const edited = reviewSessions.getEditedFiles(id);
+      const editedFiles = edited.length > 0 ? { editedFiles: edited } : {};
       if (reason === null || reason === 'done') {
-        return { status: 'done' as const };
+        return { status: 'done' as const, ...editedFiles };
       }
-      return { status: 'aborted' as const, reason };
+      return { status: 'aborted' as const, reason, ...editedFiles };
     };
 
     if (timeoutMs > 0) {
