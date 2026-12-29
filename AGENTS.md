@@ -5058,11 +5058,14 @@ change, saved and undone together with the edit. Undo and Redo put markers
 back as they were when the edit was made, with every filter off, so a reply
 an agent added since would be lost, or left in the prose as bare JSON (#394).
 `keepMarkersOnUndo` (`undoMarkers.ts`, both editors' `dispatchTransactions`)
-adds a repair to that same update: each comment keeps the marker it had just
-before the step, where the step puts it and on the words the step gives back;
-one deleted since does not return. The repair changes only what differs in a
-marker (`minimalReplaces`), so the history still holds the rest for the step
-the other way. Insertions exactly at an
+adds a repair to that same update for every comment whose marker a change
+outside the undo history has written (`syncedMarkers`); the rest come back
+exactly as the history has them. Such a comment keeps the marker it had just
+before the step, where the step puts it and on the words the step gives back,
+or on its own where an agent has rewritten those; one deleted since does not
+return. The repair changes only what differs in a marker
+(`minimalReplaces`), so the history still holds the rest for the step the
+other way. Insertions exactly at an
 anchor's edge stay outside it, and an anchor deleted entirely is left to the
 parser's recovery. A recovered comment is drawn on its recovered text, as in
 the reading view, and `anchorSync` leaves its marker alone, so the stored

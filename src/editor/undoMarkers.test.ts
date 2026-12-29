@@ -5,7 +5,7 @@ import { history, redo, undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { commentLayer } from './comments';
 import { externalSync, minimalReplaces } from './sync';
-import { keepMarkersOnUndo } from './undoMarkers';
+import { keepMarkersOnUndo, syncedMarkers } from './undoMarkers';
 import {
   addReply,
   editComment,
@@ -47,6 +47,7 @@ function open(doc = DOC) {
       extensions: [
         history(),
         commentLayer(),
+        syncedMarkers,
         EditorView.updateListener.of((u) => {
           if (u.docChanged) saved.push(u.state.doc.toString());
         }),
@@ -147,6 +148,18 @@ describe('undo after the file changed on disk', () => {
     expect(comments()).toEqual([]);
   });
 
+  it('keeps the other of two comments left side by side when one is deleted', () => {
+    open(note(DOC, 'second paragraph', 'c2'));
+    cut('verification email', 'end.');
+    fromDisk(removeComment(text(), 'c1'));
+    const cutText = text();
+    undo(view);
+    expect(clean()).toBe(BASE);
+    expect(comments().map((c) => c.id)).toEqual(['c2']);
+    redo(view);
+    expect(text()).toBe(cutText);
+  });
+
   it('keeps one marker for a comment moved elsewhere since', () => {
     open();
     cut('We send', 'The second');
@@ -196,5 +209,93 @@ describe('undo after the file changed on disk', () => {
     expect(clean()).toBe(
       BASE.replace('The second paragraph is here', 'This second paragraph sits here'),
     );
+  });
+
+  it('leaves a comment on the words an agent put in place of the ones it was on', () => {
+    open();
+    type('email within', 'XX', 2);
+    const reworded = text().replace('verification emXXail within', 'welcome message within');
+    fromDisk(reworded.replace('"anchor":"verification emXXail"', '"anchor":"welcome message"'));
+    undo(view);
+    expect(clean()).toContain('We send a welcome message within');
+    expect(comments()).toMatchObject([{ id: 'c1', anchor: 'welcome message' }]);
+  });
+
+  it('does the same where the page shows those words another way', () => {
+    open();
+    type('email within', 'XX', 2);
+    const reworded = text().replace('verification emXXail within', '**welcome** message within');
+    fromDisk(reworded.replace('"anchor":"verification emXXail"', '"anchor":"welcome message"'));
+    undo(view);
+    expect(comments()).toMatchObject([{ id: 'c1', anchor: 'welcome message' }]);
+  });
+
+  it('puts the comment on all its words again when part of them comes back', () => {
+    open();
+    cut('email within', 'within');
+    expect(comments()[0].anchor).toBe('verification ');
+    agentReplies();
+    undo(view);
+    expect(comments()).toMatchObject([{ id: 'c1', anchor: 'verification email' }]);
+    expect(replies()).toEqual([['The welcome one.']]);
+  });
+
+  describe('in a file with two markers of one comment', () => {
+    const marker = DOC.match(/<!-- @comment.* -->/)![0];
+    const second = addReply(marker, 'c1', 'Only on the second.', 'Claude');
+    const TWICE = DOC.replace('The second', `The ${second}second`);
+
+    it('gives both back as they were', () => {
+      open(TWICE);
+      cut('We send', '- The first');
+      undo(view);
+      expect(text()).toBe(TWICE);
+      type('email within', 'XX', 2);
+      undo(view);
+      expect(text()).toBe(TWICE);
+    });
+
+    it('gives back the second when an agent has replied on the first', () => {
+      open(TWICE);
+      cut('The <!--', '- The first');
+      expect(text()).not.toContain('Only on the second.');
+      agentReplies();
+      undo(view);
+      expect(clean()).toBe(BASE);
+      expect(text()).toContain('The welcome one.');
+      expect(text()).toContain('Only on the second.');
+    });
+
+    it('gives back each with its own reply when an agent has replied on both', () => {
+      open(TWICE);
+      type('email within', 'XX', 2);
+      type('paragraph is', 'YY');
+      const both = [...text().matchAll(/<!-- @comment.*? -->/g)].map((m) => m[0]);
+      fromDisk(
+        text()
+          .replace(both[1], addReply(both[1], 'c1', 'Two.', 'Claude'))
+          .replace(both[0], addReply(both[0], 'c1', 'One.', 'Claude')),
+      );
+      undo(view);
+      undo(view);
+      expect(clean()).toBe(BASE);
+      const now = [...text().matchAll(/<!-- @comment.*? -->/g)].map((m) => m[0]);
+      expect(now).toHaveLength(2);
+      expect(now[0]).toContain('One.');
+      expect(now[1]).toContain('Only on the second.');
+      expect(now[1]).toContain('Two.');
+    });
+  });
+
+  it('takes back and gives again a marker typed by hand', () => {
+    open(BASE);
+    const typed = note(BASE, 'second paragraph', 'c9').match(/<!-- @comment.* -->/)![0];
+    type('second paragraph', typed);
+    const after = text();
+    fromDisk(text().replace('# Plan', '# The plan'));
+    undo(view);
+    expect(text()).toBe(BASE.replace('# Plan', '# The plan'));
+    redo(view);
+    expect(text()).toBe(after.replace('# Plan', '# The plan'));
   });
 });

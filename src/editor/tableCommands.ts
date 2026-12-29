@@ -457,9 +457,11 @@ class TableAutoFormat {
       };
     }
     const head = u.state.selection.main.head;
+    // The editor's own repair of a marker is no one's edit, but the undo it
+    // can come with is.
     if (
-      u.docChanged &&
-      !u.transactions.some((tr) => tr.annotation(externalSync) || tr.annotation(markerRepair))
+      u.transactions.some((tr) => tr.docChanged && !tr.annotation(markerRepair)) &&
+      !u.transactions.some((tr) => tr.annotation(externalSync))
     ) {
       const t = tableAt(u.state, head);
       if (t) this.dirty = { from: t.from, to: t.to };

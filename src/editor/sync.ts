@@ -88,9 +88,9 @@ export function minimalReplaces(cur: string, next: string): Replace[] | null {
   const b = normalizeLineBreaks(next);
   if (a === b) return null;
   const whole = trimmed({ from: 0, to: a.length, insert: b }, a);
-  // A plain insertion or deletion cannot be cut any finer.
-  if (whole.from === whole.to || whole.insert === '') return [whole];
   // Whole lines from here, so neither diff sees half a word or half a marker.
+  // A plain deletion too: of two touching markers, the first one's end and the
+  // second one's start would do as well as the first one.
   const head = a.slice(0, whole.from).lastIndexOf('\n') + 1;
   const nl = a.indexOf('\n', whole.to);
   const tail = nl < 0 ? a.length : nl + 1;

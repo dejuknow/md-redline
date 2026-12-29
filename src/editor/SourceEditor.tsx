@@ -13,7 +13,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { commentGuards, activeCommentFacet, markerRanges, type Span } from './comments';
 import { searchConfig, searchExtension, searchField } from './search';
 import { externalSync, minimalReplaces } from './sync';
-import { keepMarkersOnUndo } from './undoMarkers';
+import { keepMarkersOnUndo, syncedMarkers } from './undoMarkers';
 import { EMPTY_FORMAT_STATE } from './blockCommands';
 import {
   expandedMarkersFacet,
@@ -306,6 +306,7 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
           rawLineNumbers(),
           EditorView.lineWrapping,
           commentGuards(),
+          syncedMarkers,
           rawSourceDecorations(),
           expandedCompartment.current.of(expandedMarkersFacet.of(expandedMarkerIds)),
           // One stable function, so a new callback identity never rebuilds

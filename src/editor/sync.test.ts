@@ -30,6 +30,14 @@ describe('minimalReplaces', () => {
     expect(minimalReplaces(cur, next)).toHaveLength(1);
     expect(apply(cur, next)).toBe(next);
   });
+  it('takes one of two touching markers out, or puts it in, whole', () => {
+    const [one, two] = ['1', '2'].map((id) => `<!-- @comment{"id":"${id}","text":"a"} -->`);
+    const both = `on ${one}${two}word`;
+    expect(minimalReplaces(both, `on ${two}word`)).toEqual([
+      { from: 3, to: 3 + one.length, insert: '' },
+    ]);
+    expect(minimalReplaces(`on ${two}word`, both)).toEqual([{ from: 3, to: 3, insert: one }]);
+  });
   it('leaves what lies between two changed places alone, on other lines or the same one', () => {
     expect(minimalReplaces('one\ntwo\nthree\nfour\n', 'ONE\ntwo\nthree\nFOUR\n')).toEqual([
       { from: 0, to: 3, insert: 'ONE' },

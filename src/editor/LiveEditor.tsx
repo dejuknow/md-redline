@@ -85,7 +85,7 @@ import {
 import type { DiffMarkPiece } from '../hooks/useDiffMarks';
 import type { DiffLine } from '../lib/diff';
 import { externalSync, minimalReplaces } from './sync';
-import { keepMarkersOnUndo } from './undoMarkers';
+import { keepMarkersOnUndo, syncedMarkers } from './undoMarkers';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, pastFirstHeading, type EditorHeading } from './headings';
 import { jumps, jumpToComment, jumpToHeading, jumpToMatch } from './jumps';
@@ -1062,6 +1062,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             isDraftId(id) ? draftClickRef.current?.(id) : clickRef.current?.(id),
           ),
           commentLayer(),
+          syncedMarkers,
           paintedDrafts(),
           paintedSelectionField,
           nestedMarks((state) => state.field(paintedSelectionField)),
