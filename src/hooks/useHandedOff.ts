@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { computeUserRepliedLast, isCommentSent } from '../lib/answered-comments';
+import { isCommentSent, sentInSession, standingKeys } from '../lib/answered-comments';
 import {
-  isGiven,
-  isUnrecorded,
+  isSendNews,
   lastReaderReply,
   parseRecord,
   recordEditTold,
@@ -10,6 +9,7 @@ import {
   recordReopened,
   recordReworded,
   recordWrite,
+  revisitKey,
   type Given,
   type HandedOffRecord,
 } from '../lib/handed-off';
@@ -56,13 +56,6 @@ export interface HandedOff {
   read: (path: string) => HandedOffRecord | undefined;
   /** Comments, and any edits on record, reached an agent. */
   give: (given: readonly Given[]) => void;
-  /**
-   * Comments sent by a way that says only later that they went out (a critique's
-   * Send, a batch queued behind a busy agent), kept as they read at the click.
-   */
-  hold: (comments: readonly MdComment[]) => void;
-  /** What a held comment said, until it is given. */
-  held: (id: string) => string | undefined;
   /** Reviews told their agents of the reader's edits, newest first. */
   tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) => void;
   /** A save of the reader's landed: `before` is the text it replaced, null for a file that was gone. */
@@ -84,7 +77,6 @@ export function useHandedOff(): HandedOff {
   const [records, setRecords] = useState<Records>(() => load() ?? new Map());
   // The newest records, for reads and writes between renders.
   const latestRef = useRef(records);
-  const heldRef = useRef(new Map<string, string>());
   // The last write did not reach storage, so what is there is behind.
   const unstoredRef = useRef(false);
 
@@ -129,16 +121,11 @@ export function useHandedOff(): HandedOff {
       read: (path: string) => latestRef.current.get(path),
       give: (given: readonly Given[]) => {
         const at = Date.now();
-        for (const g of given) for (const c of g.comments) heldRef.current.delete(c.id);
         update((map) => {
           for (const g of given) change(map, g.path, (r) => recordGiven(r, g, at));
           return given.length > 0;
         });
       },
-      hold: (comments: readonly MdComment[]) => {
-        for (const c of comments) heldRef.current.set(c.id, c.text);
-      },
-      held: (id: string) => heldRef.current.get(id),
       tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) =>
         update((map) =>
           told.reduce((any, t) => change(map, t.path, (r) => recordEditTold(r, t)) || any, false),
@@ -175,7 +162,7 @@ export function useHandedOff(): HandedOff {
 export function useSentToHandedOff(
   sessions: readonly ReviewSession[],
   commentsByFile: ReadonlyMap<string, readonly MdComment[]>,
-  { read, give, held, tellEdits }: Pick<HandedOff, 'read' | 'give' | 'held' | 'tellEdits'>,
+  { read, give, tellEdits }: Pick<HandedOff, 'read' | 'give' | 'tellEdits'>,
 ): (ended: ReviewSession) => void {
   const remember = useCallback(
     (from: readonly ReviewSession[]) => {
@@ -192,33 +179,25 @@ export function useSentToHandedOff(
       const delivered = from.filter((s) => !s.hasQueuedBatch);
       const given: Given[] = [];
       for (const [path, comments] of commentsByFile) {
-        const covering = delivered.filter((s) => s.filePaths.includes(path));
-        const ids = new Set(covering.flatMap((s) => s.sentCommentIds));
-        const keys = new Set(covering.flatMap((s) => s.sentReplyIds ?? []));
-        if (ids.size === 0 && keys.size === 0) continue;
+        const lists = delivered
+          .filter((s) => s.filePaths.includes(path))
+          .map(sentInSession)
+          .filter(({ commentIds, keys }) => commentIds.size > 0 || keys.size > 0);
+        if (lists.length === 0) continue;
         const record = read(path);
-        const repliedLast = computeUserRepliedLast(comments);
+        const standing = standingKeys(comments, (c) => revisitKey(record, c));
         const sent = comments.filter(
           (c) =>
-            // One Hand off had copied before is on record, but not as sent.
-            (isUnrecorded(record, c) || (isGiven(record, c) && !record?.sent?.includes(c.id))) &&
+            isSendNews(record, c) &&
             (c.agentInitiated
-              ? keys.has(lastReaderReply(c) ?? '')
-              : isCommentSent(c.id, ids, keys, repliedLast)),
+              ? lists.some(({ keys }) => keys.has(lastReaderReply(c) ?? ''))
+              : isCommentSent(c.id, lists, standing)),
         );
-        // Only the wording is as held: the replies that went are in the lists,
-        // and a critique's Send rewrites its own.
-        if (sent.length > 0)
-          given.push({
-            path,
-            comments: sent.map((c) => ({ ...c, text: held(c.id) ?? c.text })),
-            inFile: comments,
-            byReview: true,
-          });
+        if (sent.length > 0) given.push({ path, comments: sent, inFile: comments, byReview: true });
       }
       if (given.length > 0) give(given);
     },
-    [commentsByFile, read, give, held, tellEdits],
+    [commentsByFile, read, give, tellEdits],
   );
   useEffect(() => remember(sessions), [remember, sessions]);
   return useCallback((ended: ReviewSession) => remember([ended]), [remember]);

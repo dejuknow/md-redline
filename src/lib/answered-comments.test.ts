@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  againKey,
   computeAnsweredCommentIds,
   computeUserRepliedLast,
   effectiveSentCommentIds,
   isCommentSent,
   replyKey,
+  revisitedIds,
+  type Sent,
+  standingKeys,
 } from './answered-comments';
 import type { MdComment, CommentReply } from '../types';
 
@@ -194,65 +198,90 @@ describe('computeUserRepliedLast', () => {
 });
 
 describe('isCommentSent', () => {
-  const none = new Map<string, string>();
+  const own = (over: Partial<MdComment> = {}) => comment(over);
+  /** One review's record, after it sent the comment as each of these in turn. */
+  const sentAs = (...states: Map<string, string[]>[]): Sent => ({
+    commentIds: new Set(['c1']),
+    keys: new Set(states.flatMap((s) => s.get('c1')!)),
+  });
+  const at = standingKeys;
 
-  it('is false for an id that was never sent', () => {
-    expect(isCommentSent('c1', new Set(), new Set(), none)).toBe(false);
+  it('is false for an id that was never sent, and true once it was', () => {
+    expect(isCommentSent('c1', [], at([own()]))).toBe(false);
+    expect(isCommentSent('c1', [sentAs(at([own()]))], at([own()]))).toBe(true);
   });
 
-  it('is true for a sent id with no reviewer reply waiting', () => {
-    expect(isCommentSent('c1', new Set(['c1']), new Set(), none)).toBe(true);
+  it('is false once it is reworded, until that goes out', () => {
+    const reworded = at([own({ text: 'Shorten it' })]);
+    expect(isCommentSent('c1', [sentAs(at([own()]))], reworded)).toBe(false);
+    expect(isCommentSent('c1', [sentAs(at([own()]), reworded)], reworded)).toBe(true);
+    // Put back: the agent has the other wording now.
+    expect(isCommentSent('c1', [sentAs(at([own()]), reworded)], at([own()]))).toBe(false);
   });
 
-  it('is true when the reviewer’s last reply is among the sent keys', () => {
-    const replied = new Map([['c1', 'r1~a']]);
-    expect(isCommentSent('c1', new Set(['c1']), new Set(['r1~a']), replied)).toBe(true);
+  it('goes by the id alone for one sent before wordings were recorded', () => {
+    const sent = { commentIds: new Set(['c1']), keys: new Set<string>() };
+    expect(isCommentSent('c1', [sent], at([own({ text: 'anything' })]))).toBe(true);
   });
 
-  it('is false when the reviewer’s last reply is not among the sent keys', () => {
-    const replied = new Map([['c1', 'r1~b']]);
-    expect(isCommentSent('c1', new Set(['c1']), new Set(['r1~a']), replied)).toBe(false);
+  it("is false for the reviewer's new or edited reply, until that goes out", () => {
+    const first = at([own({ replies: [stamped(true, 'r1'), stamped(false, 'r2', 'one')] })]);
+    const edited = at([own({ replies: [stamped(true, 'r1'), stamped(false, 'r2', 'two')] })]);
+    expect(isCommentSent('c1', [sentAs(at([own()]))], first)).toBe(false);
+    expect(isCommentSent('c1', [sentAs(at([own()]), first)], first)).toBe(true);
+    expect(isCommentSent('c1', [sentAs(first)], edited)).toBe(false);
+  });
+
+  it('is false once the reader wants it looked at again, until that goes out', () => {
+    const answered = own({ replies: [stamped(true, 'r1')] });
+    const again = at([answered], (c) => againKey(c.id, 'r1~x'));
+    expect(isCommentSent('c1', [sentAs(at([answered]))], again)).toBe(false);
+    expect(isCommentSent('c1', [sentAs(again)], again)).toBe(true);
+    // The agent answers it anew.
+    expect(isCommentSent('c1', [sentAs(again)], at([answered]))).toBe(true);
+    // Reopened, then resolved after all: nothing to look at.
+    const closed = own({ replies: [stamped(true, 'r1')], status: 'resolved', resolved: true });
+    expect(at([closed], (c) => againKey(c.id, 'r1~x'))).toEqual(at([closed]));
+  });
+
+  it('asks one review for all of it, not each for a part', () => {
+    const reworded = at([own({ text: 'Shorten it' })]);
+    const [old, now] = [sentAs(at([own()])), sentAs(reworded)];
+    expect(isCommentSent('c1', [old, now], reworded)).toBe(true);
+    expect(isCommentSent('c1', [now, old], reworded)).toBe(true);
+    expect(isCommentSent('c1', [old, { ...now, commentIds: new Set() }], reworded)).toBe(false);
+  });
+});
+
+describe('revisitedIds', () => {
+  it('names the comments to look at again, whatever their ids hold', () => {
+    const ids = ['c1', 'a~b', 'text~1~c'];
+    const keys = ids.flatMap((id) => [
+      ...standingKeys([comment({ id })]).get(id)!,
+      againKey(id, 'r~1'),
+      againKey(id, 'r~2'),
+    ]);
+    expect(revisitedIds([...keys, 'r1~abc'])).toEqual(ids);
   });
 });
 
 describe('effectiveSentCommentIds', () => {
-  it('lists the ids the sessions and this tab have sent, once each', () => {
-    expect(effectiveSentCommentIds(['c1', 'c2', 'c1'], ['c2', 'c3'], new Map(), [])).toEqual([
+  it('lists what any review or this tab has sent as it stands, once each', () => {
+    const sent = (ids: string[], ...keys: string[]) => ({
+      commentIds: new Set(ids),
+      keys: new Set(keys),
+    });
+    const standing = new Map([
+      ['c2', ['r2~b']],
+      ['c3', ['r3~a']],
+      ['c9', ['r9~a']],
+    ]);
+    const lists = [sent(['c1', 'c2'], 'r2~a'), sent(['c1', 'c3'], 'r3~a')];
+    expect(effectiveSentCommentIds(lists, standing)).toEqual(['c1', 'c3']);
+    expect(effectiveSentCommentIds([...lists, sent(['c2'], 'r2~b')], standing)).toEqual([
       'c1',
       'c2',
       'c3',
     ]);
-  });
-
-  it('leaves out a sent comment whose last reply has not gone out', () => {
-    const replied = new Map([['c2', 'r1~b']]);
-    expect(effectiveSentCommentIds(['c1', 'c2'], [], replied, ['r1~a'])).toEqual(['c1']);
-  });
-
-  it('keeps a sent comment whose last reply went out, per a session or this tab', () => {
-    const replied = new Map([
-      ['c1', 'r1~a'],
-      ['c2', 'r2~a'],
-    ]);
-    expect(effectiveSentCommentIds(['c1', 'c2'], [], replied, ['r1~a', 'r2~a'])).toEqual([
-      'c1',
-      'c2',
-    ]);
-    // Reported by the sessions, or only recorded optimistically: same result.
-    expect(effectiveSentCommentIds(['c1'], ['c2'], replied, ['r1~a', 'r2~a'])).toEqual([
-      'c1',
-      'c2',
-    ]);
-  });
-
-  it('does not add a comment with a pending reply that was never sent', () => {
-    const replied = new Map([['c9', 'r1~a']]);
-    expect(effectiveSentCommentIds(['c1'], [], replied, [])).toEqual(['c1']);
-  });
-
-  it('returns a comment to the sent list once its reply is sent', () => {
-    const replied = new Map([['c1', 'r1~b']]);
-    expect(effectiveSentCommentIds(['c1'], [], replied, ['r1~a'])).toEqual([]);
-    expect(effectiveSentCommentIds(['c1'], [], replied, ['r1~a', 'r1~b'])).toEqual(['c1']);
   });
 });

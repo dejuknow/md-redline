@@ -20,10 +20,11 @@ import {
 } from '../../src/lib/comment-parser';
 import { compactSentDecisions } from '../../src/lib/decision-records';
 import {
-  computeUserRepliedLast,
   isAgentReply,
   isCommentSent,
   replyKey,
+  sentInSession,
+  standingKeys,
 } from '../../src/lib/answered-comments';
 import {
   decisionVerdict,
@@ -484,7 +485,7 @@ export function registerFocusRoutes(
           result,
           sentAt,
           sentCommentIds: carried.commentIds,
-          sentReplyIds: [...carried.replyKeys, ...verdictReplyKeys(compacted, questionIds)],
+          sentReplyIds: [...carried.keys, ...verdictReplyKeys(compacted, questionIds)],
         });
         await reviewSessions.persistNow();
         return compacted;
@@ -627,15 +628,15 @@ function matchesDisk(expected: ExpectedAnswer[], comments: MdComment[]): boolean
  * Comments the reader left in the deck's file while the deck was live, so
  * they reach the agent with it: open, top-level, not the agent's, not a
  * decision, written at or after the deck was posted, and not already sent.
- * Also returns what to mark sent for them: the ids, and the key of each
- * thread's last reader reply.
+ * Also returns what to mark sent for them: the ids, and how they stand
+ * (`standingKeys`).
  */
 function carriedComments(
   comments: MdComment[],
   ask: PendingAsk,
   sessionId: string,
   store: ReviewSessionStore,
-): { comments: CarriedComment[]; commentIds: string[]; replyKeys: string[] } {
+): { comments: CarriedComment[]; commentIds: string[]; keys: string[] } {
   const session: ReviewSession | undefined = store.getSession(sessionId);
   // Another open session on this file may have been the one the reader meant
   // these comments for: they stay for its ordinary Send.
@@ -643,19 +644,18 @@ function carriedComments(
   const otherOpen = store
     .listOpenSessions()
     .some((s) => s.id !== sessionId && deckFile !== undefined && s.filePaths.includes(deckFile));
-  if (otherOpen) return { comments: [], commentIds: [], replyKeys: [] };
+  if (otherOpen) return { comments: [], commentIds: [], keys: [] };
   const since = Date.parse(ask.createdAt);
-  const sentIds = new Set(session?.sentCommentIds ?? []);
-  const sentKeys = new Set(session?.sentReplyIds ?? []);
-  const repliedLast = computeUserRepliedLast(comments);
+  const sent = session ? [sentInSession(session)] : [];
+  const standing = standingKeys(comments);
   const out: CarriedComment[] = [];
-  const replyKeys: string[] = [];
+  const keys: string[] = [];
   for (const c of comments) {
     if (c.agentInitiated === true || c.decision !== undefined || c.decided !== undefined) continue;
     if (getEffectiveStatus(c) !== 'open') continue;
     const at = Date.parse(c.timestamp);
     if (!Number.isFinite(at) || !Number.isFinite(since) || at < since) continue;
-    if (isCommentSent(c.id, sentIds, sentKeys, repliedLast)) continue;
+    if (isCommentSent(c.id, sent, standing)) continue;
     out.push({
       commentId: c.id,
       anchor: c.anchor,
@@ -664,10 +664,9 @@ function carriedComments(
         .filter((r) => !isAgentReply(r, c.author))
         .map((r) => (typeof r.text === 'string' ? r.text : '')),
     });
-    const key = repliedLast.get(c.id);
-    if (key) replyKeys.push(key);
+    keys.push(...(standing.get(c.id) ?? []));
   }
-  return { comments: out, commentIds: out.map((c) => c.commentId), replyKeys };
+  return { comments: out, commentIds: out.map((c) => c.commentId), keys };
 }
 
 /**

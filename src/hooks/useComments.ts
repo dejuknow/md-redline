@@ -26,7 +26,7 @@ import {
   orderCommentsByAnchor,
 } from '../lib/comment-parser';
 import { randomId } from '../lib/random-id';
-import { computeUserRepliedLast } from '../lib/answered-comments';
+import { standingKeys, type Sent } from '../lib/answered-comments';
 import { writeTextWhenReady, type DeferredCopyResult } from '../lib/clipboard';
 import { getEffectiveStatus, type MdComment } from '../types';
 import { findHiddenHtmlComments, renderMarkdown } from '../markdown/pipeline';
@@ -45,7 +45,7 @@ import {
   copiedMessage,
   handoffState,
   hasEditsToTell,
-  needsAnotherLook,
+  revisitKey,
   type Given,
   type HandoffState,
 } from '../lib/handed-off';
@@ -166,11 +166,10 @@ export interface UseCommentsParams {
   liveSessionIds?: ReadonlySet<string>;
   /**
    * What open reviews already carry, which a handoff leaves out (HandoffHold):
-   * sent comments and reader replies, and per file when its live deck was posted.
+   * what each has sent, and per file when its live deck was posted.
    */
   handoffHold?: {
-    sentIds: ReadonlySet<string>;
-    sentReplyKeys: ReadonlySet<string>;
+    sent: readonly Sent[];
     deckSinceByFile: ReadonlyMap<string, number>;
   };
   /**
@@ -317,8 +316,7 @@ export function useComments(params: UseCommentsParams) {
         liveSessionIds,
         author,
         handoffHold && {
-          sentIds: handoffHold.sentIds,
-          sentReplyKeys: handoffHold.sentReplyKeys,
+          sent: handoffHold.sent,
           deckSince: handoffHold.deckSinceByFile.get(tab.filePath),
         },
       );
@@ -347,12 +345,11 @@ export function useComments(params: UseCommentsParams) {
     return states;
   }, [handoffByFile, handedOffRecords]);
 
-  // Threads the reviewer replied to after the agent's last reply, each mapped
-  // to that reply's key (id plus a hash of its text). A sent thread is pending
-  // again for a reply, or an edit of one, that has not gone out yet, so a reply
-  // alone enables Send.
-  const userRepliedLast = useMemo(() => {
-    const lastReplyKeys = new Map<string, string>();
+  // How each of the reader's comments stands: what a review has to have sent
+  // for it to count as sent, so a reply, a rewording or a reopening alone
+  // enables Send.
+  const commentStanding = useMemo(() => {
+    const standing = new Map<string, string[]>();
     for (const tab of tabs) {
       let tabComments = comments;
       if (tab.filePath !== activeFilePath) {
@@ -362,13 +359,14 @@ export function useComments(params: UseCommentsParams) {
           continue;
         }
       }
-      const userTabComments = tabComments.filter((c) => !c.agentInitiated);
-      for (const [id, replyKey] of computeUserRepliedLast(userTabComments)) {
-        lastReplyKeys.set(id, replyKey);
+      const record = handedOffRecords?.get(tab.filePath);
+      const own = tabComments.filter((c) => !c.agentInitiated);
+      for (const [id, keys] of standingKeys(own, (c) => revisitKey(record, c))) {
+        standing.set(id, keys);
       }
     }
-    return lastReplyKeys;
-  }, [tabs, activeFilePath, comments]);
+    return standing;
+  }, [tabs, activeFilePath, comments, handedOffRecords]);
 
   const commentCount = comments.filter((c) => getEffectiveStatus(c) !== 'resolved').length;
 
@@ -674,7 +672,9 @@ export function useComments(params: UseCommentsParams) {
               enableResolve,
               commentIds,
               revisitIds: files.flatMap(({ path, comments: c }) =>
-                c.filter((one) => needsAnotherLook(readHandedOff?.(path), one)).map(({ id }) => id),
+                c
+                  .filter((one) => revisitKey(readHandedOff?.(path), one) !== null)
+                  .map(({ id }) => id),
               ),
               editedFiles,
             });
@@ -813,7 +813,7 @@ export function useComments(params: UseCommentsParams) {
     commentCounts,
     resolvedCommentCounts,
     commentIdsByFile,
-    userRepliedLast,
+    commentStanding,
     agentCommentCounts,
     handoffCounts,
     handoffStates,

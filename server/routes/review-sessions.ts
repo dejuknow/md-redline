@@ -335,10 +335,10 @@ function parseCommentCounts(raw: unknown, filePaths: readonly string[]): Map<str
 }
 
 /**
- * Parse the optional `replyIds` body field shared by /batch and /finish: the
- * reviewer replies the batch carries, as the opaque keys (reply id plus a text
- * hash) the browser builds. Absent means none; any shape other than an array
- * of strings is null, which the caller rejects.
+ * Parse the optional `replyIds` body field shared by /batch and /finish: how
+ * the comments the batch carries stand, as the keys the browser builds
+ * (`standingKeys` in src/lib/answered-comments.ts). Absent means none; any
+ * shape other than an array of strings is null, which the caller rejects.
  */
 function parseReplyIds(raw: unknown): string[] | null {
   if (raw === undefined) return [];

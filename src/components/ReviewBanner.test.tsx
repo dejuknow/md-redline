@@ -5,7 +5,7 @@ import { useMemo, useState } from 'react';
 import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react';
 import { ReviewBanner } from './ReviewBanner';
 import type { PreparedSend } from '../hooks/useHandoff';
-import { replyKey } from '../lib/answered-comments';
+import { againKey, replyKey, standingKeys } from '../lib/answered-comments';
 import type { MdComment } from '../types';
 import type { ReviewSession } from '../hooks/useReviewSession';
 
@@ -340,10 +340,19 @@ describe('ReviewBanner: whose turn it is', () => {
     expect(status()).toBe('Your turn. Review spec-a.md and 1 more');
   });
 
-  it('offers no send until every file of the review has loaded, and can still end it', () => {
-    renderBanner({}, { [A]: ['c1'] });
+  it('offers no send while a file of the review is opening, and can still end it', () => {
+    const { update } = renderBanner({ loadingFiles: new Set([B]) }, { [A]: ['c1'] });
     expect(button('Loading\u2026')).toBeDisabled();
     expect(endButton()).toBeEnabled();
+    update({ loadingFiles: new Set() });
+    expect(button('Send 1 comment')).toBeEnabled();
+  });
+
+  it('sends what is in the open files when one of them has been closed', async () => {
+    renderBanner({}, { [A]: ['c1'] });
+    fireEvent.click(button('Send 1 comment'));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(bodyOf(0)).toMatchObject({ commentIds: ['c1'], commentCounts: { [A]: 1 } });
   });
 });
 
@@ -689,7 +698,7 @@ describe('ReviewBanner: ending a review', () => {
       const second = { ...asked, id: 'rev_2' };
       renderBanner({
         sessions: [asked, second],
-        optimisticSent: new Map([['rev_1', { commentIds: new Set(['c1']), replyKeys: new Set() }]]),
+        optimisticSent: new Map([['rev_1', { commentIds: new Set(['c1']), keys: new Set() }]]),
       });
       expect(screen.getAllByRole('button', { name: 'Send 1 comment' })).toHaveLength(1);
       const [endFirst, endSecond] = screen.getAllByRole('button', { name: /^End review with/ });
@@ -814,7 +823,8 @@ describe('ReviewBanner: ending a review', () => {
       const body = bodyOf(0);
       expect(body.commentIds).toEqual(['on-disk']);
       expect(body.prompt).not.toContain('only-here');
-      expect(onBatchSent).toHaveBeenCalledWith('rev_1', ['on-disk'], []);
+      const keys = standingKeys([comment('on-disk')]).get('on-disk');
+      expect(onBatchSent).toHaveBeenCalledWith('rev_1', ['on-disk'], keys);
       expect(commit).toHaveBeenCalledTimes(1);
       expect(screen.queryByRole('alertdialog')).toBeNull();
       // The reader has already waited for it once.
@@ -860,19 +870,21 @@ describe('ReviewBanner: ending a review', () => {
           onDisk: [comment('on-disk', ['first', 'second']), comment('only-here', ['first'])],
         }),
         {
-          userRepliedLast: new Map([
-            ['on-disk', third],
-            ['only-here', third],
+          commentStanding: new Map([
+            ['on-disk', [third]],
+            ['only-here', [third]],
           ]),
         },
       );
       choose('Send and end');
       await unsavedDialog();
       choose('End anyway');
-      await waitFor(() => expect(onBatchSent).toHaveBeenCalledWith('rev_1', ['on-disk'], [second]));
+      const keys = standingKeys([comment('on-disk', ['first', 'second'])]).get('on-disk')!;
+      expect(keys).toContain(second);
+      await waitFor(() => expect(onBatchSent).toHaveBeenCalledWith('rev_1', ['on-disk'], keys));
       expect(bodyOf(0)).toMatchObject({
         commentIds: ['on-disk'],
-        replyIds: [second],
+        replyIds: keys,
         leftUnsent: true,
       });
     });
@@ -1009,7 +1021,7 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
 
   interface HarnessProps {
     session: ReviewSession;
-    userRepliedLast: Map<string, string>;
+    standing: Map<string, string[]>;
     ids?: string[];
     onBatchSent?: BannerProps['onBatchSent'];
   }
@@ -1017,11 +1029,11 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
   // Plays the part App plays: it records what the banner reports as sent and
   // hands it back, while the `session` prop only changes when a test says the
   // poll came back.
-  function Harness({ session, userRepliedLast, ids = ['c1'], onBatchSent }: HarnessProps) {
+  function Harness({ session, standing, ids = ['c1'], onBatchSent }: HarnessProps) {
     const [sentIds, setSentIds] = useState<string[]>([]);
     const [sentKeys, setSentKeys] = useState<string[]>([]);
     const optimisticSent = useMemo(
-      () => new Map([[session.id, { commentIds: new Set(sentIds), replyKeys: new Set(sentKeys) }]]),
+      () => new Map([[session.id, { commentIds: new Set(sentIds), keys: new Set(sentKeys) }]]),
       [session.id, sentIds, sentKeys],
     );
     return (
@@ -1036,7 +1048,7 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
         }}
         optimisticSent={optimisticSent}
         commentIdsByFile={new Map([[A, ids]])}
-        userRepliedLast={userRepliedLast}
+        commentStanding={standing}
       />
     );
   }
@@ -1048,8 +1060,8 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
   };
 
   it('is offered once, and stays sent after a refresh', async () => {
-    const replied = new Map([['c1', 'r1~a']]);
-    const { rerender } = render(<Harness session={sentThread} userRepliedLast={replied} />);
+    const replied = new Map([['c1', ['r1~a']]]);
+    const { rerender } = render(<Harness session={sentThread} standing={replied} />);
     // Before the session reports it: the poll has not come back.
     await sendAndSettle('Send 1 comment');
     expect(bodyOf(0)).toMatchObject({ commentIds: ['c1'], replyIds: ['r1~a'] });
@@ -1057,17 +1069,17 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     // The session refresh brings back what the server recorded, also while
     // the agent has not answered yet.
     const refreshed = { ...sentThread, sentReplyIds: ['r1~a'] };
-    rerender(<Harness session={refreshed} userRepliedLast={new Map(replied)} />);
+    rerender(<Harness session={refreshed} standing={new Map(replied)} />);
     expect(offer()).toBeNull();
     // And once the agent answers, the thread is no longer a reviewer-last one.
-    rerender(<Harness session={refreshed} userRepliedLast={new Map()} />);
+    rerender(<Harness session={refreshed} standing={new Map()} />);
     expect(offer()).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('does not offer a first send again before the session reports it', async () => {
     const fresh = { ...sentThread, sentCommentIds: [] };
-    render(<Harness session={fresh} userRepliedLast={new Map()} ids={['c1', 'c2']} />);
+    render(<Harness session={fresh} standing={new Map()} ids={['c1', 'c2']} />);
     await sendAndSettle('Send 2 comments');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -1079,28 +1091,56 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
   ])('is offered again for %s, and sends only that', async (_what, key) => {
     const sentOnce = { ...sentThread, sentReplyIds: ['r1~a'] };
     const { rerender } = render(
-      <Harness session={sentOnce} userRepliedLast={new Map([['c1', 'r1~a']])} />,
+      <Harness session={sentOnce} standing={new Map([['c1', ['r1~a']]])} />,
     );
     expect(offer()).toBeNull();
 
-    rerender(<Harness session={sentOnce} userRepliedLast={new Map([['c1', key]])} />);
+    rerender(<Harness session={sentOnce} standing={new Map([['c1', [key]]])} />);
     await sendAndSettle('Send 1 comment');
     expect(bodyOf(0)).toMatchObject({ commentIds: ['c1'], replyIds: [key] });
 
     rerender(
       <Harness
         session={{ ...sentOnce, sentReplyIds: ['r1~a', key] }}
-        userRepliedLast={new Map([['c1', key]])}
+        standing={new Map([['c1', [key]]])}
       />,
     );
     expect(offer()).toBeNull();
+  });
+
+  it('is offered again once reworded, and once put back as it was', async () => {
+    const as = (text: string) => standingKeys([{ ...comment('c1'), text }]);
+    const { rerender } = render(<Harness session={sentThread} standing={as('Cut this')} />);
+    // Sent before a send named the wording: it is taken to be this one.
+    expect(offer()).toBeNull();
+    const sent = { ...sentThread, sentReplyIds: as('Cut this').get('c1') };
+    rerender(<Harness session={sent} standing={as('Cut this')} />);
+    expect(offer()).toBeNull();
+
+    rerender(<Harness session={sent} standing={as('Shorten this')} />);
+    await sendAndSettle('Send 1 comment');
+    const both = [...sent.sentReplyIds!, ...as('Shorten this').get('c1')!];
+    rerender(<Harness session={{ ...sent, sentReplyIds: both }} standing={as('Cut this')} />);
+    expect(offer()).toHaveTextContent('Send 1 comment');
+  });
+
+  it('is offered again once reopened after an answer, and the prompt says it is not settled', async () => {
+    const answered = { ...comment('c1'), replies: [{ ...replyOf('Done'), agent: true }] };
+    const plain = standingKeys([answered]);
+    const again = standingKeys([answered], () => againKey('c1', 'r-Done~x'));
+    const session = { ...sentThread, sentReplyIds: plain.get('c1') };
+    const { rerender } = render(<Harness session={session} standing={plain} />);
+    expect(offer()).toBeNull();
+    rerender(<Harness session={session} standing={again} />);
+    await sendAndSettle('Send 1 comment');
+    expect(bodyOf(0).prompt).toContain('That does not hold for `c1`');
   });
 
   it('counts a never-sent comment, and sends its last reply with it', async () => {
     render(
       <Harness
         session={{ ...sentThread, sentCommentIds: [] }}
-        userRepliedLast={new Map([['c1', 'r1~a']])}
+        standing={new Map([['c1', ['r1~a']]])}
         ids={['c1', 'c2']}
       />,
     );
@@ -1112,12 +1152,12 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
   it('treats a session from a server without sentReplyIds as having sent none', () => {
     const legacy: ReviewSession = { ...sentThread };
     delete legacy.sentReplyIds;
-    render(<Harness session={legacy} userRepliedLast={new Map([['c1', 'r1~a']])} />);
+    render(<Harness session={legacy} standing={new Map([['c1', ['r1~a']]])} />);
     expect(offer()).toHaveTextContent('Send 1 comment');
   });
 
   it('is not left over at the end once it went out, reported or not', async () => {
-    render(<Harness session={sentThread} userRepliedLast={new Map([['c1', 'r1~a']])} />);
+    render(<Harness session={sentThread} standing={new Map([['c1', ['r1~a']]])} />);
     await sendAndSettle('Send 1 comment');
     fireEvent.click(endButton());
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
@@ -1130,10 +1170,10 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     render(
       <Harness
         session={{ ...sentThread, sentCommentIds: ['c1', 'c2'], sentReplyIds: ['r1~a', 'r2~a'] }}
-        userRepliedLast={
+        standing={
           new Map([
-            ['c1', 'r1~a'],
-            ['c2', 'r2~b'],
+            ['c1', ['r1~a']],
+            ['c2', ['r2~b']],
           ])
         }
         ids={['c1', 'c2']}
@@ -1479,7 +1519,7 @@ describe('ReviewBanner: header layout', () => {
           onResolved={() => {}}
           onBatchSent={(id, sent, keys) =>
             setOptimisticSent((prev) =>
-              new Map(prev).set(id, { commentIds: new Set(sent), replyKeys: new Set(keys) }),
+              new Map(prev).set(id, { commentIds: new Set(sent), keys: new Set(keys) }),
             )
           }
           optimisticSent={optimisticSent}

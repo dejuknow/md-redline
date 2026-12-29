@@ -92,7 +92,7 @@ describe('sendableComments and handoffComments', () => {
 
     it('leaves out a comment an open review has sent', () => {
       const sent = comment({ id: 'sent' });
-      const hold = { sentIds: new Set(['sent']), sentReplyKeys: none };
+      const hold = { sent: [{ commentIds: new Set(['sent']), keys: none }] };
       expect(ids([mine, sent], hold)).toEqual(['mine']);
     });
 
@@ -101,7 +101,7 @@ describe('sendableComments and handoffComments', () => {
         id: 'replied',
         replies: [{ id: 'r1', text: 'one more thing', author: 'Dennis', timestamp: 'x' }],
       });
-      const hold = { sentIds: new Set(['replied']), sentReplyKeys: none };
+      const hold = { sent: [{ commentIds: new Set(['replied']), keys: none }] };
       expect(ids([repliedSince], hold)).toEqual(['replied']);
     });
 
@@ -109,15 +109,14 @@ describe('sendableComments and handoffComments', () => {
       const before = comment({ id: 'before', timestamp: '2026-01-01T00:00:00.000Z' });
       const during = comment({ id: 'during', timestamp: '2026-01-02T00:00:00.000Z' });
       const hold = {
-        sentIds: none,
-        sentReplyKeys: none,
+        sent: [{ commentIds: none, keys: none }],
         deckSince: Date.parse('2026-01-01T12:00:00.000Z'),
       };
       expect(ids([before, during], hold)).toEqual(['before']);
     });
 
     it("keeps an agent's thread the reader answered, whatever the deck's time", () => {
-      const hold = { sentIds: none, sentReplyKeys: none, deckSince: 0 };
+      const hold = { sent: [{ commentIds: none, keys: none }], deckSince: 0 };
       expect(ids([noteIAnswered], hold)).toEqual(['note-answered']);
     });
   });

@@ -154,10 +154,8 @@ describe('useHandoff', () => {
 
     it('remembers the comments a send gave the agent', async () => {
       const giveHandedOff = vi.fn();
-      const holdHandedOff = vi.fn();
       const { params, result } = setup({
         giveHandedOff,
-        holdHandedOff,
         rawMarkdownRef: { current: `${comment('c1')}\n\n${comment('c2')}` },
       });
 
@@ -170,12 +168,10 @@ describe('useHandoff', () => {
         [[{ path: '/a.md', comments: [c2], inFile: [c1, c2], byReview: true }]],
       ]);
       expect(params.captureReferences).toHaveBeenCalledTimes(1);
-      expect(holdHandedOff).not.toHaveBeenCalled();
 
       // Queued, they have not reached it yet.
       act(() => prepared.commit(['c1'], true));
       expect(giveHandedOff).toHaveBeenCalledTimes(1);
-      expect(holdHandedOff.mock.calls).toEqual([[[c1]]]);
       expect(params.captureReferences).toHaveBeenCalledTimes(2);
     });
 

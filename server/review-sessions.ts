@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
+import { revisitedIds } from '../src/lib/answered-comments';
 import type { CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
 import {
@@ -378,12 +379,12 @@ export interface ReviewSession {
   status: 'open' | 'done' | 'aborted';
   sentCommentIds: string[];
   /**
-   * The reviewer replies delivered in sent batches. A thread the agent already
-   * has stays sent until the reviewer writes a reply that is not in here, so a
-   * reply goes out once rather than until the agent answers. Each entry is
-   * opaque to the server: the browser sends a reply id plus a hash of the reply
-   * text, so an edited reply counts as new. Kept apart from sentCommentIds,
-   * which feeds the agent's prompt verbatim.
+   * How the sent comments stood when they went out, newest last: the keys of
+   * their wording and of the reviewer's last word on them (`standingKeys` in
+   * src/lib/answered-comments.ts). A comment the agent already has stays sent
+   * until one of its keys is not in here, so a change goes out once rather than
+   * until the agent answers. Kept apart from sentCommentIds, which feeds the
+   * agent's prompt verbatim.
    */
   sentReplyIds: string[];
   waitingForAgent: boolean;
@@ -1003,7 +1004,13 @@ export class ReviewSessionStore {
     if (s.queuedBatch) {
       const queued = s.queuedBatch;
       s.queuedBatch = null;
-      const prompt = this.batchPrompt(s, queued.commentIds, queued.commentCountsByPath, true);
+      const prompt = this.batchPrompt(
+        s,
+        queued.commentIds,
+        queued.replyIds,
+        queued.commentCountsByPath,
+        true,
+      );
       const resolvedWaiter = s.waiter;
       s.resolver({
         status: 'batch',
@@ -1281,16 +1288,16 @@ export class ReviewSessionStore {
 
   /**
    * Remember what a batch carried so the browser stops offering it again:
-   * the comments by id, and the reviewer replies on them by reply id. Both
-   * lists only grow, and an id already present is not added twice.
+   * the comments by id, and how they stood by key. Both lists only grow, and
+   * neither holds anything twice. A key sent again moves to the end: a comment
+   * reworded and then put back as it was has last gone out in that wording.
    */
   private recordSent(s: InternalSession, commentIds: string[], replyIds: string[]): void {
     for (const cid of commentIds) {
       if (!s.sentCommentIds.includes(cid)) s.sentCommentIds.push(cid);
     }
-    for (const rid of replyIds) {
-      if (!s.sentReplyIds.includes(rid)) s.sentReplyIds.push(rid);
-    }
+    const keys = new Set(replyIds);
+    s.sentReplyIds = [...s.sentReplyIds.filter((k) => !keys.has(k)), ...keys];
   }
 
   private noteGiven(
@@ -1318,6 +1325,7 @@ export class ReviewSessionStore {
   private batchPrompt(
     s: InternalSession,
     commentIds: string[],
+    replyIds: string[],
     commentCountsByPath: Map<string, number>,
     stayingOpen: boolean,
   ): string {
@@ -1326,6 +1334,7 @@ export class ReviewSessionStore {
       commentCounts: commentCountsByPath,
       enableResolve: s.enableResolve,
       commentIds,
+      revisitIds: revisitedIds(replyIds),
       // A finish closes the session, so mdr_ask would have nowhere to go.
       askSessionId: stayingOpen ? s.id : undefined,
     });
@@ -1402,7 +1411,7 @@ export class ReviewSessionStore {
       // The browser's counts are taken at finish, so they win over the ones
       // recorded when the batch was queued.
       const counts = new Map([...queued.commentCountsByPath, ...(commentCountsByPath ?? [])]);
-      finalPrompt = this.batchPrompt(s, finalIds, counts, false);
+      finalPrompt = this.batchPrompt(s, finalIds, [...queued.replyIds, ...replyIds], counts, false);
     }
 
     this.recordSent(s, finalIds ?? [], replyIds);

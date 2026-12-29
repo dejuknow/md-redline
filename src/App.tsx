@@ -88,6 +88,9 @@ import {
   computeAnsweredCommentIds,
   effectiveSentCommentIds,
   isCommentSent,
+  sentInSession,
+  standingKeys,
+  type Sent,
 } from './lib/answered-comments';
 import { CommentForm, type EditTools, type MarginSlotPosition } from './components/CommentForm';
 import { EMPTY_FORMAT_STATE, type BlockKind, type FormatCommand } from './editor/blockCommands';
@@ -247,7 +250,7 @@ import {
 } from './components/FocusDeck';
 import { applySpotlight, clearSpotlight, sectionLabel } from './lib/focus-spotlight';
 import { paintCites } from './lib/cite-highlights';
-import { ReviewBanner, type OptimisticSent, type ShownReview } from './components/ReviewBanner';
+import { ReviewBanner, type ShownReview } from './components/ReviewBanner';
 import { stripReviewParamFromUrl } from './lib/review-url';
 import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
 import { selectAgentAsks } from './lib/agent-asks';
@@ -551,12 +554,7 @@ export default function App() {
   // What agents have been given from each file, and the reader's edits since:
   // Hand off counts and offers only what is new.
   const handedOff = useHandedOff();
-  const {
-    give: giveHandedOff,
-    hold: holdHandedOff,
-    rename: renameHandedOff,
-    forget: forgetHandedOff,
-  } = handedOff;
+  const { give: giveHandedOff, rename: renameHandedOff, forget: forgetHandedOff } = handedOff;
   const {
     tabs,
     activeTab,
@@ -2326,8 +2324,7 @@ export default function App() {
       if (!shared && Number.isFinite(at)) deckSinceByFile.set(deck.filePath, at);
     }
     return {
-      sentIds: new Set(open.flatMap((s) => s.sentCommentIds)),
-      sentReplyKeys: new Set(open.flatMap((s) => s.sentReplyIds ?? [])),
+      sent: open.map(sentInSession),
       deckSinceByFile,
     };
   }, [reviewSessions, pendingDecks]);
@@ -2353,7 +2350,7 @@ export default function App() {
     handoffStates,
     resolvedCommentCounts,
     commentIdsByFile,
-    userRepliedLast,
+    commentStanding,
     agentCommentCounts,
     commentCount,
     handleAddComment,
@@ -3105,7 +3102,6 @@ export default function App() {
     showToast,
     draftCountFor,
     giveHandedOff,
-    holdHandedOff,
     diskTextOf,
   });
 
@@ -3287,9 +3283,9 @@ export default function App() {
       if (getEffectiveStatus(c) !== 'open') return false;
       const at = Date.parse(c.timestamp);
       if (!Number.isFinite(at) || at < since) return false;
-      return !isCommentSent(c.id, handoffHold.sentIds, handoffHold.sentReplyKeys, userRepliedLast);
+      return !isCommentSent(c.id, handoffHold.sent, standingKeys([c]));
     }).length;
-  }, [shownLiveDeck, activeFilePath, handoffHold, comments, userRepliedLast]);
+  }, [shownLiveDeck, activeFilePath, handoffHold, comments]);
   const shownAskIdRef = useRef<string | null>(null);
   shownAskIdRef.current = shownDeck?.askId ?? null;
 
@@ -3541,8 +3537,6 @@ export default function App() {
   const handleSendShownDeck = useCallback(async (): Promise<SendResult> => {
     if (!focusDeck) return { ok: false, error: 'that deck is no longer pending' };
     const { askId, filePath } = focusDeck;
-    // The send carries the reader's own comments on the file too, as they read now.
-    holdHandedOff(commentsByFile.get(filePath) ?? []);
     const expected = buildDeckExpected(focusDeck);
     setSendingAskId(askId);
     try {
@@ -3565,15 +3559,7 @@ export default function App() {
     } finally {
       setSendingAskId((prev) => (prev === askId ? null : prev));
     }
-  }, [
-    focusDeck,
-    commentsByFile,
-    holdHandedOff,
-    buildDeckExpected,
-    sendFocusDeck,
-    flushSaves,
-    refreshDecksAfterFailedSend,
-  ]);
+  }, [focusDeck, buildDeckExpected, sendFocusDeck, flushSaves, refreshDecksAfterFailedSend]);
 
   // The resumed deck's Copy. Bound at the click to the file, the deck's
   // members and the deck itself: the shown note is committed, every write of
@@ -8144,22 +8130,22 @@ export default function App() {
     if (!showAccessRequest) setSawGrant(false);
   }, [showAccessRequest]);
 
-  // Optimistic sent IDs and reply keys: updated immediately when a batch is
+  // Optimistic sent ids and keys: updated immediately when a batch is
   // sent, before the server round-trip completes. Merged with the sessions'
   // sentCommentIds and sentReplyIds so the "Sent" marks appear instantly on
   // click, and so the banner does not offer the same batch again in the gap
   // before the next refresh reports it. By session: what went to one agent has
   // not gone to another reviewing the same file.
-  const [optimisticSent, setOptimisticSent] = useState<ReadonlyMap<string, OptimisticSent>>(
-    () => new Map(),
-  );
+  const [optimisticSent, setOptimisticSent] = useState<ReadonlyMap<string, Sent>>(() => new Map());
   const handleBatchSent = useCallback(
-    (sessionId: string, ids: string[], replyKeys: string[]) => {
+    (sessionId: string, ids: string[], keys: string[]) => {
       setOptimisticSent((prev) => {
         const before = prev.get(sessionId);
+        // Newest last, one sent again too: it says what the agent has now.
+        const again = new Set(keys);
         return new Map(prev).set(sessionId, {
           commentIds: new Set([...(before?.commentIds ?? []), ...ids]),
-          replyKeys: new Set([...(before?.replyKeys ?? []), ...replyKeys]),
+          keys: new Set([...[...(before?.keys ?? [])].filter((k) => !again.has(k)), ...keys]),
         });
       });
       refreshReviewSessions();
@@ -8167,24 +8153,19 @@ export default function App() {
     [refreshReviewSessions],
   );
 
-  // A sent thread the reviewer has replied to since stays out of this list
-  // until that reply goes out, so its card agrees with the banner's Send count.
-  // `userRepliedLast` is rebuilt whenever any tab's text changes, so the list is
+  // A sent comment the reviewer has reworded, reopened or replied on since stays
+  // out of this list until that goes out, so its card agrees with the banner's
+  // Send count. `commentStanding` is rebuilt whenever any tab's text changes, so the list is
   // keyed by its contents (NUL cannot appear in an id): the viewer re-lays its
   // highlights whenever this identity changes, and that must not happen for an
   // edit that leaves the sent set alone.
   const sentCommentIdsKey = useMemo(
     () =>
       effectiveSentCommentIds(
-        reviewSessions.flatMap((s) => s.sentCommentIds),
-        [...optimisticSent.values()].flatMap((sent) => [...sent.commentIds]),
-        userRepliedLast,
-        [
-          ...reviewSessions.flatMap((s) => s.sentReplyIds ?? []),
-          ...[...optimisticSent.values()].flatMap((sent) => [...sent.replyKeys]),
-        ],
+        [...reviewSessions.map(sentInSession), ...optimisticSent.values()],
+        commentStanding,
       ).join('\0'),
-    [reviewSessions, optimisticSent, userRepliedLast],
+    [reviewSessions, optimisticSent, commentStanding],
   );
   const sentCommentIds = useMemo(
     () => (sentCommentIdsKey ? sentCommentIdsKey.split('\0') : []),
@@ -8221,6 +8202,17 @@ export default function App() {
     }
     return merged;
   }, [commentCounts, agentCommentCounts]);
+
+  // What the review row goes by: a tab with no text yet, or one whose file
+  // could not be read, says nothing about the comments in it.
+  const { readCommentCounts, loadingFiles } = useMemo(() => {
+    const unread = tabs.filter((t) => !t.rawMarkdown && (t.isLoading || t.error !== null));
+    const without = new Set(unread.map((t) => t.filePath));
+    return {
+      readCommentCounts: new Map([...commentCounts].filter(([path]) => !without.has(path))),
+      loadingFiles: new Set(unread.filter((t) => t.isLoading).map((t) => t.filePath)),
+    };
+  }, [tabs, commentCounts]);
 
   // The main column's first layout depends on things that arrive
   // separately: settings (Document width), the open review sessions (the
@@ -9310,7 +9302,8 @@ export default function App() {
                           layout="header"
                           compact={compact}
                           sessions={shownReviewSessions}
-                          commentCounts={commentCounts}
+                          commentCounts={readCommentCounts}
+                          loadingFiles={loadingFiles}
                           activeFilePath={activeFilePath}
                           prepareSend={prepareBannerSend}
                           onResolved={handleReviewResolved}
@@ -9318,7 +9311,7 @@ export default function App() {
                           optimisticSent={optimisticSent}
                           showToast={showToast}
                           commentIdsByFile={commentIdsByFile}
-                          userRepliedLast={userRepliedLast}
+                          commentStanding={commentStanding}
                           pendingAskCountsBySession={pendingAskCountsBySession}
                           onJumpToAsk={handleJumpToAsk}
                           decisionCountsBySession={decisionCountsBySession}

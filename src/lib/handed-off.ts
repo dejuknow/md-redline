@@ -1,5 +1,5 @@
 import type { MdComment } from '../types';
-import { isAgentReply, replyKey } from './answered-comments';
+import { againKey, isAgentReply, replyKey } from './answered-comments';
 import { hashDocKey } from './comment-drafts';
 import { mergeReaderEdit, textKeyOf, type ReaderEdit, type ToldEdit } from './reader-edits';
 
@@ -91,10 +91,13 @@ function lastAnswer(c: MdComment): string | null {
   return last !== undefined && isAgentReply(last, c.author) ? replyKey(last) : null;
 }
 
-/** Whether the agent has to look at a comment again although it has the last word on it. */
-export function needsAnotherLook(record: HandedOffRecord | undefined, c: MdComment): boolean {
+/**
+ * The `againKey` of a comment the agent has to look at again although it has
+ * the last word on it; null for any other.
+ */
+export function revisitKey(record: HandedOffRecord | undefined, c: MdComment): string | null {
   const answer = lastAnswer(c);
-  return answer !== null && record?.again?.[c.id] === answer;
+  return answer !== null && record?.again?.[c.id] === answer ? againKey(c.id, answer) : null;
 }
 
 /** Whether an agent has been given the comment as it stands, last reply included. */
@@ -136,15 +139,14 @@ export function givenMarks(
 }
 
 /**
- * Whether the record has not heard of the comment, or of the reader's last
- * reply on it. One the reader has changed or reopened since is known: that
- * went nowhere.
+ * Whether the record has yet to hear that a review sent the comment as it
+ * stands. One the reader reopened that no answer of the agent's was on is
+ * known: a review does not send it again for that.
  */
-export function isUnrecorded(record: HandedOffRecord | undefined, c: MdComment): boolean {
-  if (!record) return true;
-  const reply = lastReaderReply(c);
-  if (reply !== null && !record.replies.includes(reply)) return true;
-  return !c.agentInitiated && record.comments[c.id] === undefined;
+export function isSendNews(record: HandedOffRecord | undefined, c: MdComment): boolean {
+  // One Hand off had copied before is on record, but not as sent.
+  if (isGiven(record, c)) return !record?.sent?.includes(c.id);
+  return record?.comments[c.id] !== REOPENED || revisitKey(record, c) !== null;
 }
 
 /** Whether a handoff of the file's text `raw` should say the reader edited it. */

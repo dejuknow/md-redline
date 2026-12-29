@@ -5,7 +5,7 @@ import {
   type DecisionSpec,
   type MdComment,
 } from '../types';
-import { computeUserRepliedLast, isCommentSent } from './answered-comments';
+import { isCommentSent, standingKeys, type Sent } from './answered-comments';
 
 /**
  * The reviewer's own open comments: what the review banner's Send counts and
@@ -25,9 +25,8 @@ const NO_LIVE_SESSIONS: ReadonlySet<string> = new Set();
  * Hand off leaves out so the agent does not get them twice.
  */
 export interface HandoffHold {
-  /** Comments an open review has sent, and the reader replies it sent with them. */
-  sentIds: ReadonlySet<string>;
-  sentReplyKeys: ReadonlySet<string>;
+  /** What each open review has sent. */
+  sent: readonly Sent[];
   /**
    * When this file's live critique deck was posted (epoch ms), if its review is
    * the only one open on the file: the reader's comments written since then go
@@ -39,9 +38,9 @@ export interface HandoffHold {
 function isHeld(
   c: MdComment,
   hold: HandoffHold,
-  repliedLast: ReadonlyMap<string, string>,
+  standing: ReadonlyMap<string, readonly string[]>,
 ): boolean {
-  if (isCommentSent(c.id, hold.sentIds, hold.sentReplyKeys, repliedLast)) return true;
+  if (isCommentSent(c.id, hold.sent, standing)) return true;
   if (hold.deckSince === undefined || c.decision !== undefined || c.decided !== undefined) {
     return false;
   }
@@ -75,10 +74,10 @@ export function handoffComments(
   reviewer?: string,
   hold?: HandoffHold,
 ): MdComment[] {
-  const repliedLast = hold ? computeUserRepliedLast(comments) : undefined;
+  const standing = hold ? standingKeys(comments) : undefined;
   return comments.filter((c) => {
     if (getEffectiveStatus(c) === 'resolved') return false;
-    if (!c.agentInitiated) return !(hold && repliedLast && isHeld(c, hold, repliedLast));
+    if (!c.agentInitiated) return !(hold && standing && isHeld(c, hold, standing));
     // A decision card is the reader's deck to answer and send, never a handoff.
     if (c.decision) return false;
     if (c.sessionId !== undefined && liveSessionIds.has(c.sessionId)) return false;

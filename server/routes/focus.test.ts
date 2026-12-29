@@ -12,7 +12,12 @@ import {
   setVerdict,
   transformCommentMarkers,
 } from '../../src/lib/comment-parser';
-import { computeUserRepliedLast, isCommentSent, replyKey } from '../../src/lib/answered-comments';
+import {
+  isCommentSent,
+  replyKey,
+  sentInSession,
+  standingKeys,
+} from '../../src/lib/answered-comments';
 import { ReviewSessionStore, type AskResult, type PersistedStoreState } from '../review-sessions';
 import type { MdComment, Verdict } from '../../src/types';
 
@@ -1391,7 +1396,8 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       expect(sent).toContain(lastReplyKey(commentIds[1]));
       expect(lastReplyKey(commentIds[2])).toBeNull();
       expect(sent).toContain(lastReplyKey('c_at'));
-      expect(sent).toHaveLength(3);
+      // And how the carried comment reads.
+      expect(sent).toHaveLength(4);
     });
 
     it('ordinary Send no longer offers a carried comment', async () => {
@@ -1399,13 +1405,11 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       expect((await send({ askId, expected })).status).toBe(200);
       const session = reviewSessions.getSession(sessionId)!;
       const comments = parseComments(await readFile(filePath, 'utf8')).comments;
-      const sent = isCommentSent(
-        'c_at',
-        new Set(session.sentCommentIds),
-        new Set(session.sentReplyIds),
-        computeUserRepliedLast(comments),
-      );
-      expect(sent).toBe(true);
+      const sent = [sentInSession(session)];
+      expect(isCommentSent('c_at', sent, standingKeys(comments))).toBe(true);
+      // Reworded since, it is offered.
+      const reworded = comments.map((c) => ({ ...c, text: `${c.text}, please` }));
+      expect(isCommentSent('c_at', sent, standingKeys(reworded))).toBe(false);
     });
   });
 });

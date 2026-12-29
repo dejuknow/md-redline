@@ -9,8 +9,8 @@ import {
   handoffState,
   hasEditsToTell,
   isGiven,
-  isUnrecorded,
-  needsAnotherLook,
+  isSendNews,
+  revisitKey,
   parseRecord,
   recordEditTold,
   recordGiven,
@@ -51,8 +51,8 @@ describe('what counts as given', () => {
   it('counts a comment again once its text changes', () => {
     const record = given(comment('a'));
     expect(isGiven(record, comment('a', { text: 'reworded' }))).toBe(false);
-    // Known all the same: nothing sent the new text.
-    expect(isUnrecorded(record, comment('a', { text: 'reworded' }))).toBe(false);
+    // So is a review that sent the new text.
+    expect(isSendNews(record, comment('a', { text: 'reworded' }))).toBe(true);
   });
 
   it("counts a comment again for the reader's next reply, not for the agent's", () => {
@@ -61,7 +61,7 @@ describe('what counts as given', () => {
     expect(isGiven(record, comment('a', { replies: answered }))).toBe(true);
     const back = comment('a', { replies: [...answered, reply('r3', 'Not quite', false)] });
     expect(isGiven(record, back)).toBe(false);
-    expect(isUnrecorded(record, back)).toBe(true);
+    expect(isSendNews(record, back)).toBe(true);
     // An edited reply reads differently, so it is new too.
     expect(isGiven(record, comment('a', { replies: [reply('r1', 'and that', false)] }))).toBe(
       false,
@@ -84,7 +84,7 @@ describe('what counts as given', () => {
       const record = recordReopened(given(own, thread), c);
       expect(isGiven(record, c)).toBe(false);
       // A review that sent it before it was reopened has not sent it since.
-      expect(isUnrecorded(record, c)).toBe(false);
+      expect(isSendNews(record, c)).toBe(false);
       expect(isGiven(recordGiven(record, { comments: [c] }, AT), c)).toBe(true);
     }
     // One never given has nothing to forget.
@@ -151,29 +151,29 @@ describe('a comment to look at again', () => {
   ])("is one the reader %s after the agent's answer, until the agent answers again", (_h, note) => {
     for (const before of [undefined, given(thread)]) {
       const record = note(before, thread);
-      expect(needsAnotherLook(before, thread)).toBe(false);
-      expect(needsAnotherLook(record, thread)).toBe(true);
+      expect(revisitKey(before, thread)).toBeNull();
+      expect(revisitKey(record, thread)).not.toBeNull();
       // A copy may never be pasted, so handing it off settles nothing.
       const handed = recordGiven(record, { comments: [thread] }, AT);
-      expect(needsAnotherLook(handed, thread)).toBe(true);
+      expect(revisitKey(handed, thread)).not.toBeNull();
       const back = (...more: ReturnType<typeof reply>[]) =>
         comment('a', { replies: [answer, ...more] });
-      expect(needsAnotherLook(handed, back(reply('r2', 'Fixed', true)))).toBe(false);
-      expect(needsAnotherLook(handed, back(reply('r2', 'Also', false)))).toBe(false);
+      expect(revisitKey(handed, back(reply('r2', 'Fixed', true)))).toBeNull();
+      expect(revisitKey(handed, back(reply('r2', 'Also', false)))).toBeNull();
     }
   });
 
   it('is not one the agent has yet to answer', () => {
     for (const c of [comment('a'), comment('a', { replies: [reply('r1', 'And this', false)] })]) {
       expect(recordReworded(undefined, c)).toBeUndefined();
-      expect(needsAnotherLook(recordReopened(given(c), c), c)).toBe(false);
+      expect(revisitKey(recordReopened(given(c), c), c)).toBeNull();
     }
   });
 
   it('is remembered on a file nothing was handed off from, past an edit undone', () => {
     let record = recordReworded(undefined, thread);
     record = recordWrite(recordWrite(record, 'A', 'B'), 'B', 'A');
-    expect(needsAnotherLook(record, thread)).toBe(true);
+    expect(revisitKey(record, thread)).not.toBeNull();
   });
 });
 

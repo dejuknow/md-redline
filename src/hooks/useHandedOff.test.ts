@@ -2,8 +2,8 @@
 import { act, renderHook } from '@testing-library/react';
 import { useMemo } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { replyKey } from '../lib/answered-comments';
-import { givenMark, isGiven } from '../lib/handed-off';
+import { replyKey, standingKeys } from '../lib/answered-comments';
+import { givenMark, isGiven, revisitKey } from '../lib/handed-off';
 import { textKeyOf } from '../lib/reader-edits';
 import type { MdComment } from '../types';
 import { HANDED_OFF_STORAGE_KEY, useHandedOff, useSentToHandedOff } from './useHandedOff';
@@ -163,7 +163,8 @@ describe('useSentToHandedOff', () => {
   });
 
   it("does not take a comment's later wording for the one that was sent", () => {
-    const sent = [session({ sentCommentIds: ['c1'] })];
+    const keys = standingKeys([comment('c1')]).get('c1');
+    const sent = [session({ sentCommentIds: ['c1'], sentReplyIds: keys })];
     const { result, rerender } = setup([comment('c1')], sent);
     const reworded = comment('c1', { text: 'reworded' });
     rerender({ comments: [reworded], sessions: sent });
@@ -259,40 +260,27 @@ describe('useSentToHandedOff', () => {
     expect(isGiven(result.current.read('/a.md'), comment('c1'))).toBe(true);
   });
 
-  it('counts a queued comment reworded before the page heard it went out', () => {
-    const queued = session({ sentCommentIds: ['c1'], hasQueuedBatch: true });
-    const { result, rerender } = setup([comment('c1')], [queued]);
-    result.current.hold([comment('c1')]);
-    const reworded = comment('c1', { text: 'reworded' });
-    rerender({ comments: [reworded], sessions: [{ ...queued, hasQueuedBatch: false }] });
-    expect(isGiven(result.current.read('/a.md'), reworded)).toBe(false);
-    expect(isGiven(result.current.read('/a.md'), comment('c1'))).toBe(true);
+  it('goes by the wording that went out', () => {
+    const [was, now] = [comment('c1'), comment('c1', { text: 'reworded' })];
+    const sentAs = (c: MdComment) =>
+      session({ sentCommentIds: ['c1'], sentReplyIds: standingKeys([c]).get('c1') });
+    // Reworded before the page heard it went out: the agent has the old one.
+    const { result, rerender } = setup([now], [sentAs(was)]);
+    expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
+    // Sent again, from another window say.
+    rerender({ comments: [now], sessions: [sentAs(now)] });
+    expect(isGiven(result.current.read('/a.md'), now)).toBe(true);
   });
 
-  it('goes by the replies as they went out, not as they read at the Send', () => {
-    // A critique's Send rewrites a Discuss first note before it goes.
-    const note = { ...answer, text: 'why 3?' };
-    const rewritten = { ...answer, text: 'Before deciding: why 3?' };
-    const card = (reply: typeof answer) => ({ ...question, replies: [reply] });
-    const { result, rerender } = setup([card(note)], [session({})]);
-    result.current.hold([card(note)]);
-    rerender({
-      comments: [card(rewritten)],
-      sessions: [session({ sentReplyIds: [replyKey(rewritten)] })],
-    });
-    expect(isGiven(result.current.read('/a.md'), card(rewritten))).toBe(true);
-  });
-
-  it('lets go of the wording it held once the comment has been given', () => {
-    const { result, rerender } = setup([comment('c1')], [session({})]);
-    result.current.hold([comment('c1')]);
-    const reworded = comment('c1', { text: 'reworded' });
-    act(() => result.current.give([{ path: '/a.md', comments: [reworded] }]));
-    const answered = { ...reworded, replies: [answer] };
-    rerender({
-      comments: [answered],
-      sessions: [session({ sentCommentIds: ['c1'], sentReplyIds: [replyKey(answer)] })],
-    });
+  it('counts a comment sent again after the reader reopened it', () => {
+    const answered = comment('c1', { replies: [{ ...answer, author: 'Claude', agent: true }] });
+    const sent = (keys?: string[]) => session({ sentCommentIds: ['c1'], sentReplyIds: keys });
+    const { result, rerender } = setup([answered], [sent(standingKeys([answered]).get('c1'))]);
+    act(() => result.current.noteReopened('/a.md', answered));
+    rerender({ comments: [answered], sessions: [sent(standingKeys([answered]).get('c1'))] });
+    expect(isGiven(result.current.read('/a.md'), answered)).toBe(false);
+    const again = standingKeys([answered], (c) => revisitKey(result.current.read('/a.md'), c));
+    rerender({ comments: [answered], sessions: [sent(again.get('c1'))] });
     expect(isGiven(result.current.read('/a.md'), answered)).toBe(true);
   });
 

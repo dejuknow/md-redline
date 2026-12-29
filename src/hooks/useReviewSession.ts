@@ -15,8 +15,8 @@ export interface ReviewSession {
   status: 'open' | 'done' | 'aborted';
   sentCommentIds: string[];
   /**
-   * The reviewer replies already delivered in sent batches, each a reply id
-   * plus a hash of its text (`replyKey`), so an edited reply counts as new.
+   * How the sent comments stood when they last went out, newest last: the keys
+   * of their wording and of the reviewer's last word on them (`standingKeys`).
    * Absent from a server that predates reply tracking, which reads as none sent.
    */
   sentReplyIds?: string[];

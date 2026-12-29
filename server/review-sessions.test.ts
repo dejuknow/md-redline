@@ -7,6 +7,7 @@ import {
   ReviewSessionStore,
   type PersistedStoreState,
 } from './review-sessions';
+import { againKey } from '../src/lib/answered-comments';
 import { textKeyOf } from '../src/lib/reader-edits';
 
 describe('ReviewSessionStore', () => {
@@ -554,6 +555,35 @@ describe('ReviewSessionStore', () => {
 
       expect(store.getQueuedBatch(session.id)?.commentIds).toEqual(['c2', 'c3']);
       expect(store.getSession(session.id)?.sentReplyIds).toEqual(['r1', 'r2', 'r3']);
+    });
+
+    it('a key sent again becomes the newest, so the last wording sent is known', () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      for (const keys of [['text~a~c1', 'r1~x'], ['text~b~c1'], ['text~a~c1']]) {
+        store.queueBatch(session.id, ['c1'], new Map(), keys);
+      }
+      expect(store.getSession(session.id)!.sentReplyIds).toEqual([
+        'r1~x',
+        'text~b~c1',
+        'text~a~c1',
+      ]);
+    });
+
+    it('its prompt names the comments to look at again, alone and with a finish', async () => {
+      const again = (id: string) => againKey(id, 'r1~x');
+      const files = { filePaths: ['/tmp/a.md'], enableResolve: false };
+      const first = store.createSession(files);
+      store.queueBatch(first.id, ['c1', 'c2'], new Map([['/tmp/a.md', 2]]), [again('c2')]);
+      const batch = await store.waitForSession(first.id);
+      expect(batch).toMatchObject({ status: 'batch' });
+      expect((batch as { prompt: string }).prompt).toContain('That does not hold for `c2`');
+
+      const second = store.createSession(files);
+      const ended = store.waitForSession(second.id);
+      store.queueBatch(second.id, ['c1'], new Map([['/tmp/a.md', 2]]), [again('c1')]);
+      store.finish(second.id, 'replaced', ['c3'], new Map([['/tmp/a.md', 2]]), [again('c3')]);
+      const done = await ended;
+      expect((done as { prompt: string }).prompt).toContain('That does not hold for `c1`, `c3`');
     });
 
     it('queueBatch merges into an existing queued batch by unioning IDs and taking max-per-file counts', () => {
