@@ -8,6 +8,7 @@ import {
   sendableComments,
 } from './agent-prompts';
 import type { DecisionSpec, MdComment } from '../types';
+import { againKey } from './answered-comments';
 import before from './__fixtures__/hand-off-prompts-before-resume.json';
 
 function comment(overrides: Partial<MdComment>): MdComment {
@@ -105,6 +106,15 @@ describe('sendableComments and handoffComments', () => {
       expect(ids([repliedSince], hold)).toEqual(['replied']);
     });
 
+    it('hands off a sent comment again once the reader wants it looked at again', () => {
+      const [reopened, settled] = [comment({ id: 'reopened' }), comment({ id: 'settled' })];
+      const hold = {
+        sent: [{ commentIds: new Set(['reopened', 'settled']), keys: none }],
+        revisit: (c: MdComment) => (c.id === 'reopened' ? againKey(c.id, 'r1~x') : null),
+      };
+      expect(ids([reopened, settled], hold)).toEqual(['reopened']);
+    });
+
     it("leaves out the reader's comments written since the live deck was posted", () => {
       const before = comment({ id: 'before', timestamp: '2026-01-01T00:00:00.000Z' });
       const during = comment({ id: 'during', timestamp: '2026-01-02T00:00:00.000Z' });
@@ -183,6 +193,13 @@ describe('buildAddressCommentsPrompt', () => {
     expect(prompt).toContain('## Files to review');
     expect(prompt).toContain('/tmp/a.md (1 comment)');
     expect(prompt).toContain('/tmp/b.md (3 comments)');
+    // One the page has no text of may hold some all the same.
+    const oneClosed = buildAddressCommentsPrompt({
+      filePaths: ['/tmp/a.md', '/tmp/closed.md'],
+      commentCounts: new Map([['/tmp/a.md', 1]]),
+      enableResolve: true,
+    });
+    expect(oneClosed).toMatch(/^2\. \/tmp\/closed\.md$/m);
     expect(prompt).toContain('"status":"resolved"');
     expect(prompt).toContain('add a reply to the `replies` array');
   });
@@ -562,7 +579,10 @@ describe('buildAddressCommentsPrompt after the shared-section refactor', () => {
     });
     const multi = buildAddressCommentsPrompt({
       filePaths: ['/a/x.md', '/a/y.md'],
-      commentCounts: new Map([['/a/x.md', 1]]),
+      commentCounts: new Map([
+        ['/a/x.md', 1],
+        ['/a/y.md', 0],
+      ]),
       enableResolve: false,
       askSessionId: 's1',
     });

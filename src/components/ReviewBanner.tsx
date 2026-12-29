@@ -5,6 +5,7 @@ import {
   isCommentSent,
   revisitedIds,
   sentInSession,
+  standingAcross,
   standingKeys,
   type Sent,
 } from '../lib/answered-comments';
@@ -59,10 +60,11 @@ interface ReviewBannerProps {
   /** Comment IDs grouped by file path. */
   commentIdsByFile: Map<string, string[]>;
   /**
-   * How each open comment stands (`standingKeys`). A sent comment is pending
-   * again for a key not yet recorded as sent: a new wording, a reply, a reopening.
+   * How each open comment stands (`standingKeys`), by file. A sent comment is
+   * pending again for a key not yet recorded as sent: a new wording, a reply, a
+   * reopening.
    */
-  commentStanding?: ReadonlyMap<string, readonly string[]>;
+  commentStanding?: StandingByFile;
   /** Count of agent questions awaiting a reply, per session id. */
   pendingAskCountsBySession?: Map<string, number>;
   /** Scroll/focus the session's first pending agent question. */
@@ -105,7 +107,9 @@ export interface ShownReview {
   needsReader: boolean;
 }
 
-const NO_STANDING: ReadonlyMap<string, readonly string[]> = new Map();
+type Standing = ReadonlyMap<string, readonly string[]>;
+type StandingByFile = ReadonlyMap<string, Standing>;
+const NO_STANDING: StandingByFile = new Map();
 const NO_OPTIMISTIC: ReadonlyMap<string, Sent> = new Map();
 const NO_FILES: ReadonlySet<string> = new Set();
 
@@ -132,7 +136,7 @@ function unopenedFiles(s: ReviewSession, commentCounts: Map<string, number>): st
 function unsentCommentIds(
   s: ReviewSession,
   commentIdsByFile: Map<string, string[]>,
-  standing: ReadonlyMap<string, readonly string[]>,
+  standing: Standing,
   optimisticSent: ReadonlyMap<string, Sent>,
 ): string[] {
   const justSent = optimisticSent.get(s.id);
@@ -175,7 +179,7 @@ const endSaveWait = (endWithout: readonly string[]) =>
 
 // The keys a batch carries: how each comment in it stands. The server records
 // them (as `replyIds`) so a comment is not offered again as long as it stands so.
-function keysFor(ids: string[], standing: ReadonlyMap<string, readonly string[]>): string[] {
+function keysFor(ids: string[], standing: Standing): string[] {
   return ids.flatMap((id) => standing.get(id) ?? []);
 }
 
@@ -379,11 +383,12 @@ export function ReviewBanner({
 
   const handleSendBatch = useCallback(
     async (s: ReviewSession) => {
-      const unsentIds = unsentCommentIds(s, commentIdsByFile, commentStanding, optimisticSent);
+      const standing = standingAcross(commentStanding, s.filePaths);
+      const unsentIds = unsentCommentIds(s, commentIdsByFile, standing, optimisticSent);
       if (unsentIds.length === 0) return;
       const own = claim(s.id, false);
       if (!own) return;
-      const keys = keysFor(unsentIds, commentStanding);
+      const keys = keysFor(unsentIds, standing);
       try {
         const prepared = await waitForSaves(s, own);
         if (!prepared) return;
@@ -454,8 +459,9 @@ export function ReviewBanner({
     async (s: ReviewSession, send: boolean, endWithout: readonly string[]) => {
       const own = claim(s.id, true);
       if (!own) return;
-      let unsentIds = unsentCommentIds(s, commentIdsByFile, commentStanding, optimisticSent);
-      let standing = commentStanding;
+      const shown = standingAcross(commentStanding, s.filePaths);
+      let unsentIds = unsentCommentIds(s, commentIdsByFile, shown, optimisticSent);
+      let standing: Standing = shown;
       try {
         // With nothing to send too: the reader may have edited the text, and
         // the agent goes back to work on these files either way.
@@ -470,7 +476,7 @@ export function ReviewBanner({
           // there stays unsent, and so does a reply on one it already has.
           // So is one reworded or reopened, unless the file with it did save.
           standing = standingKeys(prepared.onDisk, (c) => {
-            const [text, last] = commentStanding.get(c.id) ?? [];
+            const [text, last] = shown.get(c.id) ?? [];
             const again = last !== undefined && revisitedIds([last]).length > 0;
             return again && standingKeys([c]).get(c.id)?.[0] === text ? last : null;
           });
@@ -620,7 +626,12 @@ export function ReviewBanner({
   const unsentIn = (s: ReviewSession): number =>
     s.origin === 'agent'
       ? 0
-      : unsentCommentIds(s, commentIdsByFile, commentStanding, optimisticSent).length;
+      : unsentCommentIds(
+          s,
+          commentIdsByFile,
+          standingAcross(commentStanding, s.filePaths),
+          optimisticSent,
+        ).length;
   const leftoverOf = (s: ReviewSession) =>
     reviewLeftover(
       unsentIn(s),

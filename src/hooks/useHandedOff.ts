@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { isCommentSent, sentInSession, standingKeys } from '../lib/answered-comments';
+import {
+  isCommentSent,
+  isWordingKnown,
+  sentInSession,
+  standingKeys,
+} from '../lib/answered-comments';
 import {
   isSendNews,
   lastReaderReply,
@@ -133,9 +138,9 @@ export function useHandedOff(): HandedOff {
       noteWrite: (path: string, before: string | null, after: string) =>
         update((map) => change(map, path, (r) => recordWrite(r, before, after))),
       noteReopened: (path: string, comment: MdComment) =>
-        update((map) => change(map, path, (r) => recordReopened(r, comment))),
+        update((map) => change(map, path, (r) => recordReopened(r, comment, Date.now()))),
       noteReworded: (path: string, comment: MdComment) =>
-        update((map) => change(map, path, (r) => recordReworded(r, comment))),
+        update((map) => change(map, path, (r) => recordReworded(r, comment, Date.now()))),
       rename: (from: string, to: string) =>
         update((map) => {
           const moved = map.get(from);
@@ -188,7 +193,7 @@ export function useSentToHandedOff(
         const standing = standingKeys(comments, (c) => revisitKey(record, c));
         const sent = comments.filter(
           (c) =>
-            isSendNews(record, c) &&
+            isSendNews(record, c, isWordingKnown(c.id, lists)) &&
             (c.agentInitiated
               ? lists.some(({ keys }) => keys.has(lastReaderReply(c) ?? ''))
               : isCommentSent(c.id, lists, standing)),

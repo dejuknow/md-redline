@@ -27,6 +27,8 @@ const NO_LIVE_SESSIONS: ReadonlySet<string> = new Set();
 export interface HandoffHold {
   /** What each open review has sent. */
   sent: readonly Sent[];
+  /** The `againKey` of a comment the reader wants looked at again (`revisitKey`). */
+  revisit?: (c: MdComment) => string | null;
   /**
    * When this file's live critique deck was posted (epoch ms), if its review is
    * the only one open on the file: the reader's comments written since then go
@@ -74,7 +76,7 @@ export function handoffComments(
   reviewer?: string,
   hold?: HandoffHold,
 ): MdComment[] {
-  const standing = hold ? standingKeys(comments) : undefined;
+  const standing = hold ? standingKeys(comments, hold.revisit) : undefined;
   return comments.filter((c) => {
     if (getEffectiveStatus(c) === 'resolved') return false;
     if (!c.agentInitiated) return !(hold && standing && isHeld(c, hold, standing));
@@ -270,8 +272,10 @@ I changed the text of ${codeList(editedFiles)} directly, so the version you reme
     : '\n\n## Files to review\n' +
       filePaths
         .map((path, index) => {
-          const count = commentCounts.get(path) ?? 0;
-          return `${index + 1}. ${path} (${count} comment${count !== 1 ? 's' : ''})`;
+          // Unknown for a file the reader has closed: "0 comments" would say to skip it.
+          const count = commentCounts.get(path);
+          const told = count === undefined ? '' : ` (${count} comment${count !== 1 ? 's' : ''})`;
+          return `${index + 1}. ${path}${told}`;
         })
         .join('\n');
 

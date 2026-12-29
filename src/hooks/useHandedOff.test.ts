@@ -272,6 +272,15 @@ describe('useSentToHandedOff', () => {
     expect(isGiven(result.current.read('/a.md'), now)).toBe(true);
   });
 
+  it('keeps a reworded comment waiting when the review never said which wording it sent', () => {
+    const [was, now] = [comment('c1'), comment('c1', { text: 'reworded' })];
+    const sent = [session({ sentCommentIds: ['c1'] })];
+    const { result, rerender } = setup([was], sent);
+    expect(isGiven(result.current.read('/a.md'), was)).toBe(true);
+    rerender({ comments: [now], sessions: sent });
+    expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
+  });
+
   it('counts a comment sent again after the reader reopened it', () => {
     const answered = comment('c1', { replies: [{ ...answer, author: 'Claude', agent: true }] });
     const sent = (keys?: string[]) => session({ sentCommentIds: ['c1'], sentReplyIds: keys });

@@ -86,9 +86,10 @@ import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import {
   computeAnsweredCommentIds,
-  effectiveSentCommentIds,
+  hasCaughtUp,
   isCommentSent,
   sentInSession,
+  shownAsSent,
   standingKeys,
   type Sent,
 } from './lib/answered-comments';
@@ -8134,8 +8135,9 @@ export default function App() {
   // sent, before the server round-trip completes. Merged with the sessions'
   // sentCommentIds and sentReplyIds so the "Sent" marks appear instantly on
   // click, and so the banner does not offer the same batch again in the gap
-  // before the next refresh reports it. By session: what went to one agent has
-  // not gone to another reviewing the same file.
+  // before the next refresh reports it, which drops them (hasCaughtUp). By
+  // session: what went to one agent has not gone to another reviewing the same
+  // file.
   const [optimisticSent, setOptimisticSent] = useState<ReadonlyMap<string, Sent>>(() => new Map());
   const handleBatchSent = useCallback(
     (sessionId: string, ids: string[], keys: string[]) => {
@@ -8161,11 +8163,10 @@ export default function App() {
   // edit that leaves the sent set alone.
   const sentCommentIdsKey = useMemo(
     () =>
-      effectiveSentCommentIds(
-        [...reviewSessions.map(sentInSession), ...optimisticSent.values()],
-        commentStanding,
-      ).join('\0'),
-    [reviewSessions, optimisticSent, commentStanding],
+      activeFilePath
+        ? shownAsSent(activeFilePath, reviewSessions, optimisticSent, commentStanding).join('\0')
+        : '',
+    [activeFilePath, reviewSessions, optimisticSent, commentStanding],
   );
   const sentCommentIds = useMemo(
     () => (sentCommentIdsKey ? sentCommentIdsKey.split('\0') : []),
@@ -8184,12 +8185,15 @@ export default function App() {
     [comments, activeHandedOff, sentCommentIdSet, activeFileOnOffer],
   );
 
-  // A review takes its own along when it ends.
+  // A review takes its own along when it ends, and speaks for itself once it
+  // reports them.
   useEffect(() => {
-    const open = new Set(reviewSessions.map((s) => s.id));
-    if ([...optimisticSent.keys()].some((id) => !open.has(id))) {
-      setOptimisticSent(new Map([...optimisticSent].filter(([id]) => open.has(id))));
-    }
+    const reported = new Map(reviewSessions.map((s) => [s.id, sentInSession(s)]));
+    const ahead = [...optimisticSent].filter(([id, justSent]) => {
+      const known = reported.get(id);
+      return known !== undefined && !hasCaughtUp(known, justSent);
+    });
+    if (ahead.length < optimisticSent.size) setOptimisticSent(new Map(ahead));
   }, [reviewSessions, optimisticSent]);
 
   // Tab badges answer "does this file have open comments", so they include

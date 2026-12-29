@@ -210,6 +210,8 @@ export function useComments(params: UseCommentsParams) {
 
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
 
+  const handedOffRecords = handedOff?.records;
+
   // Parse comments from raw markdown
   const { cleanMarkdown, comments } = useMemo(
     () => parseComments(rawMarkdown ?? ''),
@@ -317,6 +319,7 @@ export function useComments(params: UseCommentsParams) {
         author,
         handoffHold && {
           sent: handoffHold.sent,
+          revisit: (c) => revisitKey(handedOffRecords?.get(tab.filePath), c),
           deckSince: handoffHold.deckSinceByFile.get(tab.filePath),
         },
       );
@@ -334,9 +337,17 @@ export function useComments(params: UseCommentsParams) {
       handoffCounts: handoffCountsByFile,
       handoffByFile: handoff,
     };
-  }, [tabs, activeFilePath, rawMarkdown, comments, liveSessionIds, author, handoffHold]);
+  }, [
+    tabs,
+    activeFilePath,
+    rawMarkdown,
+    comments,
+    liveSessionIds,
+    author,
+    handoffHold,
+    handedOffRecords,
+  ]);
 
-  const handedOffRecords = handedOff?.records;
   const handoffStates = useMemo(() => {
     const states = new Map<string, HandoffState>();
     for (const [path, { comments: toHandOff, raw }] of handoffByFile) {
@@ -345,11 +356,11 @@ export function useComments(params: UseCommentsParams) {
     return states;
   }, [handoffByFile, handedOffRecords]);
 
-  // How each of the reader's comments stands: what a review has to have sent
-  // for it to count as sent, so a reply, a rewording or a reopening alone
-  // enables Send.
+  // How each of the reader's comments stands, per file: what a review has to
+  // have sent for it to count as sent, so a reply, a rewording or a reopening
+  // alone enables Send. Per file, since a copy of one holds the same ids.
   const commentStanding = useMemo(() => {
-    const standing = new Map<string, string[]>();
+    const standing = new Map<string, ReadonlyMap<string, readonly string[]>>();
     for (const tab of tabs) {
       let tabComments = comments;
       if (tab.filePath !== activeFilePath) {
@@ -361,9 +372,10 @@ export function useComments(params: UseCommentsParams) {
       }
       const record = handedOffRecords?.get(tab.filePath);
       const own = tabComments.filter((c) => !c.agentInitiated);
-      for (const [id, keys] of standingKeys(own, (c) => revisitKey(record, c))) {
-        standing.set(id, keys);
-      }
+      standing.set(
+        tab.filePath,
+        standingKeys(own, (c) => revisitKey(record, c)),
+      );
     }
     return standing;
   }, [tabs, activeFilePath, comments, handedOffRecords]);

@@ -1883,13 +1883,18 @@ no longer stands as it was sent (`isCommentSent`, `standingKeys`): the reviewer 
 written or edited the last reply on it, or has edited or reopened it after the agent's
 answer (a resolved thread is skipped in either mode). So a change to a sent
 comment turns Send on once, sending it turns Send off until the next change, and Send and
-end never repeats what already went out. Each review is asked by itself, so what one sent
-in the old wording and another in the new are not added up. What the tab
+end never repeats what already went out. A wording or a reply counts as sent only while it
+is the last one that went out, so one put back as it once was is offered again. Each review
+is asked by itself, so what one sent
+in the old wording and another in the new are not added up. How comments stand is kept per
+file (`commentStanding`), since a copy of a file holds the same comment ids; in a review of
+both files a send carries a comment as each of them has it (`standingAcross`). What the tab
 has just sent counts as sent at once (App keeps the ids and keys and passes them
-back as `optimisticSent`, per session and until that session ends), so the gap before the
+back as `optimisticSent`, per session and until that session reports them, `hasCaughtUp`),
+so the gap before the
 next session refresh cannot send the same batch twice, and another review of the same file
 still offers it. The same rule hides the **Sent** mark
-on a card that has changed since (`effectiveSentCommentIds`). A comment sent by a version
+on a card that has changed since (`shownAsSent`). A comment sent by a version
 that recorded no wordings is judged without its wording, and one the reviewer resolved and
 reopened with no answer of the agent's on it stays sent. A file of the review that has no tab here
 has nothing to offer and does not hold Send back; one still opening does, since what it

@@ -3,10 +3,11 @@ import {
   againKey,
   computeAnsweredCommentIds,
   computeUserRepliedLast,
-  effectiveSentCommentIds,
+  hasCaughtUp,
   isCommentSent,
   replyKey,
   revisitedIds,
+  shownAsSent,
   type Sent,
   standingKeys,
 } from './answered-comments';
@@ -230,6 +231,9 @@ describe('isCommentSent', () => {
     expect(isCommentSent('c1', [sentAs(at([own()]))], first)).toBe(false);
     expect(isCommentSent('c1', [sentAs(at([own()]), first)], first)).toBe(true);
     expect(isCommentSent('c1', [sentAs(first)], edited)).toBe(false);
+    // Put back: the agent has the other one now.
+    expect(isCommentSent('c1', [sentAs(first, edited)], first)).toBe(false);
+    expect(isCommentSent('c1', [sentAs(edited, first)], first)).toBe(true);
   });
 
   it('is false once the reader wants it looked at again, until that goes out', () => {
@@ -265,23 +269,59 @@ describe('revisitedIds', () => {
   });
 });
 
-describe('effectiveSentCommentIds', () => {
+describe('hasCaughtUp', () => {
+  const sent = (ids: string[], ...keys: string[]): Sent => ({
+    commentIds: new Set(ids),
+    keys: new Set(keys),
+  });
+  const [a, b] = ['text~a~c1', 'text~b~c1'];
+
+  it('is once the review reports the comments, each as it was sent last', () => {
+    expect(hasCaughtUp(sent(['c1']), sent(['c1', 'c2']))).toBe(false);
+    expect(hasCaughtUp(sent(['c1']), sent(['c1'], a))).toBe(false);
+    expect(hasCaughtUp(sent(['c1'], a), sent(['c1'], a))).toBe(true);
+    // Put back and sent again: the review has only heard of it from before.
+    expect(hasCaughtUp(sent(['c1'], a, b), sent(['c1'], a))).toBe(false);
+    expect(hasCaughtUp(sent(['c1'], b, a), sent(['c1'], a))).toBe(true);
+  });
+});
+
+describe('shownAsSent', () => {
+  const [A, COPY] = ['/a.md', '/copy.md'];
+  const review = (id: string, filePaths: string[], ids: string[], ...keys: string[]) => ({
+    id,
+    filePaths,
+    sentCommentIds: ids,
+    sentReplyIds: keys,
+  });
+  const file = (...entries: [string, string[]][]) => new Map(entries);
+  const none = new Map<string, Sent>();
+
   it('lists what any review or this tab has sent as it stands, once each', () => {
-    const sent = (ids: string[], ...keys: string[]) => ({
-      commentIds: new Set(ids),
-      keys: new Set(keys),
-    });
     const standing = new Map([
-      ['c2', ['r2~b']],
-      ['c3', ['r3~a']],
-      ['c9', ['r9~a']],
+      [A, file(['c1', []], ['c2', ['r2~b']], ['c3', ['r3~a']], ['c4', []])],
     ]);
-    const lists = [sent(['c1', 'c2'], 'r2~a'), sent(['c1', 'c3'], 'r3~a')];
-    expect(effectiveSentCommentIds(lists, standing)).toEqual(['c1', 'c3']);
-    expect(effectiveSentCommentIds([...lists, sent(['c2'], 'r2~b')], standing)).toEqual([
-      'c1',
-      'c2',
-      'c3',
+    const reviews = [
+      review('one', [A], ['c1', 'c2'], 'r2~a'),
+      review('two', [A], ['c1', 'c3'], 'r3~a'),
+    ];
+    expect(shownAsSent(A, reviews, none, standing)).toEqual(['c1', 'c3']);
+    const justSent = new Map([['two', { commentIds: new Set(['c2']), keys: new Set(['r2~b']) }]]);
+    expect(shownAsSent(A, reviews, justSent, standing).sort()).toEqual(['c1', 'c2', 'c3']);
+  });
+
+  it('goes by the file it is asked about, not by a copy with the same ids', () => {
+    const [was, now] = ['text~a~c1', 'text~b~c1'];
+    const standing = new Map([
+      [A, file(['c1', [was]])],
+      [COPY, file(['c1', [now]])],
     ]);
+    expect(shownAsSent(A, [review('one', [A], ['c1'], was)], none, standing)).toEqual(['c1']);
+    const both = (...keys: string[]) => [review('one', [A, COPY], ['c1'], ...keys)];
+    // A review of both sent the comment as each has it, so neither is behind.
+    expect(shownAsSent(A, both(was, now), none, standing)).toEqual(['c1']);
+    expect(shownAsSent(COPY, both(was, now), none, standing)).toEqual(['c1']);
+    // Reworded in one, it has to go out again.
+    expect(shownAsSent(COPY, both(was), none, standing)).toEqual([]);
   });
 });

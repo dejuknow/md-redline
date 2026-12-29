@@ -871,8 +871,13 @@ describe('ReviewBanner: ending a review', () => {
         }),
         {
           commentStanding: new Map([
-            ['on-disk', [third]],
-            ['only-here', [third]],
+            [
+              A,
+              new Map([
+                ['on-disk', [third]],
+                ['only-here', [third]],
+              ]),
+            ],
           ]),
         },
       );
@@ -1048,7 +1053,7 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
         }}
         optimisticSent={optimisticSent}
         commentIdsByFile={new Map([[A, ids]])}
-        commentStanding={standing}
+        commentStanding={new Map([[A, standing]])}
       />
     );
   }
@@ -1122,6 +1127,38 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     const both = [...sent.sentReplyIds!, ...as('Shorten this').get('c1')!];
     rerender(<Harness session={{ ...sent, sentReplyIds: both }} standing={as('Cut this')} />);
     expect(offer()).toHaveTextContent('Send 1 comment');
+  });
+
+  it('is judged as its own file has it, whatever a copy of that file says', async () => {
+    const as = (text: string) => standingKeys([{ ...comment('c1'), text }]);
+    const session = { ...sentThread, sentReplyIds: as('Cut this').get('c1') };
+    const row = (filePaths: string[], over: Partial<BannerProps> = {}) => (
+      <ReviewBanner
+        sessions={[{ ...session, filePaths }]}
+        commentCounts={new Map([A, B].map((p) => [p, 1]))}
+        onResolved={() => {}}
+        commentIdsByFile={new Map([A, B].map((p) => [p, ['c1']]))}
+        commentStanding={
+          new Map([
+            [A, as('Cut this')],
+            [B, as('Shorten this')],
+          ])
+        }
+        {...over}
+      />
+    );
+    const { rerender } = render(row([A]));
+    expect(offer()).toBeNull();
+    rerender(row([B]));
+    expect(offer()).toHaveTextContent('Send 1 comment');
+    // In a review of both, a send carries it as each file has it, once.
+    rerender(row([A, B]));
+    fireEvent.click(offer()!);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const both = [...as('Cut this').get('c1')!, ...as('Shorten this').get('c1')!];
+    expect(new Set(bodyOf(0).replyIds)).toEqual(new Set(both));
+    rerender(row([A, B], { sessions: [{ ...session, filePaths: [A, B], sentReplyIds: both }] }));
+    expect(offer()).toBeNull();
   });
 
   it('is offered again once reopened after an answer, and the prompt says it is not settled', async () => {
