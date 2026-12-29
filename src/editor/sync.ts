@@ -32,6 +32,8 @@ interface Replace {
  *  through before it takes the whole stretch as one replace. */
 const MAX_EDITS = 400;
 const LINES = /[^\n]*\n|[^\n]+$/g;
+const MARKER_OPEN = '<!-- @comment{';
+const MARKER_CLOSE = '} -->';
 /** A marker is one word of its own, apart from the text it is written against.
  *  Every character is in one match (the last alternative is for a `<` that
  *  opens a marker with no end). */
@@ -68,6 +70,32 @@ function trimmed({ from, to, insert }: Replace, cur: string): Replace {
   return { from: from + start, to: to - end, insert: insert.slice(start, insert.length - end) };
 }
 
+/** `outer` as one replace per stretch of `unit`s in it that changed. */
+function replacesWithin(outer: Replace, unit: RegExp, cur: string): Replace[] {
+  const least = trimmed(outer, cur);
+  if (isPlain(least, cur)) return [least];
+  const parts = replacesBy(unit, cur.slice(outer.from, outer.to), outer.insert);
+  return parts?.map((p) => ({ ...p, from: outer.from + p.from, to: outer.from + p.to })) ?? [outer];
+}
+
+/**
+ * Whether a trimmed replace is one insertion or one deletion, which no diff can
+ * better: by words, a space put into "foobar bar" reads as a "bar" taken out
+ * of the first word and another put in further on. Not one that takes the end
+ * of a marker and the start of the next, where the first or the second marker
+ * is what went (or came): that would leave the other known as two halves.
+ */
+function isPlain({ from, to, insert }: Replace, cur: string): boolean {
+  if (from !== to && insert !== '') return false;
+  const taken = from === to ? insert : cur.slice(from, to);
+  const at = taken.indexOf(MARKER_OPEN);
+  if (at === -1) return true;
+  // What stands before it, back to the last marker opening, is a marker not closed.
+  const before = cur.slice(cur.lastIndexOf('\n', from - 1) + 1, from);
+  const open = before.lastIndexOf(MARKER_OPEN);
+  return open === -1 || before.indexOf(MARKER_CLOSE, open) !== -1;
+}
+
 /** The replaces that turn `cur` into `next`, in order, or null when equal.
  *
  * One per place that changed, not one from the first to the last: everything
@@ -88,21 +116,13 @@ export function minimalReplaces(cur: string, next: string): Replace[] | null {
   const b = normalizeLineBreaks(next);
   if (a === b) return null;
   const whole = trimmed({ from: 0, to: a.length, insert: b }, a);
+  if (isPlain(whole, a)) return [whole];
   // Whole lines from here, so neither diff sees half a word or half a marker.
-  // A plain deletion too: of two touching markers, the first one's end and the
-  // second one's start would do as well as the first one.
   const head = a.slice(0, whole.from).lastIndexOf('\n') + 1;
   const nl = a.indexOf('\n', whole.to);
   const tail = nl < 0 ? a.length : nl + 1;
-  const within = (outer: Replace, unit: RegExp): Replace[] => {
-    if (outer.from === outer.to || outer.insert === '') return [outer];
-    const parts = replacesBy(unit, a.slice(outer.from, outer.to), outer.insert);
-    return (
-      parts?.map((p) => ({ ...p, from: outer.from + p.from, to: outer.from + p.to })) ?? [outer]
-    );
-  };
   const lines = { from: head, to: tail, insert: b.slice(head, b.length - (a.length - tail)) };
-  return within(lines, LINES)
-    .flatMap((part) => within(part, WORDS))
+  return replacesWithin(lines, LINES, a)
+    .flatMap((part) => replacesWithin(part, WORDS, a))
     .map((part) => trimmed(part, a));
 }

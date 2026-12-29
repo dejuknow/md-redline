@@ -5059,10 +5059,12 @@ back as they were when the edit was made, with every filter off, so a reply
 an agent added since would be lost, or left in the prose as bare JSON (#394).
 `keepMarkersOnUndo` (`undoMarkers.ts`, both editors' `dispatchTransactions`)
 adds a repair to that same update for every comment whose marker a change
-outside the undo history has written (`syncedMarkers`); the rest come back
+outside the undo history has written (`outsideHistory`, which goes to the
+other editor with the history on a view switch); the rest come back
 exactly as the history has them. Such a comment keeps the marker it had just
 before the step, where the step puts it and on the words the step gives back,
-or on its own where an agent has rewritten those; one deleted since does not
+or on its own where those stand there instead: an agent has rewritten the
+words, or put the comment on others of them. One deleted since does not
 return. The repair changes only what differs in a marker
 (`minimalReplaces`), so the history still holds the rest for the step the
 other way. Insertions exactly at an
@@ -5985,7 +5987,8 @@ offset from the scroller top, and `exact`.
   `onChange`), then both capture an `EditorHandoff` (`handoff.ts`: the text,
   the caret, the top of the caret's own row within the scroller (not its
   line's: a wrapped line can start above the viewport), the top visible
-  position and the undo history as `state.toJSON` JSON). App then flushes the
+  position, and the undo history with what it does not know of the comments
+  (`outsideHistory`), as `state.toJSON` JSON). App then flushes the
   save and switches. The arriving editor rebuilds its state with
   `initialState`/`stateFromHandoff` when the text matches (CRLF counted as LF),
   so the caret and the whole undo stack carry across; if the history JSON

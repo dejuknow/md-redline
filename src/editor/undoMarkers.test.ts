@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import { EditorState, Transaction } from '@codemirror/state';
-import { history, redo, undo } from '@codemirror/commands';
+import { history, historyField, redo, undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { commentLayer } from './comments';
 import { externalSync, minimalReplaces } from './sync';
-import { keepMarkersOnUndo, syncedMarkers } from './undoMarkers';
+import { stateFromHandoff } from './handoff';
+import { keepMarkersOnUndo, outsideHistory } from './undoMarkers';
 import {
   addReply,
   editComment,
@@ -39,21 +40,33 @@ afterEach(() => view.destroy());
 
 function open(doc = DOC) {
   saved = [];
+  show(EditorState.create({ doc, extensions }));
+}
+const extensions = [
+  history(),
+  commentLayer(),
+  outsideHistory,
+  EditorView.updateListener.of((u) => {
+    if (u.docChanged) saved.push(u.state.doc.toString());
+  }),
+];
+function show(state: EditorState) {
   view = new EditorView({
     parent: document.body,
     dispatchTransactions: keepMarkersOnUndo,
-    state: EditorState.create({
-      doc,
-      extensions: [
-        history(),
-        commentLayer(),
-        syncedMarkers,
-        EditorView.updateListener.of((u) => {
-          if (u.docChanged) saved.push(u.state.doc.toString());
-        }),
-      ],
-    }),
+    state,
   });
+}
+/** Edit to Raw or back: a new editor that takes over from this one. */
+function switchView() {
+  const handed = { doc: text(), caret: 0, caretTop: 0, topPos: 0 };
+  const { history: past, outside } = view.state.toJSON({
+    history: historyField,
+    outside: outsideHistory,
+  });
+  const json = JSON.parse(JSON.stringify({ history: past, outside }));
+  view.destroy();
+  show(stateFromHandoff({ ...handed, ...json }, handed.doc, extensions)!);
 }
 const text = () => view.state.doc.toString();
 const clean = () => parseComments(text()).cleanMarkdown;
@@ -230,6 +243,49 @@ describe('undo after the file changed on disk', () => {
     expect(comments()).toMatchObject([{ id: 'c1', anchor: 'welcome message' }]);
   });
 
+  it('leaves it on the part of the words an agent put it on', () => {
+    open();
+    type('email within', 'XX', 2);
+    fromDisk(text().replace('"anchor":"verification emXXail"', '"anchor":"verification"'));
+    undo(view);
+    expect(clean()).toBe(BASE);
+    expect(comments()).toMatchObject([{ id: 'c1', anchor: 'verification' }]);
+    redo(view);
+    expect(comments()).toMatchObject([{ id: 'c1', anchor: 'verification' }]);
+  });
+
+  it('keeps the reply after a switch between the Edit and Raw views', () => {
+    open();
+    type('email within', 'XX', 2);
+    agentReplies();
+    switchView();
+    undo(view);
+    expect(clean()).toBe(BASE);
+    expect(replies()).toEqual([['The welcome one.']]);
+  });
+
+  it('does not bring back a reply deleted before the comment was moved elsewhere', () => {
+    open(addReply(DOC, 'c1', 'Old.', 'Claude'));
+    cut('We send', 'The second');
+    const reply = comments()[0].replies![0].id;
+    fromDisk(moveComment(removeReply(text(), 'c1', reply), 'c1', 'second paragraph'));
+    undo(view);
+    expect(clean()).toBe(BASE);
+    expect(comments().map((c) => c.id)).toEqual(['c1']);
+    expect(replies()).toEqual([[]]);
+  });
+
+  it('leaves no blank line where a deleted comment had a line of its own', () => {
+    const own = DOC.match(/<!-- @comment.* -->/)![0];
+    open(`Intro.\n\nFirst sentence.\n${own}\nSecond sentence.\n\nMore.\n`);
+    cut('<!--', 'sentence.\n\nMore.');
+    fromDisk(removeComment(text(), 'c1'));
+    undo(view);
+    expect(text()).toBe('Intro.\n\nFirst sentence.\nSecond sentence.\n\nMore.\n');
+    redo(view);
+    expect(text()).toBe('Intro.\n\nFirst sentence.\nsentence.\n\nMore.\n');
+  });
+
   it('puts the comment on all its words again when part of them comes back', () => {
     open();
     cut('email within', 'within');
@@ -264,6 +320,14 @@ describe('undo after the file changed on disk', () => {
       expect(clean()).toBe(BASE);
       expect(text()).toContain('The welcome one.');
       expect(text()).toContain('Only on the second.');
+    });
+
+    it('gives back a second that says no more than the first', () => {
+      open(DOC.replace('The second', `The ${marker}second`));
+      cut('The <!--', '- The first');
+      agentReplies();
+      undo(view);
+      expect(text().match(/<!-- @comment/g)).toHaveLength(2);
     });
 
     it('gives back each with its own reply when an agent has replied on both', () => {

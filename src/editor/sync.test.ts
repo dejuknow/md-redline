@@ -38,6 +38,21 @@ describe('minimalReplaces', () => {
     ]);
     expect(minimalReplaces(`on ${two}word`, both)).toEqual([{ from: 3, to: 3, insert: one }]);
   });
+  it('takes one insertion for what it is, where the words read otherwise', () => {
+    const space = [{ from: 3, to: 3, insert: ' ' }];
+    expect(minimalReplaces('foobar bar tail', 'foo bar bar tail')).toEqual(space);
+    // Beside a change on another line too.
+    expect(minimalReplaces('foobar bar tail\nx\ny\n', 'foo bar bar tail\nx\nz\n')).toEqual([
+      ...space,
+      { from: 18, to: 19, insert: 'z' },
+    ]);
+    // A reply put into a marker, and taken out again.
+    const [bare, replied] = ['', ',"replies":[]'].map((r) => `a <!-- @comment{"id":"1"${r}} -->b`);
+    expect(minimalReplaces(bare, replied)).toHaveLength(1);
+    expect(minimalReplaces(replied, bare)).toEqual([
+      { from: replied.indexOf(',"replies'), to: replied.indexOf('} -->'), insert: '' },
+    ]);
+  });
   it('leaves what lies between two changed places alone, on other lines or the same one', () => {
     expect(minimalReplaces('one\ntwo\nthree\nfour\n', 'ONE\ntwo\nthree\nFOUR\n')).toEqual([
       { from: 0, to: 3, insert: 'ONE' },

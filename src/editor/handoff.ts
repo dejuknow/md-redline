@@ -1,6 +1,7 @@
 import { EditorSelection, EditorState, type Extension } from '@codemirror/state';
 import { historyField } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
+import { outsideHistory } from './undoMarkers';
 
 /**
  * What one editor hands the other when the view switches while editing (the
@@ -19,6 +20,8 @@ export interface EditorHandoff {
   topPos: number;
   /** The history field as `EditorState.toJSON` writes it. */
   history: unknown;
+  /** What the history does not know (`outsideHistory`), which its undo goes by. */
+  outside: unknown;
 }
 
 /** Takes the handoff from a view. Settling (an open line, a table) is the
@@ -46,12 +49,14 @@ export function captureHandoff(view: EditorView, scrollEl: HTMLElement): EditorH
     view.documentTop + first.top < rect.top - 0.5 && first.to < state.doc.length
       ? first.to + 1
       : first.from;
+  const { history, outside } = state.toJSON({ history: historyField, outside: outsideHistory });
   return {
     doc: state.doc.toString(),
     caret,
     caretTop: onScreen ? caretTop : null,
     topPos,
-    history: state.toJSON({ history: historyField }).history,
+    history,
+    outside,
   };
 }
 
@@ -83,9 +88,10 @@ export function stateFromHandoff(
         doc,
         selection: { ranges: [{ anchor: h.caret, head: h.caret }], main: 0 },
         history: h.history,
+        outside: h.outside,
       },
       { extensions },
-      { history: historyField },
+      { history: historyField, outside: outsideHistory },
     );
   } catch {
     const fresh = EditorState.create({ doc, extensions });

@@ -954,4 +954,9 @@ test("undo after an agent's reply keeps the reply and the comment's marker whole
   await expect
     .poll(saved)
     .toEqual([before.cleanMarkdown.replace(words, typed), typed, [...had, 'Noted, thanks.']]);
+  // The rendered editor takes the history over, and the same goes for its undo.
+  await switchView(page, 'rendered');
+  await expect(richText(page)).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(saved).toEqual([before.cleanMarkdown, words, [...had, 'Noted, thanks.']]);
 });

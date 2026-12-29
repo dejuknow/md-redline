@@ -29,41 +29,81 @@ function markersOf(text: string): Marker[] {
   });
 }
 
-/** What `changes` left standing of `span`, as ranges of the new document. */
-function remainsOf(changes: ChangeSet, span: Span): Span[] {
+/** The stretches `changes` left alone: where in the old text, and by how much
+ *  each has moved. In order, as the spans asked about are. */
+type Kept = (Span & { by: number })[];
+function keptBy(changes: ChangeSet): Kept {
+  const out: Kept = [];
+  changes.iterGaps((posA, posB, length) =>
+    out.push({ from: posA, to: posA + length, by: posB - posA }),
+  );
+  return out;
+}
+
+/** What is left standing of `span`, as ranges of the new text. */
+function remainsOf(kept: Kept, span: Span): Span[] {
+  let lo = 0;
+  for (let hi = kept.length; lo < hi; ) {
+    const mid = (lo + hi) >> 1;
+    if (kept[mid].to > span.from) hi = mid;
+    else lo = mid + 1;
+  }
   const out: Span[] = [];
-  changes.iterGaps((posA, posB, length) => {
-    const from = Math.max(posA, span.from);
-    const to = Math.min(posA + length, span.to);
-    if (from < to) out.push({ from: from - posA + posB, to: to - posA + posB });
-  });
+  for (let i = lo; i < kept.length && kept[i].from < span.to; i++) {
+    const { from, to, by } = kept[i];
+    out.push({ from: Math.max(from, span.from) + by, to: Math.min(to, span.to) + by });
+  }
   return out;
 }
 
 const isWhole = (remains: Span[], span: Span) =>
   remains.length === 1 && remains[0].to - remains[0].from === span.to - span.from;
 
-/**
- * The comments whose markers a change outside the undo history has written: an
- * agent's edit, a reply or a resolve from a card, a marker the editor moved.
- * For every other comment an undo gives back exactly what was there, two
- * markers of one comment or one typed by hand included, and is left alone.
- */
-export const syncedMarkers = StateField.define<ReadonlySet<string>>({
-  create: () => new Set(),
+/** What the undo history does not know about the file's comments, by id. */
+interface OutsideHistory {
+  /**
+   * Those whose marker something else has written: an agent's edit, a reply or
+   * a resolve from a card, a marker the editor moved. With the anchor it last
+   * gave the comment, or null while it has given none. For every other comment
+   * an undo gives back exactly what was there, one typed by hand included, and
+   * is left alone.
+   */
+  written: Readonly<Record<string, string | null>>;
+  /** Those that had two markers at some time, so a second one is no old state. */
+  twice: readonly string[];
+}
+
+function seen(markers: Marker[], before: readonly string[] = []): readonly string[] {
+  const ids = new Set<string>();
+  const again = markers.filter((m) => ids.size === ids.add(m.id).size && !before.includes(m.id));
+  return again.length > 0 ? [...before, ...new Set(again.map((m) => m.id))] : before;
+}
+
+export const outsideHistory = StateField.define<OutsideHistory>({
+  create: (state) => ({ written: {}, twice: seen(markersOf(state.doc.toString())) }),
   update(value, tr) {
     if (!tr.docChanged || tr.annotation(Transaction.addToHistory) !== false) return value;
-    const next = new Set(value);
-    for (const m of markersOf(tr.startState.doc.toString())) {
-      if (!isWhole(remainsOf(tr.changes, m.span), m.span)) next.add(m.id);
+    const [old, now] = [tr.startState, tr.state].map((s) => markersOf(s.doc.toString()));
+    const kept = keptBy(tr.changes);
+    const keptNow = kept.map(({ from, to, by }) => ({ from: from + by, to: to + by, by: 0 }));
+    const touched = [
+      ...old.filter((m) => !isWhole(remainsOf(kept, m.span), m.span)),
+      ...now.filter((m) => !isWhole(remainsOf(keptNow, m.span), m.span)),
+    ];
+    if (touched.length === 0) return value;
+    const written = { ...value.written };
+    const anchors = new Map(old.map((m) => [m.id, m.data.anchor]));
+    const anchorsNow = new Map(now.map((m) => [m.id, m.data.anchor]));
+    for (const { id } of touched) {
+      const anchor = anchorsNow.get(id);
+      const given = anchors.has(id) && typeof anchor === 'string' && anchor !== anchors.get(id);
+      written[id] = given ? anchor : (written[id] ?? null);
     }
-    for (const m of markersOf(tr.state.doc.toString())) {
-      tr.changes.iterChanges((_fromA, _toA, from, to) => {
-        if (from < m.span.to && to > m.span.from) next.add(m.id);
-      });
-    }
-    return next.size > value.size ? next : value;
+    return { written, twice: seen(now, value.twice) };
   },
+  // Handed over with the history when the view switches (handoff.ts).
+  toJSON: (value) => value,
+  fromJSON: (value?: OutsideHistory) => value ?? { written: {}, twice: [] },
 });
 
 /** The words after the marker at `span`, of the text without any markers, are
@@ -83,15 +123,16 @@ function standsAtItsWords(text: string, span: Span, data: MarkerData): boolean {
   return clean.startsWith(anchor, at) || !!findRenderedAnchor(clean, anchor, at)?.atMarker;
 }
 
-/** The comment as it is now, on the words the undone step puts back. Where
- *  those are not the words there (an agent has rewritten them, and put the
- *  comment on its own), it stays on the ones it was moved to. */
-function onItsWords(now: MarkerData, restored: Marker, text: string): MarkerData {
-  const words = (d: MarkerData) => (typeof d.anchor === 'string' ? d.anchor.length : 0);
+/**
+ * The comment as it is now, on the words the undone step puts back. It stays on
+ * the ones it is on where those are what stands there: an agent has rewritten
+ * the words since, or put the comment (`moved`) on others of them.
+ */
+function onItsWords(now: MarkerData, restored: Marker, text: string, moved: boolean): MarkerData {
   if (
     now.anchor !== restored.data.anchor &&
     standsAtItsWords(text, restored.span, now) &&
-    (words(now) > words(restored.data) || !standsAtItsWords(text, restored.span, restored.data))
+    (moved || !standsAtItsWords(text, restored.span, restored.data))
   ) {
     return now;
   }
@@ -108,9 +149,6 @@ const sameData = (a: MarkerData, b: MarkerData) => {
   return [...keys].every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
 };
 
-const replyIds = ({ replies }: MarkerData): unknown[] =>
-  Array.isArray(replies) ? replies.map((r: { id?: unknown } | null) => r?.id) : [];
-
 /**
  * Undo and redo put a comment's marker back as it was when the edit was made,
  * and run with every filter off. A marker that changed on its own since (an
@@ -125,21 +163,23 @@ const replyIds = ({ replies }: MarkerData): unknown[] =>
  */
 export function markerRepairAfter(tr: Transaction): Transaction | null {
   if (!tr.docChanged || !(tr.isUserEvent('undo') || tr.isUserEvent('redo'))) return null;
-  const synced = tr.startState.field(syncedMarkers, false);
-  if (!synced?.size) return null;
+  const outside = tr.startState.field(outsideHistory, false);
+  if (!outside || Object.keys(outside.written).length === 0) return null;
+  const { written, twice } = outside;
   const inserted: Span[] = [];
   tr.changes.iterChanges((_fromA, _toA, from, to) => inserted.push({ from, to }));
 
   // First what is left of the markers the step took apart, wherever it is, so
   // no stray piece of one can hide the markers that are whole. `broken` holds
   // them in order: a file can have two markers of one comment.
-  const live = new Map<string, MarkerData[]>();
+  const live = new Set<string>();
   const broken = new Map<string, { data: MarkerData; at: number }[]>();
   const pieces: Span[] = [];
+  const kept = keptBy(tr.changes);
   for (const m of markersOf(tr.startState.doc.toString())) {
-    if (!synced.has(m.id)) continue;
-    live.set(m.id, [...(live.get(m.id) ?? []), m.data]);
-    const remains = remainsOf(tr.changes, m.span);
+    if (!Object.hasOwn(written, m.id)) continue;
+    live.add(m.id);
+    const remains = remainsOf(kept, m.span);
     if (isWhole(remains, m.span)) continue;
     pieces.push(...remains);
     const at = tr.changes.mapPos(m.span.from, -1);
@@ -161,17 +201,18 @@ export function markerRepairAfter(tr: Transaction): Transaction | null {
 
   const fixes: { from: number; to?: number; insert?: string }[] = [];
   for (const m of markersOf(text)) {
-    if (!synced.has(m.id) || !isRestored(m.span)) continue;
+    if (!Object.hasOwn(written, m.id) || !isRestored(m.span)) continue;
     const own = broken.get(m.id)?.shift();
     if (!own) {
-      // An old state of a comment that stands elsewhere, or is gone. A second
-      // marker of it that holds a reply the first does not is no old state.
-      const others = live.get(m.id);
-      const known = new Set(others?.flatMap(replyIds));
-      if (!others || replyIds(m.data).every((id) => known.has(id))) fixes.push(m.span);
+      // An old state of a comment that stands elsewhere, or is gone. It goes with
+      // the line it is alone on.
+      if (live.has(m.id) && twice.includes(m.id)) continue;
+      const { from, to } = m.span;
+      const alone = (from === 0 || text[from - 1] === '\n') && text[to] === '\n';
+      fixes.push({ from, to: alone ? to + 1 : to });
       continue;
     }
-    const next = onItsWords(own.data, m, text);
+    const next = onItsWords(own.data, m, text, written[m.id] === own.data.anchor);
     if (sameData(next, m.data)) continue;
     // Only what differs: the history keeps hold of the rest, so the step the
     // other way finds this marker, and the words it was on, to swap back.
@@ -195,7 +236,7 @@ export function markerRepairAfter(tr: Transaction): Transaction | null {
 
 /** An editor's `dispatchTransactions`: the repair lands with its undo, as one
  *  update, so the step's own text is never shown or saved. The editor needs
- *  `syncedMarkers` among its extensions. */
+ *  `outsideHistory` among its extensions. */
 export function keepMarkersOnUndo(trs: readonly Transaction[], view: EditorView): void {
   const last = trs[trs.length - 1];
   const repair = last && markerRepairAfter(last);
