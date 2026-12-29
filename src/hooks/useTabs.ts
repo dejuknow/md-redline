@@ -1,6 +1,12 @@
 import { useState, useCallback, useMemo, useRef } from 'react';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
-import { FileSync, type DiskVersion, type Observation, type PutResult } from '../lib/fileSync';
+import {
+  FileSync,
+  type DiskVersion,
+  type Observation,
+  type PutResult,
+  type ReplacedText,
+} from '../lib/fileSync';
 
 export interface TabState {
   filePath: string;
@@ -1363,14 +1369,14 @@ export function useTabs(options?: {
    * included (the reader asked for the disk). A write still out lands first,
    * and typing made while the read is out is kept, with the read held beside
    * it (see FileSync.takeDisk). With `shownKey`, only while that held version
-   * is still the one held: the reader's "Use the file on disk". `onInstalled`
-   * is FileSync.takeDisk's.
+   * is still the one held: the reader's "Use the file on disk". `carry` is
+   * FileSync.takeDisk's.
    */
   const takeDisk = useCallback(
     async (
       path: string,
       shownKey?: string,
-      onInstalled?: (base: string, local: string) => void,
+      carry?: (replaced: ReplacedText, disk: string) => () => void,
     ) => {
       const key = findTabKey(tabDataRef.current, path) ?? path;
       const instanceId = tabDataRef.current.get(key)?.instanceId;
@@ -1390,7 +1396,7 @@ export function useTabs(options?: {
             });
         },
         shownKey,
-        onInstalled,
+        carry,
       );
       // The read got the file: an earlier failed reload on this tab is over
       // (the install keeps it, not knowing when its read began).

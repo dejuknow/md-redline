@@ -15,6 +15,7 @@ import {
   type DiskVersion,
   type GoneVersion,
   type Observation,
+  type ReplacedText,
 } from './lib/fileSync';
 import { useEditMode } from './hooks/useEditMode';
 import { useHandoff } from './hooks/useHandoff';
@@ -31,10 +32,12 @@ import { composerAnchorViewportTop } from './lib/anchor-measure';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts';
 import {
+  builtOn,
   carryCommentWork,
   commentYieldMessage,
   isCommentOnlyChange,
   wordsOf,
+  type CarriedCommentWork,
 } from './lib/comment-yield';
 import { remapSelection } from './lib/selection-remap';
 import { useCardDrafts } from './hooks/useCardDrafts';
@@ -5341,16 +5344,18 @@ export default function App() {
     if (!snapshot || snapshot.isLoading || isGone(version)) return;
     // Against the version the edits are built on: what the reader deleted since
     // would look new.
-    const known = fileSync.baseTextOf(path) ?? fileSync.textOf(path) ?? snapshot.rawMarkdown;
+    const work = heldCommentWork(path);
+    const known =
+      work?.base ?? fileSync.baseTextOf(path) ?? fileSync.textOf(path) ?? snapshot.rawMarkdown;
     reportAgentFileChange(path, known, version.content);
-    if (heldCommentWork(path)) queueMicrotask(() => void yieldCommentsToDiskRef.current(path));
+    if (work) queueMicrotask(() => void yieldCommentsToDiskRef.current(path));
   };
   const yieldingRef = useRef(new Set<string>());
   const heldCommentWorkRef = useRef<(path: string) => object | null>(() => null);
   const yieldCommentsToDiskRef = useRef<(path: string) => Promise<void>>(async () => {});
   const putCommentWorkBackRef = useRef<
-    (path: string, base: string, local: string, drafted: ReadonlySet<string>) => void
-  >(() => {});
+    (path: string, replaced: ReplacedText, disk: string, drafted: ReadonlySet<string>) => () => void
+  >(() => () => {});
   yieldCommentsToDiskRef.current = async (path) => {
     if (yieldingRef.current.has(path)) return;
     yieldingRef.current.add(path);
@@ -5383,8 +5388,8 @@ export default function App() {
               : null;
         }
         yieldBaseRef.current.set(path, work.base);
-        const result = await takeDisk(path, work.key, (base, local) =>
-          putCommentWorkBackRef.current(path, base, local, drafted),
+        const result = await takeDisk(path, work.key, (replaced, disk) =>
+          putCommentWorkBackRef.current(path, replaced, disk, drafted),
         ).finally(() => yieldBaseRef.current.delete(path));
         if (result === 'installed') return;
         if (reanchorRef.current?.path === path) reanchorRef.current = null;
@@ -5400,15 +5405,23 @@ export default function App() {
     }
   };
   /**
-   * Makes the reader's comment work (`base` to `local`) again on the version
-   * of `path` just taken from disk, and saves it. Through a ref: the read it
-   * waited for can outlast this render, and Edit mode can be entered meanwhile.
+   * Works out the reader's comment work on `disk`, the version of `path` about
+   * to take the place of theirs, and returns what puts it there and saves it.
+   * Through a ref: the read it waited for can outlast this render, and Edit
+   * mode can be entered meanwhile.
    */
-  putCommentWorkBackRef.current = (path, base, local, drafted) => {
-    const taken = fileSync.textOf(path);
-    if (taken === undefined) return;
-    const carried = carryCommentWork(base, local, taken, (id) => drafted.has(id));
-    if (carried.text !== taken) {
+  putCommentWorkBackRef.current = (path, { base: over, unheard, local }, disk, drafted) => {
+    const base = builtOn(over, unheard, disk);
+    const carried = carryCommentWork(base, local, disk, (id) => drafted.has(id));
+    return () => showCarriedWork(path, carried, carried.text !== disk, base === local);
+  };
+  function showCarriedWork(
+    path: string,
+    carried: CarriedCommentWork,
+    toSave: boolean,
+    unchanged: boolean,
+  ) {
+    if (toSave) {
       if (path === activeFilePathRef.current) {
         discardPendingEditorSave();
         rawMarkdownRef.current = carried.text;
@@ -5433,7 +5446,7 @@ export default function App() {
       }
     }
     const message = commentYieldMessage({
-      unchanged: base === local,
+      unchanged,
       drafts: carried.added.length,
       stranded: carried.stranded,
       keptDeletes: carried.keptDeletes,
@@ -5441,15 +5454,16 @@ export default function App() {
     });
     const name = path === activeFilePathRef.current ? undefined : path.split(/[\\/]/).pop();
     if (message) showToast(name ? `${name}: ${message}` : message, 'info');
-  };
+  }
   heldCommentWorkRef.current = heldCommentWork;
   /** The held version and the reader's text, when all they changed is comment work. */
   function heldCommentWork(path: string) {
     const held = fileSync.heldOf(path);
     if (!held || isGone(held)) return null;
-    const base = fileSync.baseTextOf(path);
+    const over = fileSync.baseTextOf(path);
     const local = fileSync.textOf(path);
-    if (base === undefined || local === undefined) return null;
+    if (over === undefined || local === undefined) return null;
+    const base = builtOn(over, fileSync.unheardOf(path), held.content);
     if (base !== local && !isCommentOnlyChange(base, local)) return null;
     return { key: heldKey(held), base, local, disk: held.content };
   }

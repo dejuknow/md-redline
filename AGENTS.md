@@ -5259,15 +5259,23 @@ lets a write still out answer (`whenIdle`): one that landed is what the rest
 of the reader's work is built on. While the version is taken in,
 `installFromDisk` compares it with that base (`yieldBaseRef`), not with the
 reader's text, so a reply they deleted does not count as newly arrived and a
-comment they reopened as newly resolved. The work goes back in the same step
-as the install (`onInstalled` of `takeDisk`), before anyone waiting on
-`whenIdle` is told the file is settled: Duplicate would otherwise copy it
-without the reader's reply. A reply's time and agent mark, which the app puts
-right by itself, never count as someone else's change. A comment missing from
-the base but there on the disk is one whose save landed without its answer:
-the reader's words, answers, new replies and resolve go onto the disk's copy,
-and its place and anything else stay the disk's (the difference alone does not
-say who made it; one the reader deleted since is back for the same reason).
+comment they reopened as newly resolved. What goes back is worked out before
+the text is replaced (`carry` of `takeDisk`: if it throws, the reader's text
+stays, with the new version held beside it) and put there in the same step as
+the install, before anyone waiting on `whenIdle` is told the file is settled:
+Duplicate would otherwise copy it without the reader's reply. A reply's time
+and agent mark, which the app puts right by itself, never count as someone
+else's change.
+
+A failed save can have landed, with only its answer lost. FileSync keeps the
+texts of failed writes over the current base (`unheardOf`), and `builtOn` picks
+the one the disk shows to have arrived as what the reader's work is built on:
+without it, nothing tells the reader's later change from an agent's. With none
+to go by, words that differ are kept aside and all else stays the disk's.
+Known limit: a comment deleted after such a save, with nothing else unsaved,
+is back with the next version (the page's text is its base again, so there is
+nothing to make again).
+
 What cannot go back:
 
 - a reply or an edit whose comment or reply is gone, or was reworded by
@@ -5276,8 +5284,9 @@ What cannot go back:
   only, and back in its card by itself if the comment returns);
 - a delete of a comment someone has changed since (a new reply, say) is not
   made: the comment stays;
-- a second answer to a question someone else has answered meanwhile: theirs
-  stands, and the reader's words with their own become a reply below it;
+- an answer to a question someone else has answered, or changed the answer to,
+  meanwhile: theirs stands, never a mix of the two, and the reader's words with
+  their own become a reply below it or are kept aside;
 - a move, or a comment put back by an undo, whose place the diff cannot vouch
   for (`remapSelection`, as for drafts), or a move of a comment someone else
   has moved too, an answer without words whose comment is gone, and the like

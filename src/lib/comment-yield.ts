@@ -53,7 +53,7 @@ export interface CarriedCommentWork {
 
 /** Set by the parser on every read, never written to the file. */
 const COMPUTED: ReadonlySet<string> = new Set(['cleanOffset', 'anchorStale', 'recoveredAnchor']);
-/** Where a comment sits: its move is made again apart (`placeAsBefore`). */
+/** Where a comment sits: its move is made again apart (`placeAt`). */
 const PLACE: ReadonlySet<string> = new Set(['anchor', 'contextBefore', 'contextAfter']);
 /** Not merged field by field. */
 const HANDLED: ReadonlySet<string> = new Set([
@@ -122,30 +122,54 @@ function mergeFields<T extends object>(
 /** Where a comment was put. Moving it, or typing in its words, writes all of this anew. */
 const place = (c: MdComment) => [c.anchor, c.contextBefore, c.contextAfter];
 
+const byId = (raw: string) => new Map(parseComments(raw).comments.map((c) => [c.id, c]));
+
 /**
- * What the reader's comment or reply was made from, for one the base does not
- * have but the disk does: they made it here, its save landed, and the answer
- * was lost. How it differs from the disk's copy does not say who changed it
- * since, so only their own words and answer count as theirs. The rest, where
- * it sits included, stays as the disk has it.
+ * The version of the file the reader's work beside `disk` is built on. That is
+ * `base`, unless one of `unheard`, the writes sent over it whose answers never
+ * came, landed after all: then what is in it is on disk, and only what the
+ * reader did since is left to make again.
  */
-const landedReply = (mine: CommentReply, theirs: CommentReply): CommentReply => ({
-  ...mine,
-  text: theirs.text,
-  verdict: theirs.verdict,
-});
-const landedComment = (mine: MdComment, theirs: MdComment): MdComment => ({
-  ...mine,
-  text: theirs.text,
-  // Not one the reader reopened: they left it as they made it.
-  ...(getEffectiveStatus(mine) === 'open'
-    ? {}
-    : { status: theirs.status, resolved: theirs.resolved }),
-  replies: theirs.replies?.flatMap((r) => {
-    const own = mine.replies?.find((x) => x.id === r.id);
-    return own ? [landedReply(own, r)] : [];
-  }),
-});
+export function builtOn(base: string, unheard: readonly string[], disk: string): string {
+  const sent = unheard
+    .filter((text) => isCommentOnlyChange(base, text))
+    .map((text) => ({
+      text,
+      comments: byId(text),
+    }));
+  if (sent.length === 0) return base;
+  const was = byId(base);
+  const there = byId(disk);
+  /** On disk as it was sent, beside what others may have added to it. */
+  const arrived = (c: MdComment) => {
+    const t = there.get(c.id);
+    if (!t) return false;
+    const replies = t.replies?.filter((r) => c.replies?.some((x) => x.id === r.id));
+    const open = getEffectiveStatus(c) === 'open' ? { status: undefined, resolved: undefined } : {};
+    return gist({ ...t, replies, ...open }) === gist(c);
+  };
+  const landed = ({ comments }: (typeof sent)[number]) =>
+    [...was.keys()].every((id) => comments.has(id) || !there.has(id)) &&
+    [...comments.values()].every((c) => {
+      const before = was.get(c.id);
+      return (before && gist(before) === gist(c)) || arrived(c);
+    });
+  /** An id first sent in it is on disk, though not all of it as it was sent. */
+  const traced = ({ comments }: (typeof sent)[number]) =>
+    [...comments.values()].some((c) => {
+      const t = there.get(c.id);
+      const known = was.get(c.id);
+      if (!t) return false;
+      return (
+        !known ||
+        (c.replies ?? []).some(
+          (r) =>
+            t.replies?.some((x) => x.id === r.id) && !known.replies?.some((x) => x.id === r.id),
+        )
+      );
+    });
+  return ([...sent].reverse().find(landed) ?? sent.find(traced))?.text ?? base;
+}
 
 /**
  * Makes the reader's unsaved comment work (`base` to `local`) again on `disk`,
@@ -163,11 +187,13 @@ export function carryCommentWork(
   disk: string,
   hasDraft: (id: string) => boolean = () => true,
 ): CarriedCommentWork {
-  const byId = (comments: MdComment[]) => new Map(comments.map((c) => [c.id, c]));
-  const was = byId(parseComments(base).comments);
+  const was = byId(base);
   const { comments: mineNow, cleanMarkdown: page } = parseComments(local);
-  const now = byId(mineNow);
-  const there = byId(parseComments(disk).comments);
+  const now = new Map(mineNow.map((c) => [c.id, c]));
+  const { comments: onDisk, cleanMarkdown: newPage } = parseComments(disk);
+  // More than one of an id where someone copied words with their marker.
+  const there = new Map<string, MdComment[]>();
+  for (const c of onDisk) there.set(c.id, [...(there.get(c.id) ?? []), c]);
   const out: CarriedCommentWork = {
     text: disk,
     added: [],
@@ -175,61 +201,85 @@ export function carryCommentWork(
     keptDeletes: 0,
     dropped: 0,
   };
+  const offsetNow = (c: MdComment) => carriedOffset(page, newPage, c);
+  const unmoved = (before: MdComment, theirs: MdComment) => {
+    if (!same(place(theirs), place(before))) return false;
+    const at = offsetNow(before);
+    return at === null || at === theirs.cleanOffset;
+  };
 
-  const merged = new Map<string, MdComment>();
+  /** What each changed comment was made from. */
+  const changed = new Map<string, MdComment>();
   /** Moved, or put back by an undo: to go where the reader's text has them. */
   const toPlace: MdComment[] = [];
   for (const [id, mine] of now) {
-    const theirs = there.get(id);
-    const before = was.get(id) ?? (theirs && landedComment(mine, theirs));
-    if (!before) {
+    const copies = there.get(id);
+    if (!was.has(id) && !copies) {
       if (hasDraft(id)) out.added.push(mine);
       else toPlace.push(mine);
       continue;
     }
+    // On disk with nothing to say how it came there: words that differ are
+    // kept aside, and all else stays the disk's.
+    const before = was.get(id) ?? { ...mine, text: '', replies: [] };
     // To another copy of the same words, only the offset differs.
     const moved = mine.anchor !== before.anchor || mine.cleanOffset !== before.cleanOffset;
-    if (moved && theirs) {
-      if (same(place(theirs), place(before))) toPlace.push(mine);
-      else if (!same(place(theirs), place(mine))) out.dropped++;
+    if (moved && copies) {
+      const [theirs, copy] = copies;
+      if (!copy && unmoved(before, theirs)) toPlace.push(mine);
+      else if (
+        copy ||
+        !same(place(theirs), place(mine)) ||
+        offsetNow(mine) !== theirs.cleanOffset
+      ) {
+        out.dropped++;
+      }
     }
     if (serializeComment(before) === serializeComment(mine)) continue;
-    const next = mergeComment(before, mine, theirs, out);
-    if (next && serializeComment(next) !== serializeComment(theirs!)) merged.set(id, next);
+    if (copies) changed.set(id, before);
+    else mergeComment(before, mine, undefined, out);
   }
-  if (merged.size > 0) {
-    out.text = transformCommentMarkers(out.text, (c) => {
-      const next = c && merged.get(c.id);
-      return next ? { type: 'replace', comment: next } : { type: 'keep' };
+  if (changed.size > 0) {
+    const told = new Set<string>();
+    out.text = transformCommentMarkers(disk, (c) => {
+      const before = c && changed.get(c.id);
+      if (!before) return { type: 'keep' };
+      // Each copy keeps its own thread, and what cannot go back is told once.
+      const tally = told.has(c.id) ? { ...out, stranded: [] } : out;
+      told.add(c.id);
+      const next = mergeComment(before, now.get(c.id)!, c, tally);
+      return next && serializeComment(next) !== serializeComment(c)
+        ? { type: 'replace', comment: next }
+        : { type: 'keep' };
     });
   }
   for (const c of toPlace) {
-    const next = placeAsBefore(out.text, page, c);
+    const at = offsetNow(c);
+    const next = at === null ? null : placeAt(out.text, c, at);
     if (next === null) out.dropped++;
     else out.text = next;
   }
   for (const [id, before] of was) {
-    if (now.has(id)) continue;
-    const theirs = there.get(id);
-    if (!theirs) continue;
-    if (gist(theirs) === gist(before)) out.text = removeComment(out.text, id);
-    else out.keptDeletes++;
+    const copies = there.get(id);
+    if (now.has(id) || !copies) continue;
+    if (copies.every((c) => gist(c) === gist(before) && unmoved(before, c))) {
+      out.text = removeComment(out.text, id);
+    } else out.keptDeletes++;
   }
   return out;
 }
 
 /**
- * Puts comment `c` where the reader had it on `page` (their text without
- * comments), moving it there if `raw` holds it elsewhere, or null when that
- * place may have changed on the new version: nothing is guessed from the
- * words, which can be there twice.
+ * Where comment `c` of `page` (a text without comments) sits on `newPage`, or
+ * null when that place may have changed: nothing is guessed from the words,
+ * which can be there twice.
  */
-function placeAsBefore(raw: string, page: string, c: MdComment): string | null {
+function carriedOffset(page: string, newPage: string, c: MdComment): number | null {
   const from = c.cleanOffset;
   if (from === undefined) return null;
+  if (page === newPage) return from;
   const end = from + c.anchor.length;
-  const { cleanMarkdown, comments } = parseComments(raw);
-  const at = remapSelection(
+  const carried = remapSelection(
     {
       text: page.slice(from, end),
       offset: from,
@@ -237,9 +287,15 @@ function placeAsBefore(raw: string, page: string, c: MdComment): string | null {
       contextAfter: page.slice(end, end + SELECTION_CONTEXT_LENGTH),
     },
     page,
-    cleanMarkdown,
-  )?.offset;
-  if (at === undefined) return null;
+    newPage,
+  );
+  return carried?.offset ?? null;
+}
+
+/** `raw` with comment `c` at `at` of its text without comments, moved there if
+ *  `raw` holds it elsewhere, or null when it would not land there. */
+function placeAt(raw: string, c: MdComment, at: number): string | null {
+  const { cleanMarkdown, comments } = parseComments(raw);
   const isThere = (list: MdComment[]) =>
     list.some((x) => x.id === c.id && x.anchor === c.anchor && x.cleanOffset === at);
   if (isThere(comments)) return raw;
@@ -304,7 +360,17 @@ function mergeComment(
       if (words.text.trim() !== '') replies.push(words);
       return;
     }
-    const was = old ?? landedReply(reply, replies[at]);
+    const was = old ?? { ...reply, text: '' };
+    // An answer and the words with it are one: a mix of two people's would be
+    // an answer nobody gave. (A sent one reads "Decided: ..." in its text.)
+    if (reply.verdict !== undefined || was.verdict !== undefined) {
+      const [a, b, c] = [said(was), said(reply), said(replies[at])];
+      if (!same(a, b) && !same(a, c) && !same(b, c)) {
+        if (!same(reply.verdict, replies[at].verdict)) out.dropped++;
+        if (reply.text !== was.text && reply.text.trim() !== '') strandReply(reply, old);
+        return;
+      }
+    }
     const { next, clashes } = mergeFields(was, reply, replies[at], REPLY_STAMPS);
     if (clashes.includes('text')) strandReply(reply, old);
     else if (clashes.length > 0) out.dropped++;

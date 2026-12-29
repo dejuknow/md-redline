@@ -692,6 +692,44 @@ test('a reply to a comment whose own save lands under it is not lost to an agent
     .toEqual(['Read mode note', ['And one more thing.']]);
 });
 
+test('a comment reworded after a save whose answer was lost keeps the new words', async ({
+  page,
+}) => {
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  // The comment reaches the disk, but the page only sees the request fail.
+  let landed = false;
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() !== 'PUT' || landed) return route.continue();
+    await route.fetch();
+    landed = true;
+    await route.abort();
+  });
+  await addComment(page, 'verification email', 'Read mode note');
+  await expect.poll(() => landed).toBe(true);
+  writeFileSync(
+    FIXTURE,
+    addReply(
+      readFileSync(FIXTURE, 'utf-8').replace('## Overview', '## Overview by the agent'),
+      parseComments(readFileSync(FIXTURE, 'utf-8')).comments[0].id,
+      'The welcome one.',
+      'Claude',
+    ),
+  );
+  await clickCardAction(page, 'Read mode note', 'Edit');
+  const field = page.locator('[data-comment-card-id] textarea').first();
+  await field.fill('Which template do we send?');
+  await field.press('ControlOrMeta+Enter');
+  await expect(page.getByRole('heading', { name: 'Overview by the agent' })).toBeVisible();
+  await expect
+    .poll(() => {
+      const [c] = parseComments(readFileSync(FIXTURE, 'utf-8')).comments;
+      return [c?.text, c?.replies?.map((r) => r.text)];
+    })
+    .toEqual(['Which template do we send?', ['The welcome one.']]);
+  await expect(page.getByText(/kept aside|before your changes? saved/)).toHaveCount(0);
+});
+
 test('a refused reply whose comment the agent took away is kept aside to copy', async ({
   page,
 }) => {

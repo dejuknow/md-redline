@@ -583,9 +583,9 @@ describe('FileSync reader choices', () => {
       P,
       () => new Promise((r) => (answerRead = r)),
       heldKey(b),
-      (base, local) => {
-        expect([base, local]).toEqual(['A', 'A mine']);
-        sync.edit(P, 'B mine', { user: true });
+      (replaced, disk) => {
+        expect([replaced, disk]).toEqual([{ base: 'A', unheard: [], local: 'A mine' }, 'B']);
+        return () => sync.edit(P, 'B mine', { user: true });
       },
     );
     // Asked for while the read is out, as Duplicate does before it copies.
@@ -600,6 +600,50 @@ describe('FileSync reader choices', () => {
     await calls[0].land();
     await idle;
     expect(sync.isDirty(P)).toBe(false);
+  });
+
+  it('keeps the reader’s text when what to carry over cannot be worked out', async () => {
+    const { sync, installs } = setup();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    sync.load(P, v('A'));
+    sync.edit(P, 'A mine', { user: true, delay: 300 });
+    const b = v('B');
+    sync.observe(P, b);
+    const taken = sync.takeDisk(
+      P,
+      async () => v('C'),
+      heldKey(b),
+      () => {
+        throw new Error('no');
+      },
+    );
+    let settled = false;
+    void sync.whenIdle(P).then(() => (settled = true));
+    await expect(taken).resolves.toBe('read-failed');
+    await tick();
+    expect(sync.textOf(P)).toBe('A mine');
+    expect(sync.isDirty(P)).toBe(true);
+    expect(sync.heldOf(P)).toMatchObject({ content: 'C' });
+    expect(settled).toBe(true);
+    expect(installs).toHaveLength(0);
+    log.mockRestore();
+  });
+
+  it('remembers the texts of failed writes until the version they were sent over is gone', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A one', { user: true });
+    await tick();
+    await calls[0].answer({ ok: false, error: 'Failed to fetch' });
+    sync.edit(P, 'A two', { user: true });
+    await tick();
+    await calls[1].answer({ ok: false, error: 'Failed to fetch' });
+    expect(sync.unheardOf(P)).toEqual(['A one', 'A two']);
+    // The first had landed: the disk holds it, with an agent's change on top.
+    sync.observe(P, v('A one, agent'));
+    expect(sync.unheardOf(P)).toEqual(['A one', 'A two']);
+    await sync.takeDisk(P, async () => v('A one, agent'));
+    expect(sync.unheardOf(P)).toEqual([]);
   });
 
   it('Use the file on disk keeps everything when the reader types during its read', async () => {
