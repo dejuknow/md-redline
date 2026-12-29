@@ -596,6 +596,13 @@ test('a reply put back while the file is open for editing leaves the editor on t
   await expect.poll(() => state.held).toBe(true);
   writeFileSync(FIXTURE, NOTED_BY_AGENT);
   release();
+  await expect(getCard(page, 'Which template?')).toContainText('The welcome one.');
+  // The reply left the page at its comment, which may be too far down for the
+  // editor to draw the heading.
+  await page
+    .locator('[data-doc-page]')
+    .locator('..')
+    .evaluate((el) => (el.scrollTop = 0));
   const line = editor(page).locator('.cm-line', { hasText: 'Overview by the agent' }).first();
   await expect(line).toBeVisible();
   await expect.poll(() => notedOnDisk()?.replies?.length).toBe(2);
