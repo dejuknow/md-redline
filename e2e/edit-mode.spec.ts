@@ -20,7 +20,13 @@ import { tmpdir } from 'os';
 import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { addReply, insertComment, parseComments } from '../src/lib/comment-parser';
-import { addComment, clickCardAction, getCard, selectText } from './helpers/comments';
+import {
+  addComment,
+  clickCardAction,
+  clickReplyAction,
+  getCard,
+  selectText,
+} from './helpers/comments';
 import { EDIT_MODE_DOC_BASELINE } from './helpers/fixture-baselines';
 import {
   compareBlocks,
@@ -538,6 +544,113 @@ test("a resolve and a delete refused the same way are made again on the agent's 
   expect(onDisk).toContain('## Overview by the agent');
   expect(onDisk).not.toContain('Rename it?');
   await expect(getCard(page, 'Rename it?')).toHaveCount(0);
+});
+
+test('a reply put back while the file is open for editing leaves the editor on the same text', async ({
+  page,
+}) => {
+  writeFileSync(FIXTURE, NOTED);
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  await pencil(page).click();
+  const { release, state } = await holdFirstSave(page);
+  await replyTo(page, 'Which template?', 'The short one, please.');
+  await expect.poll(() => state.held).toBe(true);
+  writeFileSync(FIXTURE, NOTED_BY_AGENT);
+  release();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview by the agent' }).first();
+  await expect(line).toBeVisible();
+  await expect.poll(() => notedOnDisk()?.replies?.length).toBe(2);
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' and me');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toContain('## Overview by the agent and me');
+  expect(notedOnDisk()?.replies?.map((r) => r.text)).toEqual([
+    'The welcome one.',
+    'The short one, please.',
+  ]);
+  await expect(conflictNotice(page)).toHaveCount(0);
+});
+
+test("a deleted thread and a deleted reply refused the same way are not taken for an agent's", async ({
+  page,
+}) => {
+  const both = addReply(
+    insertComment(
+      addReply(NOTED, 'noted', 'Never mind.', 'User'),
+      'Product Specification',
+      'Rename it?',
+      'Dennis',
+      undefined,
+      undefined,
+      undefined,
+      'title',
+    ),
+    'title',
+    'To what?',
+    'Claude',
+  );
+  writeFileSync(FIXTURE, both);
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  const { release, state } = await holdFirstSave(page);
+  await clickCardAction(page, 'Rename it?', 'Delete');
+  await expect.poll(() => state.held).toBe(true);
+  const card = getCard(page, 'Which template?');
+  await card.getByText('Which template?').first().click();
+  await clickReplyAction(
+    card.locator('[data-reply-id]', { hasText: 'Never mind.' }),
+    'Delete reply',
+  );
+  await expect(card.locator('[data-reply-id]')).toHaveCount(0);
+  writeFileSync(FIXTURE, both.replace('## Overview', '## Overview by the agent'));
+  release();
+  await expect(page.getByRole('heading', { name: 'Overview by the agent' })).toBeVisible();
+  await expect.poll(() => notedOnDisk() && !notedOnDisk()!.replies).toBe(true);
+  expect(readFileSync(FIXTURE, 'utf-8')).not.toContain('Rename it?');
+  // Nobody else replied to anything, and nothing was lost.
+  await expect(page.getByText(/externally|before your changes? saved/)).toHaveCount(0);
+});
+
+test('a reply to a comment whose own save lands under it is not lost to an agent write', async ({
+  page,
+}) => {
+  // The page hears nothing from the watcher until the agent has written, so
+  // it never sees its own save on disk by itself.
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  // The first save reaches the disk, but its answer is late.
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let landed = false;
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() !== 'PUT' || landed) return route.continue();
+    const response = await route.fetch();
+    landed = true;
+    await gate;
+    await route.fulfill({ response });
+  });
+  await addComment(page, 'verification email', 'Read mode note');
+  await expect.poll(() => landed).toBe(true);
+  await replyTo(page, 'Read mode note', 'And one more thing.');
+  writeFileSync(
+    FIXTURE,
+    readFileSync(FIXTURE, 'utf-8').replace('## Overview', '## Overview by the agent'),
+  );
+  const heard = page.waitForResponse('**/api/watch**');
+  await page.unroute('**/api/watch**');
+  await heard;
+  await page.waitForTimeout(500);
+  release();
+  await expect(page.getByRole('heading', { name: 'Overview by the agent' })).toBeVisible();
+  await expect
+    .poll(() => {
+      const [c] = parseComments(readFileSync(FIXTURE, 'utf-8')).comments;
+      return [c?.text, c?.replies?.map((r) => r.text)];
+    })
+    .toEqual(['Read mode note', ['And one more thing.']]);
 });
 
 test('a refused reply whose comment the agent took away is kept aside to copy', async ({

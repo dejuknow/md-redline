@@ -5254,8 +5254,14 @@ no notice offers to keep the reader's text: Keep my edits would write an
 older copy of the prose over someone else's. The comment work is then made
 again on the new version and saved (`carryCommentWork`, a three-way merge per
 comment id): replies, edits, resolves, moves and deletes go onto the comment
-as it is there now, beside whatever someone else did to it. What cannot go
-back:
+as it is there now, beside whatever someone else did to it. The yield first
+lets a write still out answer (`whenIdle`): one that landed is what the rest
+of the reader's work is built on. While the version is taken in,
+`installFromDisk` compares it with that base (`yieldBaseRef`), not with the
+reader's text, so a reply they deleted does not count as newly arrived and a
+comment they reopened as newly resolved. A reply's time and agent mark, which
+the app puts right by itself, never count as someone else's change. What
+cannot go back:
 
 - a reply or an edit whose comment or reply is gone, or was reworded by
   someone else too, is kept aside like an unsent one (`keepUnsaved` in
@@ -5263,8 +5269,9 @@ back:
   only, and back in its card by itself if the comment returns);
 - a delete of a comment someone has changed since (a new reply, say) is not
   made: the comment stays;
-- a move whose words do not occur exactly once, an answer without words whose
-  comment is gone, and the like are counted, for the toast to say so;
+- a move whose new place the diff cannot vouch for (`remapSelection`, as for
+  drafts), an answer without words whose comment is gone, and the like are
+  counted, for the toast to say so;
 - a comment that was never on disk is the one thing not merged: its place in
   the new text is its draft's to find.
 

@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   addReply,
   editComment,
+  editReply,
   insertComment,
   moveComment,
   parseComments,
   removeComment,
+  removeReply,
   resolveComment,
   transformCommentMarkers,
 } from './comment-parser';
@@ -175,6 +177,22 @@ describe('carryCommentWork', () => {
     });
   });
 
+  it('takes a reply whose stamp alone changed on disk for unchanged', () => {
+    const reply: CommentReply = { id: 'r1', text: 'Ok.', author: 'Claude', timestamp: 'soon' };
+    const before = change(withA, 'a', (c) => ({ ...c, replies: [reply] }));
+    const stamped = { ...reply, timestamp: '2026-01-01T00:00:00.000Z', agent: true };
+    const disk = byAgent(change(withA, 'a', (c) => ({ ...c, replies: [stamped] })));
+    const all = carryCommentWork(before, removeComment(before, 'a'), disk);
+    expect(all).toMatchObject(clean);
+    expect(get(all.text)).toBeUndefined();
+    const one = carryCommentWork(before, removeReply(before, 'a', 'r1'), disk);
+    expect(one).toMatchObject(clean);
+    expect(replies(one.text)).toEqual([]);
+    const edited = carryCommentWork(before, editReply(before, 'a', 'r1', 'Okay.'), disk);
+    expect(edited).toMatchObject(clean);
+    expect(get(edited.text)?.replies).toEqual([{ ...stamped, text: 'Okay.' }]);
+  });
+
   it('says nothing of a reply whose time alone was put right', () => {
     const reply = (timestamp: string) => ({ id: 'r1', text: 'Done.', author: 'Claude', timestamp });
     const before = change(withA, 'a', (c) => ({ ...c, replies: [reply('soon')] }));
@@ -209,17 +227,35 @@ describe('carryCommentWork', () => {
     });
   });
 
-  it('moves a comment again only where its new words mean one place', () => {
+  it('moves a comment again where its new place came through, and counts one that did not', () => {
     const local = moveComment(withA, 'a', 'second');
     const moved = carryCommentWork(withA, local, withA.replace('# Plan', '# A plan'));
     expect(moved).toMatchObject(clean);
-    expect(get(moved.text)?.anchor).toBe('second');
-    const twice = withA.replace('# Plan', '# The second plan');
-    expect(carryCommentWork(withA, local, twice)).toMatchObject({
+    expect(moved.text).toContain('-->second paragraph');
+    const rewritten = byAgent(withA);
+    expect(carryCommentWork(withA, local, rewritten)).toMatchObject({
       ...clean,
       dropped: 1,
-      text: twice,
+      text: rewritten,
     });
+  });
+
+  it('moves a comment again to another copy of the same words, beside a reply', () => {
+    const doc =
+      'One user signs in.\n\nThen a user pays.\n\n' +
+      'Nothing else happens here for quite a while.\n\nThe last user leaves.\n';
+    const before = add(doc, 'a', 'user');
+    const local = moveComment(before, 'a', 'user', doc.lastIndexOf('user'));
+    expect(local).toContain('The last <!--');
+    const disk = addReply(before, 'a', 'Agent answer.', 'Claude').replace('pays', 'pays twice');
+    const out = carryCommentWork(before, local, disk);
+    expect(out).toMatchObject(clean);
+    expect(out.text).toContain('One user signs in.');
+    expect(out.text).toContain('The last <!--');
+    expect(replies(out.text)).toEqual(['Agent answer.']);
+    // With the text around it changed too, the words alone could be any copy.
+    const unsure = disk.replace('quite a while', 'days');
+    expect(carryCommentWork(before, local, unsure)).toMatchObject({ dropped: 1, text: unsure });
   });
 });
 

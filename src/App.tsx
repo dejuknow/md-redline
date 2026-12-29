@@ -5181,6 +5181,8 @@ export default function App() {
     );
   }, [activeCommentId, activeFilePath, comments, markRepliesRead]);
 
+  /** Per file whose comment work is being put back: the version it was built on. */
+  const yieldBaseRef = useRef(new Map<string, string>());
   /**
    * Text from disk replaces a tab's. Only the sync store calls this (see
    * FileSync), once it has decided the tab held nothing of the reader's off
@@ -5199,11 +5201,17 @@ export default function App() {
       // The text being replaced, as the store held it: the render may not
       // have caught up (the tab's ref and snapshot lag a load that just
       // landed), and a stale baseline would make old replies look new.
-      const priorContent = prior;
+      //
+      // While the reader's own unsaved comment work is being made again on
+      // this version (yieldCommentsToDisk), the last version it was built on
+      // stands in: against the reader's text, a reply they deleted would look
+      // newly arrived (and be stamped anew), and a comment they reopened
+      // newly resolved.
+      const priorContent = yieldBaseRef.current.get(path) ?? prior;
       // An open menu holds a selection captured in the text being replaced, so
       // it would act on words that may have moved or gone (#87). A tab switch
       // closes it for the same reason.
-      if (isActiveTab && content !== priorContent) closeViewerMenu();
+      if (isActiveTab && content !== prior) closeViewerMenu();
       // Every tab the store installs into has loaded once (a first load
       // starts its record), so a reload's spinner is no reason to treat the
       // text on screen as unknown: arriving replies are still found against it.
@@ -5331,7 +5339,10 @@ export default function App() {
   diskHoldRef.current = (path, version) => {
     const snapshot = getTabSnapshot(path);
     if (!snapshot || snapshot.isLoading || isGone(version)) return;
-    reportAgentFileChange(path, fileSync.textOf(path) ?? snapshot.rawMarkdown, version.content);
+    // Against the version the edits are built on: what the reader deleted since
+    // would look new.
+    const known = fileSync.baseTextOf(path) ?? fileSync.textOf(path) ?? snapshot.rawMarkdown;
+    reportAgentFileChange(path, known, version.content);
     if (heldCommentWork(path)) queueMicrotask(() => void yieldCommentsToDiskRef.current(path));
   };
   const yieldingRef = useRef(new Set<string>());
@@ -5344,6 +5355,9 @@ export default function App() {
       // A newer version can come in while one is being taken: it is held in
       // its place, and taken the same way while the change is still comments.
       for (let tries = 0; tries < 3; tries++) {
+        // A write still out can land, and then it is what the rest of the
+        // reader's work is built on.
+        await fileSync.whenIdle(path);
         const work = heldCommentWork(path);
         if (!work) return;
         // Only a comment posted from the comment box has a draft that outlives
@@ -5365,7 +5379,10 @@ export default function App() {
                 }
               : null;
         }
-        const result = await takeDisk(path, work.key);
+        yieldBaseRef.current.set(path, work.base);
+        const result = await takeDisk(path, work.key).finally(() =>
+          yieldBaseRef.current.delete(path),
+        );
         if (result === 'installed') {
           // Onto the text the tab has now: the read can be newer than the
           // version that was held.
