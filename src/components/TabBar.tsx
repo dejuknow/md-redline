@@ -16,6 +16,8 @@ interface Tab {
   error: string | null;
   errorKind?: 'access-denied' | 'generic' | null;
   editMode?: boolean;
+  /** Set once the file has loaded in this tab. */
+  lastSaved?: Date | null;
 }
 
 // A tab waiting on a folder permission is not a failed tab, so its marker is
@@ -34,7 +36,11 @@ function tabTitle(tab: Tab): string {
   if (tab.editMode) lines.push(EDIT_LABEL);
   if (tab.error) {
     lines.push(
-      tab.errorKind === 'access-denied' ? 'Folder not allowed yet' : `Failed to load: ${tab.error}`,
+      tab.errorKind !== 'access-denied'
+        ? `Failed to load: ${tab.error}`
+        : tab.lastSaved
+          ? 'Folder no longer allowed'
+          : 'Folder not allowed yet',
     );
   }
   return lines.join('\n');

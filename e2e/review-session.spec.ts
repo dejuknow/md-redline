@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
-import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { resolve, dirname, basename } from 'path';
 import { fileURLToPath } from 'url';
+import { removeDir } from './helpers/remove-dir';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -290,7 +291,7 @@ test.describe('Reloading a review', () => {
       await expect(explorerRow(nestedPath)).toBeVisible({ timeout: 5_000 });
       await expect(explorerRow(FIXTURE_PATH)).toHaveCount(0);
     } finally {
-      rmSync(nestedDir, { recursive: true, force: true });
+      await removeDir(nestedDir);
     }
   });
 });

@@ -1,9 +1,10 @@
 import { test, expect, type Page, type TestInfo } from '@playwright/test';
-import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { withMod } from './helpers/shortcuts';
 import { switchView } from './helpers/strip';
+import { removeDir } from './helpers/remove-dir';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Inside the worktree, so the server's allowed-roots check passes (see
@@ -197,12 +198,12 @@ test.describe('Reading position across tabs', () => {
     await page.waitForTimeout(500);
   });
 
-  test.afterEach(() => {
-    if (fixtureDir) rmSync(fixtureDir, { recursive: true, force: true });
+  test.afterEach(async () => {
+    if (fixtureDir) await removeDir(fixtureDir);
   });
 
-  test.afterAll(() => {
-    rmSync(TEMP_FIXTURE_DIR, { recursive: true, force: true });
+  test.afterAll(async () => {
+    await removeDir(TEMP_FIXTURE_DIR);
   });
 
   /**
@@ -295,13 +296,13 @@ test.describe('Reading position across tabs', () => {
 test.describe('Reading position when the view is rebuilt', () => {
   let dir = '';
 
-  test.afterEach(() => {
-    if (dir) rmSync(dir, { recursive: true, force: true });
+  test.afterEach(async () => {
+    if (dir) await removeDir(dir);
     dir = '';
   });
 
-  test.afterAll(() => {
-    rmSync(TEMP_FIXTURE_DIR, { recursive: true, force: true });
+  test.afterAll(async () => {
+    await removeDir(TEMP_FIXTURE_DIR);
   });
 
   test('switching between a document with a diagram and one without returns to each place', async ({

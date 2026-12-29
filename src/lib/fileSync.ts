@@ -78,6 +78,14 @@ export interface FileSyncOptions {
 
 export type SaveState = 'saving' | 'saved' | 'failed';
 
+/** A text the disk's takes the place of, and what it was built on (see `takeDisk`). */
+export interface ReplacedText {
+  base: string;
+  /** See `unheardOf`. */
+  unheard: readonly string[];
+  local: string;
+}
+
 export type TakeDiskResult =
   | 'installed'
   | 'held'
@@ -113,6 +121,8 @@ interface FileRecord {
   /** The file went while nothing of the reader's was off disk; the next edit holds it. */
   goneSeen: GoneVersion | null;
   failed: string | null;
+  /** The texts of failed writes over `over` (a base): one can have landed all the same. */
+  unheard: { over: FileRecord['base']; texts: string[] };
   /** Counts failed writes, so a reload can tell one failed while it waited. */
   failures: number;
   /** The edit (`userGen`) already sent again once after a refusal that was older news. */
@@ -134,6 +144,7 @@ interface FileRecord {
 const GONE_KEY = 'gone';
 
 const EARLY_LIMIT = 64;
+const UNHEARD_LIMIT = 10;
 
 /**
  * The failure of a write the server refused without moving anything on:
@@ -192,6 +203,15 @@ export class FileSync {
   baseTextOf(path: string): string | undefined {
     const base = this.records.get(path)?.base;
     return base && !base.recreate ? base.content : undefined;
+  }
+
+  /**
+   * The texts of writes over the current base that failed, oldest first. The
+   * failure can be in the answer alone, with the text on disk.
+   */
+  unheardOf(path: string): readonly string[] {
+    const r = this.records.get(path);
+    return r?.base && r.unheard.over === r.base ? r.unheard.texts : [];
   }
 
   /** The newest text known to be on disk, whatever the tab holds; undefined for a deleted file. */
@@ -297,6 +317,7 @@ export class FileSync {
       held: null,
       goneSeen: null,
       failed: null,
+      unheard: { over: null, texts: [] },
       failures: 0,
       resentGen: null,
       paused: 0,
@@ -600,6 +621,9 @@ export class FileSync {
     } else if (r.savedGen < flight.gen) {
       r.failed = result.error;
       r.failures++;
+      if (r.unheard.over !== r.base) r.unheard = { over: r.base, texts: [] };
+      if (r.unheard.texts.at(-1) !== flight.text) r.unheard.texts.push(flight.text);
+      if (r.unheard.texts.length > UNHEARD_LIMIT) r.unheard.texts.shift();
       if (live && r.open) this.hooks.failed?.(path, result.error);
     } else {
       // The write failed only in its answer: a sighting already showed its
@@ -693,11 +717,18 @@ export class FileSync {
    * (no hold needed). Pauses writes, lets a write still out land, reads the
    * file, and installs the read unless the reader typed meanwhile or a newer
    * version came in, in which case the hold stays (now on the newest).
+   *
+   * `carry` works out what of the text being replaced goes on the new version
+   * (the reader's comment work). It runs before anything is replaced: if it
+   * throws, the reader's text stays, with the read held beside it. What it
+   * returns runs right after the install, before anyone waiting for the file
+   * to settle hears of it: an edit made there is the reader's, not on disk yet.
    */
   async takeDisk(
     path: string,
     read: () => Promise<Observation | null>,
     shownKey?: string,
+    carry?: (replaced: ReplacedText, disk: string) => () => void,
   ): Promise<TakeDiskResult> {
     const r = this.records.get(path);
     if (!r) return 'stale-choice';
@@ -752,14 +783,30 @@ export class FileSync {
       return finish('gone');
     }
     const prior = r.local;
+    let putBack: (() => void) | undefined;
+    try {
+      putBack = carry?.(
+        { base: r.base?.content ?? prior, unheard: this.unheardOf(path), local: prior },
+        v.content,
+      );
+    } catch (err) {
+      console.error('Could not carry unsaved work onto the file on disk', err);
+      this.decide(path, r, v);
+      return finish('read-failed');
+    }
     r.base = v;
     r.goneSeen = null;
     r.local = v.content;
     r.savedGen = r.userGen;
     r.held = null;
     r.failed = null;
-    this.hooks.install(path, v, prior);
-    return finish('installed');
+    try {
+      this.hooks.install(path, v, prior);
+      putBack?.();
+    } finally {
+      finish('installed');
+    }
+    return 'installed';
   }
 
   // ---- internals ----------------------------------------------------------

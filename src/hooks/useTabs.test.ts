@@ -1728,6 +1728,88 @@ describe('useTabs: saves and the file on disk', () => {
     expect(tab.rawMarkdown).toBe('# A by the agent\n');
   });
 
+  it('Allow keeps unsaved edits, the newer file held beside them, and the notice until the read answers', async () => {
+    const { disk, refused, failPuts, holdGet, releaseGet } = stubDisk('');
+    const onSaveError = vi.fn();
+    const { result } = await openBoth(onSaveError);
+    failPuts(true);
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nmine\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nmine\n');
+    });
+    await waitFor(() => expect(onSaveError).toHaveBeenCalled());
+    act(() =>
+      result.current.updateTab(A, {
+        error: 'Access denied',
+        errorKind: 'access-denied',
+        errorAt: performance.now(),
+      }),
+    );
+    refused.delete(A);
+    disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
+    holdGet(A);
+
+    let allowed!: Promise<void>;
+    act(() => {
+      allowed = result.current.retryAllAccessDenied();
+    });
+    const waiting = result.current.getTabSnapshot(A)!;
+    expect(waiting.errorKind).toBe('access-denied');
+    expect(waiting.isLoading).toBe(false);
+    await act(async () => {
+      releaseGet();
+      await allowed;
+    });
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.rawMarkdown).toBe('# A\nmine\n');
+    expect(tab.errorKind).toBeNull();
+    expect(result.current.fileSync.heldOf(A)).toMatchObject({ content: '# A by the agent\n' });
+  });
+
+  it('Allow never replaces the text of a loaded tab FileSync does not track, or one under another path', async () => {
+    const { disk, aliases } = stubDisk('');
+    const { result } = await openBoth();
+    act(() => {
+      result.current.fileSync.close(A, { discard: true });
+      result.current.updateTab(A, {
+        rawMarkdown: '# A\nmine\n',
+        error: 'Access denied',
+        errorKind: 'access-denied',
+        errorAt: performance.now(),
+      });
+    });
+    disk.set('/real/a.md', { content: '# A by the agent\n', mtime: 1100 });
+    aliases.set(A, '/real/a.md');
+
+    await act(() => result.current.retryAllAccessDenied());
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.rawMarkdown).toBe('# A\nmine\n');
+    expect(tab.errorKind).toBeNull();
+    expect(result.current.getTabSnapshot('/real/a.md')).toBeUndefined();
+  });
+
+  it('a read that fails another way after Allow says the reload failed, with Retry', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    act(() =>
+      result.current.updateTab(A, {
+        error: 'Access denied',
+        errorKind: 'access-denied',
+        errorAt: performance.now(),
+      }),
+    );
+    disk.delete(A);
+
+    await act(() => result.current.retryAllAccessDenied());
+
+    const tab = result.current.getTabSnapshot(A)!;
+    expect(tab.error).toBe('Failed to reload file');
+    expect(tab.errorKind).toBe('generic');
+    expect(tab.rawMarkdown).toBe('# A\n');
+  });
+
   it('a Retry refused with 403 turns the failed reload into the ask for the folder', async () => {
     const { refused } = stubDisk('');
     const { result } = await openBoth();

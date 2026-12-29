@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { addComment, selectText } from './helpers/comments';
@@ -8,6 +8,7 @@ import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
 import { switchView } from './helpers/strip';
 import { expectPendingSelection } from './helpers/pending-selection';
+import { removeDir } from './helpers/remove-dir';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_ROOT = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -35,8 +36,8 @@ test.beforeEach(async ({ page }, testInfo) => {
   await resetTestAppState(page);
 });
 
-test.afterEach(() => {
-  if (fixtureDir) rmSync(fixtureDir, { recursive: true, force: true });
+test.afterEach(async () => {
+  if (fixtureDir) await removeDir(fixtureDir);
 });
 
 const strip = (page: Page) => page.locator('[data-doc-strip]');

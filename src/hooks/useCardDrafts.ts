@@ -353,6 +353,35 @@ export function useCardDrafts({ file, comments, requestedEditor, onEditorBack }:
     [bump],
   );
 
+  /**
+   * Text that was posted, but whose save was refused because the file changed,
+   * and that has no place in the version taken in instead (`comments`): kept
+   * like a draft of `target` the reader never sent. Any file, on screen or not.
+   */
+  const keepUnsaved = useCallback(
+    (
+      path: string,
+      target: CardEditorTarget,
+      text: string,
+      base: string,
+      comments: readonly MdComment[],
+    ) => {
+      const files = entry(path);
+      const key = cardDraftKey(target);
+      const draft: CardDraft = { target, text, base, caret: [text.length, text.length] };
+      // One the reader is still writing for the same place keeps it.
+      if (files.drafts.has(key)) {
+        files.detached.push({
+          key: `detached:${++detachedSeqRef.current}`,
+          draft,
+          problem: judgeCardTarget(target, draft, comments) ?? 'changed',
+        });
+      } else files.drafts.set(key, draft);
+      bump();
+    },
+    [entry, bump],
+  );
+
   /** The file was moved to the Trash: its drafts go. */
   const forgetFile = useCallback(
     (path: string) => {
@@ -375,6 +404,7 @@ export function useCardDrafts({ file, comments, requestedEditor, onEditorBack }:
     /** Drafts kept aside in the active file because their card cannot take them. */
     setAside,
     discardSetAside,
+    keepUnsaved,
     renameFile,
     forgetFile,
   };
