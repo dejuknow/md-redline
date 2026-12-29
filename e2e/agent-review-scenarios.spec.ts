@@ -176,8 +176,9 @@ test.describe('Agent review scenarios', () => {
     // 4. Wait for the sidebar to fill. The row stays up and counts them. It is
     //    still the agent's turn: it has not stopped to wait for the reader.
     await expect(page.locator('[data-comment-card-id]')).toHaveCount(2, { timeout: 10_000 });
+    // The page asks for the review every 5s, so longer than that.
     await expect(banner).toContainText("The agent's turn. The agent left 2 comments on spec.md", {
-      timeout: 5_000,
+      timeout: 12_000,
     });
     await expect(banner.getByRole('button', { name: 'End review' })).toBeVisible();
   });
@@ -240,7 +241,10 @@ test.describe('Agent review scenarios', () => {
 
     // 4. The row says what was left, and does not ask for the reader.
     const banner = page.getByTestId('review-banner');
-    await expect(banner).toContainText("The agent's turn. The agent left 2 comments on spec.md");
+    // The page asks for the review every 5s, so longer than that.
+    await expect(banner).toContainText("The agent's turn. The agent left 2 comments on spec.md", {
+      timeout: 12_000,
+    });
     await expect(banner).not.toContainText('Your turn.');
 
     // 5. No Send: the agent reads replies from the file.

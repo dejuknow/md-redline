@@ -181,7 +181,8 @@ test.describe('Agent review mdr_wait flow', () => {
       },
     });
 
-    await expect(banner).toContainText('The agent left 1 comment on spec.md');
+    // The page asks for the review every 5s, so longer than that.
+    await expect(banner).toContainText('The agent left 1 comment on spec.md', { timeout: 12_000 });
     await expect(banner.locator('[data-turn]')).toHaveAttribute('data-turn', 'agent');
 
     // Now it waits, so the band turns red and asks for the reader.
