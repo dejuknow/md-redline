@@ -160,7 +160,7 @@ import { useSearch } from './hooks/useSearch';
 import { useCommentCardTriggers } from './hooks/useCommentCardTriggers';
 import { useDiffSnapshot, type DiffReference } from './hooks/useDiffSnapshot';
 import { useHandedOff, useSentToHandedOff } from './hooks/useHandedOff';
-import { canHandOff } from './lib/handed-off';
+import { canHandOff, givenMarks } from './lib/handed-off';
 import { useAgentBaselines } from './hooks/useAgentBaselines';
 import { shouldAdvanceFrontier, formatReferenceLabel } from './lib/review-frontier';
 import { useComments, focusRequestActivates, type CommentFocusOrigin } from './hooks/useComments';
@@ -239,7 +239,7 @@ import {
 } from './components/FocusDeck';
 import { applySpotlight, clearSpotlight, sectionLabel } from './lib/focus-spotlight';
 import { paintCites } from './lib/cite-highlights';
-import { ReviewBanner, type ShownReview } from './components/ReviewBanner';
+import { ReviewBanner, type OptimisticSent, type ShownReview } from './components/ReviewBanner';
 import { stripReviewParamFromUrl } from './lib/review-url';
 import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
 import { selectAgentAsks } from './lib/agent-asks';
@@ -983,7 +983,7 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const resumedNonceRef = useRef(0);
-  // Whether the deck being opened lands on its summary (Review and send), and
+  // Whether the deck being opened lands on its summary (Go to summary), and
   // a counter that sends an already-open deck there.
   const [focusInitialSummary, setFocusInitialSummary] = useState(false);
   const [focusSummaryRequest, setFocusSummaryRequest] = useState(0);
@@ -3872,10 +3872,10 @@ export default function App() {
     [pendingAsksBySession, activeFilePath, switchTab, requestCommentFocus],
   );
 
-  // The banner's Review and send and the palette's Critique: review and send open
+  // The review row's Go to summary and the palette's Critique: go to summary open
   // the deck on its summary: the one place a deck is sent from. A deck that is
   // already open is moved to its summary in place, keeping what was skipped.
-  const requestReviewAndSend = useCallback(
+  const requestGoToSummary = useCallback(
     (sessionId: string) => {
       if (focusDeckOpen && shownLiveDeck?.sessionId === sessionId) {
         // The card is replaced by the summary: save a note still in its field.
@@ -7492,14 +7492,14 @@ export default function App() {
               ? [
                   {
                     id: 'focus-send',
-                    label: 'Critique: review and send',
+                    label: 'Critique: go to summary',
                     section: 'View',
                     onExecute: () => {
                       // The deck on screen, else the one being opened (its ask may
                       // still be loading), else the active file's own.
                       const sessionId =
                         shownLiveDeck?.sessionId ?? focusSessionId ?? activeFileDeck?.sessionId;
-                      if (sessionId) requestReviewAndSend(sessionId);
+                      if (sessionId) requestGoToSummary(sessionId);
                     },
                   },
                 ]
@@ -7652,7 +7652,7 @@ export default function App() {
     shownDeck?.kind,
     activeDeckAvailable,
     focusSessionId,
-    requestReviewAndSend,
+    requestGoToSummary,
     resumeStartId,
     openResumedDeck,
   ]);
@@ -8085,26 +8085,25 @@ export default function App() {
 
   // Optimistic sent IDs and reply keys: updated immediately when a batch is
   // sent, before the server round-trip completes. Merged with the sessions'
-  // sentCommentIds and sentReplyIds so the "Sent" badges appear instantly on
+  // sentCommentIds and sentReplyIds so the "Sent" marks appear instantly on
   // click, and so the banner does not offer the same batch again in the gap
-  // before the next refresh reports it.
-  const [optimisticSentIds, setOptimisticSentIds] = useState<string[]>([]);
-  const [optimisticSentReplyKeys, setOptimisticSentReplyKeys] = useState<string[]>([]);
+  // before the next refresh reports it. By session: what went to one agent has
+  // not gone to another reviewing the same file.
+  const [optimisticSent, setOptimisticSent] = useState<ReadonlyMap<string, OptimisticSent>>(
+    () => new Map(),
+  );
   const handleBatchSent = useCallback(
-    (ids: string[], replyKeys: string[]) => {
-      setOptimisticSentIds((prev) => [...prev, ...ids]);
-      setOptimisticSentReplyKeys((prev) => [...prev, ...replyKeys]);
+    (sessionId: string, ids: string[], replyKeys: string[]) => {
+      setOptimisticSent((prev) => {
+        const before = prev.get(sessionId);
+        return new Map(prev).set(sessionId, {
+          commentIds: new Set([...(before?.commentIds ?? []), ...ids]),
+          replyKeys: new Set([...(before?.replyKeys ?? []), ...replyKeys]),
+        });
+      });
       refreshReviewSessions();
     },
     [refreshReviewSessions],
-  );
-  // Comment ids are unique across files, so one set serves every session.
-  const optimisticSent = useMemo(
-    () => ({
-      commentIds: new Set(optimisticSentIds),
-      replyKeys: new Set(optimisticSentReplyKeys),
-    }),
-    [optimisticSentIds, optimisticSentReplyKeys],
   );
 
   // A sent thread the reviewer has replied to since stays out of this list
@@ -8117,11 +8116,14 @@ export default function App() {
     () =>
       effectiveSentCommentIds(
         reviewSessions.flatMap((s) => s.sentCommentIds),
-        optimisticSentIds,
+        [...optimisticSent.values()].flatMap((sent) => [...sent.commentIds]),
         userRepliedLast,
-        [...reviewSessions.flatMap((s) => s.sentReplyIds ?? []), ...optimisticSentReplyKeys],
+        [
+          ...reviewSessions.flatMap((s) => s.sentReplyIds ?? []),
+          ...[...optimisticSent.values()].flatMap((sent) => [...sent.replyKeys]),
+        ],
       ).join('\0'),
-    [reviewSessions, optimisticSentIds, optimisticSentReplyKeys, userRepliedLast],
+    [reviewSessions, optimisticSent, userRepliedLast],
   );
   const sentCommentIds = useMemo(
     () => (sentCommentIdsKey ? sentCommentIdsKey.split('\0') : []),
@@ -8131,17 +8133,22 @@ export default function App() {
   // identity change), so build it once per sentCommentIds change rather than
   // handing the editor a fresh Set every render.
   const sentCommentIdSet = useMemo(() => new Set(sentCommentIds), [sentCommentIds]);
+  const activeHandedOff = activeFilePath ? handedOff.records.get(activeFilePath) : undefined;
+  const activeFileOnOffer = reviewSessions.some(
+    (s) => s.origin !== 'agent' && activeFilePath !== null && s.filePaths.includes(activeFilePath),
+  );
+  const cardMarks = useMemo(
+    () => givenMarks(comments, activeHandedOff, sentCommentIdSet, activeFileOnOffer),
+    [comments, activeHandedOff, sentCommentIdSet, activeFileOnOffer],
+  );
 
-  // Clear optimistic IDs when the review session ends
+  // A review takes its own along when it ends.
   useEffect(() => {
-    if (
-      reviewSessions.length === 0 &&
-      (optimisticSentIds.length > 0 || optimisticSentReplyKeys.length > 0)
-    ) {
-      setOptimisticSentIds([]);
-      setOptimisticSentReplyKeys([]);
+    const open = new Set(reviewSessions.map((s) => s.id));
+    if ([...optimisticSent.keys()].some((id) => !open.has(id))) {
+      setOptimisticSent(new Map([...optimisticSent].filter(([id]) => open.has(id))));
     }
-  }, [reviewSessions, optimisticSentIds, optimisticSentReplyKeys]);
+  }, [reviewSessions, optimisticSent]);
 
   // Tab badges answer "does this file have open comments", so they include
   // agent-initiated ones. The handoff button counts what it sends
@@ -9132,7 +9139,7 @@ export default function App() {
                                           ? unpaintedAnchors
                                           : NO_UNPAINTED_ANCHORS
                                       }
-                                      sentCommentIds={sentCommentIds}
+                                      givenMarks={cardMarks}
                                       answeredCommentIds={answeredCommentIds}
                                       onActivate={handleCardActivate}
                                       onReply={handleReply}
@@ -9187,7 +9194,7 @@ export default function App() {
                                           comment={c}
                                           pageRef={pageRef as RefObject<HTMLElement | null>}
                                           onClose={() => setPopoverCommentId(null)}
-                                          sent={sentCommentIds.includes(c.id)}
+                                          given={cardMarks.get(c.id)}
                                           answered={answeredCommentIds.has(c.id)}
                                           anchorMissing={missingAnchors.has(c.id)}
                                           onReply={handleReply}
@@ -9243,7 +9250,6 @@ export default function App() {
                           compact={compact}
                           sessions={shownReviewSessions}
                           commentCounts={commentCounts}
-                          agentCommentCounts={agentCommentCounts}
                           activeFilePath={activeFilePath}
                           prepareSend={prepareBannerSend}
                           onResolved={handleReviewResolved}
@@ -9263,7 +9269,7 @@ export default function App() {
                               : null
                           }
                           onOpenFocus={requestEnterFocusDeck}
-                          onReviewAndSend={requestReviewAndSend}
+                          onGoToSummary={requestGoToSummary}
                           onShownChange={setShownReview}
                         />
                       )}
@@ -9433,7 +9439,7 @@ export default function App() {
             requestedEditor={requestedEditor}
             requestedFocus={drawerOpen ? requestedCommentFocus : null}
             onFocusHandled={() => setRequestedCommentFocus(null)}
-            sentCommentIds={sentCommentIds}
+            givenMarks={cardMarks}
             answeredCommentIds={answeredCommentIds}
             onOpenFocus={openFocusForMarker}
             draftViews={railDraftViews}

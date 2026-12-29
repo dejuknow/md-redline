@@ -275,7 +275,7 @@ test.describe('Reading position across tabs', () => {
     });
     expect(ask.status()).toBe(201);
 
-    await page.getByRole('button', { name: /Jump to the first question/ }).click();
+    await page.getByRole('button', { name: 'Go to question' }).click();
     const mark = page.locator('[data-doc-page] mark').first();
     await expect(mark).toBeInViewport({ timeout: 5_000 });
     // Let the jump's smooth scroll finish.

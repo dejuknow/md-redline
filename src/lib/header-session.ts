@@ -7,9 +7,20 @@ export interface ShownSession {
   hold?: boolean;
 }
 
+/** Whose turn a review is on, as far as ranking it goes. */
+export interface SessionNeeds {
+  /** An agent question or a critique waits on the reader. */
+  asked: (s: ReviewSession) => boolean;
+  /** The reader has comments ready to send, and it is their turn. */
+  readyToSend: (s: ReviewSession) => boolean;
+  /** It is the reader's turn, for whatever reason. */
+  readersTurn: (s: ReviewSession) => boolean;
+}
+
 /**
- * True once a review's critique went out and its agent has posted nothing
- * since. It stays open so the reader can still end it, but asks for nothing.
+ * True once a review's critique went out and its agent has neither posted nor
+ * come back since. It stays open so the reader can still end it, but asks for
+ * nothing.
  */
 function isSpent(s: ReviewSession): boolean {
   if (!s.lastDeck) return false;
@@ -24,9 +35,9 @@ function isSpent(s: ReviewSession): boolean {
  * asked since (`isSpent`), whatever file they cover.
  *
  * Within each of those, the row goes to what needs the reviewer most: a
- * review with an agent question waiting on a reply, then a review of the
- * reviewer's own that has comments ready to send, then the first in the order
- * given. Ties keep the order given.
+ * review with an agent question waiting on a reply, then one that has comments
+ * ready to send, then one that is on the reviewer's turn at all, then the first
+ * in the order given. Ties keep the order given.
  *
  * While `hold` is set the shown review keeps the row, so a click never lands
  * on another review's button that just took its place. A held review that
@@ -38,19 +49,16 @@ function isSpent(s: ReviewSession): boolean {
  */
 export function pickHeaderSessions(
   sessions: ReviewSession[],
-  pendingAsks: Map<string, number>,
-  readyToSend: (s: ReviewSession) => boolean,
+  { asked, readyToSend, readersTurn }: SessionNeeds,
   shown: ShownSession = { id: null },
   activeFilePath: string | null = null,
 ): { primary: ReviewSession | null; others: ReviewSession[]; heldEnded: boolean } {
-  const hasAsks = (s: ReviewSession) => (pendingAsks.get(s.id) ?? 0) > 0;
-  const isReady = (s: ReviewSession) => s.origin === 'user' && readyToSend(s);
   // Lower is shown first. The file decides before the need does.
   const rank = (s: ReviewSession) => {
     const elsewhere = activeFilePath !== null && !s.filePaths.includes(activeFilePath);
-    const group = !hasAsks(s) && isSpent(s) ? 2 : 0;
-    const need = hasAsks(s) ? 0 : isReady(s) ? 1 : 2;
-    return (group + (elsewhere ? 1 : 0)) * 3 + need;
+    const group = !readersTurn(s) && isSpent(s) ? 2 : 0;
+    const need = asked(s) ? 0 : readyToSend(s) ? 1 : readersTurn(s) ? 2 : 3;
+    return (group + (elsewhere ? 1 : 0)) * 4 + need;
   };
   const held = shown.hold === true && shown.id !== null;
   const kept = held ? sessions.find((s) => s.id === shown.id) : undefined;

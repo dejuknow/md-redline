@@ -705,6 +705,7 @@ export function registerReviewSessionRoutes(
       commentIds?: unknown;
       replyIds?: unknown;
       commentCounts?: unknown;
+      leftUnsent?: unknown;
     } = {};
     try {
       const raw = await c.req.text();
@@ -760,7 +761,14 @@ export function registerReviewSessionRoutes(
         reviewSessions.getSession(id)?.filePaths ?? sessionForCounts.filePaths,
       );
       const queuedCount = reviewSessions.getQueuedBatch(id)?.commentIds.length ?? 0;
-      const ok = reviewSessions.finish(id, prompt, commentIds, commentCountsByPath, replyIds);
+      const ok = reviewSessions.finish(
+        id,
+        prompt,
+        commentIds,
+        commentCountsByPath,
+        replyIds,
+        body.leftUnsent === true,
+      );
       if (!ok) return false;
       const detail =
         queuedCount > 0
@@ -1504,15 +1512,22 @@ export function registerReviewSessionRoutes(
       reviewSessions.recordAgentComments(id, 0);
     }
 
-    // The session takes the agent's name only once the batch has succeeded,
-    // so a batch that rolls back below (addAsk failing) cannot leave its name
-    // behind to lock out the real one. Called before each success return.
-    const recordAuthor = () =>
+    // The session takes the agent's name, and what it posted, only once the
+    // batch has succeeded, so a batch that rolls back below (addAsk failing)
+    // cannot leave its name behind to lock out the real one. Called before each
+    // success return.
+    const recordPosted = () => {
       reviewSessions.recordAgentAuthor(
         id,
         [...resolvedComments, ...resolvedFollowUps, ...resolvedReplies].find((e) => e.author)
           ?.author,
       );
+      reviewSessions.recordAgentPosted(id, {
+        // Questions are asked, not left.
+        comments: expectsReply ? 0 : resolvedComments.length,
+        replies: resolvedReplies.length,
+      });
+    };
 
     // If any of these replies target a pending mdr_ask's commentId, resolve
     // that ask so the agent's waitForAsk unblocks AND apply the same on-disk
@@ -1540,7 +1555,7 @@ export function registerReviewSessionRoutes(
         }
         if (matchingReplies.length === 0) continue;
         const repliedSet = new Set(matchingReplies.map((m) => m.commentId));
-        reviewSessions.resolveReplies(id, ask.askId, matchingReplies);
+        reviewSessions.resolveReplies(id, ask.askId, matchingReplies, [], 'agent');
         endedFollowUps.push({ sessionId: id, questions: ask.questions.filter(isFollowUp) });
         for (const q of ask.questions) {
           if (isFollowUp(q)) continue;
@@ -1572,7 +1587,7 @@ export function registerReviewSessionRoutes(
 
     // When expectsReply=false (fire-and-forget mode), skip addAsk entirely.
     if (!expectsReply) {
-      recordAuthor();
+      recordPosted();
       return c.json(
         {
           commentIds: resolvedComments.map((q) => q.commentId),
@@ -1641,7 +1656,7 @@ export function registerReviewSessionRoutes(
       return c.json({ error: err instanceof Error ? err.message : 'addAsk failed' }, 409);
     }
     releaseClaims();
-    recordAuthor();
+    recordPosted();
     // A reply the reader saved between the write and the registration found
     // no ask to resolve, so look once now.
     if (resolvedFollowUps.length > 0) {

@@ -149,7 +149,7 @@ test.describe('Agent asks', () => {
     expect(readFileSync(file, 'utf8')).not.toContain('"expectsReply":true');
   });
 
-  test('Send batch and Send & finish are hidden while in awaiting-reply state', async ({
+  test('a waiting question makes it your turn, with Go to question and no Send', async ({
     page,
     request,
     baseURL,
@@ -178,10 +178,11 @@ test.describe('Agent asks', () => {
     // Wait for the ask comment card to appear in the sidebar.
     await expect(page.locator('[data-comment-card-id]')).toHaveCount(1, { timeout: 10_000 });
 
-    // The agent row shows the awaiting-reply state with End review; the
-    // user-batch buttons (Send comments / finish) never render for it.
-    await expect(page.getByRole('button', { name: /end review/i })).toBeVisible();
-    await expect(page.getByTestId('review-banner')).toContainText(/waiting on your reply/i);
+    // Answers go back through the file, so the row never offers a Send.
+    const banner = page.getByTestId('review-banner');
+    await expect(banner).toContainText('Your turn. The agent asked you a question');
+    await expect(banner.getByRole('button', { name: 'Go to question' })).toBeVisible();
+    await expect(banner.getByRole('button', { name: 'End review' })).toBeVisible();
     await expect(page.getByRole('button', { name: /send \d+ comment/i })).toHaveCount(0);
   });
 
@@ -215,9 +216,14 @@ test.describe('Agent asks', () => {
     // Wait for the ask comment card to appear.
     await expect(page.locator('[data-comment-card-id]')).toHaveCount(1, { timeout: 10_000 });
 
-    // Ending the review with an unanswered question requires confirmation.
-    page.once('dialog', (dialog) => void dialog.accept());
-    await page.getByRole('button', { name: /end review/i }).click();
+    // Ending the review with an unanswered question asks first, and Enter stays.
+    await page.getByTestId('review-banner').getByRole('button', { name: 'End review' }).click();
+    const confirm = page.getByRole('alertdialog', {
+      name: "End without answering the agent's question?",
+    });
+    await expect(confirm).toContainText("The agent will be told you didn't answer.");
+    await expect(confirm.getByRole('button', { name: 'Keep reviewing' })).toBeFocused();
+    await confirm.getByRole('button', { name: 'End review' }).click();
 
     // The banner clears, the ask resolves as done_without_reply, and the
     // marker stays on disk as a record with expectsReply cleared.
@@ -260,8 +266,9 @@ test.describe('Agent asks', () => {
     });
     await expect(page.locator('[data-comment-card-id]')).toHaveCount(1, { timeout: 10_000 });
 
-    page.once('dialog', (dialog) => void dialog.dismiss());
-    await page.getByRole('button', { name: /end review/i }).click();
+    await page.getByTestId('review-banner').getByRole('button', { name: 'End review' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Keep reviewing' }).click();
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
 
     // Declined: banner stays, session stays open.
     await page.waitForTimeout(500);
@@ -378,8 +385,8 @@ test.describe('Agent asks', () => {
     await expect(marginCard).not.toHaveClass(/border-primary-border/);
     await expect(page.locator('mark.comment-highlight-active')).toHaveCount(0);
 
-    // Trigger the jump via the review banner's pending-ask chip (handleJumpToAsk).
-    await page.getByRole('button', { name: /jump to the first question/i }).click();
+    // Trigger the jump from the review row (handleJumpToAsk).
+    await page.getByRole('button', { name: 'Go to question' }).click();
 
     // The document scrolled to the ask's anchor and the margin card activated.
     const activeMark = page.locator('mark.comment-highlight-active');

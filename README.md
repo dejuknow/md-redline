@@ -46,7 +46,7 @@ Pick by who is giving the feedback:
 | Typical moment | The agent just drafted or edited a spec; you want to mark it up before it continues | You wrote a PRD (or received one) and want a critique |
 | What you say | "Let me review specs/feature-x.md in mdr before you continue." | "Use mdr to review prd.md and leave comments." |
 | Who comments | You | The agent |
-| How it ends | You click **Send N & finish** | You click **End review** |
+| How it ends | You click **Send N comments**, and **End review** when you are done | You click **End review** |
 
 ### Your first review
 
@@ -54,7 +54,8 @@ Pick by who is giving the feedback:
 
 1. Tell your agent: "Let me review specs/feature-x.md in mdr before you continue." md-redline opens the file and the agent waits.
 2. Select any text, click **Comment**, type your note, and click **Comment** again. Repeat for as many notes as you like.
-3. Click **Send N & finish**. On a narrow window it sits under **More review actions** (the ⋯ menu). The agent gets your comments and carries on.
+3. Click **Send N comments**. The agent gets them and carries on. The bar at the bottom of the page says whose turn it is, and you can add notes and send again at any time.
+4. Click **End review** when you have nothing more to add.
 
 **The agent reviews your doc**
 

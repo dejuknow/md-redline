@@ -4210,6 +4210,22 @@ describe('review sessions API', () => {
     expect(after.body).toMatchObject({ status: 'done', sentReplyIds: ['r1'] });
   });
 
+  it.each([
+    [{ leftUnsent: true }, { status: 'done', leftUnsent: true }],
+    [{}, { status: 'done' }],
+    [{ leftUnsent: 'yes' }, { status: 'done' }],
+  ])('POST .../finish with %j gives the agent %j', async (body, result) => {
+    const sessionId = await createIsolatedSession(`left-unsent-${JSON.stringify(body)}`);
+    const finish = await requestJson(app, `/api/review-sessions/${sessionId}/finish`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    expect(finish.response.status).toBe(200);
+    const waited = await requestJson(app, `/api/review-sessions/${sessionId}/wait`);
+    expect(waited.body).toEqual(result);
+  });
+
   it('POST .../finish rejects replyIds that is not an array of strings with 400', async () => {
     const sessionId = await createIsolatedSession('reply-ids-bad-finish');
 
@@ -4321,7 +4337,7 @@ describe('review sessions API', () => {
     });
     expect(queued.body).toMatchObject({ ok: true, queued: true });
 
-    // Send & finish adds c3. commentCounts is parsed like /batch: a path
+    // Send and end adds c3. commentCounts is parsed like /batch: a path
     // outside the session is dropped, and the browser's count per file wins
     // over the one recorded when c2 was queued.
     const finish = await requestJson(app, `/api/review-sessions/${sessionId}/finish`, {
@@ -5497,6 +5513,10 @@ describe('POST /agent-comments with replies and expectsReply=false', () => {
     expect(body.repliesWritten).toBe(1);
     // Verify no pendingAsks created for this session
     expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(0);
+    expect(reviewSessions.getSession(sessionId)?.agentPosted).toMatchObject({
+      comments: 2,
+      replies: 1,
+    });
     // A reply posted through the agent API is stamped as an agent's (#102).
     const written = await readFile(tempFile, 'utf8');
     expect(written).toMatch(/"text":"a reply"[^}]*"agent":true/);
@@ -5525,6 +5545,12 @@ describe('POST /agent-comments with replies and expectsReply=false', () => {
     const body = (await res.json()) as { askId?: string };
     expect(body.askId).toMatch(/^ask_/);
     expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(1);
+    // Asked, not left.
+    expect(reviewSessions.getSession(sessionId)?.agentPosted).toEqual({
+      comments: 0,
+      replies: 0,
+      at: null,
+    });
   });
 
   it('returns 400 with failedReplies for unknown reply commentId', async () => {
@@ -6387,7 +6413,7 @@ describe('rollback path when addAsk throws after marker write', () => {
 
 describe('POST /api/review-sessions/:id/finish (pending asks)', () => {
   it('finish with an unanswered ask closes it as done_without_reply and preserves the marker', async () => {
-    // Finish is the user-origin "I'm finished" signal. A pending ask must
+    // /finish is how a user-origin review ends. A pending ask must
     // not block it (the old 409 guard made the agent's question a hostage);
     // instead the ask resolves done_without_reply and the marker stays on
     // disk with expectsReply cleared, mirroring /agent-done semantics.
@@ -7947,7 +7973,7 @@ describe('review sessions restored after the trusted folders shrank (#255)', () 
 
     it.each([
       ['End review', 'agent', 'agent-done'],
-      ['Finish review', 'user', 'finish'],
+      ['Send and end', 'user', 'finish'],
     ] as const)('%s', async (_name, origin, route) => {
       const { after, sessionId, outside, outsideBefore } = await unfiltered(origin);
       const res = await post(after.app, `/api/review-sessions/${sessionId}/${route}`);
@@ -7959,7 +7985,7 @@ describe('review sessions restored after the trusted folders shrank (#255)', () 
 
     it.each([
       ['End review', 'agent', 'agent-done'],
-      ['Finish review', 'user', 'finish'],
+      ['Send and end', 'user', 'finish'],
     ] as const)('%s delivers no reply read from the untrusted file', async (_n, origin, route) => {
       const { after, sessionId, askId } = await unfiltered(origin, true);
       const res = await post(after.app, `/api/review-sessions/${sessionId}/${route}`);

@@ -537,7 +537,7 @@ describe('FocusDeck send integrity', () => {
   });
 
   it('tells the parent when its summary shows, and that it is gone on closing', () => {
-    // The review row hides its own Review and send while the summary has Send.
+    // The review row hides its Go to summary while the summary has Send.
     const onSummaryChange = vi.fn();
     const { unmount } = render(<FocusDeck {...props({ onSummaryChange })} />);
     expect(onSummaryChange).toHaveBeenLastCalledWith(false);

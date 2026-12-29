@@ -17,6 +17,8 @@ import type { CommentCardEditorState } from '../lib/comment-editor-state';
 import { isTextClamped } from '../lib/text-clamp';
 import { timeAgo } from '../lib/time-ago';
 import { DECIDED_REPLY_PREFIX, discussTurn } from '../lib/decisions';
+import { isAgentReply } from '../lib/answered-comments';
+import type { GivenMark } from '../lib/handed-off';
 import { ActionButton } from './ActionButton';
 import { AuthorMark } from './AuthorMark';
 import { LinkifiedText } from './LinkifiedText';
@@ -29,7 +31,9 @@ interface Props {
    * dropped HTML comment, for instance): a lighter-weight badge than
    * `anchorMissing`, since there is nothing to fix here. */
   anchorHidden?: boolean;
-  sent?: boolean;
+  /** An agent has it as it stands, by a review's Send or by Hand off. A reply or
+   *  an edit made since is not with the agent, so it takes the mark off. */
+  given?: GivenMark;
   /** Carries a reply from someone other than whoever raised it, i.e. it has
    *  been answered. Surfaced in BOTH resolve modes, on any comment that is not
    *  resolved. Resolve mode reports per-comment state for an EDIT, which ends
@@ -118,6 +122,10 @@ function summarizeReplies(replies: CommentReply[], isNew: boolean): string {
   return `${replies.length}${isNew ? ' new' : ''} ${noun} from ${who}`;
 }
 
+/** What went to an agent: gray, since it asks nothing of the reader. */
+const GIVEN_BADGE = 'bg-surface-inset text-content-secondary';
+const GIVEN_LABEL: Record<GivenMark, string> = { sent: 'Sent', 'handed-off': 'Handed off' };
+
 const STATUS_CONFIG: Record<CommentStatus, { label: string; className: string }> = {
   open: { label: 'Open', className: 'bg-comment-anchor-bg text-comment-anchor-text' },
   resolved: { label: 'Resolved', className: 'bg-surface-inset text-content-secondary' },
@@ -128,7 +136,7 @@ export const CommentCard = memo(function CommentCard({
   isActive,
   anchorMissing,
   anchorHidden,
-  sent,
+  given,
   answered,
   onActivate,
   onResolve,
@@ -167,7 +175,19 @@ export const CommentCard = memo(function CommentCard({
   // A sent "Ask before deciding" says whose move it is instead: the reader's
   // question makes the agent's thread look "Answered" while the reader waits.
   const turn = discussTurn(comment);
-  const showAnswered = Boolean(answered) && !isResolved && turn === null;
+  // With the reader's own reply last, and gone out, it is the agent's move
+  // again: the mark says so, where "Answered" would read as finished.
+  const lastReply = comment.replies?.at(-1);
+  const readersReplyIsLast =
+    lastReply !== undefined &&
+    (comment.agentInitiated ? lastReply.agent === false : !isAgentReply(lastReply, comment.author));
+  const replyGiven = given !== undefined && readersReplyIsLast;
+  const showAnswered = Boolean(answered) && !isResolved && turn === null && !replyGiven;
+  const givenShown = isResolved || showAnswered || comment.decided ? undefined : given;
+  // A thread that began as a decision card has one tag for both: that it went
+  // out, until the agent replies, and then that it was a decision. A sent
+  // decision is resolved from the start, so that does not end it.
+  const decidedMark = comment.decided && readersReplyIsLast ? given : undefined;
   const decideOptions = turn === 'reader' ? (comment.decided?.options ?? []) : [];
   const commentTimeAgo = timeAgo(comment.timestamp);
   const decidedAgo = comment.decided ? timeAgo(comment.decided.sentAt) : null;
@@ -518,7 +538,7 @@ export const CommentCard = memo(function CommentCard({
           : isResolved
             ? 'border-border bg-surface-secondary opacity-60'
             : 'border-border-subtle bg-surface hover:border-content-faint hover:shadow-sm'
-      }${sent && !isActive && !isResolved ? ' opacity-50' : ''}`}
+      }`}
       onClick={() => onActivate(comment.id)}
       onContextMenu={(e) => {
         if (onCtxMenu) {
@@ -541,15 +561,22 @@ export const CommentCard = memo(function CommentCard({
           &ldquo;{comment.recoveredAnchor ?? comment.anchor}&rdquo;
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          {sent && !showAnswered && (
+          {givenShown && (
             <span
-              className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap bg-primary-bg-strong text-primary-text"
-              title="This comment has been sent to the reviewing agent"
+              data-given={givenShown}
+              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${GIVEN_BADGE}`}
+              title={
+                givenShown === 'handed-off'
+                  ? 'Copied for your agent by Hand off'
+                  : comment.agentInitiated
+                    ? 'Your reply has been sent to the agent'
+                    : 'This comment has been sent to the agent'
+              }
             >
-              Sent
+              {GIVEN_LABEL[givenShown]}
             </span>
           )}
-          {/* Stands in for "Sent": a comment cannot be answered without having
+          {/* Stands in for that mark: a comment cannot be answered without having
               been handed over, so the pair is redundant and dropping one keeps
               the anchor quote readable on a 280px margin card. It trades one
               badge for one, though, and does not cap the row: resolve mode
@@ -592,12 +619,15 @@ export const CommentCard = memo(function CommentCard({
               // The time is in the title: on a 280px card the badge row takes
               // width from the anchor quote, and "sent 3m ago" squeezed it.
               <span
-                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${QUIET_BADGE}`}
+                data-given={decidedMark}
+                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${
+                  decidedMark ? GIVEN_BADGE : QUIET_BADGE
+                }`}
                 title={`This thread began as a decision card and was sent to the agent${
                   decidedAgo ? ` ${decidedAgo}` : ''
                 }`}
               >
-                Decision
+                {decidedMark ? GIVEN_LABEL[decidedMark] : 'Decision'}
               </span>
             )
           )}

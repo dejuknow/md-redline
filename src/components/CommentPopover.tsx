@@ -1,13 +1,14 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { MdComment } from '../types';
+import type { GivenMark } from '../lib/handed-off';
 import { ThreadOrDecisionCard } from './ThreadCard';
 
 interface Props {
   comment: MdComment;
   pageRef: RefObject<HTMLElement | null>;
   onClose: () => void;
-  sent: boolean;
+  given?: GivenMark;
   /** See CommentCard's `answered`. */
   answered?: boolean;
   anchorMissing: boolean;
@@ -35,7 +36,7 @@ export function CommentPopover({
   comment,
   pageRef,
   onClose,
-  sent,
+  given,
   answered,
   anchorMissing,
   ...cb
@@ -113,7 +114,7 @@ export function CommentPopover({
         thread={comment}
         active
         anchorMissing={anchorMissing}
-        sent={sent}
+        given={given}
         answered={answered}
         onSelect={() => {}}
         onReply={cb.onReply}
