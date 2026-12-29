@@ -5412,8 +5412,14 @@ export default function App() {
    */
   putCommentWorkBackRef.current = (path, { base: over, unheard, local }, disk, drafted) => {
     const base = builtOn(over, unheard, disk);
-    const carried = carryCommentWork(base, local, disk, (id) => drafted.has(id));
-    return () => showCarriedWork(path, carried, carried.text !== disk, base === local);
+    const onto = (text: string) => carryCommentWork(base, local, text, (id) => drafted.has(id));
+    const carried = onto(disk);
+    return () => {
+      // The install can have put right the time of a reply that came with it.
+      const now = fileSync.textOf(path) ?? disk;
+      const work = now === disk ? carried : onto(now);
+      showCarriedWork(path, work, work.text !== now, base === local);
+    };
   };
   function showCarriedWork(
     path: string,

@@ -515,6 +515,44 @@ test("a reply refused because an agent wrote the file is put back on the agent's
   await expect(page.getByText(/before your changes? saved/)).toHaveCount(0);
 });
 
+test("an agent's reply taken in beside a refused one keeps the time and mark the app gave it", async ({
+  page,
+}) => {
+  const two = insertComment(
+    NOTED,
+    'Product Specification',
+    'Rename it?',
+    'Dennis',
+    undefined,
+    undefined,
+    undefined,
+    'title',
+  );
+  writeFileSync(FIXTURE, two);
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  const { release, state } = await holdFirstSave(page);
+  await replyTo(page, 'Which template?', 'The short one, please.');
+  await expect.poll(() => state.held).toBe(true);
+  // Typed into the file by hand, with a made-up time and nothing to say who.
+  const madeUp = '2020-01-01T00:00:00.000Z';
+  const reply = `{"id":"r1","text":"To what?","author":"Claude","timestamp":"${madeUp}"}`;
+  writeFileSync(
+    FIXTURE,
+    two.replace('"text":"Rename it?"', `"text":"Rename it?","replies":[${reply}]`),
+  );
+  release();
+  await expect.poll(() => notedOnDisk()?.replies?.length).toBe(1);
+  const theirs = () =>
+    parseComments(readFileSync(FIXTURE, 'utf-8')).comments.find((c) => c.id === 'title')
+      ?.replies?.[0];
+  await expect.poll(() => theirs()?.agent).toBe(true);
+  expect(theirs()).toMatchObject({ id: 'r1', text: 'To what?' });
+  expect(theirs()?.timestamp).not.toBe(madeUp);
+  await page.waitForTimeout(600);
+  expect(theirs()?.agent).toBe(true);
+});
+
 test("a resolve and a delete refused the same way are made again on the agent's version", async ({
   page,
 }) => {

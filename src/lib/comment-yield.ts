@@ -140,35 +140,38 @@ export function builtOn(base: string, unheard: readonly string[], disk: string):
   if (sent.length === 0) return base;
   const was = byId(base);
   const there = byId(disk);
+  const idsOf = (comments: Map<string, MdComment>) =>
+    new Set([...comments.values()].flatMap((c) => [c.id, ...(c.replies ?? []).map((r) => r.id)]));
+  const [known, onDisk] = [idsOf(was), idsOf(there)];
+  const ids = new Map(sent.map((s) => [s, idsOf(s.comments)]));
+  // Made here and on disk, so the write that landed had every one of these.
+  const traces = [...ids.values()].flatMap((own) =>
+    [...own].filter((id) => !known.has(id) && onDisk.has(id)),
+  );
+  const candidates = sent.filter((s) => traces.every((id) => ids.get(s)!.has(id)));
   /** On disk as it was sent, beside what others may have added to it. */
-  const arrived = (c: MdComment) => {
+  const arrived = (c: MdComment, before: MdComment | undefined) => {
     const t = there.get(c.id);
     if (!t) return false;
-    const replies = t.replies?.filter((r) => c.replies?.some((x) => x.id === r.id));
-    const open = getEffectiveStatus(c) === 'open' ? { status: undefined, resolved: undefined } : {};
-    return gist({ ...t, replies, ...open }) === gist(c);
+    const own = new Set([...(c.replies ?? []), ...(before?.replies ?? [])].map((r) => r.id));
+    const replies = t.replies?.filter((r) => own.has(r.id));
+    const reopened = before && getEffectiveStatus(before) !== 'open';
+    const resolvedSince = getEffectiveStatus(c) === 'open' && !reopened;
+    return (
+      gist({ ...t, replies, ...(resolvedSince && { status: undefined, resolved: undefined }) }) ===
+      gist(c)
+    );
   };
-  const landed = ({ comments }: (typeof sent)[number]) =>
-    [...was.keys()].every((id) => comments.has(id) || !there.has(id)) &&
-    [...comments.values()].every((c) => {
-      const before = was.get(c.id);
-      return (before && gist(before) === gist(c)) || arrived(c);
-    });
-  /** An id first sent in it is on disk, though not all of it as it was sent. */
-  const traced = ({ comments }: (typeof sent)[number]) =>
-    [...comments.values()].some((c) => {
-      const t = there.get(c.id);
-      const known = was.get(c.id);
-      if (!t) return false;
-      return (
-        !known ||
-        (c.replies ?? []).some(
-          (r) =>
-            t.replies?.some((x) => x.id === r.id) && !known.replies?.some((x) => x.id === r.id),
-        )
-      );
-    });
-  return ([...sent].reverse().find(landed) ?? sent.find(traced))?.text ?? base;
+  const landed = candidates.findLast(
+    ({ comments }) =>
+      [...was.keys()].every((id) => comments.has(id) || !there.has(id)) &&
+      [...comments.values()].every((c) => {
+        const before = was.get(c.id);
+        return (before && gist(before) === gist(c)) || arrived(c, before);
+      }),
+  );
+  // Someone can have changed what it sent since: then the first it can be.
+  return (landed ?? (traces.length > 0 ? candidates[0] : undefined))?.text ?? base;
 }
 
 /**
@@ -204,7 +207,8 @@ export function carryCommentWork(
   const offsetNow = (c: MdComment) => carriedOffset(page, newPage, c);
   const unmoved = (before: MdComment, theirs: MdComment) => {
     if (!same(place(theirs), place(before))) return false;
-    const at = offsetNow(before);
+    // One whose words are gone has a guess for an offset.
+    const at = before.anchorStale ? null : offsetNow(before);
     return at === null || at === theirs.cleanOffset;
   };
 
@@ -366,8 +370,10 @@ function mergeComment(
     if (reply.verdict !== undefined || was.verdict !== undefined) {
       const [a, b, c] = [said(was), said(reply), said(replies[at])];
       if (!same(a, b) && !same(a, c) && !same(b, c)) {
-        if (!same(reply.verdict, replies[at].verdict)) out.dropped++;
-        if (reply.text !== was.text && reply.text.trim() !== '') strandReply(reply, old);
+        const reworded = reply.text !== was.text;
+        const words = reply.text.trim() !== '';
+        if (reworded && words) strandReply(reply, old);
+        if (!same(reply.verdict, replies[at].verdict) || (reworded && !words)) out.dropped++;
         return;
       }
     }

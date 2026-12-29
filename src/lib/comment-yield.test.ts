@@ -295,6 +295,32 @@ describe('builtOn', () => {
 
   it('is still that write when someone changed what it sent', () => {
     expect(builtOn(base, [withA, sent], editComment(withA, 'a', 'By an agent'))).toBe(withA);
+    // The first never arrived: a reply only the second has is on disk.
+    const two = add(withA, 'b', 'second');
+    const one = editComment(two, 'a', 'Why this?');
+    const both = addReply(one, 'b', 'And how?', 'Dennis');
+    expect(
+      builtOn(
+        two,
+        [one, both],
+        change(both, 'b', (c) => ({ ...c, anchor: 'The' })),
+      ),
+    ).toBe(both);
+  });
+
+  it('is not a write whose reopen or reply delete the disk does not show', () => {
+    const resolved = resolveComment(withA, 'a');
+    const reopened = change(resolved, 'a', (c) => {
+      const next = { ...c };
+      delete next.resolved;
+      delete next.status;
+      return next;
+    });
+    expect(builtOn(resolved, [reopened], byAgent(resolved))).toBe(resolved);
+    expect(builtOn(resolved, [reopened], byAgent(reopened))).toBe(reopened);
+    const without = removeReply(sent, 'a', get(sent)!.replies![0].id);
+    expect(builtOn(sent, [without], byAgent(sent))).toBe(sent);
+    expect(builtOn(sent, [without], byAgent(without))).toBe(without);
   });
 
   it('is the version it was sent over when nothing landed, or it changed the prose too', () => {
@@ -383,6 +409,12 @@ describe('carryCommentWork: two people at one comment', () => {
       text: theirs,
       dropped: 1,
       stranded: [{ target: { mode: 'reply-edit' }, text: 'Only with a rollback' }],
+    });
+    // A note taken off while the other window reworded it.
+    const noted = pick(asking, 0, 'Ship it');
+    expect(carryCommentWork(noted, pick(noted, 0), pick(noted, 0, 'Ship it now'))).toMatchObject({
+      ...clean,
+      dropped: 1,
     });
     // One that was sent since stays what was sent.
     const sentOff = change(first, 'a', (c) => ({
