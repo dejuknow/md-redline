@@ -3,7 +3,6 @@ import type { MdComment } from '../types';
 import {
   canHandOff,
   copiedMessage,
-  editKeyOf,
   formatGivenAt,
   handoffState,
   hasEditsToTell,
@@ -16,6 +15,7 @@ import {
   recordWrite,
   type HandedOffRecord,
 } from './handed-off';
+import { textKeyOf } from './reader-edits';
 
 const comment = (id: string, over: Partial<MdComment> = {}): MdComment => ({
   id,
@@ -125,7 +125,7 @@ describe('the reader edits', () => {
   });
 
   it('reports a file the reader put back', () => {
-    expect(recordWrite(undefined, null, A)?.edit).toEqual({ before: null, after: editKeyOf(A) });
+    expect(recordWrite(undefined, null, A)?.edit).toEqual({ before: null, after: textKeyOf(A) });
   });
 
   it('is told once, and told again only while the file still holds it', () => {
@@ -143,17 +143,42 @@ describe('the reader edits', () => {
   it('keeps an edit that landed after the one told', () => {
     const first = recordWrite(undefined, A, B)!;
     const second = recordWrite(first, B, C)!;
-    const left = { before: editKeyOf(B), after: editKeyOf(C) };
+    const left = { before: textKeyOf(B), after: textKeyOf(C) };
     expect(recordGiven(second, { comments: [], edit: first.edit }, AT).edit).toEqual(left);
-    expect(recordEditTold(second, first.edit)?.edit).toEqual(left);
-    // Nothing was on record when it went out, so nothing was told.
-    expect(recordEditTold(second, undefined)).toBe(second);
+    expect(recordEditTold(second, textKeyOf(B))?.edit).toEqual(left);
   });
 
   it('told by a review that carried no comments, is not something to copy again', () => {
     const edited = recordWrite(undefined, A, B)!;
-    const told = recordEditTold(edited, edited.edit);
+    const told = recordEditTold(edited, textKeyOf(B));
+    expect(told?.edit).toBeUndefined();
     expect(canHandOff(handoffState(told, [], B))).toBe(false);
+    // Copied again with comments, it names the edits too.
+    expect(hasEditsToTell(told, B)).toBe(true);
+  });
+});
+
+describe('the cap on what is remembered', () => {
+  const many = Array.from({ length: 600 }, (_, i) =>
+    comment(`c${i}`, { replies: [reply(`r${i}`, 'and this', false)] }),
+  );
+
+  it('never forgets a comment that is still in the file', () => {
+    const record = given(...many);
+    expect(handoffState(record, many, '').fresh).toBe(0);
+    // One more handed off, with the rest still there.
+    const next = comment('next');
+    const after = recordGiven(record, { comments: [next], inFile: [...many, next] }, AT);
+    expect(handoffState(after, [...many, next], '').fresh).toBe(0);
+  });
+
+  it('lets the oldest go once they are out of the file', () => {
+    const after = recordGiven(given(...many), { comments: [comment('next')] }, AT);
+    expect(Object.keys(after.comments)).toHaveLength(500);
+    expect(after.replies).toHaveLength(500);
+    expect(isGiven(after, comment('next'))).toBe(true);
+    expect(isGiven(after, many[0])).toBe(false);
+    expect(isGiven(after, many[599])).toBe(true);
   });
 });
 

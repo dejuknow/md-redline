@@ -5,17 +5,33 @@ import { useMemo, useState } from 'react';
 import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react';
 import { ReviewBanner } from './ReviewBanner';
 import type { PreparedSend } from '../hooks/useHandoff';
+import { replyKey } from '../lib/answered-comments';
+import type { MdComment } from '../types';
 import type { ReviewSession } from '../hooks/useReviewSession';
 
 /** What `prepareSend` resolves to once a review's files are saved, or one is not. */
 const saved = (over: Partial<PreparedSend> = {}): PreparedSend => ({
   unsaved: null,
-  isOnDisk: () => true,
+  onDisk: [],
   commit: () => {},
   ...over,
 });
 const unsaved = (file: string, over: Partial<PreparedSend> = {}) =>
   saved({ unsaved: file, ...over });
+const replyOf = (text: string) => ({
+  id: `r-${text}`,
+  text,
+  author: 'Dana',
+  timestamp: '2026-01-01T00:00:00.000Z',
+});
+const comment = (id: string, replies: string[] = []): MdComment => ({
+  id,
+  anchor: 'x',
+  text: `text of ${id}`,
+  author: 'Dana',
+  timestamp: '2026-01-01T00:00:00.000Z',
+  replies: replies.map(replyOf),
+});
 
 const fetchMock = vi.fn();
 
@@ -187,7 +203,12 @@ describe('ReviewBanner', () => {
       ['/tmp/spec-a.md', ['on-disk', 'only-here']],
       ['/tmp/spec-b.md', []],
     ]);
-    const setup = (sessions: ReviewSession[], prepared: PreparedSend, ids = twoUnsentIds) => {
+    const setup = (
+      sessions: ReviewSession[],
+      prepared: PreparedSend,
+      ids = twoUnsentIds,
+      userRepliedLast = new Map<string, string>(),
+    ) => {
       fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) } as Response);
       const props = { onResolved: vi.fn(), onBatchSent: vi.fn(), showToast: vi.fn() };
       render(
@@ -196,6 +217,7 @@ describe('ReviewBanner', () => {
           commentCounts={counts}
           prepareSend={() => Promise.resolve(prepared)}
           commentIdsByFile={ids}
+          userRepliedLast={userRepliedLast}
           {...props}
         />,
       );
@@ -217,7 +239,7 @@ describe('ReviewBanner', () => {
       // The dialog is the message: a toast would say the same thing again.
       expect(showToast).not.toHaveBeenCalled();
       const keep = screen.getByRole('button', { name: 'Keep reviewing' });
-      expect(keep).toHaveFocus();
+      await waitFor(() => expect(keep).toHaveFocus());
       fireEvent.click(keep);
 
       expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -230,7 +252,7 @@ describe('ReviewBanner', () => {
       const commit = vi.fn();
       const { onResolved, onBatchSent } = setup(
         [session],
-        unsaved('/tmp/spec-a.md', { isOnDisk: (id) => id === 'on-disk', commit }),
+        unsaved('/tmp/spec-a.md', { onDisk: [comment('on-disk')], commit }),
       );
       fireEvent.click(screen.getByRole('button', { name: /send 2 & finish/i }));
       fireEvent.click(await screen.findByRole('button', { name: 'End anyway' }));
@@ -250,7 +272,7 @@ describe('ReviewBanner', () => {
     it('End anyway finishes without a prompt when no comment reached the disk', async () => {
       const { onResolved, onBatchSent } = setup(
         [session],
-        unsaved('/tmp/spec-a.md', { isOnDisk: () => false }),
+        unsaved('/tmp/spec-a.md', { onDisk: [comment('another')] }),
       );
       fireEvent.click(screen.getByRole('button', { name: /send 2 & finish/i }));
       fireEvent.click(await screen.findByRole('button', { name: 'End anyway' }));
@@ -260,6 +282,32 @@ describe('ReviewBanner', () => {
       expect(body).not.toHaveProperty('commentIds');
       expect(body).not.toHaveProperty('prompt');
       expect(onBatchSent).not.toHaveBeenCalled();
+    });
+
+    it('End anyway leaves out a reply that is not on disk, and sends the one that is', async () => {
+      const [first, second, third] = ['first', 'second', 'third'].map((text) =>
+        replyKey(replyOf(text)),
+      );
+      // The agent has the first reply on each. A second one reached the disk on
+      // one of them only, and a third on neither.
+      const { onBatchSent } = setup(
+        [{ ...session, sentCommentIds: ['on-disk', 'only-here'], sentReplyIds: [first] }],
+        unsaved('/tmp/spec-a.md', {
+          onDisk: [comment('on-disk', ['first', 'second']), comment('only-here', ['first'])],
+        }),
+        twoUnsentIds,
+        new Map([
+          ['on-disk', third],
+          ['only-here', third],
+        ]),
+      );
+      fireEvent.click(screen.getByRole('button', { name: /send 2 & finish/i }));
+      fireEvent.click(await screen.findByRole('button', { name: 'End anyway' }));
+
+      await waitFor(() => expect(onBatchSent).toHaveBeenCalled());
+      const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+      expect(body).toMatchObject({ commentIds: ['on-disk'], replyIds: [second] });
+      expect(onBatchSent).toHaveBeenCalledWith(['on-disk'], [second]);
     });
 
     it("End anyway ends an agent's review", async () => {
@@ -399,8 +447,7 @@ describe('ReviewBanner', () => {
     await act(async () => land(saved({ commit })));
     await waitFor(() => expect(onResolved).toHaveBeenCalled());
     expect(onHandoffSuccess).not.toHaveBeenCalled();
-    // The agent heard of the reader's edits, but no comments went.
-    expect(commit.mock.calls).toEqual([[[]]]);
+    expect(commit).not.toHaveBeenCalled();
   });
 
   it('Cancel review waits for saves, but cancels even when one failed or hangs', async () => {
@@ -423,11 +470,8 @@ describe('ReviewBanner', () => {
     let land!: (prepared: PreparedSend) => void;
     const failing = await cancelWith(() => new Promise((resolve) => (land = resolve)));
     expect(fetchMock).not.toHaveBeenCalled();
-    const commit = vi.fn();
-    await act(async () => land(unsaved('/tmp/spec-a.md', { commit })));
+    await act(async () => land(unsaved('/tmp/spec-a.md')));
     await waitFor(() => expect(failing.onResolved).toHaveBeenCalled());
-    // A cancelled review still tells its agent which files were edited.
-    expect(commit.mock.calls).toEqual([[]]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     failing.unmount();
@@ -440,6 +484,26 @@ describe('ReviewBanner', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    ['Finish review', session],
+    ['Cancel review', session],
+    ['End review', { ...session, origin: 'agent' } satisfies ReviewSession],
+  ])('%s hands on the review as it closed', async (name, review) => {
+    const ended = { ...review, status: 'done', toldEdits: { '/tmp/spec-a.md': 'k' } };
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true, session: ended }) });
+    const onResolved = vi.fn();
+    render(
+      <ReviewBanner
+        sessions={[review]}
+        commentCounts={allSentCounts}
+        onResolved={onResolved}
+        commentIdsByFile={new Map(review.filePaths.map((p) => [p, []]))}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(name, 'i') }));
+    await waitFor(() => expect(onResolved.mock.calls).toEqual([[ended]]));
   });
 
   it('Cancel review takes over from a Finish still waiting for saves', async () => {
@@ -1322,8 +1386,8 @@ describe('Agent session Done button', () => {
 
     await act(async () => land(saved({ commit })));
     await waitFor(() => expect(onResolved).toHaveBeenCalled());
-    // The agent hears of the reader's edits; no comments went.
-    expect(commit.mock.calls).toEqual([[]]);
+    // No comments went.
+    expect(commit).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

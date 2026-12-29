@@ -1,9 +1,10 @@
+import { hashDocKey } from './comment-drafts';
 import { getStrippedMarkerRanges } from './comment-parser';
 
 /**
  * The reader's own changes to a file's text, so an agent can be told to read
- * it again. The server keeps one per open review (server/reader-edits.ts), the
- * page one per file for Hand off (handed-off.ts); each names texts its own way.
+ * it again. The server keeps one per file of an open review, the page one per
+ * file for Hand off (handed-off.ts), and both name texts by `textKeyOf`.
  *
  * `before` names the text the reader started from, and `after` the text their
  * last save left. An edit undone again leaves nothing to report. `before` is
@@ -31,6 +32,11 @@ export function textWithoutMarkers(raw: string): string {
   }
   text += raw.slice(from);
   return text.replace(/\r\n/g, '\n').replace(/\n$/, '');
+}
+
+/** Names a file's text without its comment markers. */
+export function textKeyOf(raw: string): string {
+  return hashDocKey(textWithoutMarkers(raw));
 }
 
 /**

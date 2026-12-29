@@ -1,7 +1,7 @@
 import { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { getPathBasename } from '../lib/path-utils';
 import { buildAddressCommentsPrompt } from '../lib/agent-prompts';
-import { isCommentSent } from '../lib/answered-comments';
+import { computeUserRepliedLast, isCommentSent } from '../lib/answered-comments';
 import { pickHeaderSessions } from '../lib/header-session';
 import { didntSaveMessage, type PreparedSend } from '../hooks/useHandoff';
 import type { ReviewSession } from '../hooks/useReviewSession';
@@ -31,10 +31,11 @@ interface ReviewBannerProps {
    * send, a finish, End review, a cancel), before it is posted: waits for any
    * write still out on them, and names a file that could not be saved. The
    * agent reads the files on disk, so it would miss the latest changes to that
-   * one. Its commit is run once the post succeeds.
+   * one. Its commit is run once comments went out.
    */
   prepareSend?: (filePaths: string[]) => Promise<PreparedSend>;
-  onResolved: () => void;
+  /** The review ended; `ended` is it as it closed, with what the end delivered. */
+  onResolved: (ended?: ReviewSession) => void;
   /**
    * Called after a successful send (batch or send & finish) with the comment
    * IDs and reply keys that went out. The parent records them and hands them
@@ -129,10 +130,7 @@ function unsentCommentIds(
     .filter((id) => !isCommentSent(id, sentIds, sentKeys, userRepliedLast));
 }
 
-// The reply keys a batch carries: the last reply of each thread being sent
-// that has one. The server records them (as `replyIds`) so the thread is not
-// offered again for the same reply text.
-const NOTHING_TO_PREPARE: PreparedSend = { unsaved: null, isOnDisk: () => true, commit: () => {} };
+const NOTHING_TO_PREPARE: PreparedSend = { unsaved: null, onDisk: [], commit: () => {} };
 
 /** An end the reader has to confirm, since a file of the review didn't save. */
 interface UnsavedEnd {
@@ -153,6 +151,9 @@ const NO_SENDS: ReadonlyMap<string, SendPhase> = new Map();
 /** How long Cancel review waits for saves before it goes ahead without them. */
 const CANCEL_SAVE_WAIT_MS = 2_000;
 
+// The reply keys a batch carries: the last reply of each thread being sent
+// that has one. The server records them (as `replyIds`) so the thread is not
+// offered again for the same reply text.
 function replyKeysFor(ids: string[], userRepliedLast: ReadonlyMap<string, string>): string[] {
   return ids.flatMap((id) => userRepliedLast.get(id) ?? []);
 }
@@ -170,6 +171,15 @@ function commentCountsRecord(
     record[p] = commentCounts.get(p) ?? 0;
   }
   return record;
+}
+
+/** The session an end's answer carries; absent when the server put the end off for a moment. */
+async function readEnded(res: Response): Promise<ReviewSession | undefined> {
+  try {
+    return ((await res.json()) as { session?: ReviewSession }).session;
+  } catch {
+    return undefined;
+  }
 }
 
 async function readErrorMessage(res: Response): Promise<string> {
@@ -410,7 +420,8 @@ export function ReviewBanner({
     async (s: ReviewSession, endAnyway = false) => {
       if (claimsRef.current.has(s.id)) return;
       const own = claim(s.id);
-      const unsent = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
+      let unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
+      let repliedLast = userRepliedLast;
       try {
         // With nothing to send too: the reader may have edited the text, and
         // the agent goes back to work on these files either way.
@@ -420,10 +431,17 @@ export function ReviewBanner({
           setUnsavedEnd({ sessionId: s.id, file: prepared.unsaved, kind: 'finish' });
           return;
         }
-        // A comment that never reached the disk is not there for the agent to
-        // find, so it stays unsent.
-        const unsentIds = unsent.filter(prepared.isOnDisk);
-        const replyKeys = replyKeysFor(unsentIds, userRepliedLast);
+        if (prepared.unsaved !== null) {
+          // The agent finds only what is on disk: a comment that never got
+          // there stays unsent, and so does a reply on one it already has.
+          repliedLast = computeUserRepliedLast(prepared.onDisk);
+          const onDisk = new Set(prepared.onDisk.map((c) => c.id));
+          const found = new Map(
+            [...commentIdsByFile].map(([path, ids]) => [path, ids.filter((id) => onDisk.has(id))]),
+          );
+          unsentIds = unsentCommentIds(s, found, repliedLast, optimisticSent);
+        }
+        const replyKeys = replyKeysFor(unsentIds, repliedLast);
         // A batch queued behind a busy agent is delivered with the finish, so
         // the server needs the counts to rebuild the prompt even when there
         // are no unsent ids of our own.
@@ -457,13 +475,13 @@ export function ReviewBanner({
         // A finish with nothing new hands nothing off, so the diff keeps
         // showing the agent's last round instead of resetting to now.
         // A queued batch's files were recorded when it was sent.
-        prepared.commit(unsentIds);
         if (unsentIds.length > 0) {
+          prepared.commit(unsentIds);
           onHandoffSuccess?.(s);
           onBatchSent?.(unsentIds, replyKeys);
         }
         showToast?.('Review finished and sent to agent', 'success');
-        onResolved();
+        onResolved(await readEnded(res));
       } finally {
         release(s.id, own);
       }
@@ -512,8 +530,7 @@ export function ReviewBanner({
           showToast?.(`Couldn't end review: ${detail}`, 'error');
           return;
         }
-        prepared.commit();
-        onResolved();
+        onResolved(await readEnded(res));
       } finally {
         release(s.id, own);
       }
@@ -532,11 +549,9 @@ export function ReviewBanner({
         // out of a review whose files can't be saved. So it says nothing about
         // a failed save either, which the file's own notice reports.
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const prepared = await Promise.race([
+        await Promise.race([
           prepareSend?.(s.filePaths),
-          new Promise<undefined>((resolve) => {
-            timer = setTimeout(() => resolve(undefined), CANCEL_SAVE_WAIT_MS);
-          }),
+          new Promise((resolve) => (timer = setTimeout(resolve, CANCEL_SAVE_WAIT_MS))),
         ]);
         clearTimeout(timer);
         let res: Response;
@@ -557,9 +572,8 @@ export function ReviewBanner({
           return;
         }
 
-        prepared?.commit();
         showToast?.('Review cancelled', 'info');
-        onResolved();
+        onResolved(await readEnded(res));
       } finally {
         release(s.id, own);
       }

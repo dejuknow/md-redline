@@ -132,14 +132,6 @@ describe('useHandoff', () => {
       });
       return prepared;
     };
-    const handedOffStub = (
-      edits: Record<string, { before: string | null; after: string }> = {},
-    ) => ({
-      read: (path: string) =>
-        path in edits ? { comments: {}, replies: [], edit: edits[path] } : undefined,
-      give: vi.fn(),
-      tellEdits: vi.fn(),
-    });
 
     // The Send's response can arrive after the reviewer switched tabs, when the
     // shared active-text ref holds another file. The text is read at the click.
@@ -148,7 +140,6 @@ describe('useHandoff', () => {
 
       const prepared = await prepare(result, ['/a.md', '/b.md', '/not-open.md']);
       expect(prepared.unsaved).toBeNull();
-      expect(prepared.isOnDisk('anything')).toBe(true);
       params.rawMarkdownRef.current = 'another tab now active';
       act(() => prepared.commit(['c1']));
 
@@ -161,43 +152,28 @@ describe('useHandoff', () => {
       );
     });
 
-    it('remembers the comments and edits a send gave the agent', async () => {
-      const edit = { before: 'x', after: 'y' };
-      const handedOff = handedOffStub({ '/b.md': edit });
+    it('remembers the comments a send gave the agent', async () => {
+      const giveHandedOff = vi.fn();
       const { params, result } = setup({
-        handedOff,
+        giveHandedOff,
         rawMarkdownRef: { current: `${comment('c1')}\n\n${comment('c2')}` },
       });
 
       const prepared = await prepare(result, ['/a.md', '/b.md', '/not-open.md']);
+      expect(prepared.onDisk.map((c) => c.id)).toEqual(['c1', 'c2']);
       act(() => prepared.commit(['c2']));
 
-      expect(handedOff.give).toHaveBeenCalledTimes(1);
-      expect(handedOff.give.mock.calls[0][0]).toEqual([
-        { path: '/a.md', edit: undefined, comments: [expect.objectContaining({ id: 'c2' })] },
-        { path: '/b.md', edit, comments: [] },
+      const [c1, c2] = ['c1', 'c2'].map((id) => expect.objectContaining({ id }));
+      expect(giveHandedOff.mock.calls).toEqual([
+        [[{ path: '/a.md', comments: [c2], inFile: [c1, c2] }]],
       ]);
-      expect(handedOff.tellEdits).not.toHaveBeenCalled();
       expect(params.captureReferences).toHaveBeenCalled();
     });
 
-    it('with no comments sent, records only that the agent heard of the edits', async () => {
-      const edit = { before: 'x', after: 'y' };
-      const handedOff = handedOffStub({ '/a.md': edit });
-      const { params, result } = setup({ handedOff });
-
-      const prepared = await prepare(result, ['/a.md']);
-      act(() => prepared.commit());
-
-      expect(handedOff.tellEdits).toHaveBeenCalledWith([{ path: '/a.md', edit }]);
-      expect(handedOff.give).not.toHaveBeenCalled();
-      expect(params.captureReferences).not.toHaveBeenCalled();
-    });
-
     it('names a session file that failed to save, and what of it the agent will find', async () => {
-      const handedOff = handedOffStub();
+      const giveHandedOff = vi.fn();
       const { params, result } = setup({
-        handedOff,
+        giveHandedOff,
         rawMarkdownRef: { current: `${comment('kept', 'edited since')}\n\n${comment('new')}` },
         getSaveState: (path) => (path === '/a.md' ? 'failed' : 'saved'),
         diskTextOf: (path) => (path === '/a.md' ? comment('kept', 'as saved') : undefined),
@@ -207,17 +183,13 @@ describe('useHandoff', () => {
       expect(prepared.unsaved).toBe('/a.md');
       // Each caller says it its own way: a toast, or a question.
       expect(params.showToast).not.toHaveBeenCalled();
-      expect(prepared.isOnDisk('kept')).toBe(true);
-      expect(prepared.isOnDisk('new')).toBe(false);
+      const asSaved = expect.objectContaining({ id: 'kept', text: 'as saved' });
+      expect(prepared.onDisk).toEqual([asSaved]);
 
       act(() => prepared.commit(['kept']));
       // Given as the agent will read it, so the edited text still counts as new.
-      expect(handedOff.give.mock.calls[0][0]).toEqual([
-        {
-          path: '/a.md',
-          edit: undefined,
-          comments: [expect.objectContaining({ text: 'as saved' })],
-        },
+      expect(giveHandedOff.mock.calls[0][0]).toEqual([
+        { path: '/a.md', comments: [asSaved], inFile: [asSaved] },
       ]);
       // The diff must not start from text the agent never had.
       expect(params.captureReferences).toHaveBeenCalledWith(

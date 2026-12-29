@@ -3,8 +3,7 @@ import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
 import type { CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
-import { mergeReaderEdit, type ReaderEdit } from '../src/lib/reader-edits';
-import { textRevOf } from './reader-edits';
+import { mergeReaderEdit, textKeyOf, type ReaderEdit } from '../src/lib/reader-edits';
 
 /** Whether two paths name one file on disk, just written under one of them. */
 function isSameFile(a: string, b: string): boolean {
@@ -358,6 +357,12 @@ export interface ReviewSession {
   hasQueuedBatch: boolean;
   /** The last deck this session sent; absent until one is. */
   lastDeck?: LastDeck;
+  /**
+   * The text the reader had left in each file when the agent was last told they
+   * edited it (`textKeyOf`), by path; absent until it is. The page clears its
+   * own record of that edit by it (src/lib/handed-off.ts).
+   */
+  toldEdits?: Record<string, string>;
 }
 
 /**
@@ -375,7 +380,10 @@ export type SessionTerminalReason =
   | null;
 
 // hasQueuedBatch is derived from queuedBatch in toPublic, never stored.
-interface InternalSession extends Omit<ReviewSession, 'lastAgentActivityAt' | 'hasQueuedBatch'> {
+interface InternalSession extends Omit<
+  ReviewSession,
+  'lastAgentActivityAt' | 'hasQueuedBatch' | 'toldEdits'
+> {
   /**
    * Question markers whose ask restoreState closed as file_untrusted (#273).
    * Their files could not be written then, so the expectsReply flag can still
@@ -404,6 +412,8 @@ interface InternalSession extends Omit<ReviewSession, 'lastAgentActivityAt' | 'h
    * answered ask has told the agent about yet. See recordReaderEdit.
    */
   readerEdits: Map<string, ReaderEdit>;
+  /** See ReviewSession.toldEdits. Not saved: the page has read it long before a restart. */
+  toldEdits: Map<string, string>;
   resolver: (result: ReviewResult) => void;
   waiter: Promise<ReviewResult>;
   /**
@@ -692,6 +702,7 @@ export class ReviewSessionStore {
       agentPostSeqAtRound: 0,
       closedQuestions: [],
       readerEdits: new Map(),
+      toldEdits: new Map(),
     };
 
     this.sessions.set(id, session);
@@ -801,8 +812,8 @@ export class ReviewSessionStore {
       return path === undefined ? [] : [{ s, path }];
     });
     if (covering.length === 0) return;
-    const previousRev = previous === null ? null : textRevOf(previous);
-    const nextRev = textRevOf(next);
+    const previousRev = previous === null ? null : textKeyOf(previous);
+    const nextRev = textKeyOf(next);
     if (previousRev === nextRev) return;
     for (const { s, path } of covering) {
       const merged = mergeReaderEdit(s.readerEdits.get(path), previousRev, nextRev);
@@ -822,8 +833,23 @@ export class ReviewSessionStore {
     const s = this.sessions.get(sessionId);
     if (!s) return result;
     const named = { ...result, ...this.editedFilesField(s) };
+    // A released ask is one the agent stopped waiting on: nobody hears it.
+    if (result.status !== 'no_reply' || result.reason !== 'released') this.noteEditsTold(s);
     if (result.status !== 'no_reply') s.readerEdits.clear();
     return named;
+  }
+
+  private noteEditsTold(s: InternalSession): void {
+    for (const [path, { after }] of s.readerEdits) s.toldEdits.set(path, after);
+  }
+
+  /**
+   * The session is ending, and its result names the reader's edits. A review
+   * the agent opened may have nobody to hear it: `mdr_comment` alone never
+   * waits. Its edits then stay with the page, for Hand off to offer.
+   */
+  private noteEditsToldAtEnd(s: InternalSession): void {
+    if (s.origin === 'user' || s.doneWaiter) this.noteEditsTold(s);
   }
 
   /** Files whose text the reader changed and the agent has not heard of, in the session's order. */
@@ -889,6 +915,7 @@ export class ReviewSessionStore {
         commentIds: queued.commentIds,
         ...this.editedFilesField(s),
       });
+      this.noteEditsTold(s);
       s.readerEdits.clear();
       // Create a fresh waiter for the next poll cycle.
       let resolver!: (result: ReviewResult) => void;
@@ -999,6 +1026,7 @@ export class ReviewSessionStore {
     const result: ReviewResult = { status: 'done' };
     s.terminalResult = result;
     s.resolver(result);
+    this.noteEditsToldAtEnd(s);
     // Remember the id and the precise reason past terminal retention so a
     // late mdr_wait poll still gets the right status after the session is
     // GC'd.
@@ -1092,6 +1120,7 @@ export class ReviewSessionStore {
     // Resolve the current waiter
     s.resolver({ status: 'batch', prompt, commentIds, ...this.editedFilesField(s) });
     // Told once: the next batch names only what the reader edits after this.
+    this.noteEditsTold(s);
     s.readerEdits.clear();
 
     // Create a NEW waiter for the next batch/finish
@@ -1266,6 +1295,7 @@ export class ReviewSessionStore {
     };
     s.terminalResult = result;
     s.resolver(result);
+    this.noteEditsToldAtEnd(s);
     // Unblock any pending mdr_wait. For an agent-origin session, /finish was
     // invoked via the user-batch flow rather than the agent banner's Done
     // button — surface that to the agent so it doesn't claim "the user
@@ -1317,6 +1347,7 @@ export class ReviewSessionStore {
     const result: ReviewResult = { status: 'aborted', reason, ...this.editedFilesField(s) };
     s.terminalResult = result;
     s.resolver(result);
+    this.noteEditsToldAtEnd(s);
     // Unblock any pending mdr_wait with the actual abort reason so the agent
     // doesn't mistake an abort for a user-Done. wasSessionDone tracks the
     // id so a late mdr_wait after GC still resolves (falls back to 'done').
@@ -2322,6 +2353,7 @@ export class ReviewSessionStore {
             .filter(([path]) => isPathAllowed(path))
             .map(([path, edit]) => [path, { ...edit }]),
         ),
+        toldEdits: new Map(),
       };
 
       this.sessions.set(session.id, session);
@@ -2435,6 +2467,7 @@ export class ReviewSessionStore {
       agentRounds: s.agentRounds,
       hasQueuedBatch: s.queuedBatch !== null,
       ...(s.lastDeck ? { lastDeck: { ...s.lastDeck } } : {}),
+      ...(s.toldEdits.size > 0 ? { toldEdits: Object.fromEntries(s.toldEdits) } : {}),
     };
   }
 }

@@ -30,6 +30,8 @@ export interface ReviewSession {
   fileAddedAt?: Record<string, string>;
   /** The last Focus deck sent from this session: answered and skipped counts. */
   lastDeck?: { sentAt: string; decided: number; skipped: number };
+  /** The text the reader had left in each file when the agent was last told of their edits. */
+  toldEdits?: Record<string, string>;
 }
 
 const POLL_INTERVAL_MS = 5_000;
@@ -51,6 +53,7 @@ function sessionsEqual(a: ReviewSession[], b: ReviewSession[]): boolean {
       x.lastAgentActivityAt !== y.lastAgentActivityAt ||
       x.author !== y.author ||
       x.lastDeck?.sentAt !== y.lastDeck?.sentAt ||
+      JSON.stringify(x.toldEdits) !== JSON.stringify(y.toldEdits) ||
       x.filePaths.length !== y.filePaths.length ||
       x.sentCommentIds.length !== y.sentCommentIds.length ||
       (x.sentReplyIds ?? []).length !== (y.sentReplyIds ?? []).length

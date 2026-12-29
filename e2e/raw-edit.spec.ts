@@ -427,7 +427,7 @@ async function seedReference(page: Page, context: BrowserContext, browserName: s
   await addComment(page, 'seed swap', 'placeholder');
   await expect(page.getByTestId('handoff-button')).toBeVisible({ timeout: 10_000 });
   await page.getByTestId('handoff-button').click();
-  await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByText(/^Copied /)).toBeVisible({ timeout: 5_000 });
   // An agent's edit after the handoff: one line, well down the file.
   const now = readFileSync(FIXTURE, 'utf-8');
   writeFileSync(

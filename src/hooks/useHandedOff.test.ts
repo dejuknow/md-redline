@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
+import { useMemo } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { replyKey } from '../lib/answered-comments';
 import { isGiven } from '../lib/handed-off';
+import { textKeyOf } from '../lib/reader-edits';
 import type { MdComment } from '../types';
 import { HANDED_OFF_STORAGE_KEY, useHandedOff, useSentToHandedOff } from './useHandedOff';
 import type { ReviewSession } from './useReviewSession';
@@ -120,9 +122,9 @@ describe('useSentToHandedOff', () => {
     renderHook(
       (props: { comments: MdComment[]; sessions: ReviewSession[] }) => {
         const handedOff = useHandedOff();
-        const byFile = new Map([['/a.md', props.comments]]);
-        useSentToHandedOff(props.sessions, byFile, handedOff);
-        return handedOff;
+        const byFile = useMemo(() => new Map([['/a.md', props.comments]]), [props.comments]);
+        const rememberEnded = useSentToHandedOff(props.sessions, byFile, handedOff);
+        return { ...handedOff, rememberEnded };
       },
       { initialProps: { comments, sessions } },
     );
@@ -165,13 +167,71 @@ describe('useSentToHandedOff', () => {
     expect(result.current.read('/a.md')).toBeUndefined();
   });
 
-  it('counts the edits as told with them, since the review tells of both', () => {
+  it('remembers what the end of a review delivered, once it has left the list', () => {
     const { result, rerender } = setup([question], [session({})]);
     act(() => result.current.noteWrite('/a.md', 'A', 'B'));
-    rerender({
-      comments: [question],
-      sessions: [session({ sentReplyIds: [replyKey(answer)] })],
-    });
+    rerender({ comments: [question], sessions: [] });
+    act(() =>
+      result.current.rememberEnded(
+        session({ sentReplyIds: [replyKey(answer)], toldEdits: { '/a.md': textKeyOf('B') } }),
+      ),
+    );
+    expect(isGiven(result.current.read('/a.md'), question)).toBe(true);
     expect(result.current.read('/a.md')?.edit).toBeUndefined();
+  });
+
+  describe("the reader's edits", () => {
+    const edit = () => result.current.read('/a.md')?.edit;
+    let result: ReturnType<typeof setup>['result'];
+
+    it('stay until the review says its agent was told', () => {
+      const hook = setup([question], [session({})]);
+      result = hook.result;
+      // Made before the review opened, say: the server knows nothing of it.
+      act(() => result.current.noteWrite('/a.md', 'A', 'B'));
+      const answered = session({ sentCommentIds: ['c1'], sentReplyIds: [replyKey(answer)] });
+      hook.rerender({ comments: [question, comment('c1')], sessions: [answered] });
+      expect(isGiven(result.current.read('/a.md'), question)).toBe(true);
+      expect(edit()).toBeDefined();
+
+      const told = { ...answered, toldEdits: { '/a.md': textKeyOf('B') } };
+      hook.rerender({ comments: [question, comment('c1')], sessions: [told] });
+      expect(edit()).toBeUndefined();
+    });
+
+    it('stay when made after the agent was told', () => {
+      const hook = setup([question], [session({})]);
+      result = hook.result;
+      act(() => result.current.noteWrite('/a.md', 'A', 'B'));
+      act(() => result.current.noteWrite('/a.md', 'B', 'C'));
+      const told = session({ toldEdits: { '/a.md': textKeyOf('B') } });
+      hook.rerender({ comments: [question], sessions: [told] });
+      expect(edit()).toEqual({ before: textKeyOf('B'), after: textKeyOf('C') });
+    });
+
+    it('are told of once: the review still lists it when the same text is back', () => {
+      const told = session({ toldEdits: { '/a.md': textKeyOf('B') } });
+      const hook = setup([question], [told]);
+      result = hook.result;
+      // The agent rewrote it since, and the reader put their text back.
+      act(() => result.current.noteWrite('/a.md', 'X', 'B'));
+      hook.rerender({ comments: [question], sessions: [{ ...told, waitingForAgent: true }] });
+      expect(edit()).toBeDefined();
+    });
+  });
+
+  it('settles on a file with more delivered comments than it keeps', () => {
+    const many = Array.from({ length: 700 }, (_, i) => comment(`c${i}`));
+    const all = [session({ sentCommentIds: many.map((c) => c.id) })];
+    const { result, rerender } = setup(many, all);
+    const given = () => many.filter((c) => isGiven(result.current.read('/a.md'), c)).length;
+    expect(given()).toBe(700);
+
+    // One more goes out: the ones already in the file are still given.
+    const late = comment('late');
+    const sentCommentIds = [...all[0].sentCommentIds, late.id];
+    rerender({ comments: [...many, late], sessions: [session({ sentCommentIds })] });
+    expect(isGiven(result.current.read('/a.md'), late)).toBe(true);
+    expect(given()).toBe(700);
   });
 });

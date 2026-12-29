@@ -53,8 +53,8 @@ export interface HandedOff {
   read: (path: string) => HandedOffRecord | undefined;
   /** Comments, and any edits on record, reached an agent. */
   give: (given: readonly Given[]) => void;
-  /** A review told its agent of these edits, and carried no comments. */
-  tellEdits: (told: ReadonlyArray<Pick<Given, 'path' | 'edit'>>) => void;
+  /** A review told its agent of the reader's edits, up to the text named `text` (`textKeyOf`). */
+  tellEdits: (told: ReadonlyArray<{ path: string; text: string }>) => void;
   /** A save of the reader's landed: `before` is the text it replaced, null for a file that was gone. */
   noteWrite: (path: string, before: string | null, after: string) => void;
   /** The reader reopened a resolved comment. */
@@ -121,10 +121,10 @@ export function useHandedOff(): HandedOff {
           return given.length > 0;
         });
       },
-      tellEdits: (told: ReadonlyArray<Pick<Given, 'path' | 'edit'>>) =>
+      tellEdits: (told: ReadonlyArray<{ path: string; text: string }>) =>
         update((map) =>
           told.reduce(
-            (any, t) => change(map, t.path, (r) => recordEditTold(r, t.edit)) || any,
+            (any, t) => change(map, t.path, (r) => recordEditTold(r, t.text)) || any,
             false,
           ),
         ),
@@ -149,36 +149,53 @@ export function useHandedOff(): HandedOff {
 }
 
 /**
- * Remembers what open reviews say they delivered, however it went out: the
- * comments a critique's Send carried and the answers in it, an answered
- * question, a Send from another window. Send and Hand off in this window
- * remember their own at once; the session is gone soon after it ends, so this
- * keeps what it knew.
+ * Remembers what reviews say they delivered, however it went out: the comments
+ * a critique's Send carried and the answers in it, an answered question, a
+ * Send from another window, and the reader's edits the agent was told of. Open
+ * sessions are read as they change. An ended one has left the list, so its end
+ * hands it to the returned callback.
  */
 export function useSentToHandedOff(
   sessions: readonly ReviewSession[],
   commentsByFile: ReadonlyMap<string, readonly MdComment[]>,
-  { records, give }: Pick<HandedOff, 'records' | 'give'>,
-): void {
-  useEffect(() => {
-    const given: Given[] = [];
-    for (const [path, comments] of commentsByFile) {
-      const covering = sessions.filter((s) => s.filePaths.includes(path));
-      const ids = new Set(covering.flatMap((s) => s.sentCommentIds));
-      const keys = new Set(covering.flatMap((s) => s.sentReplyIds ?? []));
-      if (ids.size === 0 && keys.size === 0) continue;
-      const record = records.get(path);
-      const repliedLast = computeUserRepliedLast(comments);
-      const sent = comments.filter(
-        (c) =>
-          isUnrecorded(record, c) &&
-          (c.agentInitiated
-            ? keys.has(lastReaderReply(c) ?? '')
-            : isCommentSent(c.id, ids, keys, repliedLast)),
+  { read, give, tellEdits }: Pick<HandedOff, 'read' | 'give' | 'tellEdits'>,
+): (ended: ReviewSession) => void {
+  // A session keeps listing what it told: each is taken once, so it cannot
+  // stand in for something the reader changed later.
+  const toldRef = useRef(new Map<string, string>());
+  const remember = useCallback(
+    (from: readonly ReviewSession[]) => {
+      const told = from.flatMap((s) =>
+        Object.entries(s.toldEdits ?? {}).flatMap(([path, text]) => {
+          const key = `${s.id}\0${path}`;
+          if (toldRef.current.get(key) === text) return [];
+          toldRef.current.set(key, text);
+          return [{ path, text }];
+        }),
       );
-      // The server told the agent of the reader's edits along with them.
-      if (sent.length > 0) given.push({ path, comments: sent, edit: record?.edit });
-    }
-    if (given.length > 0) give(given);
-  }, [sessions, commentsByFile, records, give]);
+      if (told.length > 0) tellEdits(told);
+
+      const given: Given[] = [];
+      for (const [path, comments] of commentsByFile) {
+        const covering = from.filter((s) => s.filePaths.includes(path));
+        const ids = new Set(covering.flatMap((s) => s.sentCommentIds));
+        const keys = new Set(covering.flatMap((s) => s.sentReplyIds ?? []));
+        if (ids.size === 0 && keys.size === 0) continue;
+        const record = read(path);
+        const repliedLast = computeUserRepliedLast(comments);
+        const sent = comments.filter(
+          (c) =>
+            isUnrecorded(record, c) &&
+            (c.agentInitiated
+              ? keys.has(lastReaderReply(c) ?? '')
+              : isCommentSent(c.id, ids, keys, repliedLast)),
+        );
+        if (sent.length > 0) given.push({ path, comments: sent, inFile: comments });
+      }
+      if (given.length > 0) give(given);
+    },
+    [commentsByFile, read, give, tellEdits],
+  );
+  useEffect(() => remember(sessions), [remember, sessions]);
+  return useCallback((ended: ReviewSession) => remember([ended]), [remember]);
 }

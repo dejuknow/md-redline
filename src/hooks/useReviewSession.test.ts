@@ -301,6 +301,31 @@ describe('useReviewSession', () => {
     expect(result.current.sessions[0].sentCommentIds).toEqual(['c1']);
   });
 
+  it('updates sessions when only toldEdits changes', async () => {
+    // The page drops its own record of the reader's edits by it.
+    const answers = [undefined, { '/tmp/a.md': 'text-1' }, { '/tmp/a.md': 'text-2' }];
+    let polls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input) !== '/api/review-sessions') {
+        return { ok: true, json: async () => ({ ok: true }) } as Response;
+      }
+      const toldEdits = answers[Math.min(polls++, answers.length - 1)];
+      return {
+        ok: true,
+        json: async () => ({ sessions: [mkSession({ id: 'rev_1', toldEdits })] }),
+      } as Response;
+    });
+
+    const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+    for (const [i, expected] of answers.entries()) {
+      await act(async () => {
+        if (i > 0) vi.advanceTimersByTime(5_000);
+        for (let j = 0; j < 5; j++) await Promise.resolve();
+      });
+      expect(result.current.sessions[0].toldEdits).toEqual(expected);
+    }
+  });
+
   it('updates sessions when only sentReplyIds changes', async () => {
     // The banner reads sentReplyIds to stop offering a reply that went out, so
     // a poll that differs in nothing else must still replace the session.

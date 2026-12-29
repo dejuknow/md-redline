@@ -215,7 +215,11 @@ function rangeForSelectionInfo(container: HTMLElement, sel: SelectionInfo): Rang
   if (at === -1 || at > sel.offset + 4) return null;
   return rangeFromVisibleOffsets(container, at, at + text.length);
 }
-import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
+import {
+  useReviewSession,
+  findActiveSessionForFile,
+  type ReviewSession,
+} from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
 import {
   deckExpected,
@@ -561,12 +565,7 @@ export default function App() {
   // What agents have been given from each file, and the reader's edits since:
   // Hand off counts and offers only what is new.
   const handedOff = useHandedOff();
-  const {
-    read: readHandedOff,
-    tellEdits,
-    rename: renameHandedOff,
-    forget: forgetHandedOff,
-  } = handedOff;
+  const { give: giveHandedOff, rename: renameHandedOff, forget: forgetHandedOff } = handedOff;
   const {
     tabs,
     activeTab,
@@ -3114,7 +3113,7 @@ export default function App() {
     captureReferences,
     showToast,
     draftCountFor,
-    handedOff,
+    giveHandedOff,
     diskTextOf,
   });
 
@@ -3127,14 +3126,6 @@ export default function App() {
       () => showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error'),
     );
   }, [activeFilePath, showToast]);
-
-  // Strip `?review=<id>` from the address bar once a review resolves, so
-  // a page reload doesn't re-open the tabs of a completed review and so
-  // bookmarks don't carry a stale session ID.
-  const handleReviewResolved = useCallback(() => {
-    refreshReviewSessions();
-    stripReviewParamFromUrl();
-  }, [refreshReviewSessions]);
 
   // --- Agent-ask state ---
   const activeSession = useMemo(
@@ -3198,7 +3189,18 @@ export default function App() {
     }
     return map;
   }, [anyReviewSession, comments, tabs, activeFilePath]);
-  useSentToHandedOff(reviewSessions, commentsByFile, handedOff);
+  const rememberEnded = useSentToHandedOff(reviewSessions, commentsByFile, handedOff);
+  // Strip `?review=<id>` from the address bar once a review resolves, so
+  // a page reload doesn't re-open the tabs of a completed review and so
+  // bookmarks don't carry a stale session ID.
+  const handleReviewResolved = useCallback(
+    (ended?: ReviewSession) => {
+      if (ended) rememberEnded(ended);
+      refreshReviewSessions();
+      stripReviewParamFromUrl();
+    },
+    [rememberEnded, refreshReviewSessions],
+  );
 
   // Decision markers still asking, across the open tabs. The pending decks
   // (read above the comments) are re-read from the server the moment this
@@ -3546,7 +3548,7 @@ export default function App() {
   // FocusDeck's Send: the shown deck, under its own askId.
   const handleSendShownDeck = useCallback(async (): Promise<SendResult> => {
     if (!focusDeck) return { ok: false, error: 'that deck is no longer pending' };
-    const { askId, filePath, sessionId } = focusDeck;
+    const { askId, filePath } = focusDeck;
     const expected = buildDeckExpected(focusDeck);
     setSendingAskId(askId);
     try {
@@ -3564,26 +3566,12 @@ export default function App() {
       if (!r.ok) {
         deckSentAtRef.current = 0;
         refreshDecksAfterFailedSend();
-      } else {
-        // The agent was told of the reader's edits with the deck. The comments
-        // it carried come back on the session (useSentToHandedOff).
-        const files = reviewSessions.find((s) => s.id === sessionId)?.filePaths ?? [filePath];
-        tellEdits(files.map((path) => ({ path, edit: readHandedOff(path)?.edit })));
       }
       return r;
     } finally {
       setSendingAskId((prev) => (prev === askId ? null : prev));
     }
-  }, [
-    focusDeck,
-    buildDeckExpected,
-    sendFocusDeck,
-    flushSaves,
-    refreshDecksAfterFailedSend,
-    reviewSessions,
-    tellEdits,
-    readHandedOff,
-  ]);
+  }, [focusDeck, buildDeckExpected, sendFocusDeck, flushSaves, refreshDecksAfterFailedSend]);
 
   // The resumed deck's Copy. Bound at the click to the file, the deck's
   // members and the deck itself: the shown note is committed, every write of

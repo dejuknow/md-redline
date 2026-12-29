@@ -35,7 +35,7 @@ async function takeSnapshotViaHandoff(
   await addComment(page, 'Section One', 'placeholder');
   await expect(page.getByTestId('handoff-button')).toBeVisible({ timeout: 10_000 });
   await page.getByTestId('handoff-button').click();
-  await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByText(/^Copied /)).toBeVisible({ timeout: 5_000 });
 }
 
 /** Switch to raw view via the toolbar button. */

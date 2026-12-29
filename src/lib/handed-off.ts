@@ -1,7 +1,7 @@
 import type { MdComment } from '../types';
 import { isAgentReply, replyKey } from './answered-comments';
 import { hashDocKey } from './comment-drafts';
-import { mergeReaderEdit, textWithoutMarkers, type ReaderEdit } from './reader-edits';
+import { mergeReaderEdit, textKeyOf, type ReaderEdit } from './reader-edits';
 
 /**
  * What the reader has given an agent from one file, by Hand off or by a
@@ -44,20 +44,17 @@ export interface Given {
   comments: readonly MdComment[];
   /** The edit on record when the agent was told of it. */
   edit?: ReaderEdit;
+  /** Every comment in the file, when `comments` is not all there is. */
+  inFile?: readonly MdComment[];
 }
 
 /** In place of a hash: given, then resolved, then reopened, so it is new again. */
 const REOPENED = '';
 
-/** Comment ids and reply keys kept per file; the oldest go first. */
+/** Comment ids and reply keys kept per file, past those still in it; the oldest go first. */
 const MAX_PER_FILE = 500;
 
 const textHash = (c: MdComment) => hashDocKey(String(c.text));
-
-/** Names a file's text without its comment markers. */
-export function editKeyOf(raw: string): string {
-  return hashDocKey(textWithoutMarkers(raw));
-}
 
 /**
  * The reader's last word on a thread, or null when it is the agent's or there
@@ -93,7 +90,7 @@ export function isUnrecorded(record: HandedOffRecord | undefined, c: MdComment):
 /** Whether a handoff of the file's text `raw` should say the reader edited it. */
 export function hasEditsToTell(record: HandedOffRecord | undefined, raw: string): boolean {
   if (record?.edit) return true;
-  return record?.told !== undefined && record.told === editKeyOf(raw);
+  return record?.told !== undefined && record.told === textKeyOf(raw);
 }
 
 /** `comments` is everything Hand off would copy (`handoffComments`), `raw` the file's text. */
@@ -116,22 +113,29 @@ export function canHandOff(state: HandoffState | undefined): boolean {
   return !!state && (state.fresh > 0 || state.edited || state.givenAt !== null);
 }
 
-/** `record` once the agent has heard of `edit`: only what the reader changed after it stays. */
-function withEditTold(record: HandedOffRecord, edit: ReaderEdit | undefined): HandedOffRecord {
-  if (!edit || !record.edit) return record;
+/**
+ * `record` once the agent has heard that the reader left the text named `told`:
+ * only what they changed after it stays.
+ */
+function withEditTold(record: HandedOffRecord, told: string | undefined): HandedOffRecord {
+  if (told === undefined || !record.edit) return record;
   const { edit: current, ...rest } = record;
-  return current.after === edit.after
-    ? rest
-    : { ...rest, edit: { before: edit.after, after: current.after } };
+  return current.after === told ? rest : { ...rest, edit: { before: told, after: current.after } };
+}
+
+/** `keys`, oldest first, cut to the cap without losing any in `keep`. */
+function capped(keys: readonly string[], keep: ReadonlySet<string>): string[] {
+  let over = keys.length - MAX_PER_FILE;
+  return over <= 0 ? [...keys] : keys.filter((k) => keep.has(k) || over-- <= 0);
 }
 
 /** `record` after comments, edits or both went to an agent at `at`. */
 export function recordGiven(
   record: HandedOffRecord | undefined,
-  { comments, edit }: Pick<Given, 'comments' | 'edit'>,
+  { comments, edit, inFile = comments }: Omit<Given, 'path'>,
   at: number,
 ): HandedOffRecord {
-  const base = withEditTold(record ?? { comments: {}, replies: [] }, edit);
+  const base = withEditTold(record ?? { comments: {}, replies: [] }, edit?.after);
   const ids = { ...base.comments };
   for (const c of comments) {
     // Again at the end, so the cap drops the longest unseen.
@@ -140,21 +144,25 @@ export function recordGiven(
     if (!c.agentInitiated) ids[c.id] = textHash(c);
   }
   const replies = new Set([...base.replies, ...comments.flatMap((c) => lastReaderReply(c) ?? [])]);
+  const present = new Set(inFile.flatMap((c) => [c.id, lastReaderReply(c) ?? c.id]));
   return {
     ...base,
     at,
-    comments: Object.fromEntries(Object.entries(ids).slice(-MAX_PER_FILE)),
-    replies: [...replies].slice(-MAX_PER_FILE),
+    comments: Object.fromEntries(capped(Object.keys(ids), present).map((id) => [id, ids[id]])),
+    replies: capped([...replies], present),
     ...(edit ? { told: edit.after } : {}),
   };
 }
 
-/** `record` after a review told its agent about `edit` and carried no comments. */
+/**
+ * `record` after a review told its agent that the reader left the text named
+ * `told`. Not a handoff to copy again on its own: a review's agent has it.
+ */
 export function recordEditTold(
   record: HandedOffRecord | undefined,
-  edit: ReaderEdit | undefined,
+  told: string,
 ): HandedOffRecord | undefined {
-  return record && withEditTold(record, edit);
+  return record?.edit ? { ...withEditTold(record, told), told } : record;
 }
 
 /** `record` after the reader's save took the file from `before` (null: it was gone) to `after`. */
@@ -163,8 +171,8 @@ export function recordWrite(
   before: string | null,
   after: string,
 ): HandedOffRecord | undefined {
-  const previous = before === null ? null : editKeyOf(before);
-  const next = editKeyOf(after);
+  const previous = before === null ? null : textKeyOf(before);
+  const next = textKeyOf(after);
   if (previous === next) return record;
   const { edit, ...rest } = record ?? { comments: {}, replies: [] };
   const merged = mergeReaderEdit(edit, previous, next);

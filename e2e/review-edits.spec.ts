@@ -49,6 +49,10 @@ const banner = (page: Page) => page.getByTestId('review-banner');
 async function editPlan(page: Page, sessionId: string, text: string) {
   await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
   await expect(banner(page)).toBeVisible({ timeout: 12_000 });
+  await typeInPlan(page, text);
+}
+
+async function typeInPlan(page: Page, text: string) {
   await page.getByTestId('live-edit-toggle').click();
   await page.locator('[data-live-editor] .cm-line', { hasText: 'Ship in Q2.' }).click();
   await page.keyboard.press('End');
@@ -103,6 +107,32 @@ test("End review saves the edit and names the file on an agent's review", async 
   const ended = await request.get(`/api/review-sessions/${id}/agent-wait?timeout=5`);
   expect(await ended.json()).toEqual({ status: 'done', editedFiles: [PLAN] });
   expect(readFileSync(PLAN, 'utf-8')).toContain('Ship in Q2. Then rest.');
+});
+
+test('Hand off keeps an edit from before the review, and drops one the review told of', async ({
+  page,
+  request,
+}) => {
+  const handOff = page.getByTestId('handoff-button');
+  const finish = banner(page).getByRole('button', { name: 'Finish review' });
+  await page.goto(`/?file=${encodeURIComponent(PLAN)}`);
+  await typeInPlan(page, ' Then rest.');
+  await expect.poll(() => readFileSync(PLAN, 'utf-8')).toContain('Then rest.');
+
+  // The server was not keeping track yet, so the review tells its agent nothing.
+  const first = await openReview(request, PLAN);
+  await page.goto(`/?review=${encodeURIComponent(first)}`);
+  const heard = request.get(`/api/review-sessions/${first}/wait?timeout=20`);
+  await finish.click();
+  expect(await (await heard).json()).toEqual({ status: 'done' });
+  await expect(handOff).toHaveAttribute('title', /^You edited this file\./);
+
+  const second = await openReview(request, PLAN);
+  const told = request.get(`/api/review-sessions/${second}/wait?timeout=20`);
+  await editPlan(page, second, ' Twice.');
+  await finish.click();
+  expect(await (await told).json()).toEqual({ status: 'done', editedFiles: [PLAN] });
+  await expect(handOff).toBeDisabled();
 });
 
 test('Finish review asks before it leaves out an edit held beside a newer version', async ({

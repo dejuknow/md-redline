@@ -32,7 +32,7 @@ export interface UseHandoffParams {
   /** Unsent drafts in these files. A hand off never includes them. */
   draftCountFor?: (filePaths: string[]) => number;
   /** Where a review's send is remembered, so Hand off does not count it again. */
-  handedOff?: Pick<HandedOff, 'read' | 'give' | 'tellEdits'>;
+  giveHandedOff?: HandedOff['give'];
   /** The file's text on disk, for one whose own text could not be saved. */
   diskTextOf?: (path: string) => string | undefined;
 }
@@ -41,14 +41,13 @@ export interface UseHandoffParams {
 export interface PreparedSend {
   /** A file whose latest changes are not on disk, so the agent would miss them; null when all are. */
   unsaved: string | null;
-  /** Whether the agent will find the comment, as the files are on disk. */
-  isOnDisk: (commentId: string) => boolean;
+  /** The files' comments as the agent will find them, on disk. */
+  onDisk: readonly MdComment[];
   /**
-   * Run once the agent has the files, with the comments that went along (none
-   * for an end without any): what it was given is remembered, and the diff
-   * reference moves to the text it has, unless nothing was sent.
+   * Run once comments went out: they are remembered as given, and the diff
+   * reference moves to the text the agent has.
    */
-  commit: (sentIds?: readonly string[]) => void;
+  commit: (sentIds: readonly string[]) => void;
 }
 
 /** The toast for a file whose text could not be saved before it was needed. */
@@ -86,7 +85,7 @@ export function useHandoff({
   captureReferences,
   showToast,
   draftCountFor,
-  handedOff,
+  giveHandedOff,
   diskTextOf,
 }: UseHandoffParams) {
   /** Waits for the files' writes, and names those that failed. */
@@ -184,40 +183,30 @@ export function useHandoff({
     async (filePaths: string[]): Promise<PreparedSend> => {
       const atClick = contentsOf(filePaths);
       const failed = new Set(await settleSaves(filePaths));
-      // Only edits that reached the disk are on record, and the server tells
-      // the agent of those either way.
-      const edits = filePaths.map((path) => ({ path, edit: handedOff?.read(path)?.edit }));
-      const readable = new Map(
-        filePaths.map((path) => [
-          path,
-          commentsIn(failed.has(path) ? diskTextOf?.(path) : atClick.get(path)),
-        ]),
-      );
+      const readable = filePaths.map((path) => ({
+        path,
+        comments: commentsIn(failed.has(path) ? diskTextOf?.(path) : atClick.get(path)),
+      }));
       const [unsaved = null] = failed;
       return {
         unsaved,
-        isOnDisk: (id) =>
-          failed.size === 0 || [...readable.values()].some((list) => list.some((c) => c.id === id)),
-        commit: (sentIds = []) => {
-          if (sentIds.length === 0) {
-            handedOff?.tellEdits(edits);
-            return;
-          }
+        onDisk: readable.flatMap(({ comments }) => comments),
+        commit: (sentIds) => {
           const sent = new Set(sentIds);
-          handedOff?.give(
-            edits
-              .map(({ path, edit }) => ({
+          giveHandedOff?.(
+            readable
+              .map(({ path, comments }) => ({
                 path,
-                edit,
-                comments: readable.get(path)!.filter((c) => sent.has(c.id)),
+                comments: comments.filter((c) => sent.has(c.id)),
+                inFile: comments,
               }))
-              .filter(({ edit, comments }) => edit || comments.length > 0),
+              .filter(({ comments }) => comments.length > 0),
           );
           captureReferences(new Map([...atClick].filter(([path]) => !failed.has(path))), 'handoff');
         },
       };
     },
-    [contentsOf, settleSaves, captureReferences, handedOff, diskTextOf],
+    [contentsOf, settleSaves, captureReferences, giveHandedOff, diskTextOf],
   );
 
   return { handOff, ensureSaved, prepareSend };

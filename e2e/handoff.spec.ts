@@ -565,6 +565,6 @@ test.describe('Handoff + snapshot', () => {
     // The diff item in the strip's menu is enabled once a snapshot exists.
     await expect((await openViewMenu(page)).getByRole('menuitemcheckbox')).toBeEnabled();
 
-    // Note: Both files' references are verified by the "tracking changes" toast during handoff
+    // Note: Both files' references are captured by the handoff the toast reports
   });
 });

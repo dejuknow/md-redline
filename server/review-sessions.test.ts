@@ -7,6 +7,7 @@ import {
   ReviewSessionStore,
   type PersistedStoreState,
 } from './review-sessions';
+import { textKeyOf } from '../src/lib/reader-edits';
 
 describe('ReviewSessionStore', () => {
   let store: ReviewSessionStore;
@@ -2922,6 +2923,61 @@ describe("the reader's own edits", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('says which edits its agent was told of', () => {
+    const FILE = '/tmp/a.md';
+    const told = (id: string) => store.getSession(id)?.toldEdits;
+
+    it('by a batch, up to the text it went out with', () => {
+      const id = open();
+      store.recordReaderEdit(FILE, 'one\n', 'two\n');
+      expect(told(id)).toBeUndefined();
+      store.beginWaitPark(id);
+      void store.waitForSession(id);
+      store.sendBatch(id, 'P1', ['c1']);
+      expect(told(id)).toEqual({ [FILE]: textKeyOf('two\n') });
+      // Later edits are not in it until the next one goes out.
+      store.recordReaderEdit(FILE, 'two\n', 'three\n');
+      expect(told(id)).toEqual({ [FILE]: textKeyOf('two\n') });
+      store.queueBatch(id, ['c2'], new Map());
+      expect(told(id)).toEqual({ [FILE]: textKeyOf('two\n') });
+      void store.waitForSession(id);
+      expect(told(id)).toEqual({ [FILE]: textKeyOf('three\n') });
+    });
+
+    it('by an answer, but not by a question the agent stopped waiting on', () => {
+      const id = open('agent');
+      store.recordAgentComments(id, 1);
+      const ask = (): string =>
+        store.addAsk(id, [{ commentId: 'q1', filePath: FILE, anchor: 'x', text: 'q?' }]).askId;
+      store.recordReaderEdit(FILE, 'one\n', 'two\n');
+      store.releaseAsk(id, ask());
+      expect(told(id)).toBeUndefined();
+      store.resolveReplies(id, ask(), [{ commentId: 'q1', text: 'yes' }]);
+      expect(told(id)).toEqual({ [FILE]: textKeyOf('two\n') });
+    });
+
+    it.each([
+      ['finish', 'user', (id: string): unknown => store.finish(id)],
+      ['cancel', 'user', (id: string): unknown => store.abort(id, 'user_cancelled')],
+      ['End review', 'agent', (id: string): unknown => store.setSessionDone(id)],
+    ] as const)('by the end of a review its agent waits on: %s', (_name, origin, end) => {
+      const id = open(origin);
+      if (origin === 'agent') void store.waitForSessionDone(id);
+      store.recordReaderEdit(FILE, 'one\n', 'two\n');
+      end(id);
+      expect(told(id)).toEqual({ [FILE]: textKeyOf('two\n') });
+    });
+
+    it('not by the end of a review nobody waited on', () => {
+      const id = open('agent');
+      store.recordReaderEdit(FILE, 'one\n', 'two\n');
+      store.setSessionDone(id);
+      expect(told(id)).toBeUndefined();
+      // Still there for a wait that comes after all.
+      expect(store.getEditedFiles(id)).toEqual([FILE]);
+    });
   });
 
   it("an agent's review keeps them after End review, for a poll that comes late", () => {

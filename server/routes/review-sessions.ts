@@ -475,6 +475,12 @@ export function registerReviewSessionRoutes(
     return i === -1 ? null : busyCopy(inputs[i]);
   }
 
+  /**
+   * The answer to an end: the session as it closed. It has left the list by
+   * then, so this is how the page hears what the end itself delivered.
+   */
+  const endedResponse = (id: string) => ({ ok: true, session: reviewSessions.getSession(id) });
+
   const MAX_ADD_FILES_PER_CALL = 64;
   const MAX_SESSION_FILES = 256;
 
@@ -771,7 +777,7 @@ export function registerReviewSessionRoutes(
     if (!(await performFinish())) {
       return c.json({ error: 'Session is not open' }, 409);
     }
-    return c.json({ ok: true });
+    return c.json(endedResponse(id));
   });
 
   app.post('/api/review-sessions/:id/abort', (c) => {
@@ -784,7 +790,7 @@ export function registerReviewSessionRoutes(
       return c.json({ error: 'Session is not open' }, 409);
     }
     console.log(`[review-session] aborted ${id} (user_cancelled)`);
-    return c.json({ ok: true });
+    return c.json(endedResponse(id));
   });
 
   app.post('/api/review-sessions/:id/agent-comments', async (c) => {
@@ -2064,7 +2070,7 @@ export function registerReviewSessionRoutes(
     const doneError = await performDone();
     if (doneError) return c.json({ error: doneError }, 409);
     console.log(`[review-session] agent-done for ${id}`);
-    return c.json({ ok: true });
+    return c.json(endedResponse(id));
   });
 
   app.get('/api/review-sessions/:id/agent-wait', async (c) => {
