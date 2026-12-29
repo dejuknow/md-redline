@@ -276,6 +276,16 @@ describe('useHandoff', () => {
       expect(params.copyAgentPrompt).toHaveBeenCalled();
     });
 
+    it('says nothing about a failed save once the send is no longer wanted', async () => {
+      const { params, result } = setup({ getSaveState: () => 'failed' });
+      let commit: (() => void) | null | undefined;
+      await act(async () => {
+        commit = await result.current.prepareSend(['/a.md'], () => false);
+      });
+      expect(commit).toBeNull();
+      expect(params.showToast).not.toHaveBeenCalled();
+    });
+
     it('exposes the same check for the review banner', async () => {
       const { params, result } = setup({
         getSaveState: (path) => (path === '/b.md' ? 'failed' : 'saved'),

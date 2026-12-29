@@ -1,4 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import {
   MAX_SESSION_AUTHOR_LEN,
   ReviewSessionStore,
@@ -2897,9 +2900,28 @@ describe("the reader's own edits", () => {
   });
 
   it('names the file saved, not one whose name differs only in case', () => {
-    const id = open('user', ['/tmp/Plan.md', '/tmp/plan.md']);
-    store.recordReaderEdit('/tmp/plan.md', 'one\n', 'two\n');
-    expect(store.getEditedFiles(id)).toEqual(['/tmp/plan.md']);
+    const both = open('user', ['/tmp/Plan.md', '/tmp/plan.md']);
+    const upper = open('user', ['/tmp/Plan.md']);
+    store.recordReaderEdit('/tmp/Plan.md', 'one\n', 'two\n');
+    // Two files here: this one's way back to 'one' undoes nothing in the other.
+    store.recordReaderEdit('/tmp/plan.md', 'two\n', 'one\n');
+    expect(store.getEditedFiles(both)).toEqual(['/tmp/Plan.md', '/tmp/plan.md']);
+    expect(store.getEditedFiles(upper)).toEqual(['/tmp/Plan.md']);
+  });
+
+  it('still names a file saved under another spelling of its name', (ctx) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reader-edits-'));
+    try {
+      const stored = join(dir, 'Plan.md');
+      writeFileSync(stored, 'two\n');
+      // Only a volume that ignores case has two spellings of one file.
+      if (!existsSync(join(dir, 'plan.md')) || process.platform === 'linux') ctx.skip();
+      const id = open('user', [stored]);
+      store.recordReaderEdit(join(dir, 'plan.md'), 'one\n', 'two\n');
+      expect(store.getEditedFiles(id)).toEqual([stored]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("an agent's review keeps them after End review, for a poll that comes late", () => {

@@ -155,7 +155,9 @@ describe('ReviewBanner', () => {
 
       fireEvent.click(screen.getByRole('button', { name: button }));
 
-      await waitFor(() => expect(prepareSend).toHaveBeenCalledWith(session.filePaths));
+      await waitFor(() =>
+        expect(prepareSend).toHaveBeenCalledWith(session.filePaths, expect.any(Function)),
+      );
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
@@ -278,7 +280,9 @@ describe('ReviewBanner', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /finish review/i }));
-    await waitFor(() => expect(prepareSend).toHaveBeenCalledWith(session.filePaths));
+    await waitFor(() =>
+      expect(prepareSend).toHaveBeenCalledWith(session.filePaths, expect.any(Function)),
+    );
     expect(fetchMock).not.toHaveBeenCalled();
 
     await act(async () => saved(commit));
@@ -327,9 +331,9 @@ describe('ReviewBanner', () => {
     fetchMock.mockImplementation(() => new Promise((resolve) => (answerAbort = resolve)));
     const onResolved = vi.fn();
     const waits: ((commit: (() => void) | null) => void)[] = [];
-    const prepareSend = vi.fn(
-      () => new Promise<(() => void) | null>((resolve) => waits.push(resolve)),
-    );
+    const prepareSend = vi.fn<
+      (paths: string[], isWanted: () => boolean) => Promise<(() => void) | null>
+    >(() => new Promise((resolve) => waits.push(resolve)));
     render(
       <ReviewBanner
         sessions={[session]}
@@ -344,8 +348,12 @@ describe('ReviewBanner', () => {
     fireEvent.click(finish);
     expect(finish).toBeDisabled();
     expect(cancel).toBeEnabled();
+    const [, finishIsWanted] = prepareSend.mock.calls[0];
+    expect(finishIsWanted()).toBe(true);
     fireEvent.click(cancel);
     expect(cancel).toBeDisabled();
+    // Neither reports a failed save now: there is nothing left to refuse.
+    expect(prepareSend.mock.calls.map(([, isWanted]) => isWanted())).toEqual([false, false]);
 
     // The save lands: only the cancel goes out, and the finish it replaced
     // does not free the buttons while that is still on its way.
@@ -359,6 +367,45 @@ describe('ReviewBanner', () => {
     expect(onResolved).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(cancel).toBeEnabled();
+  });
+
+  it("one review's send leaves another's buttons alone", async () => {
+    const answers: ((res: Response) => void)[] = [];
+    fetchMock.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const waits = new Map<string, (commit: () => void) => void>();
+    const prepareSend = (paths: string[]) =>
+      new Promise<() => void>((resolve) => waits.set(paths[0], resolve));
+    const a = { ...session, id: 'rev_a', filePaths: ['/tmp/a.md'] };
+    const b = { ...session, id: 'rev_b', filePaths: ['/tmp/b.md'] };
+    render(
+      <ReviewBanner
+        sessions={[a, b]}
+        commentCounts={
+          new Map([
+            ['/tmp/a.md', 0],
+            ['/tmp/b.md', 0],
+          ])
+        }
+        prepareSend={prepareSend}
+        onResolved={() => {}}
+        commentIdsByFile={new Map()}
+      />,
+    );
+    const [finishA, finishB] = screen.getAllByRole('button', { name: /finish review/i });
+    const [cancelA, cancelB] = screen.getAllByRole('button', { name: 'Cancel review' });
+    fireEvent.click(finishB);
+    fireEvent.click(finishA);
+
+    // B is past its save and posting; A still waits for its own.
+    await act(async () => waits.get('/tmp/b.md')!(() => {}));
+    expect(cancelB).toBeDisabled();
+    expect(cancelA).toBeEnabled();
+    expect(finishA).toBeDisabled();
+
+    await act(async () => answers[0]({ ok: true, json: async () => ({ ok: true }) } as Response));
+    expect(finishB).toBeEnabled();
+    expect(finishA).toBeDisabled();
+    expect(cancelA).toBeEnabled();
   });
 
   it('Finish review with nothing to send stays open when a save failed', async () => {
@@ -1177,7 +1224,7 @@ describe('Agent session Done button', () => {
     fireEvent.click(end);
     fireEvent.click(end);
     expect(prepareSend).toHaveBeenCalledTimes(1);
-    expect(prepareSend).toHaveBeenCalledWith(agentSession.filePaths);
+    expect(prepareSend).toHaveBeenCalledWith(agentSession.filePaths, expect.any(Function));
     await act(async () => settle(null));
     expect(fetchMock).not.toHaveBeenCalled();
     expect(onResolved).not.toHaveBeenCalled();

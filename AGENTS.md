@@ -3836,7 +3836,7 @@ What a click does (`src/hooks/useHandoff.ts`):
   refused leaves the review open. The wait is for the review's own files, not for a
   save stuck in another tab. Cancel review waits too, at most 2s, and then
   goes ahead whatever the saves did; it stays available while another send is
-  still waiting for saves, and takes its place. An agent's review has no Cancel: when a
+  still waiting for saves, and takes its place. Neither then reports a save that failed. An agent's review has no Cancel: when a
   file can't be saved, dropping the unsaved text (Use the file on disk, or
   reloading the page) is what lets it end. The banner claims a per-session busy slot before that
   wait, so a second click cannot post the same thing twice while another

@@ -1,8 +1,20 @@
 import { randomUUID } from 'crypto';
+import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
 import type { CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
 import { mergeReaderEdit, textRevOf, type ReaderEdit } from './reader-edits';
+
+/** Whether two paths name one file on disk, just written under one of them. */
+function isSameFile(a: string, b: string): boolean {
+  try {
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * How long we keep a session alive without a heartbeat before assuming the
@@ -778,11 +790,13 @@ export class ReviewSessionStore {
     const key = fileLockKey(filePath, process.platform);
     const covering = [...this.sessions.values()].flatMap((s) => {
       if (s.status !== 'open') return [];
-      // The exact path first: a case-sensitive volume can hold two files whose
-      // names differ only in case, and one review can cover both.
+      // Another spelling of the name counts only when it is the same file: a
+      // case-sensitive volume can hold two whose names differ only in case.
       const path = s.filePaths.includes(filePath)
         ? filePath
-        : s.filePaths.find((p) => fileLockKey(p, process.platform) === key);
+        : s.filePaths.find(
+            (p) => fileLockKey(p, process.platform) === key && isSameFile(p, filePath),
+          );
       return path === undefined ? [] : [{ s, path }];
     });
     if (covering.length === 0) return;
