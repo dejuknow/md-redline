@@ -8,10 +8,12 @@ import {
   hasEditsToTell,
   isGiven,
   isUnrecorded,
+  needsAnotherLook,
   parseRecord,
   recordEditTold,
   recordGiven,
   recordReopened,
+  recordReworded,
   recordWrite,
   type HandedOffRecord,
 } from './handed-off';
@@ -105,6 +107,42 @@ describe('what counts as given', () => {
   });
 });
 
+describe('a comment to look at again', () => {
+  const answer = reply('r1', 'Done', true);
+  const thread = comment('a', { replies: [answer] });
+
+  it.each([
+    ['reworded', recordReworded],
+    ['reopened', recordReopened],
+  ])("is one the reader %s after the agent's answer, until the agent answers again", (_h, note) => {
+    for (const before of [undefined, given(thread)]) {
+      const record = note(before, thread);
+      expect(needsAnotherLook(before, thread)).toBe(false);
+      expect(needsAnotherLook(record, thread)).toBe(true);
+      // A copy may never be pasted, so handing it off settles nothing.
+      const handed = recordGiven(record, { comments: [thread] }, AT);
+      expect(needsAnotherLook(handed, thread)).toBe(true);
+      const back = (...more: ReturnType<typeof reply>[]) =>
+        comment('a', { replies: [answer, ...more] });
+      expect(needsAnotherLook(handed, back(reply('r2', 'Fixed', true)))).toBe(false);
+      expect(needsAnotherLook(handed, back(reply('r2', 'Also', false)))).toBe(false);
+    }
+  });
+
+  it('is not one the agent has yet to answer', () => {
+    for (const c of [comment('a'), comment('a', { replies: [reply('r1', 'And this', false)] })]) {
+      expect(recordReworded(undefined, c)).toBeUndefined();
+      expect(needsAnotherLook(recordReopened(given(c), c), c)).toBe(false);
+    }
+  });
+
+  it('is remembered on a file nothing was handed off from, past an edit undone', () => {
+    let record = recordReworded(undefined, thread);
+    record = recordWrite(recordWrite(record, 'A', 'B'), 'B', 'A');
+    expect(needsAnotherLook(record, thread)).toBe(true);
+  });
+});
+
 describe('the reader edits', () => {
   const marker =
     '<!-- @comment{"id":"c1","anchor":"Ship","text":"t","author":"a","timestamp":"t"} -->';
@@ -155,6 +193,14 @@ describe('the reader edits', () => {
     // The page may hear of it only after a later handoff.
     const later = recordEditTold({ ...edited, at: AT + 5 }, { text: textKeyOf(B), at: AT });
     expect(later?.at).toBe(AT + 5);
+  });
+
+  it('goes by a handoff over what a review told before it', () => {
+    const edited = recordWrite(undefined, A, C)!;
+    const copied = recordGiven(edited, { comments: [], edit: edited.edit }, AT + 5);
+    const back = recordWrite(copied, C, B)!;
+    expect(recordEditTold(back, { text: textKeyOf(B), at: AT })).toBe(back);
+    expect(recordEditTold(back, { text: textKeyOf(B), at: AT + 6 })?.edit).toBeUndefined();
   });
 
   it('takes each telling once, however long the review lists it', () => {
@@ -212,7 +258,7 @@ describe('canHandOff', () => {
 describe('parseRecord', () => {
   it('reads back what is stored', () => {
     const edited = recordWrite(given(comment('a')), 'A', 'B')!;
-    const record: HandedOffRecord = { ...edited, told: 'k', heard: AT };
+    const record: HandedOffRecord = { ...edited, told: 'k', heard: AT, again: { a: 'r' } };
     expect(parseRecord(JSON.parse(JSON.stringify(record)))).toEqual(record);
   });
 

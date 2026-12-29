@@ -45,6 +45,7 @@ import {
   copiedMessage,
   handoffState,
   hasEditsToTell,
+  needsAnotherLook,
   type Given,
   type HandoffState,
 } from '../lib/handed-off';
@@ -176,7 +177,7 @@ export interface UseCommentsParams {
    * What agents have been given, per file: Hand off counts only what is not in
    * it, and a copy adds to it. Without one, every comment counts.
    */
-  handedOff?: Pick<HandedOff, 'records' | 'read' | 'give' | 'noteReopened'>;
+  handedOff?: Pick<HandedOff, 'records' | 'read' | 'give' | 'noteReopened' | 'noteReworded'>;
 }
 
 const NO_LIVE_SESSIONS: ReadonlySet<string> = new Set();
@@ -568,11 +569,15 @@ export function useComments(params: UseCommentsParams) {
     [updateAndSave, rawMarkdownRef, offerDeleteUndo, requestCommentFocus],
   );
 
+  const noteReworded = handedOff?.noteReworded;
   const handleEdit = useCallback(
     (id: string, newText: string) => {
       updateAndSave(editComment(rawMarkdownRef.current ?? '', id, newText));
+      const edited = comments.find((c) => c.id === id);
+      if (activeFilePath && edited && edited.text !== newText)
+        noteReworded?.(activeFilePath, edited);
     },
-    [updateAndSave, rawMarkdownRef],
+    [updateAndSave, rawMarkdownRef, activeFilePath, comments, noteReworded],
   );
 
   const handleReply = useCallback(
@@ -668,6 +673,9 @@ export function useComments(params: UseCommentsParams) {
               commentCounts: handoffCounts,
               enableResolve,
               commentIds,
+              revisitIds: files.flatMap(({ path, comments: c }) =>
+                c.filter((one) => needsAnotherLook(readHandedOff?.(path), one)).map(({ id }) => id),
+              ),
               editedFiles,
             });
       };

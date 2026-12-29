@@ -2642,7 +2642,9 @@ describe('restoring against the current trusted folders (#255)', () => {
     const after = new ReviewSessionStore();
     after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
     expect(after.getQueuedBatch(only)).toBeNull();
-    expect(after.getSession(only)?.hasQueuedBatch).toBe(false);
+    // Never delivered, so not listed as sent either.
+    expect(after.getSession(only)).toMatchObject({ hasQueuedBatch: false, sentCommentIds: [] });
+    expect(after.getSession(mixed)?.sentCommentIds).toEqual(['c2', 'c3']);
     // The ids name no file, so a batch with a trusted file left keeps them all.
     expect(after.getQueuedBatch(mixed)).toEqual({
       commentIds: ['c2', 'c3'],

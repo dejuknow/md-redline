@@ -565,7 +565,12 @@ export default function App() {
   // What agents have been given from each file, and the reader's edits since:
   // Hand off counts and offers only what is new.
   const handedOff = useHandedOff();
-  const { give: giveHandedOff, rename: renameHandedOff, forget: forgetHandedOff } = handedOff;
+  const {
+    give: giveHandedOff,
+    hold: holdHandedOff,
+    rename: renameHandedOff,
+    forget: forgetHandedOff,
+  } = handedOff;
   const {
     tabs,
     activeTab,
@@ -3114,6 +3119,7 @@ export default function App() {
     showToast,
     draftCountFor,
     giveHandedOff,
+    holdHandedOff,
     diskTextOf,
   });
 
@@ -3549,6 +3555,8 @@ export default function App() {
   const handleSendShownDeck = useCallback(async (): Promise<SendResult> => {
     if (!focusDeck) return { ok: false, error: 'that deck is no longer pending' };
     const { askId, filePath } = focusDeck;
+    // The send carries the reader's own comments on the file too, as they read now.
+    holdHandedOff(commentsByFile.get(filePath) ?? []);
     const expected = buildDeckExpected(focusDeck);
     setSendingAskId(askId);
     try {
@@ -3571,7 +3579,15 @@ export default function App() {
     } finally {
       setSendingAskId((prev) => (prev === askId ? null : prev));
     }
-  }, [focusDeck, buildDeckExpected, sendFocusDeck, flushSaves, refreshDecksAfterFailedSend]);
+  }, [
+    focusDeck,
+    commentsByFile,
+    holdHandedOff,
+    buildDeckExpected,
+    sendFocusDeck,
+    flushSaves,
+    refreshDecksAfterFailedSend,
+  ]);
 
   // The resumed deck's Copy. Bound at the click to the file, the deck's
   // members and the deck itself: the shown note is committed, every write of

@@ -169,9 +169,11 @@ export interface BuildAddressCommentsPromptOptions {
    * in server/mcp-stdio/handler.ts).
    */
   editedFiles?: readonly string[];
+  /** Comments among `commentIds` the reader reworded or reopened after the agent answered them. */
+  revisitIds?: readonly string[];
 }
 
-const codeList = (paths: readonly string[]) => paths.map((p) => `\`${p}\``).join(', ');
+const codeList = (items: readonly string[]) => items.map((p) => `\`${p}\``).join(', ');
 
 export function buildAddressCommentsPrompt({
   filePaths,
@@ -180,6 +182,7 @@ export function buildAddressCommentsPrompt({
   commentIds,
   askSessionId,
   editedFiles = [],
+  revisitIds = [],
 }: BuildAddressCommentsPromptOptions): string {
   if (filePaths.length === 0) return '';
 
@@ -231,7 +234,10 @@ export function buildAddressCommentsPrompt({
     'Judge what is already settled from the file as you first read it, before any of your edits, and leave those comments exactly as they are, without replying: ' +
     'a comment whose marker has `"status":"resolved"` is finished, even if my reply is the latest in its thread, ' +
     'and a comment that already carried a reply from you, with no later reply from me, was answered in an earlier round. ' +
-    'If I replied after your last reply on an open comment, address my latest reply and add a new reply.';
+    'If I replied after your last reply on an open comment, address my latest reply and add a new reply.' +
+    (revisitIds.length > 0
+      ? ` That does not hold for ${codeList(revisitIds)}: I reworded or reopened ${revisitIds.length === 1 ? 'it' : 'them'} after your answer, so ${revisitIds.length === 1 ? 'it is' : 'they are'} not settled. Address ${revisitIds.length === 1 ? 'it' : 'each one'} again as it reads now, and add a new reply.`
+      : '');
 
   const askSection = askSessionId
     ? `## Asking me a question

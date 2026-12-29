@@ -7,6 +7,7 @@ import {
   recordEditTold,
   recordGiven,
   recordReopened,
+  recordReworded,
   recordWrite,
   type Given,
   type HandedOffRecord,
@@ -54,12 +55,21 @@ export interface HandedOff {
   read: (path: string) => HandedOffRecord | undefined;
   /** Comments, and any edits on record, reached an agent. */
   give: (given: readonly Given[]) => void;
+  /**
+   * Comments sent by a way that says only later that they went out (a critique's
+   * Send, a batch queued behind a busy agent), kept as they read at the click.
+   */
+  hold: (comments: readonly MdComment[]) => void;
+  /** The comment as it was held. */
+  held: (id: string) => MdComment | undefined;
   /** Reviews told their agents of the reader's edits, newest first. */
   tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) => void;
   /** A save of the reader's landed: `before` is the text it replaced, null for a file that was gone. */
   noteWrite: (path: string, before: string | null, after: string) => void;
   /** The reader reopened a resolved comment. */
   noteReopened: (path: string, comment: MdComment) => void;
+  /** The reader reworded a comment. */
+  noteReworded: (path: string, comment: MdComment) => void;
   rename: (from: string, to: string) => void;
   forget: (path: string) => void;
 }
@@ -73,6 +83,7 @@ export function useHandedOff(): HandedOff {
   const [records, setRecords] = useState<Records>(() => load() ?? new Map());
   // The newest records, for reads and writes between renders.
   const latestRef = useRef(records);
+  const heldRef = useRef(new Map<string, MdComment>());
   // The last write did not reach storage, so what is there is behind.
   const unstoredRef = useRef(false);
 
@@ -122,6 +133,10 @@ export function useHandedOff(): HandedOff {
           return given.length > 0;
         });
       },
+      hold: (comments: readonly MdComment[]) => {
+        for (const c of comments) heldRef.current.set(c.id, c);
+      },
+      held: (id: string) => heldRef.current.get(id),
       tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) =>
         update((map) =>
           told.reduce((any, t) => change(map, t.path, (r) => recordEditTold(r, t)) || any, false),
@@ -130,6 +145,8 @@ export function useHandedOff(): HandedOff {
         update((map) => change(map, path, (r) => recordWrite(r, before, after))),
       noteReopened: (path: string, comment: MdComment) =>
         update((map) => change(map, path, (r) => recordReopened(r, comment))),
+      noteReworded: (path: string, comment: MdComment) =>
+        update((map) => change(map, path, (r) => recordReworded(r, comment))),
       rename: (from: string, to: string) =>
         update((map) => {
           const moved = map.get(from);
@@ -156,13 +173,15 @@ export function useHandedOff(): HandedOff {
 export function useSentToHandedOff(
   sessions: readonly ReviewSession[],
   commentsByFile: ReadonlyMap<string, readonly MdComment[]>,
-  { read, give, tellEdits }: Pick<HandedOff, 'read' | 'give' | 'tellEdits'>,
+  { read, give, held, tellEdits }: Pick<HandedOff, 'read' | 'give' | 'held' | 'tellEdits'>,
 ): (ended: ReviewSession) => void {
   const remember = useCallback(
     (from: readonly ReviewSession[]) => {
-      const told = from.flatMap((s) =>
-        Object.entries(s.toldEdits ?? {}).map(([path, edit]) => ({ path, ...edit })),
-      );
+      const told = from
+        .flatMap((s) =>
+          Object.entries(s.toldEdits ?? {}).map(([path, edit]) => ({ path, ...edit })),
+        )
+        .filter(({ path, at }) => at > (read(path)?.heard ?? 0));
       // Newest first: what an older one said has been overtaken.
       if (told.length > 0) tellEdits(told.sort((a, b) => b.at - a.at));
 
@@ -184,11 +203,12 @@ export function useSentToHandedOff(
               ? keys.has(lastReaderReply(c) ?? '')
               : isCommentSent(c.id, ids, keys, repliedLast)),
         );
-        if (sent.length > 0) given.push({ path, comments: sent, inFile: comments });
+        if (sent.length > 0)
+          given.push({ path, comments: sent.map((c) => held(c.id) ?? c), inFile: comments });
       }
       if (given.length > 0) give(given);
     },
-    [commentsByFile, read, give, tellEdits],
+    [commentsByFile, read, give, held, tellEdits],
   );
   useEffect(() => remember(sessions), [remember, sessions]);
   return useCallback((ended: ReviewSession) => remember([ended]), [remember]);

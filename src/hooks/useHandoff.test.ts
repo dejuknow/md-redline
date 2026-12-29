@@ -139,7 +139,7 @@ describe('useHandoff', () => {
       const { params, result } = setup();
 
       const prepared = await prepare(result, ['/a.md', '/b.md', '/not-open.md']);
-      expect(prepared.unsaved).toBeNull();
+      expect(prepared.unsaved).toEqual([]);
       params.rawMarkdownRef.current = 'another tab now active';
       act(() => prepared.commit(['c1']));
 
@@ -154,8 +154,10 @@ describe('useHandoff', () => {
 
     it('remembers the comments a send gave the agent', async () => {
       const giveHandedOff = vi.fn();
+      const holdHandedOff = vi.fn();
       const { params, result } = setup({
         giveHandedOff,
+        holdHandedOff,
         rawMarkdownRef: { current: `${comment('c1')}\n\n${comment('c2')}` },
       });
 
@@ -168,10 +170,12 @@ describe('useHandoff', () => {
         [[{ path: '/a.md', comments: [c2], inFile: [c1, c2] }]],
       ]);
       expect(params.captureReferences).toHaveBeenCalledTimes(1);
+      expect(holdHandedOff).not.toHaveBeenCalled();
 
       // Queued, they have not reached it yet.
       act(() => prepared.commit(['c1'], true));
       expect(giveHandedOff).toHaveBeenCalledTimes(1);
+      expect(holdHandedOff.mock.calls).toEqual([[[c1]]]);
       expect(params.captureReferences).toHaveBeenCalledTimes(2);
     });
 
@@ -185,7 +189,7 @@ describe('useHandoff', () => {
       });
 
       const prepared = await prepare(result, ['/b.md', '/a.md']);
-      expect(prepared.unsaved).toBe('/a.md');
+      expect(prepared.unsaved).toEqual(['/a.md']);
       // Each caller says it its own way: a toast, or a question.
       expect(params.showToast).not.toHaveBeenCalled();
       const asSaved = expect.objectContaining({ id: 'kept', text: 'as saved' });
@@ -202,6 +206,15 @@ describe('useHandoff', () => {
         'handoff',
       );
     });
+  });
+
+  it('names every file of a review that failed to save', async () => {
+    const { result } = setup({ getSaveState: () => 'failed' });
+    let prepared!: PreparedSend;
+    await act(async () => {
+      prepared = await result.current.prepareSend(['/a.md', '/b.md']);
+    });
+    expect(prepared.unsaved).toEqual(['/a.md', '/b.md']);
   });
 
   describe('unsaved comments', () => {

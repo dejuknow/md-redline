@@ -396,6 +396,29 @@ describe('useComments', () => {
         t.rerender(`${one}One`);
         expect(t.state().fresh).toBe(1);
       });
+
+      // The prompt has the agent skip a thread it answered last.
+      it('tells the agent which answered comments were reworded or reopened', async () => {
+        const replies = [
+          { id: 'r1', text: 'Done', author: 'Claude', timestamp: 'x', agent: true as const },
+        ];
+        const answered = (id: string, over = {}) =>
+          `${makeComment({ id, anchor: 'One', text: 'first', replies, ...over })}One `;
+        const before = `${answered('u1')}${answered('u2', { status: 'resolved' })}${answered('u3')}`;
+        const t = setup(before);
+        // Saved with nothing changed, it is the comment the agent answered.
+        act(() => t.result.current.comments.handleEdit('u3', 'first'));
+        act(() => t.result.current.comments.handleEdit('u1', 'first, but shorter'));
+        t.rerender(
+          `${answered('u1', { text: 'first, but shorter' })}${answered('u2', { status: 'resolved' })}${answered('u3')}`,
+        );
+        act(() => t.result.current.comments.handleUnresolve('u2'));
+        t.rerender(
+          `${answered('u1', { text: 'first, but shorter' })}${answered('u2')}${answered('u3')}`,
+        );
+        await t.copy();
+        expect(t.prompts()[0]).toContain('That does not hold for `u1`, `u2`: I reworded');
+      });
     });
 
     // The palette command is gated on the open count, which includes agent

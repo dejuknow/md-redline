@@ -31,6 +31,12 @@ export interface HandedOffRecord {
    * keeps listing it, and it must not clear what the reader changes later.
    */
   heard?: number;
+  /**
+   * Threads the agent answered that the reader has reworded or reopened since:
+   * the comment's id with the key of that answer. While it is the last word,
+   * the prompt has to say that it does not settle the comment.
+   */
+  again?: Record<string, string>;
 }
 
 /** What Hand off has to offer for a file. */
@@ -70,6 +76,18 @@ export function lastReaderReply(c: MdComment): string | null {
   const last = c.replies?.[c.replies.length - 1];
   if (last === undefined) return null;
   return c.agentInitiated || !isAgentReply(last, c.author) ? replyKey(last) : null;
+}
+
+/** The agent's last word on a thread, or null when it is the reader's or there is no reply. */
+function lastAnswer(c: MdComment): string | null {
+  const last = c.replies?.[c.replies.length - 1];
+  return last !== undefined && isAgentReply(last, c.author) ? replyKey(last) : null;
+}
+
+/** Whether the agent has to look at a comment again although it has the last word on it. */
+export function needsAnotherLook(record: HandedOffRecord | undefined, c: MdComment): boolean {
+  const answer = lastAnswer(c);
+  return answer !== null && record?.again?.[c.id] === answer;
 }
 
 /** Whether an agent has been given the comment as it stands, last reply included. */
@@ -155,7 +173,8 @@ export function recordGiven(
     at,
     comments: Object.fromEntries(capped(Object.keys(ids), present).map((id) => [id, ids[id]])),
     replies: capped([...replies], present),
-    ...(edit ? { told: edit.after } : {}),
+    // It covers whatever a review told before it, which the page may hear of only now.
+    ...(edit ? { told: edit.after, heard: Math.max(base.heard ?? 0, at) } : {}),
   };
 }
 
@@ -182,8 +201,21 @@ export function recordWrite(
   const { edit, ...rest } = record ?? { comments: {}, replies: [] };
   const merged = mergeReaderEdit(edit, previous, next);
   if (merged) return { ...rest, edit: merged };
-  // The reader undid it, on a file nothing was ever handed off from.
-  return rest.at === undefined && rest.heard === undefined ? undefined : rest;
+  // The reader undid it, on a file with nothing else to remember.
+  const { at, heard, again } = rest;
+  return at === undefined && heard === undefined && !again ? undefined : rest;
+}
+
+/** `record` once the reader reworded a comment (`c` as it was). */
+export function recordReworded(
+  record: HandedOffRecord | undefined,
+  c: MdComment,
+): HandedOffRecord | undefined {
+  const answer = lastAnswer(c);
+  if (answer === null) return record;
+  const { again, ...rest } = record ?? { comments: {}, replies: [] };
+  const all = Object.entries({ ...again, [c.id]: answer });
+  return { ...rest, again: Object.fromEntries(all.slice(-MAX_PER_FILE)) };
 }
 
 /** `record` once the reader reopened a comment: they want it looked at again. */
@@ -191,8 +223,9 @@ export function recordReopened(
   record: HandedOffRecord | undefined,
   c: MdComment,
 ): HandedOffRecord | undefined {
-  if (!record || !isGiven(record, c)) return record;
-  return { ...record, comments: { ...record.comments, [c.id]: REOPENED } };
+  const noted = recordReworded(record, c);
+  if (!noted || !isGiven(noted, c)) return noted;
+  return { ...noted, comments: { ...noted.comments, [c.id]: REOPENED } };
 }
 
 const isStringMap = (v: unknown): v is Record<string, string> =>
@@ -204,7 +237,7 @@ const isStringMap = (v: unknown): v is Record<string, string> =>
 /** A stored record, or undefined for one this version cannot read. */
 export function parseRecord(value: unknown): HandedOffRecord | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { at, comments, replies, edit, told, heard } = value as Record<string, unknown>;
+  const { at, comments, replies, edit, told, heard, again } = value as Record<string, unknown>;
   if (!isStringMap(comments)) return undefined;
   if (!Array.isArray(replies) || !replies.every((r) => typeof r === 'string')) return undefined;
   const e = edit as Partial<ReaderEdit> | null | undefined;
@@ -217,6 +250,7 @@ export function parseRecord(value: unknown): HandedOffRecord | undefined {
     ...(readable ? { edit: { before: e.before ?? null, after: e.after! } } : {}),
     ...(typeof told === 'string' ? { told } : {}),
     ...(typeof heard === 'number' ? { heard } : {}),
+    ...(isStringMap(again) ? { again } : {}),
   };
 }
 

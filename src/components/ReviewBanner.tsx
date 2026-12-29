@@ -130,12 +130,13 @@ function unsentCommentIds(
     .filter((id) => !isCommentSent(id, sentIds, sentKeys, userRepliedLast));
 }
 
-const NOTHING_TO_PREPARE: PreparedSend = { unsaved: null, onDisk: [], commit: () => {} };
+const NOTHING_TO_PREPARE: PreparedSend = { unsaved: [], onDisk: [], commit: () => {} };
 
-/** An end the reader has to confirm, since a file of the review didn't save. */
+/** An end the reader has to confirm, since files of the review didn't save. */
 interface UnsavedEnd {
   sessionId: string;
-  file: string;
+  /** All of them: End anyway goes ahead without these and no others. */
+  files: readonly string[];
   kind: 'finish' | 'done';
 }
 
@@ -350,8 +351,8 @@ export function ReviewBanner({
       try {
         const prepared = await waitForSaves(s, own);
         if (!prepared) return;
-        if (prepared.unsaved !== null) {
-          showToast?.(didntSaveMessage(prepared.unsaved), 'error');
+        if (prepared.unsaved.length > 0) {
+          showToast?.(didntSaveMessage(prepared.unsaved[0]), 'error');
           return;
         }
         const prompt = buildPromptForSession(s, unsentIds, true);
@@ -417,7 +418,7 @@ export function ReviewBanner({
 
   // `endAnyway`: the reader was told a file didn't save, and ends it all the same.
   const handleSendAndFinish = useCallback(
-    async (s: ReviewSession, endAnyway = false) => {
+    async (s: ReviewSession, endWithout: readonly string[] = []) => {
       if (claimsRef.current.has(s.id)) return;
       const own = claim(s.id);
       let unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
@@ -427,11 +428,11 @@ export function ReviewBanner({
         // the agent goes back to work on these files either way.
         const prepared = await waitForSaves(s, own);
         if (!prepared) return;
-        if (prepared.unsaved !== null && !endAnyway) {
-          setUnsavedEnd({ sessionId: s.id, file: prepared.unsaved, kind: 'finish' });
+        if (prepared.unsaved.some((file) => !endWithout.includes(file))) {
+          setUnsavedEnd({ sessionId: s.id, files: prepared.unsaved, kind: 'finish' });
           return;
         }
-        if (prepared.unsaved !== null) {
+        if (prepared.unsaved.length > 0) {
           // The agent finds only what is on disk: a comment that never got
           // there stays unsent, and so does a reply on one it already has.
           repliedLast = computeUserRepliedLast(prepared.onDisk);
@@ -475,13 +476,16 @@ export function ReviewBanner({
         // A finish with nothing new hands nothing off, so the diff keeps
         // showing the agent's last round instead of resetting to now.
         // A queued batch's files were recorded when it was sent.
+        const ended = await readEnded(res);
         if (unsentIds.length > 0) {
-          prepared.commit(unsentIds);
+          // An end the server puts off can still lose to a cancel from another
+          // window, so until it is done the comments stay on offer.
+          prepared.commit(unsentIds, ended?.status !== 'done');
           onHandoffSuccess?.(s);
           onBatchSent?.(unsentIds, replyKeys);
         }
         showToast?.('Review finished and sent to agent', 'success');
-        onResolved(await readEnded(res));
+        onResolved(ended);
       } finally {
         release(s.id, own);
       }
@@ -503,15 +507,15 @@ export function ReviewBanner({
   );
 
   const handleDone = useCallback(
-    async (s: ReviewSession, endAnyway = false) => {
+    async (s: ReviewSession, endWithout: readonly string[] = []) => {
       if (claimsRef.current.has(s.id)) return;
       const own = claim(s.id);
       try {
         // Replies, verdicts and edits reach the agent through the file.
         const prepared = await waitForSaves(s, own);
         if (!prepared) return;
-        if (prepared.unsaved !== null && !endAnyway) {
-          setUnsavedEnd({ sessionId: s.id, file: prepared.unsaved, kind: 'done' });
+        if (prepared.unsaved.some((file) => !endWithout.includes(file))) {
+          setUnsavedEnd({ sessionId: s.id, files: prepared.unsaved, kind: 'done' });
           return;
         }
         let res: Response;
@@ -595,14 +599,25 @@ export function ReviewBanner({
   const unsavedDialog = ending && (
     <ConfirmDialog
       open
-      title={`${getPathBasename(unsavedEnd.file)} didn't save`}
-      message="If you end the review now, the agent won't see your latest changes to this file."
+      title={
+        unsavedEnd.files.length === 1
+          ? `${getPathBasename(unsavedEnd.files[0])} didn't save`
+          : `${unsavedEnd.files.length} files didn't save`
+      }
+      message={`If you end the review now, the agent won't see your latest changes to ${
+        unsavedEnd.files.length === 1
+          ? 'this file'
+          : new Intl.ListFormat('en').format(unsavedEnd.files.map(getPathBasename))
+      }.`}
       confirmLabel="End anyway"
       cancelLabel="Keep reviewing"
       focusCancel
       onConfirm={() => {
         setUnsavedEnd(null);
-        void (unsavedEnd.kind === 'finish' ? handleSendAndFinish : handleDone)(ending, true);
+        void (unsavedEnd.kind === 'finish' ? handleSendAndFinish : handleDone)(
+          ending,
+          unsavedEnd.files,
+        );
       }}
       onCancel={keepReviewing}
     />

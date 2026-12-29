@@ -10,6 +10,22 @@ import {
   type ToldEdit,
 } from '../src/lib/reader-edits';
 
+/**
+ * The sent lists once `queue` is dropped undelivered. They list a batch from the
+ * moment it is queued, so the browser stops offering it.
+ */
+function sentWithoutQueue(
+  sent: { sentCommentIds: string[]; sentReplyIds?: string[] },
+  queue: { commentIds: string[]; replyIds?: string[] } | null,
+): { sentCommentIds: string[]; sentReplyIds: string[] } {
+  const comments = new Set(queue?.commentIds);
+  const replies = new Set(queue?.replyIds);
+  return {
+    sentCommentIds: sent.sentCommentIds.filter((id) => !comments.has(id)),
+    sentReplyIds: (sent.sentReplyIds ?? []).filter((id) => !replies.has(id)),
+  };
+}
+
 /** Whether two paths name one file on disk, just written under one of them. */
 function isSameFile(a: string, b: string): boolean {
   try {
@@ -1370,12 +1386,8 @@ export class ReviewSessionStore {
     const aborted = this.abortAsks(id, askReason);
     // A queued batch can't be delivered on an aborted session. It was listed as
     // sent when it was queued, and it never went out.
-    if (s.queuedBatch) {
-      const { commentIds, replyIds } = s.queuedBatch;
-      s.sentCommentIds = s.sentCommentIds.filter((cid) => !commentIds.includes(cid));
-      s.sentReplyIds = s.sentReplyIds.filter((rid) => !replyIds.includes(rid));
-      s.queuedBatch = null;
-    }
+    Object.assign(s, sentWithoutQueue(s, s.queuedBatch));
+    s.queuedBatch = null;
     s.status = 'aborted';
     s.terminalAt = new Date();
     const result: ReviewResult = { status: 'aborted', reason, ...this.editedFilesField(s) };
@@ -2354,8 +2366,7 @@ export class ReviewSessionStore {
           ? new Date(persisted.lastAgentActivityAt)
           : null,
         status: persisted.status,
-        sentCommentIds: [...persisted.sentCommentIds],
-        sentReplyIds: [...(persisted.sentReplyIds ?? [])],
+        ...sentWithoutQueue(persisted, queuedBatch ? null : persisted.queuedBatch),
         waitingForAgent: persisted.waitingForAgent,
         // Shifted like lastHeartbeatAt: the agent's 60 seconds to pick up a
         // sent batch cannot run while the server is down, or the banner

@@ -33,14 +33,16 @@ export interface UseHandoffParams {
   draftCountFor?: (filePaths: string[]) => number;
   /** Where a review's send is remembered, so Hand off does not count it again. */
   giveHandedOff?: HandedOff['give'];
+  /** The same for one the agent is still too busy to take. */
+  holdHandedOff?: HandedOff['hold'];
   /** The file's text on disk, for one whose own text could not be saved. */
   diskTextOf?: (path: string) => string | undefined;
 }
 
 /** A review's files, ready to go back to the agent (`prepareSend`). */
 export interface PreparedSend {
-  /** A file whose latest changes are not on disk, so the agent would miss them; null when all are. */
-  unsaved: string | null;
+  /** Files whose latest changes are not on disk, so the agent would miss them. */
+  unsaved: readonly string[];
   /** The files' comments as the agent will find them, on disk. */
   onDisk: readonly MdComment[];
   /**
@@ -87,6 +89,7 @@ export function useHandoff({
   showToast,
   draftCountFor,
   giveHandedOff,
+  holdHandedOff,
   diskTextOf,
 }: UseHandoffParams) {
   /** Waits for the files' writes, and names those that failed. */
@@ -188,27 +191,25 @@ export function useHandoff({
         path,
         comments: commentsIn(failed.has(path) ? diskTextOf?.(path) : atClick.get(path)),
       }));
-      const [unsaved = null] = failed;
       return {
-        unsaved,
+        unsaved: [...failed],
         onDisk: readable.flatMap(({ comments }) => comments),
         commit: (sentIds, queued = false) => {
           captureReferences(new Map([...atClick].filter(([path]) => !failed.has(path))), 'handoff');
-          if (queued) return;
           const sent = new Set(sentIds);
-          giveHandedOff?.(
-            readable
-              .map(({ path, comments }) => ({
-                path,
-                comments: comments.filter((c) => sent.has(c.id)),
-                inFile: comments,
-              }))
-              .filter(({ comments }) => comments.length > 0),
-          );
+          const given = readable
+            .map(({ path, comments }) => ({
+              path,
+              comments: comments.filter((c) => sent.has(c.id)),
+              inFile: comments,
+            }))
+            .filter(({ comments }) => comments.length > 0);
+          if (queued) holdHandedOff?.(given.flatMap(({ comments }) => comments));
+          else giveHandedOff?.(given);
         },
       };
     },
-    [contentsOf, settleSaves, captureReferences, giveHandedOff, diskTextOf],
+    [contentsOf, settleSaves, captureReferences, giveHandedOff, holdHandedOff, diskTextOf],
   );
 
   return { handOff, ensureSaved, prepareSend };

@@ -11,13 +11,13 @@ import type { ReviewSession } from '../hooks/useReviewSession';
 
 /** What `prepareSend` resolves to once a review's files are saved, or one is not. */
 const saved = (over: Partial<PreparedSend> = {}): PreparedSend => ({
-  unsaved: null,
+  unsaved: [],
   onDisk: [],
   commit: () => {},
   ...over,
 });
 const unsaved = (file: string, over: Partial<PreparedSend> = {}) =>
-  saved({ unsaved: file, ...over });
+  saved({ unsaved: [file], ...over });
 const replyOf = (text: string) => ({
   id: `r-${text}`,
   text,
@@ -210,12 +210,16 @@ describe('ReviewBanner', () => {
       userRepliedLast = new Map<string, string>(),
     ) => {
       fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) } as Response);
-      const props = { onResolved: vi.fn(), onBatchSent: vi.fn(), showToast: vi.fn() };
+      const props = {
+        onResolved: vi.fn(),
+        onBatchSent: vi.fn(),
+        showToast: vi.fn(),
+        prepareSend: vi.fn(() => Promise.resolve(prepared)),
+      };
       render(
         <ReviewBanner
           sessions={sessions}
           commentCounts={counts}
-          prepareSend={() => Promise.resolve(prepared)}
           commentIdsByFile={ids}
           userRepliedLast={userRepliedLast}
           {...props}
@@ -265,8 +269,30 @@ describe('ReviewBanner', () => {
       expect(body.commentIds).toEqual(['on-disk']);
       expect(body.prompt).not.toContain('only-here');
       expect(onBatchSent).toHaveBeenCalledWith(['on-disk'], []);
-      expect(commit).toHaveBeenCalledWith(['on-disk']);
+      expect(commit).toHaveBeenCalledTimes(1);
       expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+
+    it('names every file that did not save, and asks again about one that fails later', async () => {
+      const { onResolved, prepareSend } = setup(
+        [agentReview],
+        saved({ unsaved: ['/tmp/spec-a.md', '/tmp/spec-b.md'] }),
+      );
+      prepareSend.mockResolvedValueOnce(unsaved('/tmp/spec-a.md'));
+      fireEvent.click(screen.getByRole('button', { name: /end review/i }));
+      await screen.findByRole('alertdialog', { name: "spec-a.md didn't save" });
+
+      // The other one failed while the question was up.
+      fireEvent.click(screen.getByRole('button', { name: 'End anyway' }));
+      const dialog = await screen.findByRole('alertdialog', { name: "2 files didn't save" });
+      expect(dialog).toHaveTextContent(
+        "the agent won't see your latest changes to spec-a.md and spec-b.md.",
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'End anyway' }));
+      await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it('End anyway finishes without a prompt when no comment reached the disk', async () => {
@@ -351,6 +377,32 @@ describe('ReviewBanner', () => {
     answer({ ok: true, json: async () => body } as Response);
     await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
     expect(commit).toHaveBeenCalledWith(['c1'], queued);
+  });
+
+  // Put off while the agent has a batch to take, the end can still lose to a
+  // cancel from another window.
+  it.each([
+    ['closed the review', { ok: true, session: { ...session, status: 'done' } }, false],
+    ['put the end off', { ok: true }, true],
+  ])('Send & finish counts as given only once the server %s', async (_how, body, queued) => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => body } as Response);
+    const commit = vi.fn();
+    render(
+      <ReviewBanner
+        sessions={[session]}
+        commentCounts={
+          new Map([
+            ['/tmp/spec-a.md', 1],
+            ['/tmp/spec-b.md', 0],
+          ])
+        }
+        onResolved={() => {}}
+        prepareSend={() => Promise.resolve(saved({ commit }))}
+        commentIdsByFile={oneUnsentIds}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /send 1 & finish/i }));
+    await waitFor(() => expect(commit.mock.calls).toEqual([[['c1'], queued]]));
   });
 
   // The busy state used to be claimed after the save wait, so a second click

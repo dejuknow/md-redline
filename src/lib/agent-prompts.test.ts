@@ -307,6 +307,31 @@ describe('buildAddressCommentsPrompt: the reader edited the text too', () => {
   });
 });
 
+describe('buildAddressCommentsPrompt: comments the reader changed after an answer', () => {
+  const build = (revisitIds?: string[]) =>
+    buildAddressCommentsPrompt({
+      filePaths: ['/tmp/a.md'],
+      commentCounts: new Map([['/tmp/a.md', 3]]),
+      enableResolve: false,
+      commentIds: ['c1', 'c2', 'c3'],
+      revisitIds,
+    });
+
+  it('names them as not settled, right after the rule that would skip them', () => {
+    expect(build(['c1'])).toContain(
+      'add a new reply. That does not hold for `c1`: I reworded or reopened it after your answer, so it is not settled. Address it again as it reads now, and add a new reply.',
+    );
+    expect(build(['c1', 'c3'])).toContain(
+      'That does not hold for `c1`, `c3`: I reworded or reopened them after your answer, so they are not settled. Address each one again as it reads now',
+    );
+  });
+
+  it('says nothing of it when there are none', () => {
+    expect(build([])).not.toContain('That does not hold');
+    expect(build([])).toBe(build(undefined));
+  });
+});
+
 describe('buildEditedFilesPrompt', () => {
   it('asks for the file to be read again, and for nothing to be addressed', () => {
     const prompt = buildEditedFilesPrompt({ filePaths: ['/tmp/spec.md'] });

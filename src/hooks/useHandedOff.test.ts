@@ -249,6 +249,24 @@ describe('useSentToHandedOff', () => {
     expect(isGiven(result.current.read('/a.md'), comment('c1'))).toBe(true);
   });
 
+  it('counts a queued comment reworded before the page heard it went out', () => {
+    const queued = session({ sentCommentIds: ['c1'], hasQueuedBatch: true });
+    const { result, rerender } = setup([comment('c1')], [queued]);
+    result.current.hold([comment('c1')]);
+    const reworded = comment('c1', { text: 'reworded' });
+    rerender({ comments: [reworded], sessions: [{ ...queued, hasQueuedBatch: false }] });
+    expect(isGiven(result.current.read('/a.md'), reworded)).toBe(false);
+    expect(isGiven(result.current.read('/a.md'), comment('c1'))).toBe(true);
+  });
+
+  it('leaves storage alone while a review lists nothing new', () => {
+    const told = session({ toldEdits: { '/a.md': toldB } });
+    const { rerender } = setup([question], [told]);
+    const reads = vi.spyOn(Storage.prototype, 'getItem');
+    rerender({ comments: [comment('c1'), question], sessions: [told] });
+    expect(reads).not.toHaveBeenCalled();
+  });
+
   it('settles on a file with more delivered comments than it keeps', () => {
     const many = Array.from({ length: 700 }, (_, i) => comment(`c${i}`));
     const all = [session({ sentCommentIds: many.map((c) => c.id) })];
