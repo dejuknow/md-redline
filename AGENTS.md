@@ -109,7 +109,8 @@ failure.
 - `src/editor/scroller.ts`: `scrollerFor`, how an editor finds the document scroller (`[data-doc-scroller]`) from its own host at mount
 - `src/components/RawSheet.tsx`: the App-owned scroller and sheet shared by RawView and SourceEditor, and `RawPlace`
 - `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
-- `server/reader-edits.ts`: `textRevOf` (a file's text without its comment markers, named by hash) and `mergeReaderEdit`, what a review remembers of the reader's own edits until its agent is told
+- `src/lib/reader-edits.ts`: `textWithoutMarkers` and `mergeReaderEdit`, what is remembered of the reader's own edits until an agent is told, for a review (`server/reader-edits.ts` adds `textRevOf`, that text named by hash) and for Hand off
+- `src/lib/handed-off.ts`: what the agent has been given from each file and what the reader changed since (`HandedOffRecord`), and what that leaves Hand off to offer (`handoffState`); `src/hooks/useHandedOff.ts` keeps it in localStorage (see "What it counts" under Handoff button)
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`), `claimBootTime` (a boot that sorts after the last server's, #400) and `VersionConflict`
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/routes/file-actions.ts`: New file, Duplicate, Rename and Move to Trash (`/api/files/create|duplicate|rename|trash`): name rules, the no-overwrite rename, and moving comment drafts and baselines with the file
@@ -396,7 +397,7 @@ chooses, not about every byte that can reach disk during a request.
 - `POST /api/review-sessions` — create a session (`{ filePaths, enableResolve?, origin?: 'user' | 'agent', clientId? }`). `enableResolve` defaults to the READER's saved setting, falling back to `DEFAULT_ENABLE_RESOLVE` in `src/lib/settings.ts` (currently resolve mode) when none is saved; an explicit boolean from the caller still wins. The two used to be independent, which let the sidebar show Open/Resolved while the agent had been handed remove-mode instructions telling it to delete every marker it addressed, destroying any comment that was a question. `origin` defaults to `'user'`; the `mdr_comment` MCP tool passes `'agent'` to enable agent-specific banner states and GC behavior. `clientId` is an opaque caller identity that scopes dedupe: two different agents on the same files get distinct sessions, while the same agent batching successive calls reuses its own. Reuse needs an exact match on the requested file set, compared against both the session's current files and the files it started with, so a session widened by `mdr_add_files` is found again when its original files are asked for (#117). A larger session is never joined for a smaller request, since one Done would then end both reviews. The MCP client sends a process-scoped UUID, or `MD_REDLINE_CLIENT_ID` when set (`resolveClientId` in `server/mcp-stdio/client.ts`), for clients that start a fresh `mdr mcp` per tool call and would otherwise never match their own session. It must be at most 256 characters, checked when `mdr mcp` starts.
 - `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in; the page no longer reads it), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session.
 - `GET /api/review-sessions/:id` — get session details
-- `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) names the reviewer replies the batch carries, one per thread being sent that has a reviewer reply last. Each entry is a reply id plus a hash of the reply text (`replyKey` in `src/lib/answered-comments.ts`), so an edited reply, which keeps its id, counts as new; the server treats entries as opaque. They are recorded, deduplicated, in the session's `sentReplyIds` next to `sentCommentIds`, and never join `commentIds`, which the agent's prompt is built from verbatim. The banner uses `sentReplyIds` to stop offering a reply that already went out.
+- `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) names the reviewer replies the batch carries, one per thread being sent that has a reviewer reply last. Each entry is a reply id plus a hash of the reply text (`replyKey` in `src/lib/answered-comments.ts`), so an edited reply, which keeps its id, counts as new; the server treats entries as opaque. They are recorded, deduplicated, in the session's `sentReplyIds` next to `sentCommentIds`, and never join `commentIds`, which the agent's prompt is built from verbatim. The replies that answered an `mdr_ask` and the answers a critique's Send delivered are recorded there too. The banner uses `sentReplyIds` to stop offering a reply that already went out.
 - `POST /api/review-sessions/:id/finish` — send final batch and close session (`{ prompt?, commentIds?, replyIds?, commentCounts? }`). A batch still queued is delivered with the finishing result, not dropped: the terminal prompt is rebuilt for the queued ids plus `commentIds`, with `commentCounts` taking precedence over the counts recorded at queue time, and replaces any `prompt` sent. With nothing queued the `prompt` passes through unchanged. `replyIds` is validated and recorded exactly as on `/batch`. Pending asks do not block finish: inline replies found in the markers are delivered to the agent first, and remaining unanswered asks close as `done_without_reply` with their markers preserved (flags cleared).
 - `POST /api/review-sessions/:id/files` — add files to an open session (`{ filePaths }`, #117). Paths go through the same checks as creating a session (`resolveReviewPaths`: canonical, allowed roots, markdown files (`.md`, `.markdown`) only), at most 64 per call and 256 per session (the total is checked in `ReviewSessionStore.addFiles` on the live list, so concurrent adds can't overshoot). Records each added file's time in `fileAddedAt`. Returns `{ sessionId, filePaths, added }`; 404 for an unknown session, 409 for one that has ended. A tab showing the session opens each newly added file in the background and toasts "{author} added b.md to this review" (`useOpenAddedReviewFiles`). A file counts as added when it appears after the tab first saw the session, or, for the review the page's `?review=` link opened, when its `fileAddedAt` is after the page loaded (covers a file added before the first poll; other reviews skip this, so a long-lived tab that only now shows a review doesn't open its older additions). Each opens at most once per page, so a file the reader closed is never reopened.
 - `POST /api/review-sessions/:id/abort` — cancel session
@@ -1388,8 +1389,9 @@ has comments. In order:
 - **Critique** (`data-triage-button`, see Critique), when the setting is on,
   joined to Hand off as one control, since both give the document to the agent:
   one outline, the strip's only one, with Critique's word in crimson and
-  Hand off filled in crimson once it has comments (`HandOffButton`'s `joined`
-  squares its left corners; faded, only its label dims so the outline stays whole);
+  Hand off filled in crimson once it has comments the agent has not been given
+  (`HandOffButton`'s `joined` squares its left corners; disabled, only its label
+  dims so the outline stays whole);
 - Hand off (`HandOffButton`), unless the active file is in a shown user review, whose own Send delivers its comments (`reviewOwnsSending`; the ⌘K Hand off command uses the same gate). An agent's review has no send of its own, so Hand off stays beside it. It also leaves out the reader's comments an open review already carries (`HandoffHold`): ones an open review has sent, and ones written since a live critique deck on the file was posted while that deck's review is the file's only open one, since the deck's Send delivers them. Its other-files picker leaves out files a shown user review owns;
 - in focus mode, **Exit focus** (`data-focus-chip`, see Focus mode), last. It
   sits outside `panel-toolbar`, so it shows with no file open too.
@@ -3807,17 +3809,48 @@ light up or rename the button while you read something else. Nothing is
 stranded: comments live in the file markers and every tab carries its own
 count badge (`tabCommentCounts`), so pending work is surfaced by the tab.
 
-States, driven by the active file's sendable-comment count:
+States, driven by what the active file has that no agent has been given (new
+comments, `HandoffState.fresh`):
 
-- **Active tab has no sendable comments**: quiet disabled icon with an
-  explanatory tooltip, even if other tabs do have comments.
-- **Active tab has comments, no other tab does**: labeled CTA; clicking hands
-  off the active file immediately.
-- **Active tab has comments AND other tabs do**: the CTA (count is always the
+- **Nothing to copy**: quiet disabled button with an explanatory tooltip, even
+  if other tabs do have comments.
+- **No new comments, but something to copy**: the same outlined button, enabled,
+  with no count, as wide as the crimson one so the tabs beside it do not move.
+  Its tooltip says what a click does: "You edited this file. Copies a note
+  asking the agent to read your changes.", or "Handed off at 2:14 PM. Nothing
+  new since. Click to copy again." (with the day when it was another day). An
+  edit alone never fills the button in.
+- **New comments, none in another tab**: labeled crimson CTA with their count;
+  clicking hands off the active file immediately.
+- **New comments here AND in other tabs**: the CTA (count is always the
   active file) gains a chevron segment that opens a picker. The picker
-  pre-selects the active file only and lists other commented tabs unchecked,
-  so cross-project tabs are opted in per file rather than assumed to belong to
-  this review. The active row is tagged "· this file".
+  pre-selects the active file only and lists the other tabs with new comments
+  unchecked, so cross-project tabs are opted in per file rather than assumed to
+  belong to this review. The active row is tagged "· this file".
+
+**What it counts.** A comment marker keeps no trace of whether anyone was handed
+it, so the page remembers it itself: `useHandedOff` keeps one `HandedOffRecord`
+per file (the 200 touched last) in localStorage under `md-redline-handed-off`,
+shared between windows through the `storage` event and moved or dropped with the
+file by Rename and Move to Trash. It holds when something last went out, each
+comment given (its id with a hash of its text, so an edited one is new again),
+each reader reply given (`replyKey`), and the reader's edits no agent has been
+told of. A comment counts as given:
+
+- once Hand off copied it (the app cannot see whether it was pasted, which is why
+  a click always copies again);
+- once a review sent it: the banner's Send and finishes, through `prepareSend`'s
+  commit, and anything an open session reports in `sentCommentIds` or
+  `sentReplyIds` (`useSentToHandedOff`: a critique's Send, an answered `mdr_ask`,
+  a Send in another window). The record outlives the session, so ending a review
+  does not bring its comments back.
+
+A reply the reader adds, an edit to a comment and Reopen make it new again. The
+reader's edits are those their own saves put on disk (`FileSync`'s `wrote` hook),
+compared without comment markers, so commenting is not an edit, and one that is
+undone is dropped. Hand off, a banner send or finish, and a critique's Send
+clear them, since each tells the agent. Edits saved while the copy was being
+made stay for the next one.
 
 What a click does (`src/hooks/useHandoff.ts`):
 
@@ -3832,13 +3865,14 @@ What a click does (`src/hooks/useHandoff.ts`):
   The review banner's Send, Send & finish, Finish review and End review run
   the same check (`prepareSend`), with comments to send or without: the agent
   goes back to work on these files either way, and the reader may have edited
-  their text (see "The reader's own edits" under Review sessions). One that is
-  refused leaves the review open. The wait is for the review's own files, not for a
+  their text (see "The reader's own edits" under Review sessions). With a file
+  that could not be saved, Send says so in a toast and stops, and the ones that
+  end the review ask first: "<file> didn't save", with **Keep reviewing**
+  (focused) and **End anyway**. End anyway sends only the comments that are on
+  disk (`isOnDisk`). The wait is for the review's own files, not for a
   save stuck in another tab. Cancel review waits too, at most 2s, and then
   goes ahead whatever the saves did; it stays available while another send is
-  still waiting for saves, and takes its place. Neither then reports a save that failed. An agent's review has no Cancel: when a
-  file can't be saved, dropping the unsaved text (Use the file on disk, or
-  reloading the page) is what lets it end. The banner claims a per-session busy slot before that
+  still waiting for saves, and takes its place. Neither then reports a save that failed. The banner claims a per-session busy slot before that
   wait, so a second click cannot post the same thing twice while another
   review's buttons keep working. Safari refuses a clipboard write that starts
   after that wait, outside the click's own task, so when a save is still out at
@@ -3847,7 +3881,14 @@ What a click does (`src/hooks/useHandoff.ts`):
   (`writeTextWhenReady` in `src/lib/clipboard.ts`). A failed save copies
   nothing and shows only its own toast. Without `ClipboardItem` it waits, then
   uses `writeText`.
-- **Names the comments it counts.** The prompt passes `commentIds` for the
+- **Names every open comment, not just the new ones.** With 1 on the button after
+  an earlier handoff of 2, the prompt covers all 3: the app cannot tell whether
+  the earlier one was pasted. When only the text changed since the last handoff,
+  the comments stay out and it copies a note instead (`buildEditedFilesPrompt`):
+  read the file again, keep the edits, leave the markers. A handoff that has
+  both adds "## I also edited the text" to the prompt (`editedFiles`). The toast
+  says what went: "Copied 3 comments and your edits. Now paste into your
+  agent.", "Copied a note about your edits. ...". The prompt passes `commentIds` for the
   selected files, built by `handoffComments` in `src/lib/agent-prompts.ts`: the
   reviewer's open comments, plus each open agent thread (an `mdr_ask` question
   or `mdr_comment` note) whose last reply is the reviewer's, once the review it
@@ -3858,14 +3899,14 @@ What a click does (`src/hooks/useHandoff.ts`):
   review is open (its `sessionId` is among the open sessions, passed to
   `useComments` as `liveSessionIds`), the thread stays out: a marker keeps no
   trace of whether it was a question whose answer already went back through
-  `mdr_ask`, and sending it would deliver that answer twice. The button's count
-  (`handoffCounts`) is the same set. Without ids the prompt said to address
+  `mdr_ask`, and sending it would deliver that answer twice. The button counts
+  the ones in this set not handed off yet. Without ids the prompt said to address
   every marker, which reached agent threads the reviewer never answered. The
   review banner's Send keeps the narrower `sendableComments` (no agent threads),
   because an answer to an `mdr_ask` question already reaches the agent through
   `mdr_ask` and would otherwise go out twice.
-  With no such comment in the files, nothing is copied (the palette command is
-  gated on the same count). The eval adapters hand over the same ids.
+  With no such comment in the files and no edits to tell of, nothing is copied
+  (the palette command is gated on the same state, `canHandOff`). The eval adapters hand over the same ids.
   A decision card (a marker with a `decision` object) is never in the set,
   even with the reader's verdict as its last reply: a pending one goes back
   through the deck's Send, and an ended one through a resumed deck's Copy (see
@@ -3887,7 +3928,7 @@ What a click does (`src/hooks/useHandoff.ts`):
 Between the comments button and Hand off, the tab strip (`DocStrip`'s `onCritique`) renders a **Critique** button
 (`data-triage-button`): a balance-scales icon and the word Critique, the left half of one control with Hand off
 (see Doc strip). Its crimson word stays plain while Hand off fills in crimson, so Hand off is the primary action
-once there are comments. Its title says what a click does,
+once there are new comments. Its title says what a click does,
 shown whenever a file is active and no deck is open. It picks up what the file already has
 before asking for more (`critiqueButton` in `App.tsx`): a critique waiting for the reader on
 this file opens (from any open session on the file, the active session's first:
@@ -6422,7 +6463,7 @@ document rather than as ordinary comment cards, one at a time
   `"{Agent} is waiting on N decisions · k answered."` with **Review and send**;
   **End review** on a deck confirms first, saying that ending tells the agent
   nothing about the answers (they stay in the file as drafts) and pointing at
-  **Review and send**.
+  **Review and send** (at **Send** while the deck shows its summary).
 
 The **Critique** toolbar button and its palette command only appear
 while the `enableFocus` setting ("Critique (beta)", off by default) is on. Rendering
@@ -6592,8 +6633,9 @@ saying what changed and set `"status":"resolved"`; for a Discuss, to answer in a
 and leave the marker open; to keep anchors valid; and to sign its replies with its own
 tool or model name.
 
-The banner row for a pending deck has one primary action, **Review and send**
-(hidden while that deck is already open on its summary). **End review** is a quiet text button, since it delivers
+The banner row for a pending deck has one primary action, **Review and send**. It goes while that
+deck's own summary is on screen, which has the deck's **Send N decisions** (`FocusDeck`'s `onSummaryChange`,
+the banner's `summarySessionId`), so there is one send to press. **End review** is a quiet text button, since it delivers
 nothing. After a send, with no pending deck and no pending plain ask, the row
 reads `Sent N decisions to <agent>.` (from the session's `lastDeck`) with the same quiet
 End review; a pending plain ask, such as a Discuss follow-up, keeps the waiting-for-reply
@@ -7221,6 +7263,7 @@ From `src/lib/agent-prompts.ts`:
 
 - `buildAddressCommentsPrompt(options)` — generate LLM prompt for addressing review comments
 - `sendableComments(comments)` — the reviewer's own open comments: the banner's Send set and the badge count
+- `buildEditedFilesPrompt({ filePaths, commentsGiven? })` — the note Hand off copies when the reader has only edited the text since the last handoff
 - `handoffComments(comments, liveSessionIds?, reviewer?, hold?)` — what the Hand off button sends: the sendable comments plus open agent threads the reviewer replied to last, from reviews no longer open. `hold` (`HandoffHold`: open reviews' sent ids and reply keys, and `deckSince`, when the file's live deck was posted) leaves out the reader's comments an open review already carries. `reviewer` is the reader's author name, consulted only for a reply written before the `agent` stamp; without it (the eval adapters) such a reply never counts
 
   A scoped prompt (`commentIds`) tells the agent to leave other markers alone

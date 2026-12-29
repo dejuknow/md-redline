@@ -1,5 +1,8 @@
 import { useCallback, type RefObject } from 'react';
+import { parseComments } from '../lib/comment-parser';
 import { getPathBasename } from '../lib/path-utils';
+import type { MdComment } from '../types';
+import type { HandedOff } from './useHandedOff';
 import type { SaveState } from './useTabs';
 import type { ShowToast } from './useToast';
 
@@ -28,6 +31,38 @@ export interface UseHandoffParams {
   showToast: ShowToast;
   /** Unsent drafts in these files. A hand off never includes them. */
   draftCountFor?: (filePaths: string[]) => number;
+  /** Where a review's send is remembered, so Hand off does not count it again. */
+  handedOff?: Pick<HandedOff, 'read' | 'give' | 'tellEdits'>;
+  /** The file's text on disk, for one whose own text could not be saved. */
+  diskTextOf?: (path: string) => string | undefined;
+}
+
+/** A review's files, ready to go back to the agent (`prepareSend`). */
+export interface PreparedSend {
+  /** A file whose latest changes are not on disk, so the agent would miss them; null when all are. */
+  unsaved: string | null;
+  /** Whether the agent will find the comment, as the files are on disk. */
+  isOnDisk: (commentId: string) => boolean;
+  /**
+   * Run once the agent has the files, with the comments that went along (none
+   * for an end without any): what it was given is remembered, and the diff
+   * reference moves to the text it has, unless nothing was sent.
+   */
+  commit: (sentIds?: readonly string[]) => void;
+}
+
+/** The toast for a file whose text could not be saved before it was needed. */
+export function didntSaveMessage(filePath: string): string {
+  return `${getPathBasename(filePath)} didn't save, so an agent would miss your latest changes.`;
+}
+
+function commentsIn(text: string | undefined): MdComment[] {
+  if (text === undefined) return [];
+  try {
+    return parseComments(text).comments;
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -51,9 +86,12 @@ export function useHandoff({
   captureReferences,
   showToast,
   draftCountFor,
+  handedOff,
+  diskTextOf,
 }: UseHandoffParams) {
-  const ensureSaved = useCallback(
-    async (filePaths: string[], isWanted: () => boolean = () => true): Promise<boolean> => {
+  /** Waits for the files' writes, and names those that failed. */
+  const settleSaves = useCallback(
+    async (filePaths: string[]): Promise<string[]> => {
       // Saves are local and usually land in milliseconds, so wait rather than
       // make the reviewer click again. Hand off starts its clipboard write
       // before this wait, since Safari refuses one that begins after it (#226).
@@ -64,17 +102,19 @@ export function useHandoff({
       if (filePaths.some((path) => getSaveState(path) === 'saving')) await whenSaved(filePaths);
       // Only a failure refuses. A write queued after the wait began is an edit
       // made after the click, not part of what is being handed off.
-      const failed = filePaths.find((path) => getSaveState(path) === 'failed');
+      return filePaths.filter((path) => getSaveState(path) === 'failed');
+    },
+    [flushPendingEdits, getSaveState, whenSaved],
+  );
+
+  const ensureSaved = useCallback(
+    async (filePaths: string[]): Promise<boolean> => {
+      const [failed] = await settleSaves(filePaths);
       if (failed === undefined) return true;
-      if (isWanted()) {
-        showToast(
-          `${getPathBasename(failed)} didn't save, so an agent would miss your latest changes.`,
-          'error',
-        );
-      }
+      showToast(didntSaveMessage(failed), 'error');
       return false;
     },
-    [flushPendingEdits, getSaveState, whenSaved, showToast],
+    [settleSaves, showToast],
   );
 
   /** The current text of each named file that is open in a tab. */
@@ -134,19 +174,50 @@ export function useHandoff({
   );
 
   /**
-   * The banner's sends and finishes, run at the click: read the session files' text now
-   * (the active tab may change while the request is out), wait for their
-   * saves, and hand back the commit that records that text once the send
-   * succeeds. Only the session's files move, never the active tab as such.
-   * `isWanted` is asked before a failed save is reported.
+   * The banner's sends and finishes, run at the click: read the session files'
+   * text now (the active tab may change while the request is out) and wait for
+   * their saves. A file that failed is named rather than refused here: a Send
+   * says so and stops, and an end asks the reader first. Only the session's
+   * files are recorded, never the active tab as such.
    */
   const prepareSend = useCallback(
-    async (filePaths: string[], isWanted?: () => boolean): Promise<(() => void) | null> => {
+    async (filePaths: string[]): Promise<PreparedSend> => {
       const atClick = contentsOf(filePaths);
-      if (!(await ensureSaved(filePaths, isWanted))) return null;
-      return () => captureReferences(atClick, 'handoff');
+      const failed = new Set(await settleSaves(filePaths));
+      // Only edits that reached the disk are on record, and the server tells
+      // the agent of those either way.
+      const edits = filePaths.map((path) => ({ path, edit: handedOff?.read(path)?.edit }));
+      const readable = new Map(
+        filePaths.map((path) => [
+          path,
+          commentsIn(failed.has(path) ? diskTextOf?.(path) : atClick.get(path)),
+        ]),
+      );
+      const [unsaved = null] = failed;
+      return {
+        unsaved,
+        isOnDisk: (id) =>
+          failed.size === 0 || [...readable.values()].some((list) => list.some((c) => c.id === id)),
+        commit: (sentIds = []) => {
+          if (sentIds.length === 0) {
+            handedOff?.tellEdits(edits);
+            return;
+          }
+          const sent = new Set(sentIds);
+          handedOff?.give(
+            edits
+              .map(({ path, edit }) => ({
+                path,
+                edit,
+                comments: readable.get(path)!.filter((c) => sent.has(c.id)),
+              }))
+              .filter(({ edit, comments }) => edit || comments.length > 0),
+          );
+          captureReferences(new Map([...atClick].filter(([path]) => !failed.has(path))), 'handoff');
+        },
+      };
     },
-    [contentsOf, ensureSaved, captureReferences],
+    [contentsOf, settleSaves, captureReferences, handedOff, diskTextOf],
   );
 
   return { handOff, ensureSaved, prepareSend };

@@ -3,7 +3,8 @@ import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
 import type { CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
-import { mergeReaderEdit, textRevOf, type ReaderEdit } from './reader-edits';
+import { mergeReaderEdit, type ReaderEdit } from '../src/lib/reader-edits';
+import { textRevOf } from './reader-edits';
 
 /** Whether two paths name one file on disk, just written under one of them. */
 function isSameFile(a: string, b: string): boolean {
@@ -1635,10 +1636,15 @@ export class ReviewSessionStore {
     return ask?.waiter;
   }
 
+  /**
+   * Hands an ask's answers to its agent. `replyKeys` names the reader's replies
+   * they came from, so the page knows they went out (`sentReplyIds`).
+   */
   resolveReplies(
     sessionId: string,
     askId: string,
     replies: Array<{ commentId: string; text: string }>,
+    replyKeys: string[] = [],
   ): boolean {
     const ask = this.pendingAsks.get(askId);
     if (!ask || ask.sessionId !== sessionId) return false;
@@ -1650,6 +1656,8 @@ export class ReviewSessionStore {
     // Partial replies are accepted — comments without a reply are implicit "no reply".
     ask.resolver({ status: 'reply', replies: ordered, totalQuestions: ask.questions.length });
     this.pendingAsks.delete(askId);
+    const s = this.sessions.get(sessionId);
+    if (s) this.recordSent(s, [], replyKeys);
     this.onChange?.();
     return true;
   }

@@ -36,9 +36,19 @@ import type { RawViewHandle } from '../components/RawView';
 import type { LiveEditorHandle } from '../editor/LiveEditor';
 import {
   buildAddressCommentsPrompt,
+  buildEditedFilesPrompt,
   handoffComments,
   sendableComments,
 } from '../lib/agent-prompts';
+import {
+  canHandOff,
+  copiedMessage,
+  handoffState,
+  hasEditsToTell,
+  type Given,
+  type HandoffState,
+} from '../lib/handed-off';
+import type { HandedOff } from './useHandedOff';
 import type { ShowToast } from './useToast';
 import type { UndoEntry, UndoSlot } from './useUndoSlot';
 
@@ -162,6 +172,11 @@ export interface UseCommentsParams {
     sentReplyKeys: ReadonlySet<string>;
     deckSinceByFile: ReadonlyMap<string, number>;
   };
+  /**
+   * What agents have been given, per file: Hand off counts only what is not in
+   * it, and a copy adds to it. Without one, every comment counts.
+   */
+  handedOff?: Pick<HandedOff, 'records' | 'read' | 'give' | 'noteReopened'>;
 }
 
 const NO_LIVE_SESSIONS: ReadonlySet<string> = new Set();
@@ -190,6 +205,7 @@ export function useComments(params: UseCommentsParams) {
     undoSlot: { offer: offerUndo, holds: undoHolds, take: takeUndo },
     liveSessionIds = NO_LIVE_SESSIONS,
     handoffHold,
+    handedOff,
   } = params;
 
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -252,21 +268,23 @@ export function useComments(params: UseCommentsParams) {
   //
   // The Hand off button counts and sends a wider set (`handoffComments`): it
   // also takes an agent thread the reviewer replied to last, since a clipboard
-  // handoff has no live mdr_ask to carry that reply.
+  // handoff has no live mdr_ask to carry that reply. The button then counts only
+  // the ones no agent has been given (`handoffStates` below); the prompt names
+  // them all.
   const {
     commentCounts,
     resolvedCommentCounts,
     commentIdsByFile,
     agentCommentCounts,
     handoffCounts,
-    handoffIdsByFile,
+    handoffByFile,
   } = useMemo(() => {
     const counts = new Map<string, number>();
     const resolvedCounts = new Map<string, number>();
     const idsByFile = new Map<string, string[]>();
     const agentCounts = new Map<string, number>();
     const handoffCountsByFile = new Map<string, number>();
-    const handoffIds = new Map<string, string[]>();
+    const handoff = new Map<string, { comments: MdComment[]; raw: string }>();
     for (const tab of tabs) {
       let fileComments: MdComment[];
       if (tab.filePath === activeFilePath) {
@@ -293,7 +311,7 @@ export function useComments(params: UseCommentsParams) {
         tab.filePath,
         fileComments.filter((c) => c.agentInitiated && getEffectiveStatus(c) !== 'resolved').length,
       );
-      const handoff = handoffComments(
+      const toHandOff = handoffComments(
         fileComments,
         liveSessionIds,
         author,
@@ -303,11 +321,11 @@ export function useComments(params: UseCommentsParams) {
           deckSince: handoffHold.deckSinceByFile.get(tab.filePath),
         },
       );
-      handoffCountsByFile.set(tab.filePath, handoff.length);
-      handoffIds.set(
-        tab.filePath,
-        handoff.map((c) => c.id),
-      );
+      handoffCountsByFile.set(tab.filePath, toHandOff.length);
+      handoff.set(tab.filePath, {
+        comments: toHandOff,
+        raw: (tab.filePath === activeFilePath ? rawMarkdown : undefined) ?? tab.rawMarkdown,
+      });
     }
     return {
       commentCounts: counts,
@@ -315,9 +333,18 @@ export function useComments(params: UseCommentsParams) {
       commentIdsByFile: idsByFile,
       agentCommentCounts: agentCounts,
       handoffCounts: handoffCountsByFile,
-      handoffIdsByFile: handoffIds,
+      handoffByFile: handoff,
     };
-  }, [tabs, activeFilePath, comments, liveSessionIds, author, handoffHold]);
+  }, [tabs, activeFilePath, rawMarkdown, comments, liveSessionIds, author, handoffHold]);
+
+  const handedOffRecords = handedOff?.records;
+  const handoffStates = useMemo(() => {
+    const states = new Map<string, HandoffState>();
+    for (const [path, { comments: toHandOff, raw }] of handoffByFile) {
+      states.set(path, handoffState(handedOffRecords?.get(path), toHandOff, raw));
+    }
+    return states;
+  }, [handoffByFile, handedOffRecords]);
 
   // Threads the reviewer replied to after the agent's last reply, each mapped
   // to that reply's key (id plus a hash of its text). A sent thread is pending
@@ -508,11 +535,14 @@ export function useComments(params: UseCommentsParams) {
     [updateAndSave, rawMarkdownRef],
   );
 
+  const noteReopened = handedOff?.noteReopened;
   const handleUnresolve = useCallback(
     (id: string) => {
       updateAndSave(unresolveComment(rawMarkdownRef.current ?? '', id));
+      const reopened = comments.find((c) => c.id === id);
+      if (activeFilePath && reopened) noteReopened?.(activeFilePath, reopened);
     },
-    [updateAndSave, rawMarkdownRef],
+    [updateAndSave, rawMarkdownRef, activeFilePath, comments, noteReopened],
   );
 
   const handleDelete = useCallback(
@@ -590,33 +620,64 @@ export function useComments(params: UseCommentsParams) {
    * once `ready` resolves true; a false `ready` copies nothing and shows
    * nothing, since its own toast already said why.
    */
+  const readHandedOff = handedOff?.read;
+  const giveHandedOff = handedOff?.give;
   const handleCopyAgentPrompt = useCallback(
     async (filePaths: string[], ready?: Promise<boolean>, draftCount = 0): Promise<boolean> => {
       if (filePaths.length === 0) return false;
-      // Name exactly the comments the button counts. Without ids the prompt
-      // told the agent to address every marker in the file, which reached
-      // agent-authored threads the reviewer never handed off.
-      const commentIds = filePaths.flatMap((path) => handoffIdsByFile.get(path) ?? []);
-      if (commentIds.length === 0) {
+      const files = filePaths.map((path) => ({
+        path,
+        comments: handoffByFile.get(path)?.comments ?? [],
+        raw: handoffByFile.get(path)?.raw ?? '',
+        state: handoffStates.get(path),
+      }));
+      if (!files.some(({ state }) => canHandOff(state))) {
         // A failed save has its own toast; one message is enough.
         if (ready && !(await ready)) return false;
         showToast('No comments of yours to hand off in this file.', 'info');
         return false;
       }
-      const prompt = buildAddressCommentsPrompt({
-        filePaths,
-        commentCounts: handoffCounts,
-        enableResolve,
-        commentIds,
-      });
+      // Name exactly the comments handed off. Without ids the prompt told the
+      // agent to address every marker in the file, which reached agent-authored
+      // threads the reviewer never handed off.
+      const commentIds = files.flatMap(({ comments: c }) => c.map(({ id }) => id));
+      // With nothing new but the reader's edits, the comments have gone out
+      // already: only the edits are told.
+      const noteOnly =
+        commentIds.length === 0 || files.every(({ state }) => state?.fresh === 0 && state.edited);
 
-      const fileCount = filePaths.length;
+      // Built once the saves are in, since an edit is on record only from then.
+      let given: Given[] = [];
+      let editedFiles: string[] = [];
+      const buildPrompt = () => {
+        given = files.map(({ path, comments: c }) => ({
+          path,
+          comments: c,
+          edit: readHandedOff?.(path)?.edit,
+        }));
+        editedFiles = files
+          .filter(({ path, raw }) => hasEditsToTell(readHandedOff?.(path), raw))
+          .map(({ path }) => path);
+        return noteOnly
+          ? buildEditedFilesPrompt({
+              filePaths: editedFiles.length > 0 ? editedFiles : filePaths,
+              commentsGiven: commentIds.length > 0,
+            })
+          : buildAddressCommentsPrompt({
+              filePaths,
+              commentCounts: handoffCounts,
+              enableResolve,
+              commentIds,
+              editedFiles,
+            });
+      };
+
       let result: DeferredCopyResult;
       if (ready) {
-        result = await writeTextWhenReady(prompt, ready);
+        result = await writeTextWhenReady(buildPrompt, ready);
       } else {
         try {
-          await navigator.clipboard.writeText(prompt);
+          await navigator.clipboard.writeText(buildPrompt());
           result = 'copied';
         } catch {
           result = 'failed';
@@ -630,19 +691,30 @@ export function useComments(params: UseCommentsParams) {
         showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error');
         return false;
       }
+      giveHandedOff?.(given);
       // One toast carries the drafts note too: the slot holds a single toast,
       // so a second one would replace this confirmation.
       const draftsNote =
         draftCount > 0
           ? ` ${draftCount === 1 ? '1 draft' : `${draftCount} drafts`} not included.`
           : '';
-      showToast(
-        `Copied agent instructions for ${fileCount} file${fileCount !== 1 ? 's' : ''}. Now tracking changes.${draftsNote}`,
-        'success',
-      );
+      const copied = copiedMessage({
+        comments: noteOnly ? 0 : commentIds.length,
+        files: filePaths.length,
+        edits: editedFiles.length > 0,
+      });
+      showToast(`${copied}${draftsNote}`, 'success');
       return true;
     },
-    [handoffCounts, handoffIdsByFile, showToast, enableResolve],
+    [
+      handoffCounts,
+      handoffByFile,
+      handoffStates,
+      readHandedOff,
+      giveHandedOff,
+      showToast,
+      enableResolve,
+    ],
   );
 
   const handleHighlightClick = useCallback((commentId: string) => {
@@ -736,6 +808,7 @@ export function useComments(params: UseCommentsParams) {
     userRepliedLast,
     agentCommentCounts,
     handoffCounts,
+    handoffStates,
     commentCount,
     updateAndSave,
     handleAddComment,

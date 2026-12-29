@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { canHandOff, formatGivenAt, type HandoffState } from '../lib/handed-off';
 import { getPathBasename } from '../lib/path-utils';
 
 const handOffIcon = (
@@ -32,11 +33,23 @@ const CHEVRON_CLASS = 'ml-px px-1.5 self-stretch flex items-center';
 
 interface Props {
   activeFilePath: string;
-  commentCounts: Map<string, number>;
+  /** What there is to hand off, per open file. */
+  states: ReadonlyMap<string, HandoffState>;
   /** Resolves true when the handoff went out; the picker stays open otherwise. */
   onCopyAgentPrompt: (filePaths: string[]) => Promise<boolean> | void;
   /** Joined to the Critique button on its left, so its left corners are square. */
   joined?: boolean;
+}
+
+/** What a click on the outlined button does, or why it does nothing. */
+function quietTitle(state: HandoffState | undefined): string {
+  if (state?.edited) {
+    return 'You edited this file. Copies a note asking the agent to read your changes.';
+  }
+  if (state && state.givenAt !== null) {
+    return `Handed off ${formatGivenAt(state.givenAt)}. Nothing new since. Click to copy again.`;
+  }
+  return 'Add comments first to hand off to an agent';
 }
 
 /**
@@ -47,20 +60,23 @@ interface Props {
  * in the file markers and every tab carries its own count badge, so pending
  * work is surfaced by the tab, not the handoff button.
  *
- * States:
- * - Active tab has no sendable comments: quiet disabled icon (even if other
- *   tabs have comments), with a tooltip explaining how to enable.
- * - Active tab has comments, no other tab does: labeled CTA; click hands off
+ * It counts comments no agent has been given yet (`HandoffState`), so the
+ * crimson means there is something to do. States:
+ * - Active tab has none, and nothing to copy again: quiet disabled icon (even
+ *   if other tabs have comments), with a tooltip explaining how to enable.
+ * - Active tab has none, but the reader edited its text, or handed something
+ *   off that is still there: the same outlined button, enabled, no count.
+ * - Active tab has some, no other tab does: labeled CTA; click hands off
  *   the active file immediately.
- * - Active tab has comments AND other tabs do: same CTA (count is always the
+ * - Active tab has some AND other tabs do: same CTA (count is always the
  *   active file), plus a chevron that opens a picker. The picker pre-selects
- *   the active file only; other commented tabs are listed unchecked so you
- *   opt each one in — cross-project tabs are never assumed to belong to this
+ *   the active file only; the other tabs are listed unchecked so you
+ *   opt each one in: cross-project tabs are never assumed to belong to this
  *   review.
  */
 export function HandOffButton({
   activeFilePath,
-  commentCounts,
+  states,
   onCopyAgentPrompt,
   joined = false,
 }: Props) {
@@ -69,17 +85,19 @@ export function HandOffButton({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const ref = useRef<HTMLDivElement>(null);
 
-  const filesWithComments = Array.from(commentCounts.entries())
-    .filter(([, count]) => count > 0)
-    .map(([path, count]) => ({ path, count }));
+  const filesWithComments = Array.from(states.entries())
+    .filter(([, { fresh }]) => fresh > 0)
+    .map(([path, { fresh }]) => ({ path, count: fresh }));
 
   // A file whose last comment went away while the picker was open (an agent
   // resolved it, say) drops off the list, so it drops out of the handoff too.
   const selectedPaths = filesWithComments.filter((f) => selected.has(f.path)).map((f) => f.path);
 
-  const activeCount = commentCounts.get(activeFilePath) ?? 0;
-  const disabled = activeCount === 0;
+  const activeState = states.get(activeFilePath);
+  const activeCount = activeState?.fresh ?? 0;
   const hasOtherFiles = filesWithComments.some((f) => f.path !== activeFilePath);
+  // The picker goes with the count, so it is not open when the next one shows.
+  if (open && activeCount === 0) setOpen(false);
 
   // Close on click outside
   useEffect(() => {
@@ -102,34 +120,36 @@ export function HandOffButton({
     });
   };
 
-  // Disabled rendering: the labeled button, outlined like Critique beside it
-  // and faded to the 40% every disabled control uses (IconButton),
-  // with no dropdown and no click. It fills in crimson once there is something
-  // to hand off. Its title explains how; the group carries it too, for
-  // browsers that show no tooltip over a disabled button.
-  if (disabled) {
+  // Outlined rendering: the labeled button, outlined like Critique beside it,
+  // with no count and no dropdown. It fills in crimson once there are comments
+  // the agent has not been given. With nothing to copy it is disabled and faded
+  // to the 40% every disabled control uses (IconButton). Its title says what a
+  // click does, or why there is none; the group carries it too, for browsers
+  // that show no tooltip over a disabled button.
+  if (activeCount === 0) {
+    const enabled = canHandOff(activeState);
+    const title = quietTitle(activeState);
     return (
-      <div
-        className="relative flex items-center"
-        data-testid="handoff-group"
-        title="Add comments first to hand off to an agent"
-      >
+      <div className="relative flex items-center" data-testid="handoff-group" title={title}>
         <button
           type="button"
-          disabled
-          title="Add comments first to hand off to an agent"
+          disabled={!enabled}
+          onClick={() => onCopyAgentPrompt([activeFilePath])}
+          title={title}
           data-testid="handoff-button"
           // Joined to Critique, only the label fades: the outline stays whole so
           // the pair still reads as one control, not a half-lit one.
-          className={`h-6 grid items-center ring-1 ring-inset ring-control-border text-content-muted cursor-not-allowed ${
-            joined ? 'rounded-r-md' : 'rounded-md opacity-40'
-          }`}
+          className={`h-6 grid items-center ring-1 ring-inset ring-control-border ${
+            enabled
+              ? 'text-content-secondary transition-colors hover:bg-tint hover:text-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40'
+              : 'text-content-muted cursor-not-allowed'
+          } ${joined ? 'rounded-r-md' : `rounded-md ${enabled ? '' : 'opacity-40'}`}`}
         >
-          {/* An invisible copy of the enabled button (a count of 1, plus the
+          {/* An invisible copy of the crimson button (a count of 1, plus the
                 chevron when another tab already has comments) sets the width,
-                so the slot keeps it when the first comment lands and the tabs
-                beside it do not shrink. The visible label sits centered over
-                it in the same grid cell. */}
+                so the slot keeps it when the first comment lands, or goes out,
+                and the tabs beside it do not move. The visible label sits
+                centered over it in the same grid cell. */}
           <span aria-hidden="true" className="invisible col-start-1 row-start-1 flex items-center">
             <span className={LABELED_CLASS}>
               <span className="block w-3.5 h-3.5 shrink-0" />
@@ -139,7 +159,7 @@ export function HandOffButton({
             {hasOtherFiles && <span className={CHEVRON_CLASS}>{chevronIcon}</span>}
           </span>
           <span
-            className={`col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap ${joined ? 'opacity-40' : ''}`}
+            className={`col-start-1 row-start-1 justify-self-center flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap ${joined && !enabled ? 'opacity-40' : ''}`}
           >
             <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
             <span data-agent-label>Hand off</span>

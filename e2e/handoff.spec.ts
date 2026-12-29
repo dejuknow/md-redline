@@ -1,7 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { writeFileSync } from 'fs';
+import { readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { grantClipboard } from './helpers/clipboard';
 import { addComment } from './helpers/comments';
 import { TEST_DOC_2_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { withMod } from './helpers/shortcuts';
@@ -117,9 +118,7 @@ test.describe('Single-file hand-off', () => {
     await page.getByTestId('handoff-button').click();
 
     // Check toast
-    await expect(
-      page.getByText('Copied agent instructions for 1 file. Now tracking changes.'),
-    ).toBeVisible();
+    await expect(page.getByText('Copied 1 comment. Now paste into your agent.')).toBeVisible();
 
     // Verify clipboard content
     const clipboard = await page.evaluate(() => navigator.clipboard.readText());
@@ -178,6 +177,109 @@ test.describe('Single-file hand-off', () => {
     await expect(btn).toBeDisabled();
     // No background filename bleeds onto the resting button.
     await expect(btn).not.toContainText('test-doc.md');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// What the button counts: only what no agent has been given
+// ---------------------------------------------------------------------------
+
+test.describe('What Hand off counts', () => {
+  const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
+
+  async function typeInto(page: Page, text: string) {
+    await page.getByTestId('live-edit-toggle').click();
+    await page.locator('[data-live-editor] .cm-line', { hasText: 'authentication system' }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(text);
+    await expect.poll(() => readFileSync(FIXTURE_1, 'utf8')).toContain(text);
+  }
+
+  test('goes quiet once the comments are handed off, and counts only the next one', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await grantClipboard(context, browserName);
+    await openFixture(page);
+    await addComment(page, 'authentication system', 'Needs more detail');
+    const btn = page.getByTestId('handoff-button');
+    await expect(btn).toHaveText(/Hand off\s*1$/, { timeout: 10_000 });
+    const crimson = await page.getByTestId('handoff-group').boundingBox();
+
+    await btn.click();
+    await expect(page.getByText('Copied 1 comment. Now paste into your agent.')).toBeVisible();
+    // Outlined, no number, still clickable, and the toolbar did not move.
+    const handedOff = /^Handed off at .+\. Nothing new since\. Click to copy again\.$/;
+    await expect(btn).toHaveAttribute('title', handedOff);
+    await expect(btn).toBeEnabled();
+    await expect(btn).not.toHaveClass(/bg-primary/);
+    await expect(page.getByRole('button', { name: 'Hand off', exact: true })).toBeVisible();
+    const quiet = await page.getByTestId('handoff-group').boundingBox();
+    expect(quiet?.width).toBeCloseTo(crimson?.width ?? 0, 0);
+    expect(quiet?.x).toBeCloseTo(crimson?.x ?? 0, 0);
+
+    // A handoff is still a handoff after a reload.
+    await page.reload();
+    await page.locator('.prose').waitFor({ timeout: 10_000 });
+    await expect(btn).toHaveAttribute('title', handedOff);
+
+    await addComment(page, 'Rate limiting prevents', 'And this one');
+    await expect(btn).toHaveText(/Hand off\s*1$/, { timeout: 10_000 });
+    await expect(btn).toHaveClass(/bg-primary/);
+    // The number is what is new; the prompt covers every open comment.
+    await btn.click();
+    await expect(page.getByText('Copied 2 comments. Now paste into your agent.')).toBeVisible();
+    const ids = [...readFileSync(FIXTURE_1, 'utf8').matchAll(/@comment\{"id":"([^"]+)"/g)];
+    expect(ids).toHaveLength(2);
+    const prompt = await clipboard(page);
+    for (const [, id] of ids) expect(prompt).toContain(id);
+    await expect(btn).toHaveAttribute('title', handedOff);
+  });
+
+  test('offers a note when only the text was edited, without turning crimson', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await grantClipboard(context, browserName);
+    await resetTestAppState(page, { enableEditMode: true });
+    await openFixture(page);
+    const btn = page.getByTestId('handoff-button');
+    await expect(btn).toBeDisabled();
+    await typeInto(page, ' Reworded.');
+
+    await expect(btn).toBeEnabled({ timeout: 10_000 });
+    await expect(btn).toHaveAttribute(
+      'title',
+      'You edited this file. Copies a note asking the agent to read your changes.',
+    );
+    await expect(btn).not.toHaveClass(/bg-primary/);
+    await btn.click();
+    await expect(
+      page.getByText('Copied a note about your edits. Now paste into your agent.'),
+    ).toBeVisible();
+    const note = await clipboard(page);
+    expect(note).toContain('I edited the text of');
+    expect(note).toContain('test-doc.md');
+    expect(note).not.toContain('address the feedback');
+    await expect(btn).toHaveAttribute('title', /^Handed off at /);
+  });
+
+  test('names the edits along with the comments', async ({ page, context, browserName }) => {
+    await grantClipboard(context, browserName);
+    await resetTestAppState(page, { enableEditMode: true });
+    await openFixture(page);
+    await addComment(page, 'Rate limiting prevents', 'Needs more detail');
+    await typeInto(page, ' Reworded.');
+
+    const btn = page.getByTestId('handoff-button');
+    await expect(btn).toHaveText(/Hand off\s*1$/, { timeout: 10_000 });
+    await btn.click();
+    await expect(
+      page.getByText('Copied 1 comment and your edits. Now paste into your agent.'),
+    ).toBeVisible();
+    expect(await clipboard(page)).toContain('## I also edited the text');
   });
 });
 
@@ -296,9 +398,7 @@ test.describe('Multi-file hand-off', () => {
 
     await page.getByTestId('handoff-button').click();
 
-    await expect(
-      page.getByText('Copied agent instructions for 1 file. Now tracking changes.'),
-    ).toBeVisible();
+    await expect(page.getByText('Copied 1 comment. Now paste into your agent.')).toBeVisible();
     const clipboard = await page.evaluate(() => navigator.clipboard.readText());
     // Active tab is test-doc-2; test-doc must NOT be swept in by the direct click.
     expect(clipboard).toContain('test-doc-2.md');
@@ -367,7 +467,7 @@ test.describe('Multi-file hand-off', () => {
     await dropdown.getByText('Copy handoff for 2 files').click();
 
     await expect(
-      page.getByText('Copied agent instructions for 2 files. Now tracking changes.'),
+      page.getByText('Copied 2 comments in 2 files. Now paste into your agent.'),
     ).toBeVisible();
 
     const clipboard = await page.evaluate(() => navigator.clipboard.readText());
@@ -424,7 +524,7 @@ test.describe('Handoff + snapshot', () => {
     await addComment(page, 'authentication system', 'Needs more detail');
     await expect(page.getByTestId('handoff-button')).toBeVisible({ timeout: 10_000 });
     await page.getByTestId('handoff-button').click();
-    await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText(/^Copied /)).toBeVisible({ timeout: 5_000 });
 
     // Switch to raw view and verify diff toggle is visible (snapshot was created)
     await switchView(page, 'raw');
@@ -457,7 +557,7 @@ test.describe('Handoff + snapshot', () => {
     const dropdown = page.locator('.absolute.right-0.top-full');
     await dropdown.locator('button', { hasText: 'test-doc.md' }).first().click();
     await dropdown.getByText('Copy handoff for 2 files').click();
-    await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText(/^Copied /)).toBeVisible({ timeout: 5_000 });
 
     // File 2 (active tab) should have a snapshot → switch to raw view and verify diff toggle visible
     await switchView(page, 'raw');

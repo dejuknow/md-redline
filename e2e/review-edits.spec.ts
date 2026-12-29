@@ -105,7 +105,7 @@ test("End review saves the edit and names the file on an agent's review", async 
   expect(readFileSync(PLAN, 'utf-8')).toContain('Ship in Q2. Then rest.');
 });
 
-test('Finish review stays open while an edit is held beside a newer version', async ({
+test('Finish review asks before it leaves out an edit held beside a newer version', async ({
   page,
   request,
 }) => {
@@ -120,9 +120,14 @@ test('Finish review stays open while an edit is held beside a newer version', as
   const finish = banner(page).getByRole('button', { name: 'Finish review' });
   await finish.click();
 
-  await expect(
-    page.getByText("didn't save, so an agent would miss your latest changes"),
-  ).toBeVisible();
+  const ask = page.getByRole('alertdialog', { name: "review-edits-plan.md didn't save" });
+  await expect(ask).toContainText(
+    "If you end the review now, the agent won't see your latest changes to this file.",
+  );
+  const keep = ask.getByRole('button', { name: 'Keep reviewing' });
+  await expect(keep).toBeFocused();
+  await keep.click();
+  await expect(ask).toBeHidden();
   await expect(finish).toBeEnabled();
   const session = await (await request.get(`/api/review-sessions/${id}`)).json();
   expect(session).toMatchObject({ status: 'open' });
@@ -133,6 +138,25 @@ test('Finish review stays open while an edit is held beside a newer version', as
   await finish.click();
   expect(await (await waiting).json()).toEqual({ status: 'done', editedFiles: [PLAN] });
   expect(readFileSync(PLAN, 'utf-8')).toContain('Ship in Q2. Then rest.');
+});
+
+test('End anyway ends a review whose file will not save', async ({ page, request }) => {
+  const id = await openReview(request, PLAN);
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    await route.fulfill({ status: 500, json: { error: 'Disk full' } });
+  });
+  await editPlan(page, id, ' Then rest.');
+  const waiting = request.get(`/api/review-sessions/${id}/wait?timeout=20`);
+  await banner(page).getByRole('button', { name: 'Finish review' }).click();
+  await page.getByRole('button', { name: 'End anyway' }).click();
+
+  // The edit is not on disk, so the agent is told of none.
+  expect(await (await waiting).json()).toEqual({ status: 'done' });
+  await expect(banner(page)).toBeHidden();
+  expect(readFileSync(PLAN, 'utf-8')).toBe(PLAN_TEXT);
+  // It is still in the page, not thrown away with the review.
+  await expect(page.locator('[data-live-editor]')).toContainText('Then rest.');
 });
 
 test('the row follows the open file, and the other review waits behind +1', async ({

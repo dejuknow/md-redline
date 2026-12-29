@@ -1,0 +1,233 @@
+import type { MdComment } from '../types';
+import { isAgentReply, replyKey } from './answered-comments';
+import { hashDocKey } from './comment-drafts';
+import { mergeReaderEdit, textWithoutMarkers, type ReaderEdit } from './reader-edits';
+
+/**
+ * What the reader has given an agent from one file, by Hand off or by a
+ * review's Send, and what they have changed in its text since. Hand off counts
+ * only what is not in here. The comments themselves keep no trace of it: a
+ * marker says nothing about whether anyone was handed it.
+ */
+export interface HandedOffRecord {
+  /** When comments or edits last went out, epoch ms. */
+  at?: number;
+  /**
+   * Each comment given, by id, with its text's hash: an edited comment is new
+   * again. `REOPENED` for a thread the reader reopened after it was given.
+   */
+  comments: Record<string, string>;
+  /** The reader's replies given, by `replyKey`. */
+  replies: string[];
+  /** The reader's edits to the text that no agent has been told of. */
+  edit?: ReaderEdit;
+  /**
+   * The text whose edits went out last. While the file still holds it, copying
+   * again tells of them again.
+   */
+  told?: string;
+}
+
+/** What Hand off has to offer for a file. */
+export interface HandoffState {
+  /** The reader's comments no agent has been given: the button's count. */
+  fresh: number;
+  /** The reader changed the text since an agent was last told. */
+  edited: boolean;
+  /** Nothing new, but there is something to copy again: when it last went out. */
+  givenAt: number | null;
+}
+
+/** One file's share of something that just reached the agent. */
+export interface Given {
+  path: string;
+  comments: readonly MdComment[];
+  /** The edit on record when the agent was told of it. */
+  edit?: ReaderEdit;
+}
+
+/** In place of a hash: given, then resolved, then reopened, so it is new again. */
+const REOPENED = '';
+
+/** Comment ids and reply keys kept per file; the oldest go first. */
+const MAX_PER_FILE = 500;
+
+const textHash = (c: MdComment) => hashDocKey(String(c.text));
+
+/** Names a file's text without its comment markers. */
+export function editKeyOf(raw: string): string {
+  return hashDocKey(textWithoutMarkers(raw));
+}
+
+/**
+ * The reader's last word on a thread, or null when it is the agent's or there
+ * is no reply. A thread the agent opened is only asked about once the reader
+ * replied last (`handoffComments`).
+ */
+export function lastReaderReply(c: MdComment): string | null {
+  const last = c.replies?.[c.replies.length - 1];
+  if (last === undefined) return null;
+  return c.agentInitiated || !isAgentReply(last, c.author) ? replyKey(last) : null;
+}
+
+/** Whether an agent has been given the comment as it stands, last reply included. */
+export function isGiven(record: HandedOffRecord | undefined, c: MdComment): boolean {
+  if (!record || record.comments[c.id] === REOPENED) return false;
+  const reply = lastReaderReply(c);
+  if (reply !== null && !record.replies.includes(reply)) return false;
+  return c.agentInitiated ? reply !== null : record.comments[c.id] === textHash(c);
+}
+
+/**
+ * Whether the record has not heard of the comment, or of the reader's last
+ * reply on it. One the reader has changed or reopened since is known: that
+ * went nowhere.
+ */
+export function isUnrecorded(record: HandedOffRecord | undefined, c: MdComment): boolean {
+  if (!record) return true;
+  const reply = lastReaderReply(c);
+  if (reply !== null && !record.replies.includes(reply)) return true;
+  return !c.agentInitiated && record.comments[c.id] === undefined;
+}
+
+/** Whether a handoff of the file's text `raw` should say the reader edited it. */
+export function hasEditsToTell(record: HandedOffRecord | undefined, raw: string): boolean {
+  if (record?.edit) return true;
+  return record?.told !== undefined && record.told === editKeyOf(raw);
+}
+
+/** `comments` is everything Hand off would copy (`handoffComments`), `raw` the file's text. */
+export function handoffState(
+  record: HandedOffRecord | undefined,
+  comments: readonly MdComment[],
+  raw: string,
+): HandoffState {
+  const fresh = comments.filter((c) => !isGiven(record, c)).length;
+  const edited = record?.edit !== undefined;
+  const again =
+    fresh === 0 && !edited && (comments.length > 0 || hasEditsToTell(record, raw))
+      ? (record?.at ?? null)
+      : null;
+  return { fresh, edited, givenAt: again };
+}
+
+/** Whether Hand off has anything to copy for the file. */
+export function canHandOff(state: HandoffState | undefined): boolean {
+  return !!state && (state.fresh > 0 || state.edited || state.givenAt !== null);
+}
+
+/** `record` once the agent has heard of `edit`: only what the reader changed after it stays. */
+function withEditTold(record: HandedOffRecord, edit: ReaderEdit | undefined): HandedOffRecord {
+  if (!edit || !record.edit) return record;
+  const { edit: current, ...rest } = record;
+  return current.after === edit.after
+    ? rest
+    : { ...rest, edit: { before: edit.after, after: current.after } };
+}
+
+/** `record` after comments, edits or both went to an agent at `at`. */
+export function recordGiven(
+  record: HandedOffRecord | undefined,
+  { comments, edit }: Pick<Given, 'comments' | 'edit'>,
+  at: number,
+): HandedOffRecord {
+  const base = withEditTold(record ?? { comments: {}, replies: [] }, edit);
+  const ids = { ...base.comments };
+  for (const c of comments) {
+    // Again at the end, so the cap drops the longest unseen.
+    delete ids[c.id];
+    // An agent's thread is known by the reader's reply on it.
+    if (!c.agentInitiated) ids[c.id] = textHash(c);
+  }
+  const replies = new Set([...base.replies, ...comments.flatMap((c) => lastReaderReply(c) ?? [])]);
+  return {
+    ...base,
+    at,
+    comments: Object.fromEntries(Object.entries(ids).slice(-MAX_PER_FILE)),
+    replies: [...replies].slice(-MAX_PER_FILE),
+    ...(edit ? { told: edit.after } : {}),
+  };
+}
+
+/** `record` after a review told its agent about `edit` and carried no comments. */
+export function recordEditTold(
+  record: HandedOffRecord | undefined,
+  edit: ReaderEdit | undefined,
+): HandedOffRecord | undefined {
+  return record && withEditTold(record, edit);
+}
+
+/** `record` after the reader's save took the file from `before` (null: it was gone) to `after`. */
+export function recordWrite(
+  record: HandedOffRecord | undefined,
+  before: string | null,
+  after: string,
+): HandedOffRecord | undefined {
+  const previous = before === null ? null : editKeyOf(before);
+  const next = editKeyOf(after);
+  if (previous === next) return record;
+  const { edit, ...rest } = record ?? { comments: {}, replies: [] };
+  const merged = mergeReaderEdit(edit, previous, next);
+  if (merged) return { ...rest, edit: merged };
+  // The reader undid it, on a file nothing was ever handed off from.
+  return rest.at === undefined ? undefined : rest;
+}
+
+/** `record` once the reader reopened a comment: they want it looked at again. */
+export function recordReopened(
+  record: HandedOffRecord | undefined,
+  c: MdComment,
+): HandedOffRecord | undefined {
+  if (!record || !isGiven(record, c)) return record;
+  return { ...record, comments: { ...record.comments, [c.id]: REOPENED } };
+}
+
+const isStringMap = (v: unknown): v is Record<string, string> =>
+  typeof v === 'object' &&
+  v !== null &&
+  !Array.isArray(v) &&
+  Object.values(v).every((x) => typeof x === 'string');
+
+/** A stored record, or undefined for one this version cannot read. */
+export function parseRecord(value: unknown): HandedOffRecord | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { at, comments, replies, edit, told } = value as Record<string, unknown>;
+  if (!isStringMap(comments)) return undefined;
+  if (!Array.isArray(replies) || !replies.every((r) => typeof r === 'string')) return undefined;
+  const e = edit as Partial<ReaderEdit> | null | undefined;
+  const readable =
+    typeof e?.after === 'string' && (e.before === null || typeof e.before === 'string');
+  return {
+    comments,
+    replies,
+    ...(typeof at === 'number' ? { at } : {}),
+    ...(readable ? { edit: { before: e.before ?? null, after: e.after! } } : {}),
+    ...(typeof told === 'string' ? { told } : {}),
+  };
+}
+
+/** "at 2:14 PM" today, "Dec 27 at 2:14 PM" on another day. */
+export function formatGivenAt(at: number, now: number = Date.now()): string {
+  const when = new Date(at);
+  const time = when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (when.toDateString() === new Date(now).toDateString()) return `at ${time}`;
+  return `${when.toLocaleDateString([], { month: 'short', day: 'numeric' })} at ${time}`;
+}
+
+/** The toast once Hand off has copied: what went, and what to do with it. */
+export function copiedMessage({
+  comments,
+  files,
+  edits,
+}: {
+  comments: number;
+  files: number;
+  edits: boolean;
+}): string {
+  const where = files > 1 ? ` in ${files} files` : '';
+  const what =
+    comments > 0
+      ? `${comments} comment${comments === 1 ? '' : 's'}${where}${edits ? ' and your edits' : ''}`
+      : 'a note about your edits';
+  return `Copied ${what}. Now paste into your agent.`;
+}

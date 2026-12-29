@@ -4,7 +4,18 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useMemo, useState } from 'react';
 import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react';
 import { ReviewBanner } from './ReviewBanner';
+import type { PreparedSend } from '../hooks/useHandoff';
 import type { ReviewSession } from '../hooks/useReviewSession';
+
+/** What `prepareSend` resolves to once a review's files are saved, or one is not. */
+const saved = (over: Partial<PreparedSend> = {}): PreparedSend => ({
+  unsaved: null,
+  isOnDisk: () => true,
+  commit: () => {},
+  ...over,
+});
+const unsaved = (file: string, over: Partial<PreparedSend> = {}) =>
+  saved({ unsaved: file, ...over });
 
 const fetchMock = vi.fn();
 
@@ -134,33 +145,134 @@ describe('ReviewBanner', () => {
     ['/tmp/spec-b.md', []],
   ]);
 
-  it.each([/send \d+ comment/i, /send \d+ & finish/i])(
-    '%s sends nothing when a session file failed to save',
-    async (button) => {
-      const prepareSend = vi.fn(() => Promise.resolve(null));
+  it('Send sends nothing when a session file failed to save, and says so', async () => {
+    const prepareSend = vi.fn(() => Promise.resolve(unsaved('/tmp/spec-b.md')));
+    const showToast = vi.fn();
+    render(
+      <ReviewBanner
+        sessions={[session]}
+        commentCounts={
+          new Map([
+            ['/tmp/spec-a.md', 1],
+            ['/tmp/spec-b.md', 0],
+          ])
+        }
+        onResolved={() => {}}
+        prepareSend={prepareSend}
+        showToast={showToast}
+        commentIdsByFile={oneUnsentIds}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /send \d+ comment/i }));
+
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        "spec-b.md didn't save, so an agent would miss your latest changes.",
+        'error',
+      ),
+    );
+    expect(prepareSend).toHaveBeenCalledWith(session.filePaths);
+    expect(fetchMock).not.toHaveBeenCalled();
+    // More can still be sent once it saves, so nothing asks to end the review.
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  describe('ending a review whose file did not save', () => {
+    const counts = new Map([
+      ['/tmp/spec-a.md', 2],
+      ['/tmp/spec-b.md', 0],
+    ]);
+    const twoUnsentIds = new Map([
+      ['/tmp/spec-a.md', ['on-disk', 'only-here']],
+      ['/tmp/spec-b.md', []],
+    ]);
+    const setup = (sessions: ReviewSession[], prepared: PreparedSend, ids = twoUnsentIds) => {
+      fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) } as Response);
+      const props = { onResolved: vi.fn(), onBatchSent: vi.fn(), showToast: vi.fn() };
       render(
         <ReviewBanner
-          sessions={[session]}
-          commentCounts={
-            new Map([
-              ['/tmp/spec-a.md', 1],
-              ['/tmp/spec-b.md', 0],
-            ])
-          }
-          onResolved={() => {}}
-          prepareSend={prepareSend}
-          commentIdsByFile={oneUnsentIds}
+          sessions={sessions}
+          commentCounts={counts}
+          prepareSend={() => Promise.resolve(prepared)}
+          commentIdsByFile={ids}
+          {...props}
         />,
       );
+      return props;
+    };
+    const agentReview: ReviewSession = { ...session, origin: 'agent' };
 
+    it.each([
+      ['Send & finish', session, /send \d+ & finish/i],
+      ['End review', agentReview, /end review/i],
+    ])('%s asks first, and Keep reviewing leaves it open', async (_name, review, button) => {
+      const { onResolved, showToast } = setup([review], unsaved('/tmp/spec-a.md'));
       fireEvent.click(screen.getByRole('button', { name: button }));
 
-      await waitFor(() =>
-        expect(prepareSend).toHaveBeenCalledWith(session.filePaths, expect.any(Function)),
+      const dialog = await screen.findByRole('alertdialog', { name: "spec-a.md didn't save" });
+      expect(dialog).toHaveTextContent(
+        "If you end the review now, the agent won't see your latest changes to this file.",
       );
+      // The dialog is the message: a toast would say the same thing again.
+      expect(showToast).not.toHaveBeenCalled();
+      const keep = screen.getByRole('button', { name: 'Keep reviewing' });
+      expect(keep).toHaveFocus();
+      fireEvent.click(keep);
+
+      expect(screen.queryByRole('alertdialog')).toBeNull();
       expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
+      expect(onResolved).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: button })).toBeEnabled();
+    });
+
+    it('End anyway sends only the comments the agent will find on disk', async () => {
+      const commit = vi.fn();
+      const { onResolved, onBatchSent } = setup(
+        [session],
+        unsaved('/tmp/spec-a.md', { isOnDisk: (id) => id === 'on-disk', commit }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: /send 2 & finish/i }));
+      fireEvent.click(await screen.findByRole('button', { name: 'End anyway' }));
+
+      await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe('/api/review-sessions/rev_1/finish');
+      const body = JSON.parse(init.body as string);
+      expect(body.commentIds).toEqual(['on-disk']);
+      expect(body.prompt).not.toContain('only-here');
+      expect(onBatchSent).toHaveBeenCalledWith(['on-disk'], []);
+      expect(commit).toHaveBeenCalledWith(['on-disk']);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+
+    it('End anyway finishes without a prompt when no comment reached the disk', async () => {
+      const { onResolved, onBatchSent } = setup(
+        [session],
+        unsaved('/tmp/spec-a.md', { isOnDisk: () => false }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: /send 2 & finish/i }));
+      fireEvent.click(await screen.findByRole('button', { name: 'End anyway' }));
+
+      await waitFor(() => expect(onResolved).toHaveBeenCalled());
+      const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+      expect(body).not.toHaveProperty('commentIds');
+      expect(body).not.toHaveProperty('prompt');
+      expect(onBatchSent).not.toHaveBeenCalled();
+    });
+
+    it("End anyway ends an agent's review", async () => {
+      const { onResolved } = setup([agentReview], unsaved('/tmp/spec-a.md'));
+      fireEvent.click(screen.getByRole('button', { name: /end review/i }));
+      fireEvent.click(await screen.findByRole('button', { name: 'End anyway' }));
+
+      await waitFor(() => expect(onResolved).toHaveBeenCalled());
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/review-sessions/rev_1/agent-done',
+      ]);
+    });
+  });
 
   it('Send records the diff reference only after the post succeeds', async () => {
     let answer: (res: Response) => void = () => {};
@@ -176,7 +288,7 @@ describe('ReviewBanner', () => {
           ])
         }
         onResolved={() => {}}
-        prepareSend={() => Promise.resolve(commit)}
+        prepareSend={() => Promise.resolve(saved({ commit }))}
         commentIdsByFile={oneUnsentIds}
       />,
     );
@@ -187,14 +299,15 @@ describe('ReviewBanner', () => {
 
     answer({ ok: true, json: async () => ({ ok: true }) } as Response);
     await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+    expect(commit).toHaveBeenCalledWith(['c1']);
   });
 
   // The busy state used to be claimed after the save wait, so a second click
   // in that window captured the same unsent ids and posted them again.
   it('a second Send click while the first waits on a save posts once', async () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) } as Response);
-    let saved: (commit: () => void) => void = () => {};
-    const prepareSend = vi.fn(() => new Promise<() => void>((resolve) => (saved = resolve)));
+    let land: (prepared: PreparedSend) => void = () => {};
+    const prepareSend = vi.fn(() => new Promise<PreparedSend>((resolve) => (land = resolve)));
     render(
       <ReviewBanner
         sessions={[session]}
@@ -213,7 +326,7 @@ describe('ReviewBanner', () => {
     const send = screen.getByRole('button', { name: /send \d+ comment/i });
     fireEvent.click(send);
     fireEvent.click(send);
-    saved(() => {});
+    land(saved());
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(prepareSend).toHaveBeenCalledTimes(1);
@@ -224,8 +337,8 @@ describe('ReviewBanner', () => {
     const other: ReviewSession = { ...session, id: 'rev_2', filePaths: ['/tmp/spec-c.md'] };
     const prepareSend = vi.fn((paths: string[]) =>
       paths.includes('/tmp/spec-a.md')
-        ? new Promise<() => void>(() => {}) // rev_1 stays waiting on a save
-        : Promise.resolve(() => {}),
+        ? new Promise<PreparedSend>(() => {}) // rev_1 stays waiting on a save
+        : Promise.resolve(saved()),
     );
     render(
       <ReviewBanner
@@ -266,8 +379,8 @@ describe('ReviewBanner', () => {
     const onHandoffSuccess = vi.fn();
     const onResolved = vi.fn();
     const commit = vi.fn();
-    let saved!: (commit: () => void) => void;
-    const prepareSend = vi.fn(() => new Promise<() => void>((resolve) => (saved = resolve)));
+    let land!: (prepared: PreparedSend) => void;
+    const prepareSend = vi.fn(() => new Promise<PreparedSend>((resolve) => (land = resolve)));
     render(
       <ReviewBanner
         sessions={[{ ...session, sentCommentIds: ['c1'], waitingForAgent: true }]}
@@ -280,20 +393,19 @@ describe('ReviewBanner', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /finish review/i }));
-    await waitFor(() =>
-      expect(prepareSend).toHaveBeenCalledWith(session.filePaths, expect.any(Function)),
-    );
+    await waitFor(() => expect(prepareSend).toHaveBeenCalledWith(session.filePaths));
     expect(fetchMock).not.toHaveBeenCalled();
 
-    await act(async () => saved(commit));
+    await act(async () => land(saved({ commit })));
     await waitFor(() => expect(onResolved).toHaveBeenCalled());
     expect(onHandoffSuccess).not.toHaveBeenCalled();
-    expect(commit).not.toHaveBeenCalled();
+    // The agent heard of the reader's edits, but no comments went.
+    expect(commit.mock.calls).toEqual([[[]]]);
   });
 
   it('Cancel review waits for saves, but cancels even when one failed or hangs', async () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) } as Response);
-    const cancelWith = async (prepareSend: () => Promise<(() => void) | null>) => {
+    const cancelWith = async (prepareSend: () => Promise<PreparedSend>) => {
       const onResolved = vi.fn();
       const { unmount } = render(
         <ReviewBanner
@@ -308,12 +420,16 @@ describe('ReviewBanner', () => {
       return { onResolved, unmount };
     };
 
-    let saved!: (commit: null) => void;
-    const failing = await cancelWith(() => new Promise((resolve) => (saved = resolve)));
+    let land!: (prepared: PreparedSend) => void;
+    const failing = await cancelWith(() => new Promise((resolve) => (land = resolve)));
     expect(fetchMock).not.toHaveBeenCalled();
-    await act(async () => saved(null));
+    const commit = vi.fn();
+    await act(async () => land(unsaved('/tmp/spec-a.md', { commit })));
     await waitFor(() => expect(failing.onResolved).toHaveBeenCalled());
+    // A cancelled review still tells its agent which files were edited.
+    expect(commit.mock.calls).toEqual([[]]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     failing.unmount();
 
     vi.useFakeTimers();
@@ -330,16 +446,16 @@ describe('ReviewBanner', () => {
     let answerAbort!: (res: Response) => void;
     fetchMock.mockImplementation(() => new Promise((resolve) => (answerAbort = resolve)));
     const onResolved = vi.fn();
-    const waits: ((commit: (() => void) | null) => void)[] = [];
-    const prepareSend = vi.fn<
-      (paths: string[], isWanted: () => boolean) => Promise<(() => void) | null>
-    >(() => new Promise((resolve) => waits.push(resolve)));
+    const showToast = vi.fn();
+    const waits: ((prepared: PreparedSend) => void)[] = [];
+    const prepareSend = () => new Promise<PreparedSend>((resolve) => waits.push(resolve));
     render(
       <ReviewBanner
         sessions={[session]}
         commentCounts={allSentCounts}
         prepareSend={prepareSend}
         onResolved={onResolved}
+        showToast={showToast}
         commentIdsByFile={new Map(session.filePaths.map((p) => [p, []]))}
       />,
     );
@@ -348,16 +464,15 @@ describe('ReviewBanner', () => {
     fireEvent.click(finish);
     expect(finish).toBeDisabled();
     expect(cancel).toBeEnabled();
-    const [, finishIsWanted] = prepareSend.mock.calls[0];
-    expect(finishIsWanted()).toBe(true);
     fireEvent.click(cancel);
     expect(cancel).toBeDisabled();
-    // Neither reports a failed save now: there is nothing left to refuse.
-    expect(prepareSend.mock.calls.map(([, isWanted]) => isWanted())).toEqual([false, false]);
 
-    // The save lands: only the cancel goes out, and the finish it replaced
-    // does not free the buttons while that is still on its way.
-    await act(async () => waits.forEach((settle) => settle(() => {})));
+    // The save fails: only the cancel goes out, neither asks about the file,
+    // and the finish it replaced does not free the buttons while that is still
+    // on its way.
+    await act(async () => waits.forEach((settle) => settle(unsaved('/tmp/spec-a.md'))));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(showToast).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/abort$/);
     expect(cancel).toBeDisabled();
@@ -372,9 +487,9 @@ describe('ReviewBanner', () => {
   it("one review's send leaves another's buttons alone", async () => {
     const answers: ((res: Response) => void)[] = [];
     fetchMock.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
-    const waits = new Map<string, (commit: () => void) => void>();
+    const waits = new Map<string, (prepared: PreparedSend) => void>();
     const prepareSend = (paths: string[]) =>
-      new Promise<() => void>((resolve) => waits.set(paths[0], resolve));
+      new Promise<PreparedSend>((resolve) => waits.set(paths[0], resolve));
     const a = { ...session, id: 'rev_a', filePaths: ['/tmp/a.md'] };
     const b = { ...session, id: 'rev_b', filePaths: ['/tmp/b.md'] };
     render(
@@ -397,7 +512,7 @@ describe('ReviewBanner', () => {
     fireEvent.click(finishA);
 
     // B is past its save and posting; A still waits for its own.
-    await act(async () => waits.get('/tmp/b.md')!(() => {}));
+    await act(async () => waits.get('/tmp/b.md')!(saved()));
     expect(cancelB).toBeDisabled();
     expect(cancelA).toBeEnabled();
     expect(finishA).toBeDisabled();
@@ -406,27 +521,6 @@ describe('ReviewBanner', () => {
     expect(finishB).toBeEnabled();
     expect(finishA).toBeDisabled();
     expect(cancelA).toBeEnabled();
-  });
-
-  it('Finish review with nothing to send stays open when a save failed', async () => {
-    const onResolved = vi.fn();
-    const prepareSend = vi.fn(() => Promise.resolve(null));
-    render(
-      <ReviewBanner
-        sessions={[{ ...session, sentCommentIds: ['c1'] }]}
-        commentCounts={allSentCounts}
-        prepareSend={prepareSend}
-        onResolved={onResolved}
-        commentIdsByFile={oneUnsentIds}
-      />,
-    );
-
-    const finish = screen.getByRole('button', { name: /finish review/i });
-    fireEvent.click(finish);
-    await waitFor(() => expect(prepareSend).toHaveBeenCalled());
-    await waitFor(() => expect(finish).toBeEnabled());
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(onResolved).not.toHaveBeenCalled();
   });
 
   it('Finish review with zero unsent comments POSTs to /finish with commentCounts but no prompt', async () => {
@@ -1204,13 +1298,12 @@ describe('Agent session Done button', () => {
     expect(onResolved).toHaveBeenCalled();
   });
 
-  it('End review waits for saves, once, and stays open when one failed', async () => {
+  it('End review waits for saves, once', async () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) } as Response);
     const onResolved = vi.fn();
-    let settle!: (commit: (() => void) | null) => void;
-    const prepareSend = vi.fn(
-      () => new Promise<(() => void) | null>((resolve) => (settle = resolve)),
-    );
+    const commit = vi.fn();
+    let land!: (prepared: PreparedSend) => void;
+    const prepareSend = vi.fn(() => new Promise<PreparedSend>((resolve) => (land = resolve)));
     render(
       <ReviewBanner
         sessions={[agentSession]}
@@ -1224,14 +1317,13 @@ describe('Agent session Done button', () => {
     fireEvent.click(end);
     fireEvent.click(end);
     expect(prepareSend).toHaveBeenCalledTimes(1);
-    expect(prepareSend).toHaveBeenCalledWith(agentSession.filePaths, expect.any(Function));
-    await act(async () => settle(null));
+    expect(prepareSend).toHaveBeenCalledWith(agentSession.filePaths);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(onResolved).not.toHaveBeenCalled();
 
-    fireEvent.click(end);
-    await act(async () => settle(() => {}));
+    await act(async () => land(saved({ commit })));
     await waitFor(() => expect(onResolved).toHaveBeenCalled());
+    // The agent hears of the reader's edits; no comments went.
+    expect(commit.mock.calls).toEqual([[]]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -1724,6 +1816,35 @@ describe('focus deck row', () => {
       expect(screen.queryByText(/Sent 3 decisions/)).toBeNull();
       expect(screen.getByText(/1 question awaiting your reply/)).toBeInTheDocument();
     });
+  });
+
+  it('leaves the one send to the summary while that deck shows it', () => {
+    const row = (summarySessionId: string | null) => (
+      <ReviewBanner
+        sessions={[agentSession()]}
+        commentCounts={new Map()}
+        commentIdsByFile={new Map()}
+        onResolved={vi.fn()}
+        decisionCountsBySession={new Map([[agentSession().id, { total: 11, answered: 7 }]])}
+        onOpenFocus={vi.fn()}
+        onReviewAndSend={vi.fn()}
+        openDeckSessionId={agentSession().id}
+        summarySessionId={summarySessionId}
+      />
+    );
+    const { rerender } = render(row(agentSession().id));
+    expect(screen.queryByRole('button', { name: 'Review and send' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Open .*'s critique/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /End review/ }));
+    // The confirm names the button that is on screen.
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Use Send to deliver them.');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Back on a card, or in another session's deck, it is the way there again.
+    rerender(row(null));
+    expect(screen.getByRole('button', { name: 'Review and send' })).toBeInTheDocument();
+    rerender(row('rev_other'));
+    expect(screen.getByRole('button', { name: 'Review and send' })).toBeInTheDocument();
   });
 
   it('End review with a deck pending says the agent hears nothing about it', () => {

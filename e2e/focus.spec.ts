@@ -176,6 +176,14 @@ test.describe('Focus', () => {
     await page.keyboard.press('s');
     await expect(page.locator('[data-focus-summary]')).toBeVisible();
     await expect(page.getByText('Skipped earlier')).toBeVisible();
+    // The summary has its own Send, so the review row does not offer a second.
+    const reviewAndSend = page.getByRole('button', { name: 'Review and send' });
+    await expect(reviewAndSend).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'End review with Claude' })).toBeVisible();
+    await page.getByRole('button', { name: 'Prev' }).click();
+    await expect(reviewAndSend).toBeVisible();
+    await page.getByTestId('focus-progress').click();
+    await expect(reviewAndSend).toHaveCount(0);
     await page.getByRole('button', { name: 'Send 2 decisions' }).click();
     await page.getByRole('button', { name: 'Send anyway' }).click();
 
@@ -364,6 +372,11 @@ test.describe('Focus', () => {
     await expect(page.getByText(/^Sent 1 decision to /)).toBeVisible({ timeout: 10_000 });
     // Sent with the deck, it stays out of Hand off while that review is open.
     await expect(page.getByText('Sent', { exact: true })).toBeVisible();
+    await expect(handOff).toContainText('1');
+    await expect(handOff).not.toContainText('2');
+    // And once it ends: the agent has it, and the answer, already.
+    await page.getByRole('button', { name: /^End review/ }).click();
+    await expect(page.getByTestId('review-banner')).toBeHidden();
     await expect(handOff).toContainText('1');
     await expect(handOff).not.toContainText('2');
   });

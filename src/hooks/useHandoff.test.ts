@@ -2,7 +2,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useHandoff, type UseHandoffParams, type SaveState } from './useHandoff';
+import { useHandoff, type PreparedSend, type SaveState, type UseHandoffParams } from './useHandoff';
 
 function setup(overrides: Partial<UseHandoffParams> = {}) {
   const params: UseHandoffParams = {
@@ -119,42 +119,112 @@ describe('useHandoff', () => {
     );
   });
 
-  // The Send's response can arrive after the reviewer switched tabs, when the
-  // shared active-text ref holds another file. The text is read at the click.
-  it("reads a banner Send's files at the click and records only the session files", async () => {
-    const { params, result } = setup();
-
-    let commit: (() => void) | null = null;
-    await act(async () => {
-      commit = await result.current.prepareSend(['/a.md', '/b.md', '/not-open.md']);
-    });
-    params.rawMarkdownRef.current = 'another tab now active';
-    act(() => commit!());
-
-    expect(params.captureReferences).toHaveBeenCalledWith(
-      new Map([
-        ['/a.md', 'active at click'],
-        ['/b.md', 'b at click'],
-      ]),
-      'handoff',
-    );
-  });
-
-  it('gives the banner no commit when a session file failed to save', async () => {
-    const { params, result } = setup({
-      getSaveState: (path) => (path === '/b.md' ? 'failed' : 'saved'),
+  describe('prepareSend', () => {
+    const comment = (id: string, text = 'Too soon?') =>
+      `<!-- @comment${JSON.stringify({ id, anchor: 'Ship', text, author: 'Dana', timestamp: 't' })} -->Ship it.`;
+    const prepare = async (
+      result: ReturnType<typeof setup>['result'],
+      paths: string[],
+    ): Promise<PreparedSend> => {
+      let prepared!: PreparedSend;
+      await act(async () => {
+        prepared = await result.current.prepareSend(paths);
+      });
+      return prepared;
+    };
+    const handedOffStub = (
+      edits: Record<string, { before: string | null; after: string }> = {},
+    ) => ({
+      read: (path: string) =>
+        path in edits ? { comments: {}, replies: [], edit: edits[path] } : undefined,
+      give: vi.fn(),
+      tellEdits: vi.fn(),
     });
 
-    let commit: (() => void) | null = () => {};
-    await act(async () => {
-      commit = await result.current.prepareSend(['/a.md', '/b.md']);
+    // The Send's response can arrive after the reviewer switched tabs, when the
+    // shared active-text ref holds another file. The text is read at the click.
+    it("reads a banner Send's files at the click and records only the session files", async () => {
+      const { params, result } = setup();
+
+      const prepared = await prepare(result, ['/a.md', '/b.md', '/not-open.md']);
+      expect(prepared.unsaved).toBeNull();
+      expect(prepared.isOnDisk('anything')).toBe(true);
+      params.rawMarkdownRef.current = 'another tab now active';
+      act(() => prepared.commit(['c1']));
+
+      expect(params.captureReferences).toHaveBeenCalledWith(
+        new Map([
+          ['/a.md', 'active at click'],
+          ['/b.md', 'b at click'],
+        ]),
+        'handoff',
+      );
     });
 
-    expect(commit).toBeNull();
-    expect(params.showToast).toHaveBeenCalledWith(
-      expect.stringMatching(/b\.md didn't save/),
-      'error',
-    );
+    it('remembers the comments and edits a send gave the agent', async () => {
+      const edit = { before: 'x', after: 'y' };
+      const handedOff = handedOffStub({ '/b.md': edit });
+      const { params, result } = setup({
+        handedOff,
+        rawMarkdownRef: { current: `${comment('c1')}\n\n${comment('c2')}` },
+      });
+
+      const prepared = await prepare(result, ['/a.md', '/b.md', '/not-open.md']);
+      act(() => prepared.commit(['c2']));
+
+      expect(handedOff.give).toHaveBeenCalledTimes(1);
+      expect(handedOff.give.mock.calls[0][0]).toEqual([
+        { path: '/a.md', edit: undefined, comments: [expect.objectContaining({ id: 'c2' })] },
+        { path: '/b.md', edit, comments: [] },
+      ]);
+      expect(handedOff.tellEdits).not.toHaveBeenCalled();
+      expect(params.captureReferences).toHaveBeenCalled();
+    });
+
+    it('with no comments sent, records only that the agent heard of the edits', async () => {
+      const edit = { before: 'x', after: 'y' };
+      const handedOff = handedOffStub({ '/a.md': edit });
+      const { params, result } = setup({ handedOff });
+
+      const prepared = await prepare(result, ['/a.md']);
+      act(() => prepared.commit());
+
+      expect(handedOff.tellEdits).toHaveBeenCalledWith([{ path: '/a.md', edit }]);
+      expect(handedOff.give).not.toHaveBeenCalled();
+      expect(params.captureReferences).not.toHaveBeenCalled();
+    });
+
+    it('names a session file that failed to save, and what of it the agent will find', async () => {
+      const handedOff = handedOffStub();
+      const { params, result } = setup({
+        handedOff,
+        rawMarkdownRef: { current: `${comment('kept', 'edited since')}\n\n${comment('new')}` },
+        getSaveState: (path) => (path === '/a.md' ? 'failed' : 'saved'),
+        diskTextOf: (path) => (path === '/a.md' ? comment('kept', 'as saved') : undefined),
+      });
+
+      const prepared = await prepare(result, ['/b.md', '/a.md']);
+      expect(prepared.unsaved).toBe('/a.md');
+      // Each caller says it its own way: a toast, or a question.
+      expect(params.showToast).not.toHaveBeenCalled();
+      expect(prepared.isOnDisk('kept')).toBe(true);
+      expect(prepared.isOnDisk('new')).toBe(false);
+
+      act(() => prepared.commit(['kept']));
+      // Given as the agent will read it, so the edited text still counts as new.
+      expect(handedOff.give.mock.calls[0][0]).toEqual([
+        {
+          path: '/a.md',
+          edit: undefined,
+          comments: [expect.objectContaining({ text: 'as saved' })],
+        },
+      ]);
+      // The diff must not start from text the agent never had.
+      expect(params.captureReferences).toHaveBeenCalledWith(
+        new Map([['/b.md', 'b at click']]),
+        'handoff',
+      );
+    });
   });
 
   describe('unsaved comments', () => {
@@ -276,17 +346,7 @@ describe('useHandoff', () => {
       expect(params.copyAgentPrompt).toHaveBeenCalled();
     });
 
-    it('says nothing about a failed save once the send is no longer wanted', async () => {
-      const { params, result } = setup({ getSaveState: () => 'failed' });
-      let commit: (() => void) | null | undefined;
-      await act(async () => {
-        commit = await result.current.prepareSend(['/a.md'], () => false);
-      });
-      expect(commit).toBeNull();
-      expect(params.showToast).not.toHaveBeenCalled();
-    });
-
-    it('exposes the same check for the review banner', async () => {
+    it('exposes the same check, toast included, for a critique send', async () => {
       const { params, result } = setup({
         getSaveState: (path) => (path === '/b.md' ? 'failed' : 'saved'),
       });

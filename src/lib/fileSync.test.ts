@@ -34,6 +34,7 @@ function setup() {
   const installs: DiskVersion[] = [];
   const holds: Observation[] = [];
   const failures: string[] = [];
+  const wrote: Array<[string, string | null, string]> = [];
   const sync = new FileSync({
     put: (path, content, expectedRev) =>
       new Promise<PutResult>((resolve) => {
@@ -58,9 +59,10 @@ function setup() {
       hold: (_p, version) => holds.push(version),
       changed: () => {},
       failed: (_p, message) => failures.push(message),
+      wrote: (...write) => wrote.push(write),
     },
   });
-  return { sync, calls, installs, holds, failures };
+  return { sync, calls, installs, holds, failures, wrote };
 }
 
 async function flushMicrotasks() {
@@ -1383,5 +1385,90 @@ describe('FileSync fence (rename and trash)', () => {
     sync.edit(P, 'A2', { user: true });
     await tick();
     expect(calls.map((c) => c.content)).toEqual(['A2']);
+  });
+});
+
+describe('FileSync: what the reader changed on disk (wrote)', () => {
+  it('tells the text each landed write replaced, and nothing for one that failed', async () => {
+    const { sync, calls, wrote } = setup();
+    sync.load(P, v('one'));
+    sync.edit(P, 'two', { user: true });
+    await tick();
+    expect(wrote).toEqual([]);
+    await calls[0].land();
+    expect(wrote).toEqual([[P, 'one', 'two']]);
+
+    sync.edit(P, 'three', { user: true });
+    await tick();
+    await calls[1].answer({ ok: false, error: 'EIO' });
+    sync.edit(P, 'four', { user: true });
+    await tick();
+    await calls[2].land();
+    expect(wrote.slice(1)).toEqual([[P, 'two', 'four']]);
+  });
+
+  it("does not take an agent's write, or one refused for it, for the reader's", async () => {
+    const { sync, calls, wrote } = setup();
+    sync.load(P, v('one'));
+    sync.observe(P, v('agent'));
+    sync.edit(P, 'mine', { user: true });
+    await tick();
+    await calls[0].answer({ ok: false, conflict: v('agent again') });
+    expect(wrote).toEqual([]);
+    // Keep my edits: now it goes over that version.
+    expect(sync.keepMine(P, 'rev:agent again')).toBe(true);
+    await tick();
+    await calls[1].land();
+    expect(wrote).toEqual([[P, 'agent again', 'mine']]);
+  });
+
+  it('tells of a write whose tab closed while it was out', async () => {
+    const { sync, calls, wrote } = setup();
+    sync.load(P, v('one'));
+    sync.edit(P, 'two', { user: true });
+    await tick();
+    sync.close(P);
+    await calls[0].land();
+    expect(wrote).toEqual([[P, 'one', 'two']]);
+  });
+
+  it('has nothing before a file the reader put back', async () => {
+    const { sync, calls, wrote } = setup();
+    sync.load(P, v('one'));
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.keepMine(P, 'gone')).toBe(true);
+    await tick();
+    await calls[0].land();
+    expect(wrote).toEqual([[P, null, 'one']]);
+  });
+
+  it.each(['before', 'after'])(
+    'tells once of a write that landed but lost its answer, seen on disk %s it failed',
+    async (when) => {
+      const { sync, calls, wrote } = setup();
+      sync.load(P, v('one'));
+      sync.edit(P, 'two', { user: true });
+      await tick();
+      const lost = () => calls[0].answer({ ok: false, error: 'Failed to fetch' });
+      if (when === 'after') await lost();
+      sync.observe(P, v('two'));
+      if (when === 'before') await lost();
+      expect(wrote).toEqual([[P, 'one', 'two']]);
+    },
+  );
+});
+
+describe('FileSync.diskTextOf', () => {
+  it('is the newest text on disk, not the text the tab holds', async () => {
+    const { sync, calls } = setup();
+    expect(sync.diskTextOf(P)).toBeUndefined();
+    sync.load(P, v('one'));
+    sync.edit(P, 'mine', { user: true });
+    await tick();
+    expect(sync.diskTextOf(P)).toBe('one');
+    await calls[0].answer({ ok: false, conflict: v('agent') });
+    expect(sync.diskTextOf(P)).toBe('agent');
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    expect(sync.diskTextOf(P)).toBeUndefined();
   });
 });

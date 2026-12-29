@@ -3,6 +3,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useComments, focusRequestActivates, type UseCommentsParams } from './useComments';
+import { useHandedOff } from './useHandedOff';
 import { useUndoSlot, type UndoEntry } from './useUndoSlot';
 
 // ---------------------------------------------------------------------------
@@ -251,10 +252,150 @@ describe('useComments', () => {
       });
 
       expect(showToast.mock.calls.map((c) => c[0])).toEqual([
-        'Copied agent instructions for 1 file. Now tracking changes. 1 draft not included.',
-        'Copied agent instructions for 1 file. Now tracking changes. 3 drafts not included.',
-        'Copied agent instructions for 1 file. Now tracking changes.',
+        'Copied 1 comment. Now paste into your agent. 1 draft not included.',
+        'Copied 1 comment. Now paste into your agent. 3 drafts not included.',
+        'Copied 1 comment. Now paste into your agent.',
       ]);
+    });
+
+    describe('with what was handed off remembered', () => {
+      const PATH = '/a.md';
+      const one = makeComment({ id: 'u1', anchor: 'One', text: 'first' });
+      const two = makeComment({ id: 'u2', anchor: 'Two', text: 'second' });
+      const setup = (raw: string) => {
+        localStorage.clear();
+        const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+        stubClipboard(writeText);
+        const showToast = vi.fn();
+        const tabsFor = (text: string) => ({
+          rawMarkdown: text,
+          rawMarkdownRef: { current: text },
+          tabs: [{ filePath: PATH, rawMarkdown: text }],
+          activeFilePath: PATH,
+        });
+        const base = defaultParams({ showToast });
+        const { result, rerender } = renderHook(
+          (text: string) => {
+            const handedOff = useHandedOff();
+            return {
+              handedOff,
+              comments: useComments({ ...base, ...tabsFor(text), handedOff }),
+            };
+          },
+          { initialProps: raw },
+        );
+        return {
+          result,
+          rerender,
+          prompts: () => writeText.mock.calls.map(([text]) => text),
+          toasts: () => showToast.mock.calls.map(([text]) => text),
+          state: () => result.current.comments.handoffStates.get(PATH)!,
+          copy: () => act(() => result.current.comments.handleCopyAgentPrompt([PATH])),
+          edit: (before: string, after: string) => {
+            act(() => result.current.handedOff.noteWrite(PATH, before, after));
+            rerender(after);
+          },
+        };
+      };
+
+      it('counts only the comments written since, and still copies them all', async () => {
+        const t = setup(`${one}One`);
+        expect(t.state().fresh).toBe(1);
+        await t.copy();
+        expect(t.state()).toMatchObject({ fresh: 0, edited: false });
+        expect(t.state().givenAt).not.toBeNull();
+
+        t.rerender(`${one}One ${two}Two`);
+        expect(t.state().fresh).toBe(1);
+        await t.copy();
+        expect(t.prompts()[1]).toContain('`u1`, `u2`');
+        expect(t.toasts()).toEqual([
+          'Copied 1 comment. Now paste into your agent.',
+          'Copied 2 comments. Now paste into your agent.',
+        ]);
+      });
+
+      it('forgets nothing when the copy fails', async () => {
+        const t = setup(`${one}One`);
+        stubClipboard(vi.fn(() => Promise.reject(new Error('denied'))));
+        await t.copy();
+        expect(t.state().fresh).toBe(1);
+      });
+
+      it("tells the agent of the reader's edits with the comments, and again on a second copy", async () => {
+        const t = setup(`${one}One`);
+        t.edit(`${one}One`, `${one}One more`);
+        expect(t.state()).toMatchObject({ fresh: 1, edited: true });
+        await t.copy();
+        expect(t.prompts()[0]).toContain('## I also edited the text');
+        expect(t.state()).toMatchObject({ fresh: 0, edited: false });
+
+        // The first copy may never have been pasted.
+        await t.copy();
+        expect(t.prompts()[1]).toBe(t.prompts()[0]);
+        expect(t.toasts()).toEqual([
+          'Copied 1 comment and your edits. Now paste into your agent.',
+          'Copied 1 comment and your edits. Now paste into your agent.',
+        ]);
+
+        // Once the agent has written the file, it has read those edits.
+        t.rerender(`${one}One more, by the agent`);
+        await t.copy();
+        expect(t.prompts()[2]).not.toContain('## I also edited the text');
+      });
+
+      it('copies only a note when only the edits are new', async () => {
+        const t = setup(`${one}One`);
+        await t.copy();
+        t.edit(`${one}One`, `${one}One more`);
+        expect(t.state()).toMatchObject({ fresh: 0, edited: true });
+        await t.copy();
+        expect(t.prompts()[1]).toMatch(/^I edited the text of `\/a\.md` directly/);
+        expect(t.prompts()[1]).not.toContain('u1');
+        // Never pasted, for all the app knows.
+        expect(t.prompts()[1]).toContain('My open review comments were handed to you earlier');
+        expect(t.toasts()[1]).toBe('Copied a note about your edits. Now paste into your agent.');
+        expect(t.state()).toMatchObject({ fresh: 0, edited: false });
+      });
+
+      it('copies the same note again for a file with no comments', async () => {
+        const t = setup('One');
+        t.edit('One', 'One more');
+        await t.copy();
+        expect(t.state().givenAt).not.toBeNull();
+        await t.copy();
+        expect(t.prompts()[1]).toBe(t.prompts()[0]);
+        expect(t.prompts()[0]).not.toContain('handed to you earlier');
+      });
+
+      it('includes an edit whose save was still out at the click', async () => {
+        const t = setup(`${one}One`);
+        let land!: (ok: boolean) => void;
+        const ready = new Promise<boolean>((resolve) => (land = resolve));
+        await act(async () => {
+          const copying = t.result.current.comments.handleCopyAgentPrompt([PATH], ready);
+          t.result.current.handedOff.noteWrite(PATH, 'One', 'One more');
+          land(true);
+          await copying;
+        });
+        expect(t.prompts()[0]).toContain('## I also edited the text');
+        expect(t.state().edited).toBe(false);
+      });
+
+      it('counts a comment the reader reopened', async () => {
+        const t = setup(`${one}One`);
+        await t.copy();
+        const resolved = makeComment({
+          id: 'u1',
+          anchor: 'One',
+          text: 'first',
+          status: 'resolved',
+        });
+        t.rerender(`${resolved}One`);
+        act(() => t.result.current.comments.handleUnresolve('u1'));
+        t.rerender(`${one}One`);
+        expect(t.state().fresh).toBe(1);
+      });
     });
 
     // The palette command is gated on the open count, which includes agent

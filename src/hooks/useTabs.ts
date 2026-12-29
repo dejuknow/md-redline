@@ -391,6 +391,8 @@ export function useTabs(options?: {
   onDiskInstall?: (path: string, version: DiskVersion, prior: string) => void;
   /** The file changed on disk while the reader's edits were off it. */
   onDiskHold?: (path: string, version: Observation) => void;
+  /** The reader's text replaced `before` on disk (see FileSyncHooks.wrote). */
+  onWrote?: (path: string, before: string | null, after: string) => void;
   /**
    * Fired when the server resolves the path we asked for into a different real
    * path, so state keyed by the requested path can move with the tab.
@@ -406,6 +408,8 @@ export function useTabs(options?: {
   onDiskInstallRef.current = options?.onDiskInstall;
   const onDiskHoldRef = useRef(options?.onDiskHold);
   onDiskHoldRef.current = options?.onDiskHold;
+  const onWroteRef = useRef(options?.onWrote);
+  onWroteRef.current = options?.onWrote;
   const onPathResolvedRef = useRef(options?.onPathResolved);
   onPathResolvedRef.current = options?.onPathResolved;
   const [tabOrder, setTabOrder] = useState<string[]>([]);
@@ -455,6 +459,7 @@ export function useTabs(options?: {
       hold: (path, version) => onDiskHoldRef.current?.(path, version),
       changed: (path) => syncHooksRef.current?.changed(path),
       saved: (path) => syncHooksRef.current?.saved(path),
+      wrote: (path, before, after) => onWroteRef.current?.(path, before, after),
       failed: (path, message) => syncHooksRef.current?.failed(path, message),
     },
   });

@@ -18,6 +18,7 @@ import {
   transformCommentMarkers,
 } from '../../src/lib/comment-parser';
 import { isAgentThreadReply } from '../../src/lib/agent-asks';
+import { replyKey } from '../../src/lib/answered-comments';
 import { getEffectiveStatus, type MdComment } from '../../src/types';
 
 /**
@@ -204,6 +205,7 @@ export async function deliverInlineAskReplies(opts: {
   const delivered: DeliveredAsk[] = [];
   for (const ask of candidates) {
     const replies: Array<{ commentId: string; text: string }> = [];
+    const replyKeys: string[] = [];
     const unanswered: PendingAsk['questions'] = [];
     let readFailed = false;
     for (const q of ask.questions) {
@@ -222,18 +224,17 @@ export async function deliverInlineAskReplies(opts: {
         break;
       }
       const marker = comments.find((c) => c.id === q.commentId);
-      const replyTexts = (answerReplies(marker, q) ?? [])
-        .map((r) => r.text)
-        .filter((t) => t.trim().length > 0);
-      if (replyTexts.length > 0) {
-        replies.push({ commentId: q.commentId, text: replyTexts.join('\n\n') });
+      const answers = (answerReplies(marker, q) ?? []).filter((r) => r.text.trim().length > 0);
+      if (answers.length > 0) {
+        replies.push({ commentId: q.commentId, text: answers.map((r) => r.text).join('\n\n') });
+        replyKeys.push(...answers.map(replyKey));
       } else {
         unanswered.push(q);
       }
     }
     if (readFailed || replies.length === 0) continue;
     if (requireComplete && unanswered.length > 0) continue;
-    if (reviewSessions.resolveReplies(ask.sessionId, ask.askId, replies)) {
+    if (reviewSessions.resolveReplies(ask.sessionId, ask.askId, replies, replyKeys)) {
       console.log(
         `[review-session] delivered ${replies.length}/${ask.questions.length} inline reply(ies) for ask ${ask.askId} (session ${ask.sessionId})`,
       );

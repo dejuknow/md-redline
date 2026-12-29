@@ -23,6 +23,7 @@ import {
   computeUserRepliedLast,
   isAgentReply,
   isCommentSent,
+  replyKey,
 } from '../../src/lib/answered-comments';
 import {
   decisionVerdict,
@@ -475,6 +476,7 @@ export function registerFocusRoutes(
           decisions: buildDecidedResult(ask.questions, comments),
           comments: carried.comments,
         };
+        const compacted = compactSentDecisions(current, questionIds, sentAt);
         // Saved before the file changes, so a restart in between replays
         // exactly this result, or finds the file untouched and offers the deck
         // again. A failed save rejects: nothing is written.
@@ -482,10 +484,10 @@ export function registerFocusRoutes(
           result,
           sentAt,
           sentCommentIds: carried.commentIds,
-          sentReplyIds: carried.replyKeys,
+          sentReplyIds: [...carried.replyKeys, ...verdictReplyKeys(compacted, questionIds)],
         });
         await reviewSessions.persistNow();
-        return compactSentDecisions(current, questionIds, sentAt);
+        return compacted;
       });
       wrote = updated !== null && updated !== original;
     } catch (err) {
@@ -530,6 +532,15 @@ export function registerFocusRoutes(
       console.warn(`[focus] could not clear expectsReply in ${filePath}:`, err);
     }
   }
+}
+
+/** The replies a sent deck's verdicts now read as, by `replyKey`: the agent has them. */
+function verdictReplyKeys(compacted: string, questionIds: readonly string[]): string[] {
+  const ids = new Set(questionIds);
+  return parseComments(compacted).comments.flatMap((c) => {
+    const last = ids.has(c.id) && c.decided ? c.replies?.[c.replies.length - 1] : undefined;
+    return last ? [replyKey(last)] : [];
+  });
 }
 
 function deckCounts(result: DecidedResult): { decided: number; skipped: number } {

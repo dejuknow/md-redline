@@ -1,0 +1,222 @@
+import { describe, expect, it } from 'vitest';
+import type { MdComment } from '../types';
+import {
+  canHandOff,
+  copiedMessage,
+  editKeyOf,
+  formatGivenAt,
+  handoffState,
+  hasEditsToTell,
+  isGiven,
+  isUnrecorded,
+  parseRecord,
+  recordEditTold,
+  recordGiven,
+  recordReopened,
+  recordWrite,
+  type HandedOffRecord,
+} from './handed-off';
+
+const comment = (id: string, over: Partial<MdComment> = {}): MdComment => ({
+  id,
+  anchor: 'x',
+  text: `text of ${id}`,
+  author: 'Dana',
+  timestamp: '2026-01-01T00:00:00.000Z',
+  ...over,
+});
+const reply = (id: string, text: string, agent: boolean) => ({
+  id,
+  text,
+  author: agent ? 'Claude' : 'Dana',
+  timestamp: '2026-01-01T00:00:00.000Z',
+  agent,
+});
+const AT = 1_000;
+const given = (...comments: MdComment[]) => recordGiven(undefined, { comments }, AT);
+
+describe('what counts as given', () => {
+  it('counts only comments added since the handoff', () => {
+    const [a, b, c] = [comment('a'), comment('b'), comment('c')];
+    expect(handoffState(undefined, [a, b], '')).toEqual({ fresh: 2, edited: false, givenAt: null });
+    const record = given(a, b);
+    expect(handoffState(record, [a, b], '')).toEqual({ fresh: 0, edited: false, givenAt: AT });
+    expect(handoffState(record, [a, b, c], '')).toEqual({ fresh: 1, edited: false, givenAt: null });
+  });
+
+  it('counts a comment again once its text changes', () => {
+    const record = given(comment('a'));
+    expect(isGiven(record, comment('a', { text: 'reworded' }))).toBe(false);
+    // Known all the same: nothing sent the new text.
+    expect(isUnrecorded(record, comment('a', { text: 'reworded' }))).toBe(false);
+  });
+
+  it("counts a comment again for the reader's next reply, not for the agent's", () => {
+    const record = given(comment('a', { replies: [reply('r1', 'also this', false)] }));
+    const answered = [reply('r1', 'also this', false), reply('r2', 'Done', true)];
+    expect(isGiven(record, comment('a', { replies: answered }))).toBe(true);
+    const back = comment('a', { replies: [...answered, reply('r3', 'Not quite', false)] });
+    expect(isGiven(record, back)).toBe(false);
+    expect(isUnrecorded(record, back)).toBe(true);
+    // An edited reply reads differently, so it is new too.
+    expect(isGiven(record, comment('a', { replies: [reply('r1', 'and that', false)] }))).toBe(
+      false,
+    );
+  });
+
+  it("knows an agent's thread by the reader's reply on it", () => {
+    const thread = (text: string) =>
+      comment('q', { author: 'Claude', agentInitiated: true, replies: [reply('r1', text, false)] });
+    const record = given(thread('Yes'));
+    expect(isGiven(record, thread('Yes'))).toBe(true);
+    expect(isGiven(record, thread('No'))).toBe(false);
+    expect(isGiven(record, comment('q', { agentInitiated: true }))).toBe(false);
+  });
+
+  it('counts a reopened comment again, until it goes out again', () => {
+    const own = comment('a');
+    const thread = comment('q', { agentInitiated: true, replies: [reply('r1', 'Yes', false)] });
+    for (const c of [own, thread]) {
+      const record = recordReopened(given(own, thread), c);
+      expect(isGiven(record, c)).toBe(false);
+      // A review that sent it before it was reopened has not sent it since.
+      expect(isUnrecorded(record, c)).toBe(false);
+      expect(isGiven(recordGiven(record, { comments: [c] }, AT), c)).toBe(true);
+    }
+    // One never given has nothing to forget.
+    const record = given(own);
+    expect(recordReopened(record, comment('b'))).toBe(record);
+  });
+
+  it('keeps what an earlier handoff gave when a review sends more', () => {
+    const record = recordGiven(given(comment('a')), { comments: [comment('b')] }, AT + 1);
+    expect(isGiven(record, comment('a'))).toBe(true);
+    expect(isGiven(record, comment('b'))).toBe(true);
+    expect(record.at).toBe(AT + 1);
+  });
+
+  it('forgets the longest unseen first when a file has a great many', () => {
+    const many = Array.from({ length: 500 }, (_, i) => comment(`c${i}`));
+    let record = recordGiven(given(...many), { comments: [many[0]] }, AT);
+    record = recordGiven(record, { comments: [comment('last')] }, AT);
+    expect(isGiven(record, many[0])).toBe(true);
+    expect(isGiven(record, many[1])).toBe(false);
+    expect(isGiven(record, comment('last'))).toBe(true);
+  });
+});
+
+describe('the reader edits', () => {
+  const marker =
+    '<!-- @comment{"id":"c1","anchor":"Ship","text":"t","author":"a","timestamp":"t"} -->';
+  const A = 'Ship in Q2.\n';
+  const B = 'Ship in Q3.\n';
+  const C = 'Ship in Q4.\n';
+
+  it('counts a change to the text, not a comment, and not one undone', () => {
+    expect(recordWrite(undefined, A, marker + A)).toBeUndefined();
+    const edited = recordWrite(undefined, A, marker + B);
+    expect(handoffState(edited, [], B)).toEqual({ fresh: 0, edited: true, givenAt: null });
+    expect(recordWrite(edited, marker + B, A)).toBeUndefined();
+  });
+
+  it('keeps what was given when an edit is undone', () => {
+    const record = given(comment('a'));
+    expect(recordWrite(recordWrite(record, A, B), B, A)).toEqual(record);
+  });
+
+  it('reports a file the reader put back', () => {
+    expect(recordWrite(undefined, null, A)?.edit).toEqual({ before: null, after: editKeyOf(A) });
+  });
+
+  it('is told once, and told again only while the file still holds it', () => {
+    const edited = recordWrite(given(comment('a')), A, B)!;
+    const told = recordGiven(edited, { comments: [], edit: edited.edit }, AT + 1);
+    expect(told.edit).toBeUndefined();
+    // Copying again covers a paste that never happened, even with no comments left.
+    expect(hasEditsToTell(told, B)).toBe(true);
+    expect(handoffState(told, [], B)).toEqual({ fresh: 0, edited: false, givenAt: AT + 1 });
+    // The agent has changed the file since, so it has read it.
+    expect(hasEditsToTell(told, C)).toBe(false);
+    expect(handoffState(told, [], C).givenAt).toBeNull();
+  });
+
+  it('keeps an edit that landed after the one told', () => {
+    const first = recordWrite(undefined, A, B)!;
+    const second = recordWrite(first, B, C)!;
+    const left = { before: editKeyOf(B), after: editKeyOf(C) };
+    expect(recordGiven(second, { comments: [], edit: first.edit }, AT).edit).toEqual(left);
+    expect(recordEditTold(second, first.edit)?.edit).toEqual(left);
+    // Nothing was on record when it went out, so nothing was told.
+    expect(recordEditTold(second, undefined)).toBe(second);
+  });
+
+  it('told by a review that carried no comments, is not something to copy again', () => {
+    const edited = recordWrite(undefined, A, B)!;
+    const told = recordEditTold(edited, edited.edit);
+    expect(canHandOff(handoffState(told, [], B))).toBe(false);
+  });
+});
+
+describe('canHandOff', () => {
+  it('needs something new, or something to copy again', () => {
+    const nothing = { fresh: 0, edited: false, givenAt: null };
+    expect(canHandOff(undefined)).toBe(false);
+    expect(canHandOff(nothing)).toBe(false);
+    expect(canHandOff({ ...nothing, fresh: 1 })).toBe(true);
+    expect(canHandOff({ ...nothing, edited: true })).toBe(true);
+    expect(canHandOff({ ...nothing, givenAt: AT })).toBe(true);
+  });
+});
+
+describe('parseRecord', () => {
+  it('reads back what is stored', () => {
+    const edited = recordWrite(given(comment('a')), 'A', 'B')!;
+    const record: HandedOffRecord = { ...edited, told: 'k' };
+    expect(parseRecord(JSON.parse(JSON.stringify(record)))).toEqual(record);
+  });
+
+  it.each([null, 'x', {}, { comments: {}, replies: [1] }, { comments: { a: 1 }, replies: [] }])(
+    'drops one it cannot read: %j',
+    (stored) => expect(parseRecord(stored)).toBeUndefined(),
+  );
+
+  it('keeps the comments of one whose edit it cannot read', () => {
+    expect(parseRecord({ comments: { a: 'h' }, replies: [], edit: { after: 3 }, at: 'x' })).toEqual(
+      {
+        comments: { a: 'h' },
+        replies: [],
+      },
+    );
+  });
+});
+
+describe('wording', () => {
+  it.each([
+    [{ comments: 1, files: 1, edits: false }, 'Copied 1 comment. Now paste into your agent.'],
+    [
+      { comments: 2, files: 1, edits: true },
+      'Copied 2 comments and your edits. Now paste into your agent.',
+    ],
+    [
+      { comments: 5, files: 2, edits: false },
+      'Copied 5 comments in 2 files. Now paste into your agent.',
+    ],
+    [
+      { comments: 5, files: 2, edits: true },
+      'Copied 5 comments in 2 files and your edits. Now paste into your agent.',
+    ],
+    [
+      { comments: 0, files: 1, edits: true },
+      'Copied a note about your edits. Now paste into your agent.',
+    ],
+  ])('says what was copied: %j', (copied, message) => {
+    expect(copiedMessage(copied)).toBe(message);
+  });
+
+  it('names the day only when it was not today', () => {
+    const at = new Date(2026, 11, 27, 14, 14).getTime();
+    const time = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    expect(formatGivenAt(at, new Date(2026, 11, 27, 23, 59).getTime())).toBe(`at ${time}`);
+    expect(formatGivenAt(at, new Date(2026, 11, 28, 0, 1).getTime())).toMatch(/27.* at /);
+  });
+});

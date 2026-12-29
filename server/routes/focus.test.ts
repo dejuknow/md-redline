@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises';
-import { statSync } from 'fs';
+import { readFileSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createAppFull } from '../index';
@@ -12,7 +12,7 @@ import {
   setVerdict,
   transformCommentMarkers,
 } from '../../src/lib/comment-parser';
-import { computeUserRepliedLast, isCommentSent } from '../../src/lib/answered-comments';
+import { computeUserRepliedLast, isCommentSent, replyKey } from '../../src/lib/answered-comments';
 import { ReviewSessionStore, type AskResult, type PersistedStoreState } from '../review-sessions';
 import type { MdComment, Verdict } from '../../src/types';
 
@@ -1372,6 +1372,23 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       expect(result.comments).toEqual([]);
       const session = reviewSessions.getSession(sessionId)!;
       expect(session.sentCommentIds).not.toContain('c_at');
+    });
+
+    it('records the answers it sent, and not the decision left for later', async () => {
+      const { send, askId, expected, reviewSessions, sessionId, filePath, commentIds } =
+        await withComments();
+      expect((await send({ askId, expected })).status).toBe(200);
+      const sent = reviewSessions.getSession(sessionId)!.sentReplyIds;
+      const lastReplyKey = (id: string) => {
+        const c = parseComments(readFileSync(filePath, 'utf8')).comments.find((c) => c.id === id)!;
+        return c.replies?.length ? replyKey(c.replies.at(-1)!) : null;
+      };
+      // Q1 was decided, Q2 is a Discuss, Q3 had no answer to send.
+      expect(sent).toContain(lastReplyKey(commentIds[0]));
+      expect(sent).toContain(lastReplyKey(commentIds[1]));
+      expect(lastReplyKey(commentIds[2])).toBeNull();
+      expect(sent).toContain(lastReplyKey('c_at'));
+      expect(sent).toHaveLength(3);
     });
 
     it('ordinary Send no longer offers a carried comment', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addReply, insertComment, resolveComment } from '../src/lib/comment-parser';
-import { mergeReaderEdit, textRevOf } from './reader-edits';
+import { textRevOf } from './reader-edits';
 
 const DOC = '# Plan\n\nShip in Q2.\n\n- one\n- two\n';
 
@@ -36,31 +36,5 @@ describe('textRevOf', () => {
     const fence = (m: string) => `${DOC}\n\`\`\`\n${m}\n\`\`\`\n`;
     const marker = '<!-- @comment{"id":"c1","anchor":"x","text":"t","author":"a"} -->';
     expect(textRevOf(fence(marker))).not.toBe(textRevOf(fence('')));
-  });
-});
-
-describe('mergeReaderEdit', () => {
-  it('keeps the first starting point across saves', () => {
-    const first = mergeReaderEdit(undefined, 'A', 'B');
-    expect(mergeReaderEdit(first, 'B', 'C')).toEqual({ before: 'A', after: 'C' });
-  });
-
-  it('drops an edit the reader undid', () => {
-    expect(mergeReaderEdit({ before: 'A', after: 'B' }, 'B', 'A')).toBeUndefined();
-  });
-
-  it('still reports going back to the old text over an agent change in between', () => {
-    // A -> B by the reader, B -> C by the agent, C -> A by the reader: the
-    // agent last wrote C, so A is news to it.
-    expect(mergeReaderEdit({ before: 'A', after: 'B' }, 'C', 'A')).toEqual({
-      before: null,
-      after: 'A',
-    });
-  });
-
-  it('reports a file the reader put back, whatever it holds later', () => {
-    const restored = mergeReaderEdit(undefined, null, 'A');
-    expect(restored).toEqual({ before: null, after: 'A' });
-    expect(mergeReaderEdit(restored, 'A', 'B')).toEqual({ before: null, after: 'B' });
   });
 });

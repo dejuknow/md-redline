@@ -163,7 +163,15 @@ export interface BuildAddressCommentsPromptOptions {
    * a sessionId it does not have.
    */
   askSessionId?: string;
+  /**
+   * Files among `filePaths` whose text the reader edited themselves, for a
+   * handoff by clipboard. A review tells its agent on its own (`editedNote`
+   * in server/mcp-stdio/handler.ts).
+   */
+  editedFiles?: readonly string[];
 }
+
+const codeList = (paths: readonly string[]) => paths.map((p) => `\`${p}\``).join(', ');
 
 export function buildAddressCommentsPrompt({
   filePaths,
@@ -171,6 +179,7 @@ export function buildAddressCommentsPrompt({
   enableResolve,
   commentIds,
   askSessionId,
+  editedFiles = [],
 }: BuildAddressCommentsPromptOptions): string {
   if (filePaths.length === 0) return '';
 
@@ -232,6 +241,16 @@ If a comment is ambiguous, or you encounter a planning fork while editing where 
 `
     : '';
 
+  const oneEdited = editedFiles.length === 1;
+  const editedSection =
+    editedFiles.length > 0
+      ? `## I also edited the text
+
+I changed the text of ${codeList(editedFiles)} directly, so the version you remember is out of date. Read ${oneEdited ? 'that file' : 'those files'} again before you change ${oneEdited ? 'it' : 'them'}, and keep my edits unless one of the comments asks you to change them.
+
+`
+      : '';
+
   // Focus decks (mdr_critique) put decision markers in the file. One that still
   // carries a `decision` object belongs to the reader's deck, whether or not
   // the reader has picked a verdict, so it is never part of this review. After
@@ -261,7 +280,7 @@ ${IDENTIFY_SECTION}
 
 ${ORIGINAL_SECTION}
 
-## What to do
+${editedSection}## What to do
 ${scopeInstruction ? `\n${scopeInstruction}\n` : ''}
 1. ${isSingle ? `Read ${filePaths[0]}` : 'For each file listed above,'} ${scopedIds ? 'find the `<!-- @comment{...} -->` markers with the IDs listed above' : 'find all `<!-- @comment{...} -->` markers'}
 2. For each comment, read the \`text\` field and address the feedback by editing the document or answering the question. ${settledRule} ${decisionRule}
@@ -275,6 +294,34 @@ After you are done, give me a brief summary:
 - How many comments you addressed${isSingle ? '' : ' (grouped by file)'}
 - For each one, whether you ${enableResolve ? 'resolved it' : 'removed its marker'} (document edit) or left it open with a reply (question/discussion)
 - Any comments you left in place and why`;
+}
+
+/**
+ * What Hand off copies when the reader has only edited the text: nothing to
+ * address, but the agent's next edit would otherwise start from its old copy.
+ * `commentsGiven` says the files hold open comments from an earlier handoff,
+ * which the app cannot tell were ever pasted.
+ */
+export function buildEditedFilesPrompt({
+  filePaths,
+  commentsGiven = false,
+}: {
+  filePaths: readonly string[];
+  commentsGiven?: boolean;
+}): string {
+  const one = filePaths.length === 1;
+  return `I edited the text of ${codeList(filePaths)} directly, so the version you remember is out of date.
+
+1. Read ${one ? 'the file' : 'each file'} again now, before you change or rely on ${one ? 'it' : 'them'}.
+2. Keep my edits. Do not undo or reword them unless I ask you to.
+3. Leave every \`<!-- @comment{...} -->\` marker as it is. Those are review comments, not part of this note.
+4. If my edits leave something else out of date (another section, or work you based on the old text), tell me what, and wait for my answer before you change it.
+
+Then tell me in a few lines what follows from my edits, if anything.${
+    commentsGiven
+      ? '\n\nMy open review comments were handed to you earlier, and this note does not change them. If you never got them, tell me and I will copy them again.'
+      : ''
+  }`;
 }
 
 /**

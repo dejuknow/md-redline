@@ -736,9 +736,7 @@ test.describe('Multiple comment drafts', () => {
     await expect(handoff).toBeEnabled({ timeout: 10_000 });
     await handoff.click();
     await expect(
-      page.getByText(
-        'Copied agent instructions for 1 file. Now tracking changes. 1 draft not included.',
-      ),
+      page.getByText('Copied 1 comment. Now paste into your agent. 1 draft not included.'),
     ).toBeVisible();
     // The draft stays a draft.
     await expect(draftCard(page, 'Not ready for the agent')).toBeVisible();

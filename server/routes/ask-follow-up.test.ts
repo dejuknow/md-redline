@@ -17,6 +17,7 @@ import {
 import { ReviewSessionStore, type AskResult, type PersistedStoreState } from '../review-sessions';
 import type { MdComment } from '../../src/types';
 import { selectAgentAsks } from '../../src/lib/agent-asks';
+import { replyKey } from '../../src/lib/answered-comments';
 
 // Seams around the server's file write: `before` can hold a write (and with
 // it the file lock), `after` acts between an ask's write and its registration.
@@ -305,6 +306,21 @@ describe('mdr_ask on an existing thread (commentId)', () => {
       'Fine, ship it',
     ]);
     expect(after.expectsReply).toBeUndefined();
+  });
+
+  it('an answer counts as sent, so Hand off does not offer it again', async () => {
+    const s = await sentDeck();
+    expect((await s.askOn(s.discussId)).status).toBe(201);
+    const keyOf = async () => replyKey((await s.marker(s.discussId))!.replies!.at(-1)!);
+    await s.save(
+      addReply(await readFile(s.filePath, 'utf8'), s.discussId, 'Fine, ship it', 'Dennis'),
+    );
+    expect(s.reviewSessions.getSession(s.sessionId)!.sentReplyIds).toContain(await keyOf());
+    // Only what was delivered: a later thought on the thread is still to send.
+    await s.save(
+      addReply(await readFile(s.filePath, 'utf8'), s.discussId, 'On reflection, no', 'Dennis'),
+    );
+    expect(s.reviewSessions.getSession(s.sessionId)!.sentReplyIds).not.toContain(await keyOf());
   });
 
   it('an answer through a save hands the thread back to its prior owner', async () => {
