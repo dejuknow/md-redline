@@ -131,6 +131,9 @@ function unsentCommentIds(
 // offered again for the same reply text.
 const NO_COMMIT = () => {};
 
+/** How long Cancel review waits for saves before it goes ahead without them. */
+const CANCEL_SAVE_WAIT_MS = 2_000;
+
 function replyKeysFor(ids: string[], userRepliedLast: ReadonlyMap<string, string>): string[] {
   return ids.flatMap((id) => userRepliedLast.get(id) ?? []);
 }
@@ -437,8 +440,18 @@ export function ReviewBanner({
 
   const handleCancel = useCallback(
     async (s: ReviewSession) => {
+      if (sendingRef.current.has(s.id)) return;
+      sendingRef.current.add(s.id);
       setBusyId(s.id);
       try {
+        // Edits just typed still count, but this never refuses: it is the way
+        // out of a review whose files can't be saved.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          prepareSend?.(s.filePaths),
+          new Promise((resolve) => (timer = setTimeout(resolve, CANCEL_SAVE_WAIT_MS))),
+        ]);
+        clearTimeout(timer);
         let res: Response;
         try {
           res = await fetch(`/api/review-sessions/${s.id}/abort`, {
@@ -460,10 +473,11 @@ export function ReviewBanner({
         showToast?.('Review cancelled', 'info');
         onResolved();
       } finally {
+        sendingRef.current.delete(s.id);
         setBusyId(null);
       }
     },
-    [onResolved, showToast],
+    [prepareSend, onResolved, showToast],
   );
 
   if (sessions.length === 0) {

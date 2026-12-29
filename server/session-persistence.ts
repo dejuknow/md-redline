@@ -262,6 +262,7 @@ function isCarriedComment(value: unknown): boolean {
 
 function isAskResult(value: unknown): value is AskResult {
   if (!isRecord(value)) return false;
+  if (value.editedFiles !== undefined && !isStringArray(value.editedFiles)) return false;
   if (value.status === 'reply') {
     return (
       typeof value.totalQuestions === 'number' &&

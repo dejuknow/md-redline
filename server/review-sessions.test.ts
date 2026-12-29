@@ -2829,6 +2829,43 @@ describe("the reader's own edits", () => {
     expect(store.getEditedFiles(id)).toEqual([]);
   });
 
+  it('an answered question tells the agent; undoing the edit after that is news', async () => {
+    const id = open('agent');
+    store.recordAgentComments(id, 1);
+    const ask = () =>
+      store.addAsk(id, [{ commentId: 'q1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' }]);
+    const first = ask();
+    store.recordReaderEdit('/tmp/a.md', 'Q2\n', 'Q3\n');
+    store.resolveReplies(id, first.askId, [{ commentId: 'q1', text: 'yes' }]);
+    expect(await first.waiter).toMatchObject({ status: 'reply', editedFiles: ['/tmp/a.md'] });
+    // A re-poll of the same answer says the same.
+    expect(store.getSettledAsk(id, first.askId)).toMatchObject({ editedFiles: ['/tmp/a.md'] });
+
+    const second = ask();
+    store.resolveReplies(id, second.askId, [{ commentId: 'q1', text: 'yes' }]);
+    expect(await second.waiter).not.toHaveProperty('editedFiles');
+
+    store.recordReaderEdit('/tmp/a.md', 'Q3\n', 'Q2\n');
+    store.setSessionDone(id);
+    expect(store.getEditedFiles(id)).toEqual(['/tmp/a.md']);
+  });
+
+  it("an unanswered question names them and leaves them for the review's end", async () => {
+    const id = open('agent');
+    store.recordAgentComments(id, 1);
+    const { waiter } = store.addAsk(id, [
+      { commentId: 'q1', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' },
+    ]);
+    store.recordReaderEdit('/tmp/a.md', 'Q2\n', 'Q3\n');
+    store.setSessionDone(id);
+    expect(await waiter).toEqual({
+      status: 'no_reply',
+      reason: 'done_without_reply',
+      editedFiles: ['/tmp/a.md'],
+    });
+    expect(store.getEditedFiles(id)).toEqual(['/tmp/a.md']);
+  });
+
   it('a cancelled review still names them', async () => {
     const id = open();
     store.recordReaderEdit('/tmp/a.md', 'one\n', 'two\n');

@@ -287,6 +287,41 @@ describe('ReviewBanner', () => {
     expect(commit).not.toHaveBeenCalled();
   });
 
+  it('Cancel review waits for saves, but cancels even when one failed or hangs', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) } as Response);
+    const cancelWith = async (prepareSend: () => Promise<(() => void) | null>) => {
+      const onResolved = vi.fn();
+      const { unmount } = render(
+        <ReviewBanner
+          sessions={[session]}
+          commentCounts={allSentCounts}
+          prepareSend={prepareSend}
+          onResolved={onResolved}
+          commentIdsByFile={oneUnsentIds}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel review' }));
+      return { onResolved, unmount };
+    };
+
+    let saved!: (commit: null) => void;
+    const failing = await cancelWith(() => new Promise((resolve) => (saved = resolve)));
+    expect(fetchMock).not.toHaveBeenCalled();
+    await act(async () => saved(null));
+    await waitFor(() => expect(failing.onResolved).toHaveBeenCalled());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    failing.unmount();
+
+    vi.useFakeTimers();
+    try {
+      const hanging = await cancelWith(() => new Promise(() => {}));
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(hanging.onResolved).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('Finish review with nothing to send stays open when a save failed', async () => {
     const onResolved = vi.fn();
     const prepareSend = vi.fn(() => Promise.resolve(null));

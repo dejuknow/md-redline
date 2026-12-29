@@ -177,14 +177,16 @@ export type DecidedResult = {
   comments?: CarriedComment[];
 };
 
-export type AskResult =
+/** `editedFiles` as on ReviewResult. */
+export type AskResult = (
   | {
       status: 'reply';
       replies: Array<{ questionIndex: number; text: string }>;
       totalQuestions: number;
     }
   | DecidedResult
-  | { status: 'no_reply'; reason: AskNoReplyReason };
+  | { status: 'no_reply'; reason: AskNoReplyReason }
+) & { editedFiles?: string[] };
 
 /**
  * What a deck send commits to, stored on the ask (and saved) before the file
@@ -385,8 +387,8 @@ interface InternalSession extends Omit<ReviewSession, 'lastAgentActivityAt' | 'h
   /** The files the session was created with, before any addFiles (#117). */
   originalFilePaths: string[];
   /**
-   * The reader's own changes to the files' text, by path, that no batch has
-   * told the agent about yet. See recordReaderEdit.
+   * The reader's own changes to the files' text, by path, that no batch or
+   * answered ask has told the agent about yet. See recordReaderEdit.
    */
   readerEdits: Map<string, ReaderEdit>;
   resolver: (result: ReviewResult) => void;
@@ -791,7 +793,21 @@ export class ReviewSessionStore {
     this.onChange?.();
   }
 
-  /** Files whose text the reader changed and no batch has carried, in the session's order. */
+  /**
+   * An ask's result with the files the reader edited. An answer sends the
+   * agent back to work on them, so it counts as telling it, as a batch does:
+   * what the reader changes next, even back again, is news. An ask that ended
+   * without one leaves the record for the review's own end to name.
+   */
+  private withEditedFiles(sessionId: string, result: AskResult): AskResult {
+    const s = this.sessions.get(sessionId);
+    if (!s) return result;
+    const named = { ...result, ...this.editedFilesField(s) };
+    if (result.status !== 'no_reply') s.readerEdits.clear();
+    return named;
+  }
+
+  /** Files whose text the reader changed and the agent has not heard of, in the session's order. */
   getEditedFiles(id: string): string[] {
     const s = this.sessions.get(id);
     return s ? this.editedFilesOf(s) : [];
@@ -1376,8 +1392,9 @@ export class ReviewSessionStore {
     // Every way an ask ends (reply, release, session abort) goes through this
     // resolver, so the result is kept here for a poll that arrives after it.
     const resolver = (result: AskResult) => {
-      this.rememberSettledAsk(askId, sessionId, result);
-      settle(result);
+      const named = this.withEditedFiles(sessionId, result);
+      this.rememberSettledAsk(askId, sessionId, named);
+      settle(named);
     };
     this.pendingAsks.set(askId, {
       askId,
@@ -2329,8 +2346,9 @@ export class ReviewSessionStore {
       // Mirrors addAsk's resolver: every way an ask ends still needs to land
       // in settledAsks so a poll that arrives after it is answered.
       const resolver = (result: AskResult) => {
-        this.rememberSettledAsk(ask.askId, ask.sessionId, result);
-        settle(result);
+        const named = this.withEditedFiles(ask.sessionId, result);
+        this.rememberSettledAsk(ask.askId, ask.sessionId, named);
+        settle(named);
       };
       this.pendingAsks.set(ask.askId, {
         askId: ask.askId,
