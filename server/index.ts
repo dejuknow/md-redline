@@ -1372,9 +1372,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
                     throw err;
                   }
                   const rev = revOf(bytes);
-                  // Already this text: nothing changed, or this is a retry after
-                  // a rename that landed, and `replaced` keeps what that one read.
-                  if (rev === writtenRev) return;
+                  // Already this text, so this save changes nothing. On a retry
+                  // someone else wrote it while the rename bounced (one that
+                  // landed never gets back here), so it is no edit of the reader's.
+                  if (rev === writtenRev) {
+                    replaced = undefined;
+                    return;
+                  }
                   if (!expectAbsent && rev === expectedRev) {
                     replaced = bytes.toString('utf-8');
                     return;

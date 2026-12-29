@@ -131,6 +131,11 @@ function unsentCommentIds(
 // offered again for the same reply text.
 const NO_COMMIT = () => {};
 
+/** One click's hold on a session's sends (see `claimsRef`). */
+interface Claim {
+  waitingForSaves: boolean;
+}
+
 /** How long Cancel review waits for saves before it goes ahead without them. */
 const CANCEL_SAVE_WAIT_MS = 2_000;
 
@@ -189,6 +194,8 @@ export function ReviewBanner({
   onShownChange,
 }: ReviewBannerProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  // The review whose send is still waiting for saves, with nothing posted yet.
+  const [savingId, setSavingId] = useState<string | null>(null);
   // The review the header shows in its row. While the row is held (see
   // `pickHeaderSessions`) it stays there, so a click never lands on another
   // review's button that took its place.
@@ -242,8 +249,35 @@ export function ReviewBanner({
   // Sessions with a send in flight, claimed synchronously at the click,
   // before any await: a second click landing while the first waits on a save
   // must not post the same batch. Keyed by session, so another review's
-  // buttons keep working meanwhile.
-  const sendingRef = useRef(new Set<string>());
+  // buttons keep working meanwhile. Cancel can take the claim over from a send
+  // still waiting for saves (`waitForSaves`), so each send only acts on, and
+  // releases, a claim that is still its own.
+  const claimsRef = useRef(new Map<string, Claim>());
+  const claim = useCallback((id: string): Claim => {
+    const own: Claim = { waitingForSaves: false };
+    claimsRef.current.set(id, own);
+    setBusyId(id);
+    return own;
+  }, []);
+  const release = useCallback((id: string, own: Claim) => {
+    if (claimsRef.current.get(id) !== own) return;
+    claimsRef.current.delete(id);
+    setBusyId(null);
+  }, []);
+  /** `prepareSend` for a claimed send: null when it refused, or Cancel took over. */
+  const waitForSaves = useCallback(
+    async (s: ReviewSession, own: Claim): Promise<(() => void) | null> => {
+      if (!prepareSend) return NO_COMMIT;
+      own.waitingForSaves = true;
+      setSavingId(s.id);
+      const commit = await prepareSend(s.filePaths);
+      own.waitingForSaves = false;
+      if (claimsRef.current.get(s.id) !== own) return null;
+      setSavingId(null);
+      return commit;
+    },
+    [prepareSend],
+  );
   // `stayingOpen` is false for Send & finish: the session closes with that
   // send, so the prompt must not offer mdr_ask on it.
   const buildPromptForSession = useCallback(
@@ -267,12 +301,11 @@ export function ReviewBanner({
   const handleSendBatch = useCallback(
     async (s: ReviewSession) => {
       const unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
-      if (unsentIds.length === 0 || sendingRef.current.has(s.id)) return;
-      sendingRef.current.add(s.id);
+      if (unsentIds.length === 0 || claimsRef.current.has(s.id)) return;
+      const own = claim(s.id);
       const replyKeys = replyKeysFor(unsentIds, userRepliedLast);
-      setBusyId(s.id);
       try {
-        const commit = prepareSend ? await prepareSend(s.filePaths) : NO_COMMIT;
+        const commit = await waitForSaves(s, own);
         if (!commit) return;
         const prompt = buildPromptForSession(s, unsentIds, true);
         // Pass per-file commentCounts so the server can rebuild an accurate
@@ -317,13 +350,14 @@ export function ReviewBanner({
           );
         }
       } finally {
-        sendingRef.current.delete(s.id);
-        setBusyId(null);
+        release(s.id, own);
       }
     },
     [
       buildPromptForSession,
-      prepareSend,
+      claim,
+      release,
+      waitForSaves,
       commentIdsByFile,
       userRepliedLast,
       optimisticSent,
@@ -337,13 +371,12 @@ export function ReviewBanner({
   const handleSendAndFinish = useCallback(
     async (s: ReviewSession) => {
       const unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
-      if (sendingRef.current.has(s.id)) return;
-      sendingRef.current.add(s.id);
-      setBusyId(s.id);
+      if (claimsRef.current.has(s.id)) return;
+      const own = claim(s.id);
       try {
         // With nothing to send too: the reader may have edited the text, and
         // the agent goes back to work on these files either way.
-        const commit = prepareSend ? await prepareSend(s.filePaths) : NO_COMMIT;
+        const commit = await waitForSaves(s, own);
         if (!commit) return;
         const replyKeys = replyKeysFor(unsentIds, userRepliedLast);
         // A batch queued behind a busy agent is delivered with the finish, so
@@ -387,13 +420,14 @@ export function ReviewBanner({
         showToast?.('Review finished and sent to agent', 'success');
         onResolved();
       } finally {
-        sendingRef.current.delete(s.id);
-        setBusyId(null);
+        release(s.id, own);
       }
     },
     [
       buildPromptForSession,
-      prepareSend,
+      claim,
+      release,
+      waitForSaves,
       commentIdsByFile,
       commentCounts,
       userRepliedLast,
@@ -407,12 +441,11 @@ export function ReviewBanner({
 
   const handleDone = useCallback(
     async (s: ReviewSession) => {
-      if (sendingRef.current.has(s.id)) return;
-      sendingRef.current.add(s.id);
-      setBusyId(s.id);
+      if (claimsRef.current.has(s.id)) return;
+      const own = claim(s.id);
       try {
         // Replies, verdicts and edits reach the agent through the file.
-        if (prepareSend && !(await prepareSend(s.filePaths))) return;
+        if (!(await waitForSaves(s, own))) return;
         let res: Response;
         try {
           res = await fetch(`/api/review-sessions/${s.id}/agent-done`, {
@@ -431,18 +464,19 @@ export function ReviewBanner({
         }
         onResolved();
       } finally {
-        sendingRef.current.delete(s.id);
-        setBusyId(null);
+        release(s.id, own);
       }
     },
-    [prepareSend, onResolved, showToast],
+    [claim, release, waitForSaves, onResolved, showToast],
   );
 
   const handleCancel = useCallback(
     async (s: ReviewSession) => {
-      if (sendingRef.current.has(s.id)) return;
-      sendingRef.current.add(s.id);
-      setBusyId(s.id);
+      const held = claimsRef.current.get(s.id);
+      if (held && !held.waitingForSaves) return;
+      // A send still waiting for saves gives way, and posts nothing.
+      const own = claim(s.id);
+      setSavingId(null);
       try {
         // Edits just typed still count, but this never refuses: it is the way
         // out of a review whose files can't be saved.
@@ -473,11 +507,10 @@ export function ReviewBanner({
         showToast?.('Review cancelled', 'info');
         onResolved();
       } finally {
-        sendingRef.current.delete(s.id);
-        setBusyId(null);
+        release(s.id, own);
       }
     },
-    [prepareSend, onResolved, showToast],
+    [claim, release, prepareSend, onResolved, showToast],
   );
 
   if (sessions.length === 0) {
@@ -580,7 +613,7 @@ export function ReviewBanner({
         quiet={{
           label: 'Cancel review',
           onClick: () => void handleCancel(s),
-          disabled: busyId === s.id,
+          disabled: busyId === s.id && savingId !== s.id,
         }}
         secondary={{
           label: !ready

@@ -2878,6 +2878,30 @@ describe("the reader's own edits", () => {
     });
   });
 
+  it('a review that ends because the page went away names them', async () => {
+    vi.useFakeTimers();
+    try {
+      store.startSweep(10_000);
+      const id = open();
+      const result = store.waitForSession(id);
+      store.recordReaderEdit('/tmp/a.md', 'one\n', 'two\n');
+      vi.advanceTimersByTime(31 * 60_000);
+      expect(await result).toEqual({
+        status: 'aborted',
+        reason: 'browser_disconnected',
+        editedFiles: ['/tmp/a.md'],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('names the file saved, not one whose name differs only in case', () => {
+    const id = open('user', ['/tmp/Plan.md', '/tmp/plan.md']);
+    store.recordReaderEdit('/tmp/plan.md', 'one\n', 'two\n');
+    expect(store.getEditedFiles(id)).toEqual(['/tmp/plan.md']);
+  });
+
   it("an agent's review keeps them after End review, for a poll that comes late", () => {
     const id = open('agent');
     store.recordReaderEdit('/tmp/a.md', 'one\n', 'two\n');

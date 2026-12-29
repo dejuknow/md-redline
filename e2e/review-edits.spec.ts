@@ -60,12 +60,34 @@ test('Finish review right after typing saves the edit and names the file to the 
   request,
 }) => {
   const id = await openReview(request, PLAN);
+  // The save is held until the test lets it go, so the order is certain.
+  let letSaveGo!: () => void;
+  const held = new Promise<void>((resolve) => (letSaveGo = resolve));
+  let saves = 0;
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() === 'PUT') {
+      saves++;
+      await held;
+    }
+    await route.fallback();
+  });
+  let finishes = 0;
+  page.on('request', (r) => {
+    if (r.url().endsWith(`/${id}/finish`)) finishes++;
+  });
   await editPlan(page, id, ' Then rest.');
   const waiting = request.get(`/api/review-sessions/${id}/wait?timeout=20`);
-  // No pause: the keystrokes are still waiting out their debounce.
-  await banner(page).getByRole('button', { name: 'Finish review' }).click();
+  const finish = banner(page).getByRole('button', { name: 'Finish review' });
+  await finish.click();
+
+  await expect.poll(() => saves).toBeGreaterThan(0);
+  await expect(finish).toBeDisabled();
+  await expect(banner(page).getByRole('button', { name: 'Cancel review' })).toBeEnabled();
+  expect(finishes).toBe(0);
+  letSaveGo();
 
   expect(await (await waiting).json()).toEqual({ status: 'done', editedFiles: [PLAN] });
+  expect(finishes).toBe(1);
   expect(readFileSync(PLAN, 'utf-8')).toContain('Ship in Q2. Then rest.');
 });
 

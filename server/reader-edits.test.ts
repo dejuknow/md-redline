@@ -19,6 +19,14 @@ describe('textRevOf', () => {
     expect(textRevOf(DOC.replace('Ship', `${marker}\nShip`))).toBe(textRevOf(DOC));
   });
 
+  it('is the same when a comment had to end the last line to get one of its own', () => {
+    const stub = '---\nname: stub\n---';
+    const commented = insertComment(stub, 'stub', 'Flesh this out', 'Dana');
+    expect(commented.startsWith(`${stub}\n`)).toBe(true);
+    expect(textRevOf(commented)).toBe(textRevOf(stub));
+    expect(textRevOf(`${stub}\nMore\n`)).not.toBe(textRevOf(stub));
+  });
+
   it('ignores line endings but not words', () => {
     expect(textRevOf(DOC.replace(/\n/g, '\r\n'))).toBe(textRevOf(DOC));
     expect(textRevOf(DOC.replace('Q2', 'Q3'))).not.toBe(textRevOf(DOC));

@@ -13,8 +13,8 @@ export interface UseHandoffParams {
   rawMarkdownRef: RefObject<string | undefined>;
   tabs: ReadonlyArray<{ filePath: string; rawMarkdown: string }>;
   getSaveState: (path: string) => SaveState;
-  /** Settles once every write queued so far has finished. */
-  whenSaved: () => Promise<void>;
+  /** Settles once every write queued so far on these files has finished. */
+  whenSaved: (filePaths: readonly string[]) => Promise<void>;
   /**
    * Resolves true when the prompt reached the clipboard. With `ready`, the
    * write starts at once and copies only if `ready` resolves true.
@@ -60,7 +60,8 @@ export function useHandoff({
       // Edit mode's last keystrokes wait out a debounce before their save is
       // queued; sent now, they are part of what the agent reads.
       flushPendingEdits?.();
-      if (filePaths.some((path) => getSaveState(path) === 'saving')) await whenSaved();
+      // Only these files' writes: another tab's stalled save is no reason to wait.
+      if (filePaths.some((path) => getSaveState(path) === 'saving')) await whenSaved(filePaths);
       // Only a failure refuses. A write queued after the wait began is an edit
       // made after the click, not part of what is being handed off.
       const failed = filePaths.find((path) => getSaveState(path) === 'failed');

@@ -778,7 +778,11 @@ export class ReviewSessionStore {
     const key = fileLockKey(filePath, process.platform);
     const covering = [...this.sessions.values()].flatMap((s) => {
       if (s.status !== 'open') return [];
-      const path = s.filePaths.find((p) => fileLockKey(p, process.platform) === key);
+      // The exact path first: a case-sensitive volume can hold two files whose
+      // names differ only in case, and one review can cover both.
+      const path = s.filePaths.includes(filePath)
+        ? filePath
+        : s.filePaths.find((p) => fileLockKey(p, process.platform) === key);
       return path === undefined ? [] : [{ s, path }];
     });
     if (covering.length === 0) return;
@@ -1999,23 +2003,7 @@ export class ReviewSessionStore {
             )
           )
             continue;
-          const aborted = this.abortAsks(id, 'browser_disconnected');
-          s.status = 'aborted';
-          s.terminalAt = new Date(now);
-          const result: ReviewResult = { status: 'aborted', reason: 'browser_disconnected' };
-          s.terminalResult = result;
-          s.resolver(result);
-          // Same as the explicit abort() path: wake any parked mdr_wait so
-          // the agent doesn't hang waiting for a Done that will never come.
-          this.markDoneWaiterResolved(s, 'browser_disconnected');
-          if (aborted.length > 0 && this.onSessionAborted) {
-            try {
-              this.onSessionAborted(id, aborted);
-            } catch {
-              /* swallow */
-            }
-          }
-          this.onChange?.();
+          this.abort(id, 'browser_disconnected');
         } else if (
           s.waitingForAgent &&
           s.waitingForAgentSince &&

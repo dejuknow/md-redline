@@ -322,6 +322,45 @@ describe('ReviewBanner', () => {
     }
   });
 
+  it('Cancel review takes over from a Finish still waiting for saves', async () => {
+    let answerAbort!: (res: Response) => void;
+    fetchMock.mockImplementation(() => new Promise((resolve) => (answerAbort = resolve)));
+    const onResolved = vi.fn();
+    const waits: ((commit: (() => void) | null) => void)[] = [];
+    const prepareSend = vi.fn(
+      () => new Promise<(() => void) | null>((resolve) => waits.push(resolve)),
+    );
+    render(
+      <ReviewBanner
+        sessions={[session]}
+        commentCounts={allSentCounts}
+        prepareSend={prepareSend}
+        onResolved={onResolved}
+        commentIdsByFile={new Map(session.filePaths.map((p) => [p, []]))}
+      />,
+    );
+    const cancel = screen.getByRole('button', { name: 'Cancel review' });
+    const finish = screen.getByRole('button', { name: /finish review/i });
+    fireEvent.click(finish);
+    expect(finish).toBeDisabled();
+    expect(cancel).toBeEnabled();
+    fireEvent.click(cancel);
+    expect(cancel).toBeDisabled();
+
+    // The save lands: only the cancel goes out, and the finish it replaced
+    // does not free the buttons while that is still on its way.
+    await act(async () => waits.forEach((settle) => settle(() => {})));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/abort$/);
+    expect(cancel).toBeDisabled();
+    expect(finish).toBeDisabled();
+
+    await act(async () => answerAbort({ ok: true, json: async () => ({ ok: true }) } as Response));
+    expect(onResolved).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(cancel).toBeEnabled();
+  });
+
   it('Finish review with nothing to send stays open when a save failed', async () => {
     const onResolved = vi.fn();
     const prepareSend = vi.fn(() => Promise.resolve(null));

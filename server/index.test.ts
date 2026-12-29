@@ -8245,9 +8245,11 @@ describe("the reader's own edits reach the agent", () => {
       body: JSON.stringify(payload),
     });
   const save = async (content: string, extra: Record<string, unknown> = {}) => {
-    const rev = createHash('sha256')
-      .update(await readFile(file()).catch(() => ''))
-      .digest('hex');
+    const rev =
+      extra.expectedRev ??
+      createHash('sha256')
+        .update(await readFile(file()).catch(() => ''))
+        .digest('hex');
     const { response } = await requestJson(app, '/api/file', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
@@ -8287,6 +8289,34 @@ describe("the reader's own edits reach the agent", () => {
     const marker = '<!-- @comment{"id":"c1","anchor":"Q2","text":"t","author":"a"} -->';
     await save(BASE.replace('Q2', `${marker}Q2`));
     await writeFile(file(), BASE.replace('Q2', 'Q4'), 'utf-8');
+    await post(`/api/review-sessions/${id}/finish`, { commentCounts: {} });
+    expect(await answer(`${id}/wait`)).toEqual({ status: 'done' });
+  });
+
+  it('does not credit the reader with text someone else wrote while the save bounced', async () => {
+    const id = await review('user');
+    const next = BASE.replace('Q2', 'Q3');
+    const path = await realpath(file());
+    const expectedRev = createHash('sha256').update(BASE).digest('hex');
+    // The version check reads BASE, the other writer lands `next`, the first
+    // rename bounces, and the second check finds `next` already there.
+    readRaceGate.mode = 'replace-after-read';
+    readRaceGate.versions = [{ content: next, mtimeMs: Date.now() }];
+    readRaceGate.target = path;
+    saveFault.code = 'EBUSY';
+    saveFault.attempts = 0;
+    saveFault.target = path;
+    saveFault.failuresLeft = 1;
+    try {
+      await save(next, { expectedRev });
+      expect(saveFault.attempts).toBe(2);
+      expect(readRaceGate.versions).toEqual([]);
+    } finally {
+      saveFault.failuresLeft = 0;
+      saveFault.target = null;
+      readRaceGate.target = null;
+      readRaceGate.versions = [];
+    }
     await post(`/api/review-sessions/${id}/finish`, { commentCounts: {} });
     expect(await answer(`${id}/wait`)).toEqual({ status: 'done' });
   });

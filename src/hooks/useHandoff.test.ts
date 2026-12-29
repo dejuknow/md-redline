@@ -251,6 +251,21 @@ describe('useHandoff', () => {
       );
     });
 
+    it('waits only for the named files, not for a save stuck in another tab', async () => {
+      const saving = savingB();
+      const { params, result } = setup(saving.overrides);
+
+      let ready: boolean | undefined;
+      await act(async () => {
+        ready = await result.current.ensureSaved(['/a.md']);
+      });
+      expect(ready).toBe(true);
+      expect(params.whenSaved).not.toHaveBeenCalled();
+
+      act(() => void result.current.ensureSaved(['/a.md', '/b.md']));
+      expect(params.whenSaved).toHaveBeenCalledWith(['/a.md', '/b.md']);
+    });
+
     it('ignores a save problem in a file that is not being handed off', async () => {
       const { params, result } = setup({
         getSaveState: (path) => (path === '/b.md' ? 'failed' : 'saved'),

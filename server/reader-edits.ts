@@ -16,7 +16,11 @@ export interface ReaderEdit {
   after: string;
 }
 
-/** Names a file's text without its comment markers, and whatever its line endings. */
+/**
+ * Names a file's text without its comment markers, whatever its line endings
+ * and whether or not its last line ends in one: a comment on a file that is
+ * only frontmatter has to add that newline to get a line of its own.
+ */
 export function textRevOf(raw: string): string {
   let text = '';
   let from = 0;
@@ -25,7 +29,7 @@ export function textRevOf(raw: string): string {
     from = range.end;
   }
   text += raw.slice(from);
-  return revOf(text.replace(/\r\n/g, '\n'));
+  return revOf(text.replace(/\r\n/g, '\n').replace(/\n$/, ''));
 }
 
 /**
