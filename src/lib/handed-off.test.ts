@@ -82,6 +82,18 @@ describe('what counts as given', () => {
     expect(isGiven(recordGiven(both, { comments: [first] }, AT), first)).toBe(true);
   });
 
+  // The reader said thanks and resolved it, and no Send took that.
+  it('has nothing to hear about a reply that stayed behind', () => {
+    const thanks = reply('r2', 'Thanks', false);
+    const over = comment('a', { replies: [reply('r1', 'Done', true), thanks], status: 'resolved' });
+    const record = recordGiven(undefined, { comments: [comment('a')], byReview: true }, AT);
+    expect(isGiven(record, over)).toBe(false);
+    expect(isSendNews(record, over, went())).toBe(false);
+    expect(isSendNews(record, over, went(replyKey(thanks)))).toBe(true);
+    // That it was a review that sent it still is, when Hand off had copied it.
+    expect(isSendNews(given(comment('a')), over, went())).toBe(true);
+  });
+
   it("knows an agent's thread by the reader's reply on it", () => {
     const thread = (text: string) =>
       comment('q', { author: 'Claude', agentInitiated: true, replies: [reply('r1', text, false)] });

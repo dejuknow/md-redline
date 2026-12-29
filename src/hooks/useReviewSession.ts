@@ -128,8 +128,9 @@ export function useReviewSession(openFilePaths: readonly string[]) {
   // in says how things were before it.
   const askedRef = useRef(0);
   const takenRef = useRef(0);
+  // Refreshes that wait for an answer: any asked for at or after `asked` will do.
+  const waitingRef = useRef<{ asked: number; heard: () => void }[]>([]);
 
-  /** Resolves once the answer is in the list, or could not be had. */
   const fetchSessions = useCallback(async () => {
     const asked = ++askedRef.current;
     try {
@@ -144,12 +145,29 @@ export function useReviewSession(openFilePaths: readonly string[]) {
       // don't re-run and blow away in-progress text selections mid-drag.
       setSessions((prev) => (sessionsEqual(prev, open) ? prev : open));
       setLoaded(true);
+      const waiting = waitingRef.current;
+      waitingRef.current = waiting.filter((w) => w.asked > asked);
+      for (const w of waiting) if (w.asked <= asked) w.heard();
     } catch {
       /* ignore — next poll will retry */
     } finally {
       setFetched(true);
     }
   }, []);
+
+  /**
+   * Resolves once the list is as of now or later. When the server can't be
+   * reached that is a later poll: until then the page has not heard what a send
+   * did, and must not offer it again.
+   */
+  const refresh = useCallback(
+    () =>
+      new Promise<void>((heard) => {
+        waitingRef.current.push({ asked: askedRef.current + 1, heard });
+        void fetchSessions();
+      }),
+    [fetchSessions],
+  );
 
   // Poll for sessions
   useEffect(() => {
@@ -229,7 +247,7 @@ export function useReviewSession(openFilePaths: readonly string[]) {
     };
   }, [shownIdsKey, fetchSessions]);
 
-  return { sessions, shownSessions, refresh: fetchSessions, fetched, loaded };
+  return { sessions, shownSessions, refresh, fetched, loaded };
 }
 
 /**

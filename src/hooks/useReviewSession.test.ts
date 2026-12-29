@@ -457,6 +457,25 @@ describe('useReviewSession', () => {
     });
   });
 
+  // Until then what was just sent would read as not sent.
+  it('is done refreshing only once the server has answered', async () => {
+    const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+    await act(async () => {});
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/review-sessions') throw new Error('offline');
+      return { ok: true, json: async () => ({ ok: true }) };
+    });
+    let refreshed = false;
+    await act(async () => void result.current.refresh().then(() => (refreshed = true)));
+    expect(refreshed).toBe(false);
+
+    const sent = mkSession({ sentCommentIds: ['c1'] });
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ sessions: [sent] }) });
+    await act(async () => void vi.advanceTimersByTime(5_000));
+    expect(refreshed).toBe(true);
+    expect(result.current.sessions).toEqual([sent]);
+  });
+
   it('exposes session.origin from GET /api/review-sessions response', async () => {
     fetchMock.mockResolvedValue({
       ok: true,

@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
-import { sentInSession, toRevisit } from '../src/lib/answered-comments';
+import { nameWording, sentInSession, toRevisit } from '../src/lib/answered-comments';
 import type { CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
 import {
@@ -1321,12 +1321,22 @@ export class ReviewSessionStore {
     s.sentReplyIds = [...s.sentReplyIds.filter((k) => !keys.has(k)), ...keys];
   }
 
-  /** `toRevisit` for a batch about to go out. What only waits in the queue has not reached the agent. */
+  /**
+   * `toRevisit` for a batch about to go out. What only waits in the queue has
+   * not reached the agent; a comment waiting from a copy of its file can have,
+   * from the file itself.
+   */
   private revisitIn(s: InternalSession, commentIds: string[], replyIds: string[]): string[] {
     const queue = s.queuedBatch;
     const waiting = new Set(queue?.commentIds.filter((id) => !queue.revisitIds.includes(id)));
-    const reached = s.sentCommentIds.filter((id) => !waiting.has(id));
-    return toRevisit(commentIds, replyIds, sentInSession({ ...s, sentCommentIds: reached }));
+    const waitingKeys = new Set(queue?.replyIds);
+    const keys = s.sentReplyIds.filter((k) => !waitingKeys.has(k));
+    const reached = s.sentCommentIds.filter((id) => !waiting.has(id) || nameWording(keys, id));
+    return toRevisit(
+      commentIds,
+      replyIds,
+      sentInSession({ sentCommentIds: reached, sentReplyIds: keys }),
+    );
   }
 
   private noteGiven(

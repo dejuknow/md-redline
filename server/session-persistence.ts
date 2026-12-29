@@ -104,6 +104,9 @@ function isQueuedBatch(value: unknown): boolean {
   if (value === null) return true;
   if (!isRecord(value)) return false;
   if (!isStringArray(value.commentIds)) return false;
+  // Absent on a file saved before they were kept.
+  if (value.replyIds !== undefined && !isStringArray(value.replyIds)) return false;
+  if (value.revisitIds !== undefined && !isStringArray(value.revisitIds)) return false;
   if (!Array.isArray(value.commentCountsByPath)) return false;
   return value.commentCountsByPath.every(
     (entry) =>

@@ -85,10 +85,10 @@ import {
 import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import {
+  againKeysById,
   computeAnsweredCommentIds,
   isCommentSent,
   sentInSession,
-  standingKeys,
 } from './lib/answered-comments';
 import { CommentForm, type EditTools, type MarginSlotPosition } from './components/CommentForm';
 import { EMPTY_FORMAT_STATE, type BlockKind, type FormatCommand } from './editor/blockCommands';
@@ -3276,6 +3276,7 @@ export default function App() {
     const since = handoffHold.deckSinceByFile.get(file);
     if (since === undefined) return 0;
     const sent = handoffHold.reviews.filter((r) => r.filePaths.includes(file)).map((r) => r.sent);
+    const standing = commentStanding.get(file) ?? new Map<string, readonly string[]>();
     return comments.filter((c) => {
       if (c.agentInitiated === true || c.decision !== undefined || c.decided !== undefined) {
         return false;
@@ -3283,9 +3284,9 @@ export default function App() {
       if (getEffectiveStatus(c) !== 'open') return false;
       const at = Date.parse(c.timestamp);
       if (!Number.isFinite(at) || at < since) return false;
-      return !isCommentSent(c.id, sent, standingKeys([c], file));
+      return !isCommentSent(c.id, sent, standing);
     }).length;
-  }, [shownLiveDeck, activeFilePath, handoffHold, comments]);
+  }, [shownLiveDeck, activeFilePath, handoffHold, comments, commentStanding]);
   const shownAskIdRef = useRef<string | null>(null);
   shownAskIdRef.current = shownDeck?.askId ?? null;
 
@@ -3538,6 +3539,7 @@ export default function App() {
     if (!focusDeck) return { ok: false, error: 'that deck is no longer pending' };
     const { askId, filePath } = focusDeck;
     const expected = buildDeckExpected(focusDeck);
+    const again = againKeysById([...(commentStanding.get(filePath)?.values() ?? [])].flat());
     setSendingAskId(askId);
     try {
       // Marked as this window's own send before the request goes: the server
@@ -3546,6 +3548,7 @@ export default function App() {
       // clears the mark.
       const r = await sendFocusDeck(
         expected,
+        [...again.values()],
         () => flushSaves(filePath),
         () => {
           deckSentAtRef.current = Date.now();
@@ -3559,7 +3562,14 @@ export default function App() {
     } finally {
       setSendingAskId((prev) => (prev === askId ? null : prev));
     }
-  }, [focusDeck, buildDeckExpected, sendFocusDeck, flushSaves, refreshDecksAfterFailedSend]);
+  }, [
+    focusDeck,
+    buildDeckExpected,
+    commentStanding,
+    sendFocusDeck,
+    flushSaves,
+    refreshDecksAfterFailedSend,
+  ]);
 
   // The resumed deck's Copy. Bound at the click to the file, the deck's
   // members and the deck itself: the shown note is committed, every write of

@@ -164,8 +164,9 @@ export function givenMarks(
  * Whether the record has yet to hear that a review sent the comment as it
  * stands. One the reader reopened is news once the reopening went out, or a
  * reply of theirs since (`wentOut`, by key): the agent may have answered that
- * already. Without the wording a review sent (`wordingKnown`), one on record
- * with another is known too.
+ * already. A reply that did not go out, as the reader's last on a thread they
+ * then resolved, is none. Without the wording a review sent (`wordingKnown`),
+ * one on record with another is known too.
  */
 export function isSendNews(
   record: HandedOffRecord | undefined,
@@ -176,14 +177,15 @@ export function isSendNews(
   // One Hand off had copied before is on record, but not as sent.
   if (isGiven(record, c)) return !record?.sent?.includes(c.id);
   const given = record?.comments[c.id];
+  const replied = readerReplies(c).some(
+    (reply) => wentOut(reply) && !isLastGiven(record?.replies ?? [], reply),
+  );
   if (record && given === REOPENED) {
     const wish = record.again?.[c.id];
-    return (
-      (wish !== undefined && wentOut(againKey(c.id, wish))) ||
-      readerReplies(c).some((reply) => wentOut(reply) && !isLastGiven(record.replies, reply))
-    );
+    return replied || (wish !== undefined && wentOut(againKey(c.id, wish)));
   }
-  return wordingKnown || given === undefined || given === textHash(c);
+  if (record && given === textHash(c)) return replied || !record.sent?.includes(c.id);
+  return wordingKnown || given === undefined;
 }
 
 /** Whether a handoff of the file's text `raw` should say the reader edited it. */

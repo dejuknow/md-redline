@@ -54,11 +54,12 @@ const AGAIN_KEY = /^again~[0-9a-z]+~/;
 /** Which file a key is about: a copy of one holds the same comment and reply ids. */
 const fileTag = (file: string): string => `in~${hashText(file)}~`;
 const untagged = (key: string): string => key.replace(FILE_TAG, '');
+const tagOf = (key: string): string => FILE_TAG.exec(key)?.[0] ?? '';
 
 /** What a key is about: a comment's wording, its being looked at again, or one reply. */
 export function subjectOf(key: string): string {
   const bare = untagged(key);
-  const tag = key.slice(0, key.length - bare.length);
+  const tag = tagOf(key);
   return TEXT_KEY.test(bare) || AGAIN_KEY.test(bare)
     ? tag + bare.replace(/~[0-9a-z]+~/, '~~')
     : tag + bare.slice(0, bare.lastIndexOf('~'));
@@ -72,6 +73,16 @@ const textKey = (c: MdComment): string => `text~${hashText(c.text)}~${c.id}`;
  * again after the agent's answer, which is still the last word on it.
  */
 export const againKey = (id: string, wish: string): string => `again~${hashText(wish)}~${id}`;
+
+/** The `againKey`s among `keys`, which are all about one file, by comment id. */
+export function againKeysById(keys: readonly string[]): Map<string, string> {
+  const again = keys.map(untagged).filter((key) => AGAIN_KEY.test(key));
+  return new Map(again.map((key) => [key.replace(AGAIN_KEY, ''), key]));
+}
+
+/** Whether `keys` hold a wording of comment `id`, in any file. */
+export const nameWording = (keys: readonly string[], id: string): boolean =>
+  keys.map(untagged).some((key) => TEXT_KEY.test(key) && key.replace(TEXT_KEY, '') === id);
 
 /**
  * Open comments whose last reply is not an agent's, mapped to that reply's key
@@ -161,27 +172,36 @@ function newestSent(keys: ReadonlySet<string>): Newest {
 /**
  * The comments of a batch the agent has to look at although an answer of its
  * own may be the last word in the thread: the ones among `keys` the reader
- * reworded or reopened after it (`againKey`), and the ones it was sent
- * `before` from the same file. Those go out again only once something changed,
- * and an answer to what they said before can still land after the send.
+ * reworded or reopened after it (`againKey`), and the ones that changed since
+ * it was sent them `before` from the same file, as an answer to what they said
+ * then can still land after the send. One that stands as it last went out is
+ * left alone: a window that had not heard of that send sent it again.
  */
 export function toRevisit(ids: readonly string[], keys: readonly string[], before: Sent): string[] {
   const { last, filed } = newestSent(before.keys);
+  const isNew = (key: string) => last.get(subjectOf(key)) !== key;
   const revisit = new Set<string>();
   const worded = new Map<string, string[]>();
+  // The files a new reply is in. Its key does not say on which comment, so there
+  // any that went out before may be the one.
+  const repliedIn = new Set<string>();
   for (const key of keys) {
     const bare = untagged(key);
-    if (AGAIN_KEY.test(bare)) revisit.add(bare.replace(AGAIN_KEY, ''));
-    if (!TEXT_KEY.test(bare)) continue;
-    const id = bare.replace(TEXT_KEY, '');
-    worded.set(id, [...(worded.get(id) ?? []), key]);
+    if (TEXT_KEY.test(bare)) {
+      const id = bare.replace(TEXT_KEY, '');
+      worded.set(id, [...(worded.get(id) ?? []), key]);
+    } else if (isNew(key)) {
+      if (AGAIN_KEY.test(bare)) revisit.add(bare.replace(AGAIN_KEY, ''));
+      else repliedIn.add(tagOf(key));
+    }
   }
   for (const id of ids) {
     if (!before.commentIds.has(id)) continue;
     const texts = worded.get(id);
     // By its id alone when the batch or the record names no wording, and so no file.
     const byId = !texts || !texts.some((k) => filed.has(subjectOf(untagged(k))));
-    if (byId || texts.some((k) => last.has(subjectOf(k)))) revisit.add(id);
+    const changed = (k: string) => last.has(subjectOf(k)) && (isNew(k) || repliedIn.has(tagOf(k)));
+    if (byId || texts.some(changed)) revisit.add(id);
   }
   return [...revisit];
 }

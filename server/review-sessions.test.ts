@@ -7,7 +7,7 @@ import {
   ReviewSessionStore,
   type PersistedStoreState,
 } from './review-sessions';
-import { againKey } from '../src/lib/answered-comments';
+import { againKey, standingKeys } from '../src/lib/answered-comments';
 import { textKeyOf } from '../src/lib/reader-edits';
 
 describe('ReviewSessionStore', () => {
@@ -628,6 +628,36 @@ describe('ReviewSessionStore', () => {
       expect(last).toContain('IDs: `c2`, `c3`');
       expect(last).toContain('does not settle `c2`, though');
       expect(last).not.toContain('mdr_ask');
+    });
+
+    const at = (file: string, text: string) => {
+      const comment = { id: 'c1', anchor: 'x', text, author: 'Dana', timestamp: 't' };
+      return standingKeys([comment], file).get('c1')!;
+    };
+
+    it('leaves the prompt alone for comments another window sent just so', async () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      const send = async () => {
+        store.beginWaitPark(session.id);
+        const batch = store.waitForSession(session.id);
+        store.sendBatch(session.id, 'built by the page', ['c1'], at('/tmp/a.md', 'Cut this'));
+        return ((await batch) as { prompt: string }).prompt;
+      };
+      await send();
+      expect(await send()).toBe('built by the page');
+    });
+
+    it('knows which file of the review a waiting comment is from', async () => {
+      const filePaths = ['/tmp/a.md', '/tmp/copy.md'];
+      const session = store.createSession({ filePaths, enableResolve: false });
+      store.beginWaitPark(session.id);
+      store.waitForSession(session.id);
+      store.sendBatch(session.id, 'batch1', ['c1'], at('/tmp/a.md', 'Cut this'));
+      store.queueBatch(session.id, ['c1'], new Map(), at('/tmp/copy.md', 'Cut this'));
+      // Reworded where the agent has it, while the copy's still waits.
+      store.queueBatch(session.id, ['c1'], new Map(), at('/tmp/a.md', 'Shorten this'));
+      const batch = (await store.waitForSession(session.id)) as { prompt: string };
+      expect(batch.prompt).toContain('does not settle `c1`, though');
     });
 
     it('what it asks a fresh look at survives a restart', async () => {
