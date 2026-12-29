@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { removeDir } from './helpers/remove-dir';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Files must live inside the worktree so resolveAndValidate passes the
@@ -45,8 +46,8 @@ test.describe('Agent asks', () => {
     mkdirSync(TEMP_FIXTURE_DIR, { recursive: true });
   });
 
-  test.afterAll(() => {
-    rmSync(TEMP_FIXTURE_DIR, { recursive: true, force: true });
+  test.afterAll(async () => {
+    await removeDir(TEMP_FIXTURE_DIR);
   });
 
   test.beforeEach(async ({ request, baseURL }) => {
@@ -55,7 +56,7 @@ test.describe('Agent asks', () => {
 
   test.afterEach(async () => {
     if (fixtureDir) {
-      rmSync(fixtureDir, { recursive: true, force: true });
+      await removeDir(fixtureDir);
       fixtureDir = '';
     }
   });
@@ -180,7 +181,10 @@ test.describe('Agent asks', () => {
 
     // Answers go back through the file, so the row never offers a Send.
     const banner = page.getByTestId('review-banner');
-    await expect(banner).toContainText('Your turn. The agent asked you a question');
+    // The row hears of it on the next session poll (every 5s), the card at once.
+    await expect(banner).toContainText('Your turn. The agent asked you a question', {
+      timeout: 12_000,
+    });
     await expect(banner.getByRole('button', { name: 'Go to question' })).toBeVisible();
     await expect(banner.getByRole('button', { name: 'End review' })).toBeVisible();
     await expect(page.getByRole('button', { name: /send \d+ comment/i })).toHaveCount(0);
