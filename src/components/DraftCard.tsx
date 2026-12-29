@@ -1,4 +1,4 @@
-import { getAuthorColor } from '../hooks/useAuthor';
+import { useAuthorColor } from '../contexts/AuthorColorsContext';
 import type { DraftView } from '../hooks/useDraftSession';
 import { isMeaningfulDraftText } from '../lib/comment-drafts';
 
@@ -55,6 +55,7 @@ export function DraftCard({
   onCancelRetarget,
 }: DraftCardProps) {
   const { draft } = view;
+  const authorColor = useAuthorColor(draft.author);
   const needsNewText = view.stale !== null || draft.failed;
   const reason = postReason(view, maxLength);
   // Only a draft with no highlight to point at needs its passage spelled out.
@@ -85,7 +86,7 @@ export function DraftCard({
           <span aria-hidden>&middot;</span>
           <span
             className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
-            style={{ backgroundColor: getAuthorColor(draft.author).text }}
+            style={{ backgroundColor: authorColor }}
           />
           <span className="truncate">{draft.author}</span>
         </span>

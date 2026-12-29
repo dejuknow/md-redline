@@ -33,6 +33,7 @@ import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts
 import { commentLoss, isCommentOnlyChange, type CommentLoss } from './lib/comment-yield';
 import { remapSelection } from './lib/selection-remap';
 import { useCardDrafts } from './hooks/useCardDrafts';
+import { AuthorColorsProvider } from './contexts/AuthorColorsContext';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
 import { MAX_RECENT, useRecentFiles } from './hooks/useRecentFiles';
@@ -9656,5 +9657,13 @@ export default function App() {
   );
 
   // Every comment card, wherever it is drawn, reads its drafts from here.
-  return <CardDraftsContext.Provider value={cardDraftsApi}>{page}</CardDraftsContext.Provider>;
+  return (
+    <AuthorColorsProvider
+      filePath={activeFilePath}
+      comments={comments}
+      unposted={[...allDraftViews.map((v) => v.draft.author), author]}
+    >
+      <CardDraftsContext.Provider value={cardDraftsApi}>{page}</CardDraftsContext.Provider>
+    </AuthorColorsProvider>
+  );
 }

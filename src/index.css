@@ -692,6 +692,35 @@ body {
   --theme-scrollbar-track: #1e1e2e;
 }
 
+/* ========== Author colors ========== */
+/* The marks beside authors' names (src/lib/author-colors.ts). An author whose
+   color is taken gets the next one down, so neighbours here are easy to tell
+   apart. No red: crimson is for review actions. A new dark theme joins the
+   second rule; server/theme-contrast.test.ts checks every theme. */
+:root {
+  --author-0: #2563eb; /* blue */
+  --author-1: #5f6b80; /* slate */
+  --author-2: #1b8a3a; /* green */
+  --author-3: #bf6d00; /* amber */
+  --author-4: #9333ea; /* violet */
+  --author-5: #734425; /* brown */
+  --author-6: #0893a8; /* teal */
+  --author-7: #db2f86; /* pink */
+}
+[data-theme="dark"],
+[data-theme="nord"],
+[data-theme="rose-pine"],
+[data-theme="catppuccin"] {
+  --author-0: #69a2ff; /* blue */
+  --author-1: #c3cbd6; /* slate */
+  --author-2: #55cc6c; /* green */
+  --author-3: #ffc53d; /* amber */
+  --author-4: #bd8cff; /* violet */
+  --author-5: #d98f5c; /* brown */
+  --author-6: #35d6e0; /* teal */
+  --author-7: #ff74b5; /* pink */
+}
+
 /* ========== Scrollbar Styles ========== */
 * {
   scrollbar-color: var(--theme-scrollbar-thumb) var(--theme-scrollbar-track);

@@ -3075,9 +3075,9 @@ accent:
   `data-unread="true"`. The line names at most two authors and counts the rest
   ("3 replies from Claude, Dennis +1"); the author marks come from the same cap,
   so every mark belongs to a name on the line. A mark (`AuthorMark.tsx`) is a dot
-  for a person and a small robot for an agent, both in the color hashed from the
-  author's name, on comment bylines, reply bylines and this line. Shape carries the
-  role because two names can hash to the same color. Only mdr's stamps count
+  for a person and a small robot for an agent, both in the author's color
+  (see "Author colors"), on comment bylines, reply bylines and this line. Shape
+  carries the role and color only tells authors apart. Only mdr's stamps count
   (`agentInitiated` on a comment, `agent` on a reply), never the name, so an entry
   with no stamp shows the dot. The summary line has one mark per name, so it shows
   the robot only when every reply it counts under that name is stamped as an agent's. All three paths that take content
@@ -7120,6 +7120,17 @@ Tailwind exposes as `bg-frame` (`--color-frame`). `[data-app-root]` paints it an
 as rounded panels, with the tab strip on the frame itself. It is a step darker than the panels in light themes (default light
 `#ebebee`) and a step darker than the canvas in dark ones (default dark `#141416`). A new
 theme must set it: `server/theme-contrast.test.ts` (`inset frame`) checks every theme.
+
+**Author colors.** Eight colors mark authors, `--author-0` to `--author-7` in
+`index.css`: one set for light themes and one for dark, so a new dark theme must join the
+dark rule's selector list. `server/theme-contrast.test.ts` holds each at 3:1 on an
+open card, selected or not, in every theme (a resolved card is dimmed on purpose). `assignAuthorColors` (`src/lib/author-colors.ts`) gives
+them out per document: a name takes its usual color (a hash of the name), or the next free
+one when an author who wrote earlier has it. Order is by first timestamp. `AuthorColorsProvider`
+in App serves the active document's map and keeps each document's while the app is open, so
+neither a new author nor a deleted comment changes a color in use; reopening the app starts
+from the file again. Draft authors and the reader come last until they post. Past eight
+authors, colors repeat. `useAuthorColor` falls back to the usual color outside the provider.
 
 The Settings panel's Theme tab shows a miniature live page preview per theme
 (`ThemeSelector.tsx`, a dropdown built on the same previews, is not mounted anywhere) (`ThemePreview.tsx`: sheet

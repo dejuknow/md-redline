@@ -93,7 +93,7 @@ describe('parseComments', () => {
   it('drops replies missing the fields every render path assumes', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     // A hand-edit or a confused agent can leave a reply with no author. It
-    // used to reach getAuthorColor, which hashes it, and take down the app.
+    // used to reach usualAuthorColor, which hashes it, and take down the app.
     const raw =
       '<!-- @comment{"id":"c1","anchor":"hello","text":"why?","author":"Dennis","timestamp":"2024-01-01T00:00:00.000Z","replies":[{"id":"r1","text":"no author here"},{"id":"r2","text":"fine","author":"Claude","timestamp":"2024-01-01T00:00:00.000Z"}]} -->hello';
     const result = parseComments(raw);
