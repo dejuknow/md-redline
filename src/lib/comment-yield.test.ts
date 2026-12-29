@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addReply,
+  clearVerdict,
   editComment,
   editReply,
   insertComment,
@@ -258,6 +259,21 @@ describe('carryCommentWork', () => {
     const unsure = disk.replace('quite a while', 'days');
     expect(carryCommentWork(before, local, unsure)).toMatchObject({ dropped: 1, text: unsure });
   });
+
+  it('counts a move between copies with the same text around them, which nothing tells apart', () => {
+    const block = 'Every request must name the user who made it, in full.\n\n';
+    const doc = `# Plan\n\n${block}Second part.\n\n${block}The end.\n`;
+    const context = (raw: string) =>
+      change(raw, 'a', (c) => ({ ...c, contextBefore: 'name the ', contextAfter: ' who made' }));
+    const before = context(add(doc, 'a', 'user'));
+    const local = context(moveComment(before, 'a', 'user', doc.lastIndexOf('user')));
+    const disk = before.replace('The end.', 'The very end.');
+    expect(carryCommentWork(before, local, disk)).toMatchObject({
+      ...clean,
+      dropped: 1,
+      text: disk,
+    });
+  });
 });
 
 describe('carryCommentWork: a save that landed without the page hearing of it', () => {
@@ -275,6 +291,22 @@ describe('carryCommentWork: a save that landed without the page hearing of it', 
     // Left as it was made: what others did to it since stands.
     const resolved = resolveComment(disk, 'a');
     expect(carryCommentWork(base, withA, resolved)).toMatchObject({ ...clean, text: resolved });
+  });
+
+  it('leaves what someone else changed on it since where they put it', () => {
+    // Who changed what cannot be told from the difference, so the comment's
+    // place is the disk's: an agent that rewrote the words also re-anchors it.
+    const mine = change(withA, 'a', (c) => ({ ...c, contextBefore: 'x', contextAfter: 'y' }));
+    const theirs = change(mine.replace('first', 'opening'), 'a', (c) => {
+      const next = { ...c, anchor: 'opening' };
+      delete next.contextBefore;
+      delete next.contextAfter;
+      return next;
+    });
+    expect(carryCommentWork(base, mine, theirs)).toMatchObject({ ...clean, text: theirs });
+    const out = carryCommentWork(base, addReply(mine, 'a', 'And how?', 'Dennis'), theirs);
+    expect(out).toMatchObject(clean);
+    expect(get(out.text)).toMatchObject({ anchor: 'opening', replies: [{ text: 'And how?' }] });
   });
 
   it('takes a reply reworded since', () => {
@@ -300,6 +332,18 @@ describe('carryCommentWork: two people at one comment', () => {
       ['Not yet', undefined],
     ]);
     expect(carryCommentWork(asking, pick(1, ''), disk)).toMatchObject({ dropped: 1, text: disk });
+  });
+
+  it('takes an answer given in place of one taken back', () => {
+    const asking = change(withA, 'a', (c) => ({ ...c, expectsReply: true }));
+    const pick = (raw: string, n: number) =>
+      setVerdict(raw, 'a', { option: n, label: `Option ${n}` }, '', 'Dennis');
+    const answered = pick(asking, 0);
+    const out = carryCommentWork(answered, pick(clearVerdict(answered, 'a'), 1), byAgent(answered));
+    expect(out).toMatchObject(clean);
+    expect(get(out.text)?.replies?.map((r) => r.verdict)).toEqual([
+      { option: 1, label: 'Option 1' },
+    ]);
   });
 
   it('leaves a comment someone else moved where they put it', () => {

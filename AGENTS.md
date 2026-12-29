@@ -5265,8 +5265,10 @@ as the install (`onInstalled` of `takeDisk`), before anyone waiting on
 without the reader's reply. A reply's time and agent mark, which the app puts
 right by itself, never count as someone else's change. A comment missing from
 the base but there on the disk is one whose save landed without its answer:
-what the reader made of it since is merged against the disk's own copy. What
-cannot go back:
+the reader's words, answers, new replies and resolve go onto the disk's copy,
+and its place and anything else stay the disk's (the difference alone does not
+say who made it; one the reader deleted since is back for the same reason).
+What cannot go back:
 
 - a reply or an edit whose comment or reply is gone, or was reworded by
   someone else too, is kept aside like an unsent one (`keepUnsaved` in

@@ -53,7 +53,7 @@ export interface CarriedCommentWork {
 
 /** Set by the parser on every read, never written to the file. */
 const COMPUTED: ReadonlySet<string> = new Set(['cleanOffset', 'anchorStale', 'recoveredAnchor']);
-/** Where a comment sits: its move is made again apart (`moveAsBefore`). */
+/** Where a comment sits: its move is made again apart (`placeAsBefore`). */
 const PLACE: ReadonlySet<string> = new Set(['anchor', 'contextBefore', 'contextAfter']);
 /** Not merged field by field. */
 const HANDLED: ReadonlySet<string> = new Set([
@@ -123,13 +123,29 @@ function mergeFields<T extends object>(
 const place = (c: MdComment) => [c.anchor, c.contextBefore, c.contextAfter];
 
 /**
- * What `mine` was made from, for one the base does not have but the disk does.
- * The reader made it here, so the disk has an earlier state of it: its save
- * landed, and the answer was lost. What it has beside was added by others.
+ * What the reader's comment or reply was made from, for one the base does not
+ * have but the disk does: they made it here, its save landed, and the answer
+ * was lost. How it differs from the disk's copy does not say who changed it
+ * since, so only their own words and answer count as theirs. The rest, where
+ * it sits included, stays as the disk has it.
  */
-function earlierStateOf<T extends object>(mine: T, theirs: T): T {
-  return Object.fromEntries(Object.entries(theirs).filter(([key]) => key in mine)) as T;
-}
+const landedReply = (mine: CommentReply, theirs: CommentReply): CommentReply => ({
+  ...mine,
+  text: theirs.text,
+  verdict: theirs.verdict,
+});
+const landedComment = (mine: MdComment, theirs: MdComment): MdComment => ({
+  ...mine,
+  text: theirs.text,
+  // Not one the reader reopened: they left it as they made it.
+  ...(getEffectiveStatus(mine) === 'open'
+    ? {}
+    : { status: theirs.status, resolved: theirs.resolved }),
+  replies: theirs.replies?.flatMap((r) => {
+    const own = mine.replies?.find((x) => x.id === r.id);
+    return own ? [landedReply(own, r)] : [];
+  }),
+});
 
 /**
  * Makes the reader's unsaved comment work (`base` to `local`) again on `disk`,
@@ -165,27 +181,17 @@ export function carryCommentWork(
   const toPlace: MdComment[] = [];
   for (const [id, mine] of now) {
     const theirs = there.get(id);
-    let before = was.get(id);
-    if (!before && !theirs) {
+    const before = was.get(id) ?? (theirs && landedComment(mine, theirs));
+    if (!before) {
       if (hasDraft(id)) out.added.push(mine);
       else toPlace.push(mine);
       continue;
     }
-    if (!before) {
-      const replies = theirs!.replies?.flatMap((r) => {
-        const own = mine.replies?.find((x) => x.id === r.id);
-        return own ? [earlierStateOf(own, r)] : [];
-      });
-      before = { ...earlierStateOf(mine, theirs!), replies };
-      // Not one the reader reopened: they left it as they made it.
-      if (getEffectiveStatus(mine) === 'open') before.status = 'open';
-    }
     // To another copy of the same words, only the offset differs.
-    const moved =
-      mine.anchor !== before.anchor || (was.has(id) && mine.cleanOffset !== before.cleanOffset);
-    if (moved && theirs && !same(place(theirs), place(mine))) {
+    const moved = mine.anchor !== before.anchor || mine.cleanOffset !== before.cleanOffset;
+    if (moved && theirs) {
       if (same(place(theirs), place(before))) toPlace.push(mine);
-      else out.dropped++;
+      else if (!same(place(theirs), place(mine))) out.dropped++;
     }
     if (serializeComment(before) === serializeComment(mine)) continue;
     const next = mergeComment(before, mine, theirs, out);
@@ -271,6 +277,14 @@ function mergeComment(
   const replies = [...(theirs?.replies ?? [])];
   const had = new Map((before.replies ?? []).map((r) => [r.id, r]));
   const kept = new Set((mine.replies ?? []).map((r) => r.id));
+  // Deletes first: an answer taken back is not in the way of a new one.
+  for (const [id, old] of had) {
+    if (kept.has(id)) continue;
+    const at = replies.findIndex((r) => r.id === id);
+    if (at === -1) continue;
+    if (same(said(replies[at]), said(old))) replies.splice(at, 1);
+    else out.dropped++;
+  }
   (mine.replies ?? []).forEach((reply, i) => {
     const old = had.get(reply.id);
     if (old && same(old, reply)) return;
@@ -290,7 +304,7 @@ function mergeComment(
       if (words.text.trim() !== '') replies.push(words);
       return;
     }
-    const was = old ?? earlierStateOf(reply, replies[at]);
+    const was = old ?? landedReply(reply, replies[at]);
     const { next, clashes } = mergeFields(was, reply, replies[at], REPLY_STAMPS);
     if (clashes.includes('text')) strandReply(reply, old);
     else if (clashes.length > 0) out.dropped++;
@@ -305,13 +319,6 @@ function mergeComment(
   });
   // The rest is moot on a comment that is gone.
   if (!theirs) return null;
-  for (const [id, old] of had) {
-    if (kept.has(id)) continue;
-    const at = replies.findIndex((r) => r.id === id);
-    if (at === -1) continue;
-    if (same(said(replies[at]), said(old))) replies.splice(at, 1);
-    else out.dropped++;
-  }
 
   // The text's clash is stranded above. What else an answer or a sent decision
   // changes comes along here too: expectsReply, decided...
