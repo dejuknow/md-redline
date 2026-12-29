@@ -308,7 +308,7 @@ describe('CommentCard: compact mode', () => {
     expect(await screen.findByText('3 replies from Claude, Dennis +1')).toBeTruthy();
   });
 
-  it('renders one author dot per named author, never an unnamed one', async () => {
+  it('renders one author mark per named author, never an unnamed one', async () => {
     const stamp = new Date().toISOString();
     renderCard({
       comment: {
@@ -317,16 +317,16 @@ describe('CommentCard: compact mode', () => {
           { id: 'r1', text: 'a', author: 'Claude', timestamp: stamp },
           { id: 'r2', text: 'b', author: 'Dennis', timestamp: stamp },
           { id: 'r3', text: 'c', author: 'Bianca', timestamp: stamp },
-          { id: 'r4', text: 'd', author: 'Sam', timestamp: stamp },
+          { id: 'r4', text: 'd', author: 'Codex', timestamp: stamp, agent: true },
         ],
       },
       compact: true,
     });
     const summary = await screen.findByTestId('reply-summary');
     expect(summary.textContent).toContain('4 replies from Claude, Dennis +2');
-    // Two names on the line, so two dots. A dot for an author the reader
-    // can't see named is a colour with nothing to attach it to.
-    expect(summary.querySelectorAll('span[style*="background-color"]').length).toBe(2);
+    // Two names on the line, so two marks. A mark for an author the reader
+    // can't see named has nothing to attach to.
+    expect(summary.querySelectorAll('[data-author-mark]').length).toBe(2);
   });
 
   it('the summary tooltip counts the same replies the line does', async () => {
@@ -437,6 +437,69 @@ describe('CommentCard: compact mode', () => {
       editor: { mode: 'reply-compose', token: 1 },
     });
     expect(await screen.findByPlaceholderText('Write a reply...')).toBeTruthy();
+  });
+});
+
+describe('CommentCard: author marks', () => {
+  const stamp = new Date().toISOString();
+  const marks = () =>
+    [...document.querySelectorAll('[data-author-mark]')].map((el) =>
+      el.getAttribute('data-author-mark'),
+    );
+  const reply = (id: string, author: string, agent?: boolean) => ({
+    id,
+    text: id,
+    author,
+    timestamp: stamp,
+    ...(agent === undefined ? {} : { agent }),
+  });
+
+  it('marks agents with a robot and people with a dot, by stamp', async () => {
+    renderCard({
+      isActive: true,
+      comment: {
+        ...baseComment,
+        replies: [reply('r1', 'Codex', true), reply('r2', 'Dennis', false)],
+      },
+    });
+    await screen.findByText('Dennis', { exact: false });
+    expect(marks()).toEqual(['agent', 'agent', 'person']);
+    expect(screen.getAllByRole('img', { name: 'Agent' })).toHaveLength(2);
+  });
+
+  it('never guesses an agent from the name when the stamp is missing', async () => {
+    renderCard({
+      isActive: true,
+      comment: {
+        ...baseComment,
+        agentInitiated: undefined,
+        author: 'Dennis',
+        replies: [reply('r1', 'Claude')],
+      },
+    });
+    await screen.findByText('Claude', { exact: false });
+    expect(marks()).toEqual(['person', 'person']);
+  });
+
+  it('gives each name on the summary line its own mark', async () => {
+    renderCard({
+      compact: true,
+      comment: {
+        ...baseComment,
+        replies: [
+          reply('r1', 'Codex', true),
+          reply('r2', 'Codex', true),
+          // One of these has no stamp, so the open thread shows it with a dot.
+          reply('r3', 'Dennis'),
+          reply('r4', 'Dennis', true),
+        ],
+      },
+    });
+    const summary = await screen.findByTestId('reply-summary');
+    const own = [...summary.querySelectorAll('[data-author-mark]')];
+    expect(own.map((el) => el.getAttribute('data-author-mark'))).toEqual(['agent', 'person']);
+    // The line's words already name the authors.
+    expect(within(summary).queryByRole('img')).toBeNull();
   });
 });
 
