@@ -180,8 +180,9 @@ test('End anyway ends a review whose file will not save', async ({ page, request
   await banner(page).getByRole('button', { name: 'End review' }).click();
   await page.getByRole('button', { name: 'End anyway' }).click();
 
-  // The edit is not on disk, so the agent is told of none.
-  expect(await (await waiting).json()).toEqual({ status: 'done' });
+  // The edit is not on disk, so the agent is told of none, only that it may
+  // not have everything.
+  expect(await (await waiting).json()).toEqual({ status: 'done', leftUnsent: true });
   await expect(banner(page)).toBeHidden();
   expect(readFileSync(PLAN, 'utf-8')).toBe(PLAN_TEXT);
   // It is still in the page, not thrown away with the review.
