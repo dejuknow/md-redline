@@ -47,18 +47,22 @@ function hashText(text: unknown): string {
   return hash.toString(36);
 }
 
+const FILE_TAG = /^in~[0-9a-z]+~/;
 const TEXT_KEY = /^text~[0-9a-z]+~/;
 const AGAIN_KEY = /^again~[0-9a-z]+~/;
 
-/** What a key is about: a comment's wording, its being looked at again, or one reply. */
-export const subjectOf = (key: string): string =>
-  TEXT_KEY.test(key) || AGAIN_KEY.test(key)
-    ? key.replace(/~[0-9a-z]+~/, '~~')
-    : key.slice(0, key.lastIndexOf('~'));
+/** Which file a key is about: a copy of one holds the same comment and reply ids. */
+const fileTag = (file: string): string => `in~${hashText(file)}~`;
+const untagged = (key: string): string => key.replace(FILE_TAG, '');
 
-/** The newest of `keys` (oldest first) about each thing they are about. */
-const newestKeys = (keys: Iterable<string>): Map<string, string> =>
-  new Map([...keys].map((k) => [subjectOf(k), k]));
+/** What a key is about: a comment's wording, its being looked at again, or one reply. */
+export function subjectOf(key: string): string {
+  const bare = untagged(key);
+  const tag = key.slice(0, key.length - bare.length);
+  return TEXT_KEY.test(bare) || AGAIN_KEY.test(bare)
+    ? tag + bare.replace(/~[0-9a-z]+~/, '~~')
+    : tag + bare.slice(0, bare.lastIndexOf('~'));
+}
 
 /** Identifies a comment by its id and its wording, so a reworded one is new. */
 const textKey = (c: MdComment): string => `text~${hashText(c.text)}~${c.id}`;
@@ -69,10 +73,26 @@ const textKey = (c: MdComment): string => `text~${hashText(c.text)}~${c.id}`;
  */
 export const againKey = (id: string, wish: string): string => `again~${hashText(wish)}~${id}`;
 
-/** The comments among `keys` that the agent has to look at again (`againKey`). */
-export function revisitedIds(keys: Iterable<string>): string[] {
-  const ids = [...keys].filter((k) => AGAIN_KEY.test(k)).map((k) => k.replace(AGAIN_KEY, ''));
-  return [...new Set(ids)];
+/**
+ * The comments of a batch the agent has to look at although an answer of its
+ * own may be the last word in the thread: the ones among `keys` the reader
+ * reworded or reopened after it (`againKey`), and the ones it was sent
+ * `before`. Those go out again only once something changed, and an answer to
+ * what they said before can still land after the send.
+ */
+export function toRevisit(
+  ids: readonly string[],
+  keys: readonly string[],
+  before: readonly string[],
+): string[] {
+  const again = keys.map(untagged).filter((k) => AGAIN_KEY.test(k));
+  const known = new Set(before);
+  return [
+    ...new Set([
+      ...again.map((k) => k.replace(AGAIN_KEY, '')),
+      ...ids.filter((id) => known.has(id)),
+    ]),
+  ];
 }
 
 /**
@@ -104,27 +124,29 @@ export function computeUserRepliedLast(comments: readonly MdComment[]): Map<stri
 }
 
 /**
- * The keys that say how each comment stands: its wording, and the reviewer's
- * last word on its thread (a reply, or, with `revisit`, an `againKey`). A send
- * hands them over with the comment, and a sent comment is offered again once
- * one of them is new.
+ * The keys that say how each comment in `file` stands: its wording, and the
+ * reviewer's last word on its thread (a reply, or, with `revisit`, an
+ * `againKey`). A send hands them over with the comment, and a sent comment is
+ * offered again once one of them is new.
  */
 export function standingKeys(
   comments: readonly MdComment[],
+  file: string,
   revisit?: (c: MdComment) => string | null,
 ): Map<string, string[]> {
   const repliedLast = computeUserRepliedLast(comments);
+  const tag = fileTag(file);
   return new Map(
     comments.map((c) => {
       const last =
         repliedLast.get(c.id) ?? (getEffectiveStatus(c) === 'resolved' ? null : revisit?.(c));
-      return [c.id, last ? [textKey(c), last] : [textKey(c)]];
+      return [c.id, [textKey(c), ...(last ? [last] : [])].map((key) => tag + key)];
     }),
   );
 }
 
-/** What one review has sent, by the session's record or this tab's: comment
- *  ids, and the keys that went with them (`standingKeys`), oldest first. */
+/** What one review has sent: comment ids, and the keys that went with them
+ *  (`standingKeys`), oldest first. */
 export interface Sent {
   commentIds: ReadonlySet<string>;
   keys: ReadonlySet<string>;
@@ -137,48 +159,17 @@ export function sentInSession(s: {
   return { commentIds: new Set(s.sentCommentIds), keys: new Set(s.sentReplyIds) };
 }
 
-/**
- * Whether the review's record (`reported`) has caught up with what this tab
- * sent (`justSent`): from then on it is the one to go by, since another window
- * may send newer wordings.
- */
-export function hasCaughtUp(reported: Sent, justSent: Sent): boolean {
-  const newest = lastSent(reported.keys);
-  return (
-    [...justSent.commentIds].every((id) => reported.commentIds.has(id)) &&
-    [...newestKeys(justSent.keys)].every(([subject, key]) => newest.get(subject) === key)
-  );
-}
-
-/**
- * How the comments in several files stand, by id. Copies of a file hold the
- * same ids, and a send names a comment by its id alone: it goes out as every
- * copy has it.
- */
-export function standingAcross(
-  byFile: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>,
-  files: readonly string[],
-): Map<string, readonly string[]> {
-  const standing = new Map<string, readonly string[]>();
-  for (const file of new Set(files)) {
-    for (const [id, keys] of byFile.get(file) ?? []) {
-      standing.set(id, [...new Set([...(standing.get(id) ?? []), ...keys])]);
-    }
-  }
-  return standing;
-}
-
-const lastSentIn = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, string>>();
-/** `newestKeys` of one record, kept: every comment asks it on every render. */
-function lastSent(keys: ReadonlySet<string>): ReadonlyMap<string, string> {
-  let newest = lastSentIn.get(keys);
-  if (!newest) lastSentIn.set(keys, (newest = newestKeys(keys)));
+const newestIn = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, string>>();
+/** The key that went out last about each thing (`subjectOf`). */
+function newestSent(keys: ReadonlySet<string>): ReadonlyMap<string, string> {
+  let newest = newestIn.get(keys);
+  if (!newest) newestIn.set(keys, (newest = new Map([...keys].map((k) => [subjectOf(k), k]))));
   return newest;
 }
 
-/** Whether a review recorded the wording it sent the comment with. Earlier versions did not. */
-export const isWordingKnown = (id: string, sent: readonly Sent[]): boolean =>
-  sent.some(({ keys }) => lastSent(keys).has(subjectOf(`text~0~${id}`)));
+/** Whether a review recorded a wording for the comment that stands so (`standingKeys`). */
+export const isWordingKnown = (sent: Sent, standing: readonly string[] = []): boolean =>
+  standing.some((k) => TEXT_KEY.test(untagged(k)) && newestSent(sent.keys).has(subjectOf(k)));
 
 /**
  * Whether a comment has gone to the agent as it stands now (`standing`, see
@@ -186,46 +177,28 @@ export const isWordingKnown = (id: string, sent: readonly Sent[]): boolean =>
  * on, or marked to be looked at again counts as unsent until that goes out too,
  * which is what keeps the banner's Send and the card's "Sent" badge in
  * agreement. A wording or a reply has to be the last one that went out: put
- * back as it once was, it is news again. One sent before wordings were recorded
- * is judged without it.
+ * back as it once was, it is news again.
  */
 export function isCommentSent(
   id: string,
   sent: readonly Sent[],
   standing: ReadonlyMap<string, readonly string[]>,
 ): boolean {
-  const now = standing.get(id) ?? [];
-  // Copies of a file that differ went out together, so neither is the last.
-  const one = newestKeys(now).size === now.length;
-  return sent.some(
-    ({ commentIds, keys }) =>
+  return sent.some(({ commentIds, keys }) => {
+    const newest = newestSent(keys);
+    return (
       commentIds.has(id) &&
-      now.every((key) => {
-        const last = lastSent(keys).get(subjectOf(key));
-        if (last === undefined) return TEXT_KEY.test(key);
-        return one ? last === key : keys.has(key);
-      }),
-  );
-}
-
-/**
- * The ids the cards and highlights of `file` show as "Sent": every one a review
- * recorded or this tab just sent (`justSent`, by review), minus those that have
- * changed since (`isCommentSent`). A review of the file is asked the way its
- * Send asks, so the two agree.
- */
-export function shownAsSent(
-  file: string,
-  reviews: ReadonlyArray<Parameters<typeof sentInSession>[0] & { id: string; filePaths: string[] }>,
-  justSent: ReadonlyMap<string, Sent>,
-  standing: Parameters<typeof standingAcross>[0],
-): string[] {
-  const shown = reviews.flatMap((s) => {
-    const sent = [sentInSession(s), justSent.get(s.id) ?? []].flat();
-    const now = standingAcross(standing, s.filePaths.includes(file) ? s.filePaths : [file]);
-    return [...(standing.get(file)?.keys() ?? [])].filter((id) => isCommentSent(id, sent, now));
+      (standing.get(id) ?? []).every((key) => {
+        const last = newest.get(subjectOf(key));
+        if (last !== undefined) return last === key;
+        // Recorded by an earlier version, which named no file and no wording;
+        // or the file was not open here when the comment went out by its id.
+        const bare = untagged(key);
+        const older = newest.get(subjectOf(bare));
+        return older === undefined ? TEXT_KEY.test(bare) : older === bare;
+      })
+    );
   });
-  return [...new Set(shown)];
 }
 
 /**

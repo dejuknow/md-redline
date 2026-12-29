@@ -93,7 +93,7 @@ describe('sendableComments and handoffComments', () => {
 
     it('leaves out a comment an open review has sent', () => {
       const sent = comment({ id: 'sent' });
-      const hold = { sent: [{ commentIds: new Set(['sent']), keys: none }] };
+      const hold = { file: '/a.md', sent: [{ commentIds: new Set(['sent']), keys: none }] };
       expect(ids([mine, sent], hold)).toEqual(['mine']);
     });
 
@@ -102,13 +102,14 @@ describe('sendableComments and handoffComments', () => {
         id: 'replied',
         replies: [{ id: 'r1', text: 'one more thing', author: 'Dennis', timestamp: 'x' }],
       });
-      const hold = { sent: [{ commentIds: new Set(['replied']), keys: none }] };
+      const hold = { file: '/a.md', sent: [{ commentIds: new Set(['replied']), keys: none }] };
       expect(ids([repliedSince], hold)).toEqual(['replied']);
     });
 
     it('hands off a sent comment again once the reader wants it looked at again', () => {
       const [reopened, settled] = [comment({ id: 'reopened' }), comment({ id: 'settled' })];
       const hold = {
+        file: '/a.md',
         sent: [{ commentIds: new Set(['reopened', 'settled']), keys: none }],
         revisit: (c: MdComment) => (c.id === 'reopened' ? againKey(c.id, 'r1~x') : null),
       };
@@ -119,6 +120,7 @@ describe('sendableComments and handoffComments', () => {
       const before = comment({ id: 'before', timestamp: '2026-01-01T00:00:00.000Z' });
       const during = comment({ id: 'during', timestamp: '2026-01-02T00:00:00.000Z' });
       const hold = {
+        file: '/a.md',
         sent: [{ commentIds: none, keys: none }],
         deckSince: Date.parse('2026-01-01T12:00:00.000Z'),
       };
@@ -126,7 +128,7 @@ describe('sendableComments and handoffComments', () => {
     });
 
     it("keeps an agent's thread the reader answered, whatever the deck's time", () => {
-      const hold = { sent: [{ commentIds: none, keys: none }], deckSince: 0 };
+      const hold = { file: '/a.md', sent: [{ commentIds: none, keys: none }], deckSince: 0 };
       expect(ids([noteIAnswered], hold)).toEqual(['note-answered']);
     });
   });
@@ -335,15 +337,15 @@ describe('buildAddressCommentsPrompt: comments the reader changed after an answe
 
   it('names them as not settled, right after the rule that would skip them', () => {
     expect(build(['c1'])).toContain(
-      'add a new reply. That does not hold for `c1`: I reworded or reopened it after your answer, so it is not settled. Address it again as it reads now, and add a new reply.',
+      'add a new reply. An answer of yours does not settle `c1`, though: I reworded, reopened or replied on it since you first got it. Unless its marker has `"status":"resolved"`, address it again as it reads now, and add a new reply.',
     );
     expect(build(['c1', 'c3'])).toContain(
-      'That does not hold for `c1`, `c3`: I reworded or reopened them after your answer, so they are not settled. Address each one again as it reads now',
+      'An answer of yours does not settle `c1`, `c3`, though: I reworded, reopened or replied on them since you first got them. Unless its marker has `"status":"resolved"`, address each one again as it reads now',
     );
   });
 
   it('says nothing of it when there are none', () => {
-    expect(build([])).not.toContain('That does not hold');
+    expect(build([])).not.toContain('does not settle');
     expect(build([])).toBe(build(undefined));
   });
 });

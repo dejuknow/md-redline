@@ -1,14 +1,7 @@
 import { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { getPathBasename } from '../lib/path-utils';
 import { buildAddressCommentsPrompt } from '../lib/agent-prompts';
-import {
-  isCommentSent,
-  revisitedIds,
-  sentInSession,
-  standingAcross,
-  standingKeys,
-  type Sent,
-} from '../lib/answered-comments';
+import { isCommentSent, sentInSession, standingKeys, toRevisit } from '../lib/answered-comments';
 import { pickHeaderSessions } from '../lib/header-session';
 import { didntSaveMessage, type PreparedSend } from '../hooks/useHandoff';
 import type { ReviewSession } from '../hooks/useReviewSession';
@@ -44,17 +37,11 @@ interface ReviewBannerProps {
   /** The review ended; `ended` is it as it closed, with what the end delivered. */
   onResolved: (ended?: ReviewSession) => void;
   /**
-   * Called after a successful send (with or without the end) with the comment
-   * IDs and keys that went out. The parent records them and hands them back as
-   * `optimisticSent`, so what just went out reads as sent before the
-   * next session refresh reports it.
+   * Called after a send that leaves the review open, with the review as the
+   * server has it now. The parent puts it among `sessions` at once, so what just
+   * went out is not on offer until the next refresh reports it.
    */
-  onBatchSent?: (sessionId: string, sentIds: string[], sentKeys: string[]) => void;
-  /**
-   * What this tab has just sent, before a session refresh reports it, by
-   * session id: another review of the same file has not sent it.
-   */
-  optimisticSent?: ReadonlyMap<string, Sent>;
+  onBatchSent?: (session?: ReviewSession) => void;
   /** Optional toast callback for brief confirmation and error messages. */
   showToast?: ShowToast;
   /** Comment IDs grouped by file path. */
@@ -109,8 +96,8 @@ export interface ShownReview {
 
 type Standing = ReadonlyMap<string, readonly string[]>;
 type StandingByFile = ReadonlyMap<string, Standing>;
+const NO_KEYS: Standing = new Map();
 const NO_STANDING: StandingByFile = new Map();
-const NO_OPTIMISTIC: ReadonlyMap<string, Sent> = new Map();
 const NO_FILES: ReadonlySet<string> = new Set();
 
 // While a file of the session is opening, the count is not the last word, so
@@ -128,27 +115,24 @@ function unopenedFiles(s: ReviewSession, commentCounts: Map<string, number>): st
 // The session's comments that still need to go out. A comment is unsent until
 // it is sent; a sent one counts as unsent again only when it has changed since:
 // reworded, reopened, or with a reply from the reviewer that has not gone out.
-// Sent means the session reports it or this tab has just sent it: the session
-// lags the click by a refresh, and in that gap the same batch would otherwise
-// be offered again.
 // Judging by what changed rather than by "the agent has not answered yet" keeps
 // a comment from being offered again while the agent is still working on it.
 function unsentCommentIds(
   s: ReviewSession,
-  commentIdsByFile: Map<string, string[]>,
-  standing: Standing,
-  optimisticSent: ReadonlyMap<string, Sent>,
+  commentIdsByFile: ReadonlyMap<string, readonly string[]>,
+  standing: StandingByFile,
 ): string[] {
-  const justSent = optimisticSent.get(s.id);
-  const sent = [sentInSession(s), ...(justSent ? [justSent] : [])];
-  return s.filePaths
-    .flatMap((p) => commentIdsByFile.get(p) ?? [])
-    .filter((id) => !isCommentSent(id, sent, standing));
+  const sent = [sentInSession(s)];
+  return s.filePaths.flatMap((p) =>
+    (commentIdsByFile.get(p) ?? []).filter(
+      (id) => !isCommentSent(id, sent, standing.get(p) ?? NO_KEYS),
+    ),
+  );
 }
 
 const countComments = (n: number) => `${n} comment${n === 1 ? '' : 's'}`;
 
-const NOTHING_TO_PREPARE: PreparedSend = { unsaved: [], onDisk: [], commit: () => {} };
+const NOTHING_TO_PREPARE: PreparedSend = { unsaved: [], onDisk: new Map(), commit: () => {} };
 
 /** An end the reader has to confirm, since files of the review didn't save. */
 interface UnsavedEnd {
@@ -179,8 +163,10 @@ const endSaveWait = (endWithout: readonly string[]) =>
 
 // The keys a batch carries: how each comment in it stands. The server records
 // them (as `replyIds`) so a comment is not offered again as long as it stands so.
-function keysFor(ids: string[], standing: Standing): string[] {
-  return ids.flatMap((id) => standing.get(id) ?? []);
+// The prompt names it by its id alone, so it goes out as every file of the
+// review with that id has it: a copy of a file holds the same ones.
+function keysFor(s: ReviewSession, ids: string[], standing: StandingByFile): string[] {
+  return ids.flatMap((id) => s.filePaths.flatMap((p) => standing.get(p)?.get(id) ?? []));
 }
 
 // Per-file comment counts for a session's files, in the shape /batch and
@@ -229,7 +215,6 @@ export function ReviewBanner({
   prepareSend,
   onResolved,
   onBatchSent,
-  optimisticSent = NO_OPTIMISTIC,
   showToast,
   commentIdsByFile,
   commentStanding = NO_STANDING,
@@ -374,7 +359,7 @@ export function ReviewBanner({
         commentCounts,
         enableResolve: s.enableResolve,
         commentIds: ids,
-        revisitIds: revisitedIds(keys),
+        revisitIds: toRevisit(ids, keys, s.sentCommentIds),
         askSessionId: stayingOpen ? s.id : undefined,
       });
     },
@@ -383,12 +368,11 @@ export function ReviewBanner({
 
   const handleSendBatch = useCallback(
     async (s: ReviewSession) => {
-      const standing = standingAcross(commentStanding, s.filePaths);
-      const unsentIds = unsentCommentIds(s, commentIdsByFile, standing, optimisticSent);
+      const unsentIds = unsentCommentIds(s, commentIdsByFile, commentStanding);
       if (unsentIds.length === 0) return;
       const own = claim(s.id, false);
       if (!own) return;
-      const keys = keysFor(unsentIds, standing);
+      const keys = keysFor(s, unsentIds, commentStanding);
       try {
         const prepared = await waitForSaves(s, own);
         if (!prepared) return;
@@ -423,10 +407,10 @@ export function ReviewBanner({
           showToast?.(`Batch send failed: ${detail}`, 'error');
           return;
         }
-        const data = (await res.json()) as { ok: boolean; queued?: boolean };
+        const data = (await res.json()) as { queued?: boolean; session?: ReviewSession };
         prepared.commit(unsentIds, data.queued === true);
         onHandoffSuccess?.(s);
-        onBatchSent?.(s.id, unsentIds, keys);
+        onBatchSent?.(data.session);
         const sent = countComments(unsentIds.length);
         showToast?.(
           data.queued
@@ -445,7 +429,6 @@ export function ReviewBanner({
       waitForSaves,
       commentIdsByFile,
       commentStanding,
-      optimisticSent,
       commentCounts,
       onHandoffSuccess,
       onBatchSent,
@@ -459,9 +442,8 @@ export function ReviewBanner({
     async (s: ReviewSession, send: boolean, endWithout: readonly string[]) => {
       const own = claim(s.id, true);
       if (!own) return;
-      const shown = standingAcross(commentStanding, s.filePaths);
-      let unsentIds = unsentCommentIds(s, commentIdsByFile, shown, optimisticSent);
-      let standing: Standing = shown;
+      let unsentIds = unsentCommentIds(s, commentIdsByFile, commentStanding);
+      let standing = commentStanding;
       try {
         // With nothing to send too: the reader may have edited the text, and
         // the agent goes back to work on these files either way.
@@ -475,16 +457,20 @@ export function ReviewBanner({
           // The agent finds only what is on disk: a comment that never got
           // there stays unsent, and so does a reply on one it already has.
           // So is one reworded or reopened, unless the file with it did save.
-          standing = standingKeys(prepared.onDisk, (c) => {
-            const [text, last] = shown.get(c.id) ?? [];
-            const again = last !== undefined && revisitedIds([last]).length > 0;
-            return again && standingKeys([c]).get(c.id)?.[0] === text ? last : null;
-          });
-          const onDisk = new Set(prepared.onDisk.map((c) => c.id));
-          const found = new Map(
-            [...commentIdsByFile].map(([path, ids]) => [path, ids.filter((id) => onDisk.has(id))]),
-          );
-          unsentIds = unsentCommentIds(s, found, standing, optimisticSent);
+          const found = new Map<string, string[]>();
+          const onDisk = new Map<string, Standing>();
+          for (const [path, comments] of prepared.onDisk) {
+            const saved = !prepared.unsaved.includes(path);
+            const there = new Set(comments.map((c) => c.id));
+            found.set(
+              path,
+              (commentIdsByFile.get(path) ?? []).filter((id) => there.has(id)),
+            );
+            const shown = commentStanding.get(path);
+            onDisk.set(path, saved && shown ? shown : standingKeys(comments, path));
+          }
+          standing = onDisk;
+          unsentIds = unsentCommentIds(s, found, standing);
         }
         // A file that didn't save may be missing some, and one not open here
         // may hold some this page cannot see.
@@ -493,7 +479,7 @@ export function ReviewBanner({
           prepared.unsaved.length > 0 ||
           unopenedFiles(s, commentCounts).length > 0;
         if (!send) unsentIds = [];
-        const keys = keysFor(unsentIds, standing);
+        const keys = keysFor(s, unsentIds, standing);
         // A batch queued behind a busy agent is delivered with the finish, so
         // the server needs the counts to rebuild the prompt even when there
         // are no unsent ids of our own.
@@ -534,7 +520,6 @@ export function ReviewBanner({
           // so until it is done the comments stay on offer.
           prepared.commit(unsentIds, ended?.status !== 'done');
           onHandoffSuccess?.(s);
-          onBatchSent?.(s.id, unsentIds, keys);
         }
         showToast?.(
           unsentIds.length > 0
@@ -556,9 +541,7 @@ export function ReviewBanner({
       commentIdsByFile,
       commentCounts,
       commentStanding,
-      optimisticSent,
       onHandoffSuccess,
-      onBatchSent,
       onResolved,
       showToast,
     ],
@@ -624,14 +607,7 @@ export function ReviewBanner({
    * there is no Send: it reads the file for them when the review ends.
    */
   const unsentIn = (s: ReviewSession): number =>
-    s.origin === 'agent'
-      ? 0
-      : unsentCommentIds(
-          s,
-          commentIdsByFile,
-          standingAcross(commentStanding, s.filePaths),
-          optimisticSent,
-        ).length;
+    s.origin === 'agent' ? 0 : unsentCommentIds(s, commentIdsByFile, commentStanding).length;
   const leftoverOf = (s: ReviewSession) =>
     reviewLeftover(
       unsentIn(s),

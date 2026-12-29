@@ -25,7 +25,9 @@ const NO_LIVE_SESSIONS: ReadonlySet<string> = new Set();
  * Hand off leaves out so the agent does not get them twice.
  */
 export interface HandoffHold {
-  /** What each open review has sent. */
+  /** The file the comments are in. */
+  file: string;
+  /** What each open review of the file has sent. */
   sent: readonly Sent[];
   /** The `againKey` of a comment the reader wants looked at again (`revisitKey`). */
   revisit?: (c: MdComment) => string | null;
@@ -76,7 +78,7 @@ export function handoffComments(
   reviewer?: string,
   hold?: HandoffHold,
 ): MdComment[] {
-  const standing = hold ? standingKeys(comments, hold.revisit) : undefined;
+  const standing = hold ? standingKeys(comments, hold.file, hold.revisit) : undefined;
   return comments.filter((c) => {
     if (getEffectiveStatus(c) === 'resolved') return false;
     if (!c.agentInitiated) return !(hold && standing && isHeld(c, hold, standing));
@@ -170,11 +172,20 @@ export interface BuildAddressCommentsPromptOptions {
    * in server/mcp-stdio/handler.ts).
    */
   editedFiles?: readonly string[];
-  /** Comments among `commentIds` the reader reworded or reopened after the agent answered them. */
+  /** Comments among `commentIds` that no earlier answer of the agent's settles (`toRevisit`). */
   revisitIds?: readonly string[];
 }
 
 const codeList = (items: readonly string[]) => items.map((p) => `\`${p}\``).join(', ');
+
+/** What to do with comments an answer of the agent's own may seem to settle. */
+function revisitRule(ids: readonly string[]): string {
+  const one = ids.length === 1;
+  return (
+    `An answer of yours does not settle ${codeList(ids)}, though: I reworded, reopened or replied on ${one ? 'it' : 'them'} since you first got ${one ? 'it' : 'them'}. ` +
+    `Unless its marker has \`"status":"resolved"\`, address ${one ? 'it' : 'each one'} again as it reads now, and add a new reply.`
+  );
+}
 
 export function buildAddressCommentsPrompt({
   filePaths,
@@ -236,9 +247,7 @@ export function buildAddressCommentsPrompt({
     'a comment whose marker has `"status":"resolved"` is finished, even if my reply is the latest in its thread, ' +
     'and a comment that already carried a reply from you, with no later reply from me, was answered in an earlier round. ' +
     'If I replied after your last reply on an open comment, address my latest reply and add a new reply.' +
-    (revisitIds.length > 0
-      ? ` That does not hold for ${codeList(revisitIds)}: I reworded or reopened ${revisitIds.length === 1 ? 'it' : 'them'} after your answer, so ${revisitIds.length === 1 ? 'it is' : 'they are'} not settled. Address ${revisitIds.length === 1 ? 'it' : 'each one'} again as it reads now, and add a new reply.`
-      : '');
+    (revisitIds.length > 0 ? ` ${revisitRule(revisitIds)}` : '');
 
   const askSection = askSessionId
     ? `## Asking me a question

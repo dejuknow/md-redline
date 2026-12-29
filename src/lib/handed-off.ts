@@ -152,7 +152,7 @@ export function givenMarks(
 /**
  * Whether the record has yet to hear that a review sent the comment as it
  * stands. One the reader reopened that no answer of the agent's was on is
- * known: a review does not send it again for that. Without the wording a
+ * known, until they reply: a review does not send it again for that. Without the wording a
  * review sent (`wordingKnown`), one on record with another is known too.
  */
 export function isSendNews(
@@ -163,7 +163,12 @@ export function isSendNews(
   // One Hand off had copied before is on record, but not as sent.
   if (isGiven(record, c)) return !record?.sent?.includes(c.id);
   const given = record?.comments[c.id];
-  if (given === REOPENED) return revisitKey(record, c) !== null;
+  if (record && given === REOPENED) {
+    const reply = lastReaderReply(c);
+    return (
+      revisitKey(record, c) !== null || (reply !== null && !isLastGiven(record.replies, reply))
+    );
+  }
   return wordingKnown || given === undefined || given === textHash(c);
 }
 

@@ -1395,7 +1395,7 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       expect(sent).toContain(lastReplyKey(commentIds[0]));
       expect(sent).toContain(lastReplyKey(commentIds[1]));
       expect(lastReplyKey(commentIds[2])).toBeNull();
-      expect(sent).toContain(lastReplyKey('c_at'));
+      expect(sent.some((k) => k.endsWith(`~${lastReplyKey('c_at')}`))).toBe(true);
       // And how the carried comment reads.
       expect(sent).toHaveLength(4);
     });
@@ -1406,10 +1406,10 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       const session = reviewSessions.getSession(sessionId)!;
       const comments = parseComments(await readFile(filePath, 'utf8')).comments;
       const sent = [sentInSession(session)];
-      expect(isCommentSent('c_at', sent, standingKeys(comments))).toBe(true);
+      expect(isCommentSent('c_at', sent, standingKeys(comments, filePath))).toBe(true);
       // Reworded since, it is offered.
       const reworded = comments.map((c) => ({ ...c, text: `${c.text}, please` }));
-      expect(isCommentSent('c_at', sent, standingKeys(reworded))).toBe(false);
+      expect(isCommentSent('c_at', sent, standingKeys(reworded, filePath))).toBe(false);
     });
   });
 });

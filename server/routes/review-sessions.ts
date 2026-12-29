@@ -690,12 +690,12 @@ export function registerReviewSessionRoutes(
       console.log(
         `[review-session] batch queued for ${id} (${(body.commentIds as string[]).length} comments)`,
       );
-      return c.json({ ok: true, queued: true });
+      return c.json({ ok: true, queued: true, session: reviewSessions.getSession(id) });
     }
     console.log(
       `[review-session] batch sent for ${id} (${(body.commentIds as string[]).length} comments)`,
     );
-    return c.json({ ok: true });
+    return c.json({ ok: true, session: reviewSessions.getSession(id) });
   });
 
   app.post('/api/review-sessions/:id/finish', async (c) => {

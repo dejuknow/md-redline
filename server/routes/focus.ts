@@ -647,7 +647,7 @@ function carriedComments(
   if (otherOpen) return { comments: [], commentIds: [], keys: [] };
   const since = Date.parse(ask.createdAt);
   const sent = session ? [sentInSession(session)] : [];
-  const standing = standingKeys(comments);
+  const standing = standingKeys(comments, deckFile ?? '');
   const out: CarriedComment[] = [];
   const keys: string[] = [];
   for (const c of comments) {

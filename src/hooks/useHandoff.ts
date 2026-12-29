@@ -41,8 +41,8 @@ export interface UseHandoffParams {
 export interface PreparedSend {
   /** Files whose latest changes are not on disk, so the agent would miss them. */
   unsaved: readonly string[];
-  /** The files' comments as the agent will find them, on disk. */
-  onDisk: readonly MdComment[];
+  /** Each file's comments as the agent will find them, on disk. */
+  onDisk: ReadonlyMap<string, readonly MdComment[]>;
   /**
    * Run once comments went out: they are remembered as given, and the diff
    * reference moves to the text the agent has. Queued ones are not given yet:
@@ -210,7 +210,7 @@ export function useHandoff({
       }));
       return {
         unsaved: [...failed],
-        onDisk: readable.flatMap(({ comments }) => comments),
+        onDisk: new Map(readable.map(({ path, comments }) => [path, comments])),
         commit: (sentIds, queued = false) => {
           captureReferences(new Map([...atClick].filter(([path]) => !failed.has(path))), 'handoff');
           const sent = new Set(sentIds);

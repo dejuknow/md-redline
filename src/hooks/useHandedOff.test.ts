@@ -163,7 +163,7 @@ describe('useSentToHandedOff', () => {
   });
 
   it("does not take a comment's later wording for the one that was sent", () => {
-    const keys = standingKeys([comment('c1')]).get('c1');
+    const keys = standingKeys([comment('c1')], '/a.md').get('c1');
     const sent = [session({ sentCommentIds: ['c1'], sentReplyIds: keys })];
     const { result, rerender } = setup([comment('c1')], sent);
     const reworded = comment('c1', { text: 'reworded' });
@@ -263,7 +263,7 @@ describe('useSentToHandedOff', () => {
   it('goes by the wording that went out', () => {
     const [was, now] = [comment('c1'), comment('c1', { text: 'reworded' })];
     const sentAs = (c: MdComment) =>
-      session({ sentCommentIds: ['c1'], sentReplyIds: standingKeys([c]).get('c1') });
+      session({ sentCommentIds: ['c1'], sentReplyIds: standingKeys([c], '/a.md').get('c1') });
     // Reworded before the page heard it went out: the agent has the old one.
     const { result, rerender } = setup([now], [sentAs(was)]);
     expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
@@ -281,14 +281,51 @@ describe('useSentToHandedOff', () => {
     expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
   });
 
+  it('does not take the wording of one review for what another says it sent', () => {
+    const [was, now] = [comment('c1'), comment('c1', { text: 'reworded' })];
+    // One from before wordings were recorded, and a newer one with the comment
+    // still in its queue as it reads now.
+    const old = session({ sentCommentIds: ['c1'] });
+    const queued = session({
+      id: 'rev_2',
+      sentCommentIds: ['c1'],
+      sentReplyIds: standingKeys([now], '/a.md').get('c1'),
+      hasQueuedBatch: true,
+    });
+    const { result, rerender } = setup([was], [old]);
+    expect(isGiven(result.current.read('/a.md'), was)).toBe(true);
+    rerender({ comments: [now], sessions: [old, queued] });
+    expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
+    // Nor of a copy of the file, which holds the same ids.
+    const ofCopy = session({
+      id: 'rev_3',
+      filePaths: ['/a.md', '/copy.md'],
+      sentCommentIds: ['c1'],
+      sentReplyIds: [
+        ...standingKeys([was], '/a.md').get('c1')!,
+        ...standingKeys([now], '/copy.md').get('c1')!,
+      ],
+    });
+    rerender({ comments: [now], sessions: [ofCopy] });
+    expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
+  });
+
   it('counts a comment sent again after the reader reopened it', () => {
     const answered = comment('c1', { replies: [{ ...answer, author: 'Claude', agent: true }] });
     const sent = (keys?: string[]) => session({ sentCommentIds: ['c1'], sentReplyIds: keys });
-    const { result, rerender } = setup([answered], [sent(standingKeys([answered]).get('c1'))]);
+    const { result, rerender } = setup(
+      [answered],
+      [sent(standingKeys([answered], '/a.md').get('c1'))],
+    );
     act(() => result.current.noteReopened('/a.md', answered));
-    rerender({ comments: [answered], sessions: [sent(standingKeys([answered]).get('c1'))] });
+    rerender({
+      comments: [answered],
+      sessions: [sent(standingKeys([answered], '/a.md').get('c1'))],
+    });
     expect(isGiven(result.current.read('/a.md'), answered)).toBe(false);
-    const again = standingKeys([answered], (c) => revisitKey(result.current.read('/a.md'), c));
+    const again = standingKeys([answered], '/a.md', (c) =>
+      revisitKey(result.current.read('/a.md'), c),
+    );
     rerender({ comments: [answered], sessions: [sent(again.get('c1'))] });
     expect(isGiven(result.current.read('/a.md'), answered)).toBe(true);
   });

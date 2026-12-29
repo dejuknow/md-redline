@@ -86,12 +86,9 @@ import { TableOfContents } from './components/TableOfContents';
 import { CommentPopover } from './components/CommentPopover';
 import {
   computeAnsweredCommentIds,
-  hasCaughtUp,
   isCommentSent,
   sentInSession,
-  shownAsSent,
   standingKeys,
-  type Sent,
 } from './lib/answered-comments';
 import { CommentForm, type EditTools, type MarginSlotPosition } from './components/CommentForm';
 import { EMPTY_FORMAT_STATE, type BlockKind, type FormatCommand } from './editor/blockCommands';
@@ -2263,6 +2260,7 @@ export default function App() {
     sessions: reviewSessions,
     shownSessions: shownReviewSessions,
     refresh: refreshReviewSessions,
+    update: updateReviewSession,
     fetched: reviewSessionsFetched,
     loaded: reviewSessionsLoaded,
   } = useReviewSession(
@@ -2325,7 +2323,7 @@ export default function App() {
       if (!shared && Number.isFinite(at)) deckSinceByFile.set(deck.filePath, at);
     }
     return {
-      sent: open.map(sentInSession),
+      reviews: open.map((s) => ({ filePaths: s.filePaths, sent: sentInSession(s) })),
       deckSinceByFile,
     };
   }, [reviewSessions, pendingDecks]);
@@ -3184,11 +3182,14 @@ export default function App() {
   // bookmarks don't carry a stale session ID.
   const handleReviewResolved = useCallback(
     (ended?: ReviewSession) => {
-      if (ended) rememberEnded(ended);
+      if (ended) {
+        rememberEnded(ended);
+        updateReviewSession(ended);
+      }
       refreshReviewSessions();
       stripReviewParamFromUrl();
     },
-    [rememberEnded, refreshReviewSessions],
+    [rememberEnded, updateReviewSession, refreshReviewSessions],
   );
 
   // Decision markers still asking, across the open tabs. The pending decks
@@ -3275,8 +3276,10 @@ export default function App() {
   // client's count of carriedComments in server/routes/focus.ts, for the summary.
   const carriedCount = useMemo(() => {
     if (!shownLiveDeck || shownLiveDeck.filePath !== activeFilePath) return 0;
-    const since = handoffHold.deckSinceByFile.get(shownLiveDeck.filePath);
+    const file = shownLiveDeck.filePath;
+    const since = handoffHold.deckSinceByFile.get(file);
     if (since === undefined) return 0;
+    const sent = handoffHold.reviews.filter((r) => r.filePaths.includes(file)).map((r) => r.sent);
     return comments.filter((c) => {
       if (c.agentInitiated === true || c.decision !== undefined || c.decided !== undefined) {
         return false;
@@ -3284,7 +3287,7 @@ export default function App() {
       if (getEffectiveStatus(c) !== 'open') return false;
       const at = Date.parse(c.timestamp);
       if (!Number.isFinite(at) || at < since) return false;
-      return !isCommentSent(c.id, handoffHold.sent, standingKeys([c]));
+      return !isCommentSent(c.id, sent, standingKeys([c], file));
     }).length;
   }, [shownLiveDeck, activeFilePath, handoffHold, comments]);
   const shownAskIdRef = useRef<string | null>(null);
@@ -8131,28 +8134,15 @@ export default function App() {
     if (!showAccessRequest) setSawGrant(false);
   }, [showAccessRequest]);
 
-  // Optimistic sent ids and keys: updated immediately when a batch is
-  // sent, before the server round-trip completes. Merged with the sessions'
-  // sentCommentIds and sentReplyIds so the "Sent" marks appear instantly on
-  // click, and so the banner does not offer the same batch again in the gap
-  // before the next refresh reports it, which drops them (hasCaughtUp). By
-  // session: what went to one agent has not gone to another reviewing the same
-  // file.
-  const [optimisticSent, setOptimisticSent] = useState<ReadonlyMap<string, Sent>>(() => new Map());
+  // The answer to a send says what the review has sent now, so the "Sent" marks
+  // appear on the click, and the banner does not offer the same batch again in
+  // the gap before the next poll.
   const handleBatchSent = useCallback(
-    (sessionId: string, ids: string[], keys: string[]) => {
-      setOptimisticSent((prev) => {
-        const before = prev.get(sessionId);
-        // Newest last, one sent again too: it says what the agent has now.
-        const again = new Set(keys);
-        return new Map(prev).set(sessionId, {
-          commentIds: new Set([...(before?.commentIds ?? []), ...ids]),
-          keys: new Set([...[...(before?.keys ?? [])].filter((k) => !again.has(k)), ...keys]),
-        });
-      });
+    (session?: ReviewSession) => {
+      if (session) updateReviewSession(session);
       refreshReviewSessions();
     },
-    [refreshReviewSessions],
+    [updateReviewSession, refreshReviewSessions],
   );
 
   // A sent comment the reviewer has reworded, reopened or replied on since stays
@@ -8161,13 +8151,14 @@ export default function App() {
   // keyed by its contents (NUL cannot appear in an id): the viewer re-lays its
   // highlights whenever this identity changes, and that must not happen for an
   // edit that leaves the sent set alone.
-  const sentCommentIdsKey = useMemo(
-    () =>
-      activeFilePath
-        ? shownAsSent(activeFilePath, reviewSessions, optimisticSent, commentStanding).join('\0')
-        : '',
-    [activeFilePath, reviewSessions, optimisticSent, commentStanding],
-  );
+  const sentCommentIdsKey = useMemo(() => {
+    const standing = activeFilePath ? commentStanding.get(activeFilePath) : undefined;
+    if (!standing) return '';
+    const sent = reviewSessions
+      .filter((s) => s.filePaths.includes(activeFilePath!))
+      .map(sentInSession);
+    return [...standing.keys()].filter((id) => isCommentSent(id, sent, standing)).join('\0');
+  }, [activeFilePath, reviewSessions, commentStanding]);
   const sentCommentIds = useMemo(
     () => (sentCommentIdsKey ? sentCommentIdsKey.split('\0') : []),
     [sentCommentIdsKey],
@@ -8184,17 +8175,6 @@ export default function App() {
     () => givenMarks(comments, activeHandedOff, sentCommentIdSet, activeFileOnOffer),
     [comments, activeHandedOff, sentCommentIdSet, activeFileOnOffer],
   );
-
-  // A review takes its own along when it ends, and speaks for itself once it
-  // reports them.
-  useEffect(() => {
-    const reported = new Map(reviewSessions.map((s) => [s.id, sentInSession(s)]));
-    const ahead = [...optimisticSent].filter(([id, justSent]) => {
-      const known = reported.get(id);
-      return known !== undefined && !hasCaughtUp(known, justSent);
-    });
-    if (ahead.length < optimisticSent.size) setOptimisticSent(new Map(ahead));
-  }, [reviewSessions, optimisticSent]);
 
   // Tab badges answer "does this file have open comments", so they include
   // agent-initiated ones. The handoff button counts what it sends
@@ -9312,7 +9292,6 @@ export default function App() {
                           prepareSend={prepareBannerSend}
                           onResolved={handleReviewResolved}
                           onBatchSent={handleBatchSent}
-                          optimisticSent={optimisticSent}
                           showToast={showToast}
                           commentIdsByFile={commentIdsByFile}
                           commentStanding={commentStanding}

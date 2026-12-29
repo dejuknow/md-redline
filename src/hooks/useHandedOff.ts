@@ -190,13 +190,15 @@ export function useSentToHandedOff(
           .filter(({ commentIds, keys }) => commentIds.size > 0 || keys.size > 0);
         if (lists.length === 0) continue;
         const record = read(path);
-        const standing = standingKeys(comments, (c) => revisitKey(record, c));
-        const sent = comments.filter(
-          (c) =>
-            isSendNews(record, c, isWordingKnown(c.id, lists)) &&
-            (c.agentInitiated
-              ? lists.some(({ keys }) => keys.has(lastReaderReply(c) ?? ''))
-              : isCommentSent(c.id, lists, standing)),
+        const standing = standingKeys(comments, path, (c) => revisitKey(record, c));
+        // What one review sent says nothing about the wording another did.
+        const sent = comments.filter((c) =>
+          lists.some((list) =>
+            c.agentInitiated
+              ? list.keys.has(lastReaderReply(c) ?? '') && isSendNews(record, c)
+              : isCommentSent(c.id, [list], standing) &&
+                isSendNews(record, c, isWordingKnown(list, standing.get(c.id))),
+          ),
         );
         if (sent.length > 0) given.push({ path, comments: sent, inFile: comments, byReview: true });
       }

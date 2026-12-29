@@ -420,6 +420,53 @@ describe('useReviewSession', () => {
     expect(result.current.sessions[0].sentReplyIds).toEqual(['r1']);
   });
 
+  describe('answers in whatever order they arrive', () => {
+    const [before, after] = [mkSession({}), mkSession({ sentCommentIds: ['c1'] })];
+    let answers: ((sessions: ReviewSession[]) => void)[];
+    beforeEach(() => {
+      answers = [];
+      fetchMock.mockImplementation((url: string) =>
+        url === '/api/review-sessions'
+          ? new Promise((resolve) =>
+              answers.push((sessions) => resolve({ ok: true, json: async () => ({ sessions }) })),
+            )
+          : Promise.resolve({ ok: true, json: async () => ({ ok: true }) }),
+      );
+    });
+    const answer = (poll: number, sessions: ReviewSession[]) =>
+      act(async () => answers[poll](sessions));
+
+    it('keeps the list of the poll asked last', async () => {
+      const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+      act(() => result.current.refresh());
+      await answer(1, [after]);
+      await answer(0, [before]);
+      expect(result.current.sessions).toEqual([after]);
+    });
+
+    it('takes in what a send answered, over a poll asked before it', async () => {
+      const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+      await answer(0, [before, mkSession({ id: 'rev_y' })]);
+      act(() => result.current.refresh());
+      act(() => result.current.update(after));
+      await answer(1, [before]);
+      expect(result.current.sessions).toEqual([after, mkSession({ id: 'rev_y' })]);
+      // The next one is news again.
+      act(() => result.current.refresh());
+      await answer(2, [before]);
+      expect(result.current.sessions).toEqual([before]);
+    });
+
+    it('drops a review the answer says is over, and adds none it never listed', async () => {
+      const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+      await answer(0, [before]);
+      act(() => result.current.update(mkSession({ id: 'rev_y' })));
+      expect(result.current.sessions).toEqual([before]);
+      act(() => result.current.update({ ...after, status: 'done' }));
+      expect(result.current.sessions).toEqual([]);
+    });
+  });
+
   it('exposes session.origin from GET /api/review-sessions response', async () => {
     fetchMock.mockResolvedValue({
       ok: true,

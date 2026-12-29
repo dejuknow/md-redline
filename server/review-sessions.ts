@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
-import { revisitedIds } from '../src/lib/answered-comments';
+import { toRevisit } from '../src/lib/answered-comments';
 import type { CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
 import {
@@ -507,6 +507,8 @@ interface InternalSession extends Omit<
   queuedBatch: {
     commentIds: string[];
     replyIds: string[];
+    /** The ones among `commentIds` no earlier answer settles (`toRevisit`). */
+    revisitIds: string[];
     commentCountsByPath: Map<string, number>;
   } | null;
   /**
@@ -615,6 +617,8 @@ export interface PersistedSession {
     commentIds: string[];
     /** Optional: files written before it have none. */
     replyIds?: string[];
+    /** Optional: files written before it have none. */
+    revisitIds?: string[];
     commentCountsByPath: [string, number][];
   } | null;
   /**
@@ -1007,7 +1011,7 @@ export class ReviewSessionStore {
       const prompt = this.batchPrompt(
         s,
         queued.commentIds,
-        queued.replyIds,
+        queued.revisitIds,
         queued.commentCountsByPath,
         true,
       );
@@ -1258,6 +1262,7 @@ export class ReviewSessionStore {
   ): boolean {
     const s = this.sessions.get(id);
     if (!s || s.status !== 'open') return false;
+    const revisitIds = this.revisitIn(s, commentIds, replyIds);
     // Update the sent ids so the UI correctly disables the button after queuing.
     this.recordSent(s, commentIds, replyIds);
     this.noteGiven(s, 'comments', commentIds.length);
@@ -1273,12 +1278,14 @@ export class ReviewSessionStore {
       s.queuedBatch = {
         commentIds: mergedIds,
         replyIds: Array.from(new Set([...s.queuedBatch.replyIds, ...replyIds])),
+        revisitIds: Array.from(new Set([...s.queuedBatch.revisitIds, ...revisitIds])),
         commentCountsByPath: mergedCounts,
       };
     } else {
       s.queuedBatch = {
         commentIds: [...commentIds],
         replyIds: [...replyIds],
+        revisitIds,
         commentCountsByPath: new Map(commentCountsByPath),
       };
     }
@@ -1298,6 +1305,14 @@ export class ReviewSessionStore {
     }
     const keys = new Set(replyIds);
     s.sentReplyIds = [...s.sentReplyIds.filter((k) => !keys.has(k)), ...keys];
+  }
+
+  /** `toRevisit` for a batch about to go out. What only waits in the queue has not reached the agent. */
+  private revisitIn(s: InternalSession, commentIds: string[], replyIds: string[]): string[] {
+    const queue = s.queuedBatch;
+    const waiting = new Set(queue?.commentIds.filter((id) => !queue.revisitIds.includes(id)));
+    const before = s.sentCommentIds.filter((id) => !waiting.has(id));
+    return toRevisit(commentIds, replyIds, before);
   }
 
   private noteGiven(
@@ -1325,7 +1340,7 @@ export class ReviewSessionStore {
   private batchPrompt(
     s: InternalSession,
     commentIds: string[],
-    replyIds: string[],
+    revisitIds: string[],
     commentCountsByPath: Map<string, number>,
     stayingOpen: boolean,
   ): string {
@@ -1334,7 +1349,7 @@ export class ReviewSessionStore {
       commentCounts: commentCountsByPath,
       enableResolve: s.enableResolve,
       commentIds,
-      revisitIds: revisitedIds(replyIds),
+      revisitIds,
       // A finish closes the session, so mdr_ask would have nowhere to go.
       askSessionId: stayingOpen ? s.id : undefined,
     });
@@ -1403,6 +1418,7 @@ export class ReviewSessionStore {
     // not include them in `commentIds`, and discarding the queue here would
     // lose them while they still read as sent.
     const queued = s.queuedBatch;
+    const revisitIds = this.revisitIn(s, commentIds ?? [], replyIds);
     s.queuedBatch = null;
     let finalPrompt = prompt;
     let finalIds = commentIds;
@@ -1411,7 +1427,8 @@ export class ReviewSessionStore {
       // The browser's counts are taken at finish, so they win over the ones
       // recorded when the batch was queued.
       const counts = new Map([...queued.commentCountsByPath, ...(commentCountsByPath ?? [])]);
-      finalPrompt = this.batchPrompt(s, finalIds, [...queued.replyIds, ...replyIds], counts, false);
+      const revisit = Array.from(new Set([...queued.revisitIds, ...revisitIds]));
+      finalPrompt = this.batchPrompt(s, finalIds, revisit, counts, false);
     }
 
     this.recordSent(s, finalIds ?? [], replyIds);
@@ -2320,6 +2337,7 @@ export class ReviewSessionStore {
           ? {
               commentIds: [...s.queuedBatch.commentIds],
               replyIds: [...s.queuedBatch.replyIds],
+              revisitIds: [...s.queuedBatch.revisitIds],
               commentCountsByPath: [...s.queuedBatch.commentCountsByPath.entries()],
             }
           : null,
@@ -2428,6 +2446,7 @@ export class ReviewSessionStore {
           queuedBatch = {
             commentIds: [...persisted.queuedBatch.commentIds],
             replyIds: [...(persisted.queuedBatch.replyIds ?? [])],
+            revisitIds: [...(persisted.queuedBatch.revisitIds ?? [])],
             commentCountsByPath: new Map(counts),
           };
         }

@@ -166,10 +166,10 @@ export interface UseCommentsParams {
   liveSessionIds?: ReadonlySet<string>;
   /**
    * What open reviews already carry, which a handoff leaves out (HandoffHold):
-   * what each has sent, and per file when its live deck was posted.
+   * what each has sent, by its files, and when a file's live deck was posted.
    */
   handoffHold?: {
-    sent: readonly Sent[];
+    reviews: ReadonlyArray<{ filePaths: readonly string[]; sent: Sent }>;
     deckSinceByFile: ReadonlyMap<string, number>;
   };
   /**
@@ -318,7 +318,10 @@ export function useComments(params: UseCommentsParams) {
         liveSessionIds,
         author,
         handoffHold && {
-          sent: handoffHold.sent,
+          file: tab.filePath,
+          sent: handoffHold.reviews
+            .filter((r) => r.filePaths.includes(tab.filePath))
+            .map((r) => r.sent),
           revisit: (c) => revisitKey(handedOffRecords?.get(tab.filePath), c),
           deckSince: handoffHold.deckSinceByFile.get(tab.filePath),
         },
@@ -374,7 +377,7 @@ export function useComments(params: UseCommentsParams) {
       const own = tabComments.filter((c) => !c.agentInitiated);
       standing.set(
         tab.filePath,
-        standingKeys(own, (c) => revisitKey(record, c)),
+        standingKeys(own, tab.filePath, (c) => revisitKey(record, c)),
       );
     }
     return standing;

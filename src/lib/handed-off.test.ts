@@ -96,6 +96,13 @@ describe('what counts as given', () => {
       expect(isSendNews(record, c)).toBe(false);
       expect(isGiven(recordGiven(record, { comments: [c] }, AT), c)).toBe(true);
     }
+    // Replied on since, it goes out for that: the reopening is over with.
+    const replied = comment('a', { replies: [reply('r2', 'Once more', false)] });
+    const reopened = recordReopened(given(own), own, AT);
+    expect(isSendNews(reopened, replied)).toBe(true);
+    const sentAgain = recordGiven(reopened, { comments: [replied], byReview: true }, AT);
+    expect(isGiven(sentAgain, replied)).toBe(true);
+    expect(isSendNews(sentAgain, replied)).toBe(false);
     // One never given has nothing to forget.
     const record = given(own);
     expect(recordReopened(record, comment('b'), AT)).toBe(record);

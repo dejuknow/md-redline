@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import type { ToldEdit } from '../lib/reader-edits';
 
 /** What the reader last gave the agent in a review, and when (ISO). */
@@ -124,11 +124,19 @@ export function useReviewSession(openFilePaths: readonly string[]) {
   // (#244), and an empty placeholder would make every open review look new.
   const [loaded, setLoaded] = useState(false);
 
+  // Answers can arrive out of order: one asked for before the newest one taken
+  // in says how things were before it.
+  const askedRef = useRef(0);
+  const takenRef = useRef(0);
+
   const fetchSessions = useCallback(async () => {
+    const asked = ++askedRef.current;
     try {
       const res = await fetch('/api/review-sessions', { cache: 'no-store' });
       if (!res.ok) return;
       const data = (await res.json()) as { sessions: ReviewSession[] };
+      if (asked < takenRef.current) return;
+      takenRef.current = asked;
       const open = data.sessions.filter((s) => s.status === 'open');
       // Preserve reference identity when nothing changed so downstream
       // consumers (MarkdownViewer's useLayoutEffect, sentCommentIds useMemo)
@@ -222,7 +230,21 @@ export function useReviewSession(openFilePaths: readonly string[]) {
 
   const refresh = useCallback(() => void fetchSessions(), [fetchSessions]);
 
-  return { sessions, shownSessions, refresh, fetched, loaded };
+  /**
+   * Take in a session as the answer to a send or an end gave it, so nothing it
+   * has just sent is on offer until the next poll. An ended one leaves the list.
+   */
+  const update = useCallback((session: ReviewSession) => {
+    takenRef.current = ++askedRef.current;
+    setSessions((prev) => {
+      const next = prev
+        .map((s) => (s.id === session.id ? session : s))
+        .filter((s) => s.status === 'open');
+      return sessionsEqual(prev, next) ? prev : next;
+    });
+  }, []);
+
+  return { sessions, shownSessions, refresh, update, fetched, loaded };
 }
 
 /**

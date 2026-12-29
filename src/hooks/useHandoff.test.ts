@@ -160,7 +160,7 @@ describe('useHandoff', () => {
       });
 
       const prepared = await prepare(result, ['/a.md', '/b.md', '/not-open.md']);
-      expect(prepared.onDisk.map((c) => c.id)).toEqual(['c1', 'c2']);
+      expect(prepared.onDisk.get('/a.md')?.map((c) => c.id)).toEqual(['c1', 'c2']);
       act(() => prepared.commit(['c2']));
 
       const [c1, c2] = ['c1', 'c2'].map((id) => expect.objectContaining({ id }));
@@ -189,7 +189,7 @@ describe('useHandoff', () => {
       // Each caller says it its own way: a toast, or a question.
       expect(params.showToast).not.toHaveBeenCalled();
       const asSaved = expect.objectContaining({ id: 'kept', text: 'as saved' });
-      expect(prepared.onDisk).toEqual([asSaved]);
+      expect(prepared.onDisk.get('/a.md')).toEqual([asSaved]);
 
       act(() => prepared.commit(['kept']));
       // Given as the agent will read it, so the edited text still counts as new.
