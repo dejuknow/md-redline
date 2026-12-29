@@ -1817,13 +1817,14 @@ the active file).
 
 With both unsent comments and something the agent asked, the first one also says what the
 agent will hear it did not get, and each of the first three names a file that is not open.
-The question stays up if
-what it asked about settles meanwhile (a send that landed), and its End buttons wait while
-one is posting. Ending without sending leaves everything in the file, and
-the agent is told that the reader may have kept comments back (`leftUnsent` on `/finish`,
-then on `/wait`), so it does not take the end for approval. The same goes for an end with a
-file that is not open here, or that did not save (**End anyway**). A review the reader ends always goes
-through `/finish` or `/agent-done`; the page no longer calls `/abort`.
+The question stays up if what it asked about settles meanwhile (a send that landed), and
+its End buttons wait while one is posting. Ending without sending leaves everything in the
+file, and the agent is told that the reader may have kept comments back (`leftUnsent` on
+`/finish`, then on `/wait`), so it does not take the end for approval. The same goes for an
+end with a file that is not open here, or that did not save (**End anyway**). On a review
+the agent opened, whose agent reads the files anyway, `/agent-done` says nothing of the
+kind. A review the reader ends always goes through `/finish` or `/agent-done`; the page no
+longer calls `/abort`.
 
 The band shows one review. `pickHeaderSessions` picks it. A review of the file
 the reader has open comes first, so the row's buttons act on what they are

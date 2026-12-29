@@ -54,6 +54,12 @@ describe('ConfirmDialog', () => {
     expect(button('Delete')).toHaveFocus();
   });
 
+  it('leaves Ctrl+Tab, the desktop app switching tabs, alone', () => {
+    setup();
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab', ctrlKey: true });
+    expect(button('Delete')).toHaveFocus();
+  });
+
   it('gives the focus back, unless it has gone elsewhere', () => {
     const first = setup();
     first.close();

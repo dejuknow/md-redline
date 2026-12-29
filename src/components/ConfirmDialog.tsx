@@ -29,8 +29,8 @@ export function AlertDialog({
       if (e.key === 'Escape') {
         e.preventDefault();
         onCancel();
-      } else if (e.key === 'Tab') {
-        // Every Tab, not just the ones at the ends: Safari's own skips buttons.
+      } else if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Not Ctrl+Tab, which switches document tabs in the desktop app. Every Tab, not just the ones at the ends: Safari's own skips buttons.
         const buttons = [
           ...(panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? []),
         ];

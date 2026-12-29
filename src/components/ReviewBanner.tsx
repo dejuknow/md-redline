@@ -607,6 +607,8 @@ export function ReviewBanner({
     if (rowHovered) setRowHovered(false);
     if (rowInert) setRowInert(false);
     if (othersOpen) setOthersOpen(false);
+    if (askingEnd) setAskingEnd(null);
+    if (unsavedEnds.length > 0) setUnsavedEnds([]);
     return null;
   }
 

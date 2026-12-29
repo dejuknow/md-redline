@@ -100,8 +100,9 @@ function countOrZero(value: unknown): number {
 /**
  * `editedFiles` names the files whose text the reader changed themselves since
  * the agent last heard from this review; absent when there are none.
- * `leftUnsent` is set when the reader ended the review with comments of theirs
- * in the files that they did not send.
+ * `leftUnsent` is set when the reader may have written comments the agent did
+ * not get: they ended without sending some, or with a file that did not save or
+ * was not open on the page.
  */
 export type ReviewResult = (
   | { status: 'batch'; prompt: string; commentIds: string[] }
@@ -1360,7 +1361,7 @@ export class ReviewSessionStore {
    * a queued batch. `commentCountsByPath` is the browser's current per-file
    * count and wins over the count recorded at queue time. Without a queued
    * batch the client prompt passes through unchanged. `leftUnsent` says the
-   * reader ended it without sending comments they had written.
+   * reader may have written comments this does not carry (see ReviewResult).
    */
   finish(
     id: string,
