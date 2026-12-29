@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
-import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { removeDir } from './helpers/remove-dir';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Files must live inside the worktree so resolveAndValidate passes the
@@ -44,8 +45,8 @@ test.describe('Agent review scenarios', () => {
     mkdirSync(TEMP_FIXTURE_DIR, { recursive: true });
   });
 
-  test.afterAll(() => {
-    rmSync(TEMP_FIXTURE_DIR, { recursive: true, force: true });
+  test.afterAll(async () => {
+    await removeDir(TEMP_FIXTURE_DIR);
   });
 
   test.beforeEach(async ({ request, baseURL }) => {
@@ -54,7 +55,7 @@ test.describe('Agent review scenarios', () => {
 
   test.afterEach(async () => {
     if (fixtureDir) {
-      rmSync(fixtureDir, { recursive: true, force: true });
+      await removeDir(fixtureDir);
       fixtureDir = '';
     }
   });
