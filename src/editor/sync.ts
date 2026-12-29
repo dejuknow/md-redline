@@ -1,4 +1,5 @@
 import { Annotation } from '@codemirror/state';
+import { myersLineDiff } from '../lib/diff';
 
 /**
  * Marks a transaction the host dispatched to mirror a `rawMarkdown` prop
@@ -21,7 +22,58 @@ function normalizeLineBreaks(s: string): string {
   return s.replace(/\r\n?/g, '\n');
 }
 
-/** The single replace that turns `cur` into `next`, or null when equal.
+interface Replace {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+/** The most lines, or words of one changed stretch, the diff will search
+ *  through before it takes the whole stretch as one replace. */
+const MAX_EDITS = 400;
+const LINES = /[^\n]*\n|[^\n]+$/g;
+/** A marker is one word of its own, apart from the text it is written against.
+ *  Every character is in one match (the last alternative is for a `<` that
+ *  opens a marker with no end). */
+const WORDS = /<!-- @comment\{[^\n]*?\} -->|(?:(?!<!-- @comment\{)\S)+\s*|\s+|\S/g;
+
+/** `cur` cut down to where it differs from `next`: one replace per stretch of
+ *  `unit`s (lines, words) that changed, or null when too much did. */
+function replacesBy(unit: RegExp, cur: string, next: string): Replace[] | null {
+  const diff = myersLineDiff(cur.match(unit) ?? [], next.match(unit) ?? [], MAX_EDITS);
+  if (!diff) return null;
+  const out: Replace[] = [];
+  let pos = 0;
+  let open: Replace | null = null;
+  for (const { type, text } of diff) {
+    if (type === 'same') {
+      open = null;
+      pos += text.length;
+      continue;
+    }
+    if (!open) out.push((open = { from: pos, to: pos, insert: '' }));
+    if (type === 'added') open.insert += text;
+    else open.to = pos += text.length;
+  }
+  return out;
+}
+
+/** The part of a replace that changes anything, its shared ends cut off. */
+function trimmed({ from, to, insert }: Replace, cur: string): Replace {
+  let start = 0;
+  const max = Math.min(to - from, insert.length);
+  while (start < max && cur[from + start] === insert[start]) start++;
+  let end = 0;
+  while (end < max - start && cur[to - 1 - end] === insert[insert.length - 1 - end]) end++;
+  return { from: from + start, to: to - end, insert: insert.slice(start, insert.length - end) };
+}
+
+/** The replaces that turn `cur` into `next`, in order, or null when equal.
+ *
+ * One per place that changed, not one from the first to the last: everything
+ * inside a replace is new text to the editor, so a word the reader deleted
+ * between two places an agent wrote would come back, on Undo, in one of
+ * those places (#394), and a caret there would be thrown to its edge.
  *
  * CodeMirror normalises \r\n and lone \r to \n when it builds the doc, so
  * `next` (an external prop such as a file read from disk) can carry line
@@ -31,21 +83,26 @@ function normalizeLineBreaks(s: string): string {
  * pure line-ending difference is a no-op and any real edit is reported with
  * LF-only insert text.
  */
-export function minimalReplace(
-  cur: string,
-  next: string,
-): { from: number; to: number; insert: string } | null {
-  const normCur = normalizeLineBreaks(cur);
-  const normNext = normalizeLineBreaks(next);
-  if (normCur === normNext) return null;
-  let start = 0;
-  const max = Math.min(normCur.length, normNext.length);
-  while (start < max && normCur[start] === normNext[start]) start++;
-  let endCur = normCur.length;
-  let endNext = normNext.length;
-  while (endCur > start && endNext > start && normCur[endCur - 1] === normNext[endNext - 1]) {
-    endCur--;
-    endNext--;
-  }
-  return { from: start, to: endCur, insert: normNext.slice(start, endNext) };
+export function minimalReplaces(cur: string, next: string): Replace[] | null {
+  const a = normalizeLineBreaks(cur);
+  const b = normalizeLineBreaks(next);
+  if (a === b) return null;
+  const whole = trimmed({ from: 0, to: a.length, insert: b }, a);
+  // A plain insertion or deletion cannot be cut any finer.
+  if (whole.from === whole.to || whole.insert === '') return [whole];
+  // Whole lines from here, so neither diff sees half a word or half a marker.
+  const head = a.slice(0, whole.from).lastIndexOf('\n') + 1;
+  const nl = a.indexOf('\n', whole.to);
+  const tail = nl < 0 ? a.length : nl + 1;
+  const within = (outer: Replace, unit: RegExp): Replace[] => {
+    if (outer.from === outer.to || outer.insert === '') return [outer];
+    const parts = replacesBy(unit, a.slice(outer.from, outer.to), outer.insert);
+    return (
+      parts?.map((p) => ({ ...p, from: outer.from + p.from, to: outer.from + p.to })) ?? [outer]
+    );
+  };
+  const lines = { from: head, to: tail, insert: b.slice(head, b.length - (a.length - tail)) };
+  return within(lines, LINES)
+    .flatMap((part) => within(part, WORDS))
+    .map((part) => trimmed(part, a));
 }

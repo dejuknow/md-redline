@@ -5054,7 +5054,15 @@ anchor's new visible text and fresh forty-character contexts, so the parser
 finds the anchor exactly and the highlight stays put rather than the comment
 detaching or being recovered. The rewrite carries the `anchorRewrite`
 annotation, which the change filter lets through; it is otherwise a normal
-change, saved and undone together with the edit. Insertions exactly at an
+change, saved and undone together with the edit. Undo and Redo put markers
+back as they were when the edit was made, with every filter off, so a reply
+an agent added since would be lost, or left in the prose as bare JSON (#394).
+`keepMarkersOnUndo` (`undoMarkers.ts`, both editors' `dispatchTransactions`)
+adds a repair to that same update: each comment keeps the marker it had just
+before the step, where the step puts it and on the words the step gives back;
+one deleted since does not return. The repair changes only what differs in a
+marker (`minimalReplaces`), so the history still holds the rest for the step
+the other way. Insertions exactly at an
 anchor's edge stay outside it, and an anchor deleted entirely is left to the
 parser's recovery. A recovered comment is drawn on its recovered text, as in
 the reading view, and `anchorSync` leaves its marker alone, so the stored
@@ -5809,8 +5817,12 @@ Architecture, all under `src/editor/`:
 - `linkRefs.ts`: which references the document defines (CommonMark label
   matching, footnote definitions) and a link's tail range, shared by the
   decorations, the reveal, the outline and the link command.
-- `sync.ts`: the minimal-replace helper external changes apply through,
-  outside undo history.
+- `sync.ts`: `minimalReplaces`, which external changes apply through outside
+  undo history: one replace per place that changed (by line, then by word, a
+  marker being one word), so what the reader deleted between two of them comes
+  back in its own place on Undo.
+- `undoMarkers.ts`: keeps comment markers as they are now through Undo and
+  Redo.
 - `focus.ts`: mirrors DOM focus into editor state, since a state field can't
   read focus directly and block widgets need it to decide whether to reveal.
 - `theme.ts`: the minimal CM6 theme that makes the editor inherit the

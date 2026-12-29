@@ -411,7 +411,7 @@ const MARKER_TAIL = ' -->';
 const CONTEXT_CHARS = 40;
 
 /** The marker's JSON object, or null when it does not parse. */
-function markerData(text: string, m: Span): Record<string, unknown> | null {
+export function markerData(text: string, m: Span): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(
       text.slice(m.from + MARKER_HEAD.length, m.to - MARKER_TAIL.length),
@@ -574,7 +574,7 @@ const FENCE_LINE = /^[ \t]*(?:```|~~~)/;
 
 /** Where a marker put back at `at` (a position in `text`) goes, and what
  *  goes around it. */
-function restorePoint(text: string, at: number): { at: number; lead: string; tail: string } {
+export function restorePoint(text: string, at: number): { at: number; lead: string; tail: string } {
   // Never inside frontmatter (only recognized at offset 0, so the marker
   // follows it) or a code block (where the parser would not read it).
   const fm = getFrontmatterRange(text);

@@ -1,32 +1,69 @@
 import { describe, it, expect } from 'vitest';
-import { minimalReplace } from './sync';
+import { minimalReplaces } from './sync';
 
-describe('minimalReplace', () => {
+/** `cur` with the replaces applied, checking they are in order and apart. */
+function apply(cur: string, next: string) {
+  const replaces = minimalReplaces(cur, next)!;
+  let out = '';
+  let pos = 0;
+  for (const r of replaces) {
+    expect(r.from).toBeGreaterThanOrEqual(pos);
+    out += cur.slice(pos, r.from) + r.insert;
+    pos = r.to;
+  }
+  return out + cur.slice(pos);
+}
+
+describe('minimalReplaces', () => {
   it('returns null for identical text', () => {
-    expect(minimalReplace('abc', 'abc')).toBeNull();
+    expect(minimalReplaces('abc', 'abc')).toBeNull();
   });
   it('finds an insertion', () => {
-    expect(minimalReplace('ab', 'aXb')).toEqual({ from: 1, to: 1, insert: 'X' });
+    expect(minimalReplaces('ab', 'aXb')).toEqual([{ from: 1, to: 1, insert: 'X' }]);
   });
   it('finds a deletion', () => {
-    expect(minimalReplace('aXb', 'ab')).toEqual({ from: 1, to: 2, insert: '' });
+    expect(minimalReplaces('aXb', 'ab')).toEqual([{ from: 1, to: 2, insert: '' }]);
   });
   it('handles a marker inserted before repeated text', () => {
     const cur = 'foo foo';
     const next = 'foo <!-- @comment{"id":"1"} -->foo';
-    const r = minimalReplace(cur, next)!;
-    expect(cur.slice(0, r.from) + r.insert + cur.slice(r.to)).toBe(next);
+    expect(minimalReplaces(cur, next)).toHaveLength(1);
+    expect(apply(cur, next)).toBe(next);
+  });
+  it('leaves what lies between two changed places alone, on other lines or the same one', () => {
+    expect(minimalReplaces('one\ntwo\nthree\nfour\n', 'ONE\ntwo\nthree\nFOUR\n')).toEqual([
+      { from: 0, to: 3, insert: 'ONE' },
+      { from: 14, to: 18, insert: 'FOUR' },
+    ]);
+    expect(minimalReplaces('the first and last word', 'the 1st and final word')).toEqual([
+      { from: 4, to: 7, insert: '1' },
+      { from: 14, to: 18, insert: 'final' },
+    ]);
+  });
+  it('turns any text into any other', () => {
+    const words = ['a', 'b ', 'cc', '\n', '\n\n', ' ', 'd'];
+    let seed = 7;
+    const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const make = () => Array.from({ length: pick(14) }, () => words[pick(words.length)]).join('');
+    for (let i = 0; i < 2000; i++) {
+      const [cur, next] = [make(), make()];
+      if (cur !== next) expect(apply(cur, next)).toBe(next);
+    }
+  });
+  it('takes a rewrite too large to search as one replace', () => {
+    const cur = Array.from({ length: 900 }, (_, i) => `old ${i}`).join('\n');
+    const next = Array.from({ length: 900 }, (_, i) => `new ${i * 7}x`).join('\n');
+    expect(minimalReplaces(cur, next)!.length).toBeLessThan(5);
+    expect(apply(cur, next)).toBe(next);
   });
   it('treats a CRLF-only difference from the normalised doc as no change', () => {
     const cur = 'line1\nline2\nline3';
     const next = 'line1\r\nline2\r\nline3';
-    expect(minimalReplace(cur, next)).toBeNull();
+    expect(minimalReplaces(cur, next)).toBeNull();
   });
   it('reports a real edit inside a CRLF next with LF-only insert text', () => {
     const cur = 'line1\nline2\nline3';
     const next = 'line1\r\nlineTWO\r\nline3';
-    const r = minimalReplace(cur, next)!;
-    expect(r.insert).not.toContain('\r');
-    expect(cur.slice(0, r.from) + r.insert + cur.slice(r.to)).toBe('line1\nlineTWO\nline3');
+    expect(apply(cur, next)).toBe('line1\nlineTWO\nline3');
   });
 });
