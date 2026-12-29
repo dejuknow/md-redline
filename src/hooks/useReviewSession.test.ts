@@ -438,32 +438,22 @@ describe('useReviewSession', () => {
 
     it('keeps the list of the poll asked last', async () => {
       const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
-      act(() => result.current.refresh());
+      act(() => void result.current.refresh());
       await answer(1, [after]);
       await answer(0, [before]);
       expect(result.current.sessions).toEqual([after]);
     });
 
-    it('takes in what a send answered, over a poll asked before it', async () => {
+    // A send waits for this one before it offers anything again.
+    it('is done refreshing once its own answer is in, not one asked before it', async () => {
       const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
-      await answer(0, [before, mkSession({ id: 'rev_y' })]);
-      act(() => result.current.refresh());
-      act(() => result.current.update(after));
-      await answer(1, [before]);
-      expect(result.current.sessions).toEqual([after, mkSession({ id: 'rev_y' })]);
-      // The next one is news again.
-      act(() => result.current.refresh());
-      await answer(2, [before]);
-      expect(result.current.sessions).toEqual([before]);
-    });
-
-    it('drops a review the answer says is over, and adds none it never listed', async () => {
-      const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+      let refreshed = false;
+      act(() => void result.current.refresh().then(() => (refreshed = true)));
       await answer(0, [before]);
-      act(() => result.current.update(mkSession({ id: 'rev_y' })));
-      expect(result.current.sessions).toEqual([before]);
-      act(() => result.current.update({ ...after, status: 'done' }));
-      expect(result.current.sessions).toEqual([]);
+      expect(refreshed).toBe(false);
+      await answer(1, [after]);
+      expect(refreshed).toBe(true);
+      expect(result.current.sessions).toEqual([after]);
     });
   });
 

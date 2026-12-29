@@ -2260,7 +2260,6 @@ export default function App() {
     sessions: reviewSessions,
     shownSessions: shownReviewSessions,
     refresh: refreshReviewSessions,
-    update: updateReviewSession,
     fetched: reviewSessionsFetched,
     loaded: reviewSessionsLoaded,
   } = useReviewSession(
@@ -3182,14 +3181,11 @@ export default function App() {
   // bookmarks don't carry a stale session ID.
   const handleReviewResolved = useCallback(
     (ended?: ReviewSession) => {
-      if (ended) {
-        rememberEnded(ended);
-        updateReviewSession(ended);
-      }
-      refreshReviewSessions();
+      if (ended) rememberEnded(ended);
       stripReviewParamFromUrl();
+      return refreshReviewSessions();
     },
-    [rememberEnded, updateReviewSession, refreshReviewSessions],
+    [rememberEnded, refreshReviewSessions],
   );
 
   // Decision markers still asking, across the open tabs. The pending decks
@@ -8134,17 +8130,6 @@ export default function App() {
     if (!showAccessRequest) setSawGrant(false);
   }, [showAccessRequest]);
 
-  // The answer to a send says what the review has sent now, so the "Sent" marks
-  // appear on the click, and the banner does not offer the same batch again in
-  // the gap before the next poll.
-  const handleBatchSent = useCallback(
-    (session?: ReviewSession) => {
-      if (session) updateReviewSession(session);
-      refreshReviewSessions();
-    },
-    [updateReviewSession, refreshReviewSessions],
-  );
-
   // A sent comment the reviewer has reworded, reopened or replied on since stays
   // out of this list until that goes out, so its card agrees with the banner's
   // Send count. `commentStanding` is rebuilt whenever any tab's text changes, so the list is
@@ -9291,7 +9276,7 @@ export default function App() {
                           activeFilePath={activeFilePath}
                           prepareSend={prepareBannerSend}
                           onResolved={handleReviewResolved}
-                          onBatchSent={handleBatchSent}
+                          onBatchSent={refreshReviewSessions}
                           showToast={showToast}
                           commentIdsByFile={commentIdsByFile}
                           commentStanding={commentStanding}

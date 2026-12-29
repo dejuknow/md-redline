@@ -605,6 +605,31 @@ describe('ReviewSessionStore', () => {
       expect(((await done) as { prompt: string }).prompt).toContain('does not settle `c2`, though');
     });
 
+    // Another window sent c1 since this page last heard, and the agent answered.
+    it('a batch or an end that goes straight out says so too', async () => {
+      const filePaths = ['/tmp/a.md', '/tmp/b.md'];
+      const session = store.createSession({ filePaths, enableResolve: false });
+      const counts = new Map([['/tmp/a.md', 2]]);
+      const send = async (ids: string[], keys: string[]) => {
+        const batch = store.waitForSession(session.id);
+        store.sendBatch(session.id, 'built by the page', ids, keys, counts);
+        return ((await batch) as { prompt: string }).prompt;
+      };
+      store.beginWaitPark(session.id);
+      expect(await send(['c1'], ['text~a~c1'])).toBe('built by the page');
+      const again = await send(['c1', 'c2'], ['text~b~c1', 'text~a~c2']);
+      expect(again).toContain('does not settle `c1`, though');
+      expect(again).toContain('/tmp/a.md (2 comments)');
+      expect(again).toContain('mdr_ask');
+
+      const done = store.waitForSession(session.id);
+      store.finish(session.id, 'built by the page', ['c2', 'c3'], counts, ['text~b~c2']);
+      const last = ((await done) as { prompt: string }).prompt;
+      expect(last).toContain('IDs: `c2`, `c3`');
+      expect(last).toContain('does not settle `c2`, though');
+      expect(last).not.toContain('mdr_ask');
+    });
+
     it('what it asks a fresh look at survives a restart', async () => {
       const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
       store.beginWaitPark(session.id);

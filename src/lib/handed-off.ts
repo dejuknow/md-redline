@@ -86,6 +86,12 @@ export function lastReaderReply(c: MdComment): string | null {
   return c.agentInitiated || !isAgentReply(last, c.author) ? replyKey(last) : null;
 }
 
+/** Every reply of the reader's on a thread, by key, oldest first. */
+const readerReplies = (c: MdComment): string[] =>
+  (c.replies ?? [])
+    .filter((r) => (c.agentInitiated ? r.agent !== true : !isAgentReply(r, c.author)))
+    .map(replyKey);
+
 /** The agent's last word on a thread, or null when it is the reader's or there is no reply. */
 function lastAnswer(c: MdComment): string | null {
   const last = c.replies?.[c.replies.length - 1];
@@ -151,22 +157,25 @@ export function givenMarks(
 
 /**
  * Whether the record has yet to hear that a review sent the comment as it
- * stands. One the reader reopened that no answer of the agent's was on is
- * known, until they reply: a review does not send it again for that. Without the wording a
- * review sent (`wordingKnown`), one on record with another is known too.
+ * stands. One the reader reopened is news once the reopening went out, or a
+ * reply of theirs since (`wentOut`, by key): the agent may have answered that
+ * already. Without the wording a review sent (`wordingKnown`), one on record
+ * with another is known too.
  */
 export function isSendNews(
   record: HandedOffRecord | undefined,
   c: MdComment,
+  wentOut: (key: string) => boolean,
   wordingKnown = true,
 ): boolean {
   // One Hand off had copied before is on record, but not as sent.
   if (isGiven(record, c)) return !record?.sent?.includes(c.id);
   const given = record?.comments[c.id];
   if (record && given === REOPENED) {
-    const reply = lastReaderReply(c);
+    const wish = record.again?.[c.id];
     return (
-      revisitKey(record, c) !== null || (reply !== null && !isLastGiven(record.replies, reply))
+      (wish !== undefined && wentOut(againKey(c.id, wish))) ||
+      readerReplies(c).some((reply) => wentOut(reply) && !isLastGiven(record.replies, reply))
     );
   }
   return wordingKnown || given === undefined || given === textHash(c);
@@ -228,14 +237,14 @@ export function recordGiven(
     // An agent's thread is known by the reader's reply on it.
     if (!c.agentInitiated) ids[c.id] = textHash(c);
   }
-  const given = new Set(comments.flatMap((c) => lastReaderReply(c) ?? []));
+  const given = new Set(comments.flatMap(readerReplies));
   const replies = [...base.replies.filter((k) => !given.has(k)), ...given];
   const sent = new Set(base.sent);
   for (const c of comments) {
     sent.delete(c.id);
     if (byReview) sent.add(c.id);
   }
-  const present = new Set(inFile.flatMap((c) => [c.id, lastReaderReply(c) ?? c.id]));
+  const present = new Set(inFile.flatMap((c) => [c.id, ...readerReplies(c)]));
   return {
     ...base,
     at,

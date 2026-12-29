@@ -1,7 +1,7 @@
 import { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { getPathBasename } from '../lib/path-utils';
 import { buildAddressCommentsPrompt } from '../lib/agent-prompts';
-import { isCommentSent, sentInSession, standingKeys, toRevisit } from '../lib/answered-comments';
+import { isCommentSent, sentInSession, standingKeys } from '../lib/answered-comments';
 import { pickHeaderSessions } from '../lib/header-session';
 import { didntSaveMessage, type PreparedSend } from '../hooks/useHandoff';
 import type { ReviewSession } from '../hooks/useReviewSession';
@@ -34,14 +34,17 @@ interface ReviewBannerProps {
    * changes to that one. Its commit is run once comments went out.
    */
   prepareSend?: (filePaths: string[], atMostMs?: number) => Promise<PreparedSend>;
-  /** The review ended; `ended` is it as it closed, with what the end delivered. */
-  onResolved: (ended?: ReviewSession) => void;
   /**
-   * Called after a send that leaves the review open, with the review as the
-   * server has it now. The parent puts it among `sessions` at once, so what just
-   * went out is not on offer until the next refresh reports it.
+   * The review ended; `ended` is it as it closed, with what the end delivered.
+   * Its buttons stay off until this resolves, as with `onBatchSent`.
    */
-  onBatchSent?: (session?: ReviewSession) => void;
+  onResolved: (ended?: ReviewSession) => void | Promise<void>;
+  /**
+   * Called after a send that leaves the review open. Resolves once `sessions`
+   * says what it has sent: until then its buttons stay off, so what just went
+   * out is never on offer again.
+   */
+  onBatchSent?: () => void | Promise<void>;
   /** Optional toast callback for brief confirmation and error messages. */
   showToast?: ShowToast;
   /** Comment IDs grouped by file path. */
@@ -353,13 +356,12 @@ export function ReviewBanner({
   // `stayingOpen` is false for a send that ends the review: the session closes
   // with it, so the prompt must not offer mdr_ask on it.
   const buildPromptForSession = useCallback(
-    (s: ReviewSession, ids: string[], keys: string[], stayingOpen: boolean): string => {
+    (s: ReviewSession, ids: string[], stayingOpen: boolean): string => {
       return buildAddressCommentsPrompt({
         filePaths: s.filePaths,
         commentCounts,
         enableResolve: s.enableResolve,
         commentIds: ids,
-        revisitIds: toRevisit(ids, keys, s.sentCommentIds),
         askSessionId: stayingOpen ? s.id : undefined,
       });
     },
@@ -380,7 +382,7 @@ export function ReviewBanner({
           showToast?.(didntSaveMessage(prepared.unsaved[0]), 'error');
           return;
         }
-        const prompt = buildPromptForSession(s, unsentIds, keys, true);
+        const prompt = buildPromptForSession(s, unsentIds, true);
         // Pass per-file commentCounts so the server can rebuild an accurate
         // prompt if this batch ends up merged into an existing queued one
         // (waitingForAgent path).
@@ -407,10 +409,9 @@ export function ReviewBanner({
           showToast?.(`Batch send failed: ${detail}`, 'error');
           return;
         }
-        const data = (await res.json()) as { queued?: boolean; session?: ReviewSession };
+        const data = (await res.json()) as { queued?: boolean };
         prepared.commit(unsentIds, data.queued === true);
         onHandoffSuccess?.(s);
-        onBatchSent?.(data.session);
         const sent = countComments(unsentIds.length);
         showToast?.(
           data.queued
@@ -418,6 +419,7 @@ export function ReviewBanner({
             : `Sent ${sent} to ${agentName(s)}`,
           'success',
         );
+        await onBatchSent?.();
       } finally {
         release(s.id, own);
       }
@@ -488,7 +490,7 @@ export function ReviewBanner({
           ...(leftUnsent ? { leftUnsent } : {}),
           ...(unsentIds.length > 0
             ? {
-                prompt: buildPromptForSession(s, unsentIds, keys, false),
+                prompt: buildPromptForSession(s, unsentIds, false),
                 commentIds: unsentIds,
                 replyIds: keys,
               }
@@ -515,19 +517,23 @@ export function ReviewBanner({
         // showing the agent's last round instead of resetting to now.
         // A queued batch's files were recorded when it was sent.
         const ended = await readEnded(res);
+        // An end the server puts off can still lose to the agent cancelling,
+        // so until it is done the comments stay on offer.
+        const done = ended?.status === 'done';
         if (unsentIds.length > 0) {
-          // An end the server puts off can still lose to the agent cancelling,
-          // so until it is done the comments stay on offer.
-          prepared.commit(unsentIds, ended?.status !== 'done');
+          prepared.commit(unsentIds, !done);
           onHandoffSuccess?.(s);
         }
+        const sent = countComments(unsentIds.length);
         showToast?.(
-          unsentIds.length > 0
-            ? `Sent ${countComments(unsentIds.length)} and ended the review`
-            : 'Review ended',
+          unsentIds.length === 0
+            ? 'Review ended'
+            : done
+              ? `Sent ${sent} and ended the review`
+              : `Sending ${sent} and ending the review`,
           'success',
         );
-        onResolved(ended);
+        await onResolved(ended);
       } finally {
         release(s.id, own);
       }
@@ -577,7 +583,7 @@ export function ReviewBanner({
           return;
         }
         showToast?.('Review ended', 'success');
-        onResolved(await readEnded(res));
+        await onResolved(await readEnded(res));
       } finally {
         release(s.id, own);
       }

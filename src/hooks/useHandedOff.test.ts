@@ -283,18 +283,17 @@ describe('useSentToHandedOff', () => {
 
   it('does not take the wording of one review for what another says it sent', () => {
     const [was, now] = [comment('c1'), comment('c1', { text: 'reworded' })];
-    // One from before wordings were recorded, and a newer one with the comment
-    // still in its queue as it reads now.
+    // One from before wordings were recorded, and a newer one that sent it as
+    // it was. Reworded since, neither has it as it reads now.
     const old = session({ sentCommentIds: ['c1'] });
-    const queued = session({
+    const newer = session({
       id: 'rev_2',
       sentCommentIds: ['c1'],
-      sentReplyIds: standingKeys([now], '/a.md').get('c1'),
-      hasQueuedBatch: true,
+      sentReplyIds: standingKeys([was], '/a.md').get('c1'),
     });
-    const { result, rerender } = setup([was], [old]);
+    const { result, rerender } = setup([was], [old, newer]);
     expect(isGiven(result.current.read('/a.md'), was)).toBe(true);
-    rerender({ comments: [now], sessions: [old, queued] });
+    rerender({ comments: [now], sessions: [old, newer] });
     expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
     // Nor of a copy of the file, which holds the same ids.
     const ofCopy = session({
@@ -328,6 +327,32 @@ describe('useSentToHandedOff', () => {
     );
     rerender({ comments: [answered], sessions: [sent(again.get('c1'))] });
     expect(isGiven(result.current.read('/a.md'), answered)).toBe(true);
+  });
+
+  it('counts a reopened comment whose send the agent answered before the page heard of it', () => {
+    const says = (id: string, agent: boolean) => ({
+      ...answer,
+      id,
+      author: agent ? 'Claude' : 'Dana',
+      agent,
+    });
+    const thread = (...replies: MdComment['replies'] & object) => comment('c1', { replies });
+    const before = thread(says('r1', true));
+    const keys = standingKeys([before], '/a.md').get('c1')!;
+    const sent = session({ sentCommentIds: ['c1'], sentReplyIds: keys });
+    const { result, rerender } = setup([before], [sent]);
+    act(() => result.current.noteReopened('/a.md', before));
+    const replied = thread(says('r1', true), says('r2', false));
+    const queued = {
+      ...sent,
+      sentReplyIds: standingKeys([replied], '/a.md').get('c1')!,
+      hasQueuedBatch: true,
+    };
+    rerender({ comments: [replied], sessions: [queued] });
+    expect(isGiven(result.current.read('/a.md'), replied)).toBe(false);
+    const answeredAgain = thread(says('r1', true), says('r2', false), says('r3', true));
+    rerender({ comments: [answeredAgain], sessions: [{ ...queued, hasQueuedBatch: false }] });
+    expect(isGiven(result.current.read('/a.md'), answeredAgain)).toBe(true);
   });
 
   it('leaves storage alone while a review lists nothing new', () => {

@@ -129,6 +129,7 @@ export function useReviewSession(openFilePaths: readonly string[]) {
   const askedRef = useRef(0);
   const takenRef = useRef(0);
 
+  /** Resolves once the answer is in the list, or could not be had. */
   const fetchSessions = useCallback(async () => {
     const asked = ++askedRef.current;
     try {
@@ -228,23 +229,7 @@ export function useReviewSession(openFilePaths: readonly string[]) {
     };
   }, [shownIdsKey, fetchSessions]);
 
-  const refresh = useCallback(() => void fetchSessions(), [fetchSessions]);
-
-  /**
-   * Take in a session as the answer to a send or an end gave it, so nothing it
-   * has just sent is on offer until the next poll. An ended one leaves the list.
-   */
-  const update = useCallback((session: ReviewSession) => {
-    takenRef.current = ++askedRef.current;
-    setSessions((prev) => {
-      const next = prev
-        .map((s) => (s.id === session.id ? session : s))
-        .filter((s) => s.status === 'open');
-      return sessionsEqual(prev, next) ? prev : next;
-    });
-  }, []);
-
-  return { sessions, shownSessions, refresh, update, fetched, loaded };
+  return { sessions, shownSessions, refresh: fetchSessions, fetched, loaded };
 }
 
 /**

@@ -264,6 +264,9 @@ describe('isCommentSent', () => {
     expect(isCommentSent('c1', [both], there)).toBe(true);
     // Reworded here to what the copy says: that never went out about this file.
     expect(isCommentSent('c1', [both], standingKeys([now], '/a.md'))).toBe(false);
+    // A copy the review took on after the send has had nothing sent from it.
+    expect(isCommentSent('c1', [sentAs(here)], there)).toBe(false);
+    expect(isCommentSent('c1', [sentAs(here)], standingKeys([was], '/copy.md'))).toBe(false);
   });
 
   it('takes the keys of an earlier version, which named no file', () => {

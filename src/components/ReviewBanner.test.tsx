@@ -36,19 +36,6 @@ const comment = (id: string, replies: string[] = []): MdComment => ({
 });
 const response = (body: unknown = { ok: true }) =>
   ({ ok: true, json: async () => body }) as Response;
-/** The answer to a send: the review as the server has it with that batch recorded. */
-const taken = (s: ReviewSession, init: RequestInit) => {
-  const { commentIds, replyIds } = JSON.parse(init.body as string);
-  const keys = (s.sentReplyIds ?? []).filter((k) => !replyIds.includes(k));
-  return response({
-    ok: true,
-    session: {
-      ...s,
-      sentCommentIds: [...new Set([...s.sentCommentIds, ...commentIds])],
-      sentReplyIds: [...keys, ...replyIds],
-    },
-  });
-};
 const refused = (status: number, error: string) =>
   ({ ok: false, status, json: async () => ({ error }) }) as Response;
 
@@ -56,6 +43,30 @@ const fetchMock = vi.fn();
 const urls = () => fetchMock.mock.calls.map(([url]) => url as string);
 const bodyOf = (call: number) =>
   JSON.parse((fetchMock.mock.calls[call][1] as RequestInit).body as string);
+
+/**
+ * Plays the part App plays after a send: `refresh` has the list say what the
+ * last one carried, as the server would. A test passing another session object
+ * stands for a later poll.
+ */
+function useRefreshed(sessions: ReviewSession[]) {
+  const [sent, setSent] = useState<ReadonlyMap<ReviewSession, ReviewSession>>(new Map());
+  const refresh = async () => {
+    const [url, init] = fetchMock.mock.lastCall as [string, RequestInit];
+    const { commentIds, replyIds } = JSON.parse(init.body as string);
+    const s = sessions.find(({ id }) => url.includes(`/${id}/`))!;
+    setSent((prev) => {
+      const was = prev.get(s) ?? s;
+      const keys = (was.sentReplyIds ?? []).filter((k) => !replyIds.includes(k));
+      return new Map(prev).set(s, {
+        ...was,
+        sentCommentIds: [...new Set([...was.sentCommentIds, ...commentIds])],
+        sentReplyIds: [...keys, ...replyIds],
+      });
+    });
+  };
+  return { shown: sessions.map((s) => sent.get(s) ?? s), refresh };
+}
 
 beforeEach(() => {
   fetchMock.mockReset();
@@ -374,7 +385,6 @@ describe('ReviewBanner: sending comments', () => {
 
   it('posts the prompt and the ids, and says who has them', async () => {
     const props = { onHandoffSuccess: vi.fn(), onBatchSent: vi.fn(), showToast: vi.fn() };
-    fetchMock.mockImplementation(async (_url, init) => taken(asked, init));
     const { props: all } = renderBanner(props, {
       [A]: ['c1', 'c2'],
       [B]: ['c3'],
@@ -394,11 +404,22 @@ describe('ReviewBanner: sending comments', () => {
     expect(body.prompt).toContain('mdr_ask');
     expect(body.prompt).toContain('"rev_1"');
     expect(props.onHandoffSuccess).toHaveBeenCalledWith(asked);
-    // The review as the server has it now, so none of it is on offer meanwhile.
-    expect(props.onBatchSent).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'rev_1', sentCommentIds: ['c1', 'c2', 'c3'] }),
-    );
+    expect(props.onBatchSent).toHaveBeenCalledTimes(1);
     expect(all.onResolved).not.toHaveBeenCalled();
+  });
+
+  it('offers nothing until the list says what went out', async () => {
+    let refreshed!: () => void;
+    const onBatchSent = () => new Promise<void>((resolve) => (refreshed = resolve));
+    const showToast = vi.fn();
+    renderBanner({ onBatchSent, showToast });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(showToast).toHaveBeenCalled());
+    fireEvent.click(sendButton());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => refreshed());
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   });
 
   it.each([
@@ -592,17 +613,34 @@ describe('ReviewBanner: ending a review', () => {
       expect(dialog()).toHaveTextContent('It stays in the file either way.');
     });
 
+    // It waits for a write of the agent's, and could still lose to a cancel.
+    it('does not claim to have sent them when the server puts the end off', async () => {
+      const [commit, showToast] = [vi.fn(), vi.fn()];
+      renderBanner({ prepareSend: async () => saved({ commit }), showToast }, three);
+      fireEvent.click(endButton());
+      choose('Send and end');
+      await waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith(
+          'Sending 3 comments and ending the review',
+          'success',
+        ),
+      );
+      expect(commit).toHaveBeenCalledWith(['c1', 'c2', 'c3'], true);
+    });
+
     it('Send and end delivers them with the end', async () => {
       const over = {
         onHandoffSuccess: vi.fn(),
         onResolved: vi.fn(),
         showToast: vi.fn(),
       };
+      const ended = { ...asked, status: 'done' as const };
+      fetchMock.mockResolvedValue(response({ ok: true, session: ended }));
       renderBanner(over, three);
       fireEvent.click(endButton());
       choose('Send and end');
       expect(screen.queryByRole('alertdialog')).toBeNull();
-      await waitFor(() => expect(over.onResolved).toHaveBeenCalled());
+      await waitFor(() => expect(over.onResolved).toHaveBeenCalledWith(ended));
 
       expect(urls()).toEqual(['/api/review-sessions/rev_1/finish']);
       const body = bodyOf(0);
@@ -1041,18 +1079,14 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     ids?: string[];
   }
 
-  // Plays the part App plays: it takes in the review a send is answered with,
-  // while the `session` prop only changes when a test says a poll came back.
   function Harness({ session, standing, ids = ['c1'] }: HarnessProps) {
-    const [answer, setAnswer] = useState<{ to: ReviewSession; session: ReviewSession }>();
-    const shown = answer?.to === session ? answer.session : session;
-    fetchMock.mockImplementation(async (_url, init) => taken(shown, init));
+    const { shown, refresh } = useRefreshed([session]);
     return (
       <ReviewBanner
-        sessions={[shown]}
+        sessions={shown}
         commentCounts={new Map([[A, 2]])}
         onResolved={() => {}}
-        onBatchSent={(sent) => sent && setAnswer({ to: session, session: sent })}
+        onBatchSent={refresh}
         commentIdsByFile={new Map([[A, ids]])}
         commentStanding={new Map([[A, standing]])}
       />
@@ -1130,7 +1164,7 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     expect(offer()).toHaveTextContent('Send 1 comment');
   });
 
-  it('is offered again when it is put back before the poll that reports the last send', async () => {
+  it('is offered again when it is put back right after a send', async () => {
     const as = (text: string) => standingKeys([{ ...comment('c1'), text }], A);
     const sent = { ...sentThread, sentReplyIds: as('Cut this').get('c1') };
     const { rerender } = render(<Harness session={sent} standing={as('Shorten this')} />);
@@ -1146,7 +1180,6 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     const view = (filePaths: string[], sent: string[], texts: Record<string, string>) => {
       const open = Object.entries(texts);
       const session = { ...sentThread, filePaths, sentReplyIds: sent };
-      fetchMock.mockImplementation(async (_url, init) => taken(session, init));
       return (
         <ReviewBanner
           sessions={[session]}
@@ -1169,6 +1202,9 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
       // Closing the other changes nothing about this one.
       rerender(view([A, B], both, { [A]: 'Cut this' }));
       expect(offer()).toBeNull();
+      // A copy added to the review later: none of its comments have gone out.
+      rerender(view([A, B], keys(A, 'Cut this'), texts));
+      expect(offer()).toHaveTextContent('Send 1 comment');
     });
 
     it('goes out as each file has it, since the agent only gets its id', async () => {
@@ -1181,7 +1217,7 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     });
   });
 
-  it('is offered again once reopened after an answer, and the prompt says it is not settled', async () => {
+  it('is offered again once reopened after an answer, and tells the server so', async () => {
     const answered = { ...comment('c1'), replies: [{ ...replyOf('Done'), agent: true }] };
     const plain = standingKeys([answered], A);
     const again = standingKeys([answered], A, () => againKey('c1', 'r-Done~x'));
@@ -1190,7 +1226,8 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     expect(offer()).toBeNull();
     rerender(<Harness session={session} standing={again} />);
     await sendAndSettle('Send 1 comment');
-    expect(bodyOf(0).prompt).toContain('An answer of yours does not settle `c1`');
+    expect(bodyOf(0).replyIds).toEqual(again.get('c1'));
+    expect(offer()).toBeNull();
   });
 
   it('counts a never-sent comment, and sends its last reply with it', async () => {
@@ -1545,8 +1582,6 @@ describe('ReviewBanner: header layout', () => {
     const sessionB: ReviewSession = { ...userSession, id: 'rev_b', filePaths: ['/tmp/b.md'] };
     const agentB: ReviewSession = { ...agentSession, id: 'rev_agent_b' };
 
-    // Plays App's part: takes in the review a send is answered with, until a
-    // test says a poll came back with another.
     function StableHarness({
       sessions,
       asks,
@@ -1556,8 +1591,7 @@ describe('ReviewBanner: header layout', () => {
       asks?: Map<string, number>;
       compact?: boolean;
     }) {
-      const [answers, setAnswers] = useState<ReadonlyMap<ReviewSession, ReviewSession>>(new Map());
-      const shown = sessions.map((s) => answers.get(s) ?? s);
+      const { shown, refresh } = useRefreshed(sessions);
       return (
         <ReviewBanner
           layout="header"
@@ -1571,10 +1605,7 @@ describe('ReviewBanner: header layout', () => {
             ])
           }
           onResolved={() => {}}
-          onBatchSent={(sent) => {
-            const to = sessions.find((s) => s.id === sent?.id);
-            if (sent && to) setAnswers((prev) => new Map(prev).set(to, sent));
-          }}
+          onBatchSent={refresh}
           commentIdsByFile={
             new Map([
               ['/tmp/a.md', ['a1', 'a2']],
@@ -1608,7 +1639,6 @@ describe('ReviewBanner: header layout', () => {
     });
 
     it('picks by priority when the row is not held: a send on A hands the row to B', async () => {
-      fetchMock.mockImplementation(async (_url, init) => taken(sessionA, init));
       render(<StableHarness sessions={[sessionA, sessionB]} />);
       expect(rowText()).toContain('a.md');
       fireEvent.click(screen.getByRole('button', { name: 'Send 2 comments' }));
@@ -1628,7 +1658,6 @@ describe('ReviewBanner: header layout', () => {
     });
 
     it('holds the shown review while the pointer is over the row, and lets go when it leaves', async () => {
-      fetchMock.mockImplementation(async (_url, init) => taken(sessionA, init));
       const { rerender } = render(<StableHarness sessions={[sessionA, sessionB]} />);
       const banner = screen.getByTestId('review-banner');
       fireEvent.pointerEnter(banner);

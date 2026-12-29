@@ -39,6 +39,11 @@ const reply = (id: string, text: string, agent: boolean) => ({
 });
 const AT = 1_000;
 const given = (...comments: MdComment[]) => recordGiven(undefined, { comments }, AT);
+/** What a review sent, by key. */
+const went =
+  (...keys: string[]) =>
+  (key: string) =>
+    keys.includes(key);
 
 describe('what counts as given', () => {
   it('counts only comments added since the handoff', () => {
@@ -53,10 +58,10 @@ describe('what counts as given', () => {
     const record = given(comment('a'));
     expect(isGiven(record, comment('a', { text: 'reworded' }))).toBe(false);
     // So is a review that sent the new text.
-    expect(isSendNews(record, comment('a', { text: 'reworded' }))).toBe(true);
+    expect(isSendNews(record, comment('a', { text: 'reworded' }), went())).toBe(true);
     // Unless the review cannot say which text that was.
-    expect(isSendNews(record, comment('a', { text: 'reworded' }), false)).toBe(false);
-    expect(isSendNews(record, comment('b'), false)).toBe(true);
+    expect(isSendNews(record, comment('a', { text: 'reworded' }), went(), false)).toBe(false);
+    expect(isSendNews(record, comment('b'), went(), false)).toBe(true);
   });
 
   it("counts a comment again for the reader's next reply, not for the agent's", () => {
@@ -65,7 +70,7 @@ describe('what counts as given', () => {
     expect(isGiven(record, comment('a', { replies: answered }))).toBe(true);
     const back = comment('a', { replies: [...answered, reply('r3', 'Not quite', false)] });
     expect(isGiven(record, back)).toBe(false);
-    expect(isSendNews(record, back)).toBe(true);
+    expect(isSendNews(record, back, went())).toBe(true);
     // An edited reply reads differently, so it is new too, and so is the first
     // one put back once the edited one went out.
     const edited = comment('a', { replies: [reply('r1', 'and that', false)] });
@@ -93,19 +98,38 @@ describe('what counts as given', () => {
       const record = recordReopened(given(own, thread), c, AT);
       expect(isGiven(record, c)).toBe(false);
       // A review that sent it before it was reopened has not sent it since.
-      expect(isSendNews(record, c)).toBe(false);
+      expect(isSendNews(record, c, went(replyKey(reply('r1', 'Yes', false))))).toBe(false);
       expect(isGiven(recordGiven(record, { comments: [c] }, AT), c)).toBe(true);
     }
     // Replied on since, it goes out for that: the reopening is over with.
-    const replied = comment('a', { replies: [reply('r2', 'Once more', false)] });
+    const more = reply('r2', 'Once more', false);
+    const replied = comment('a', { replies: [more] });
     const reopened = recordReopened(given(own), own, AT);
-    expect(isSendNews(reopened, replied)).toBe(true);
+    expect(isSendNews(reopened, replied, went())).toBe(false);
+    expect(isSendNews(reopened, replied, went(replyKey(more)))).toBe(true);
     const sentAgain = recordGiven(reopened, { comments: [replied], byReview: true }, AT);
     expect(isGiven(sentAgain, replied)).toBe(true);
-    expect(isSendNews(sentAgain, replied)).toBe(false);
+    expect(isSendNews(sentAgain, replied, went(replyKey(more)))).toBe(false);
     // One never given has nothing to forget.
     const record = given(own);
     expect(recordReopened(record, comment('b'), AT)).toBe(record);
+  });
+
+  // The page can hear of the send and of the agent's answer to it at once.
+  it('counts a reopened comment that went out as given, answered already or not', () => {
+    const thread = (...replies: ReturnType<typeof reply>[]) => comment('a', { replies });
+    const [ask, done] = [reply('r1', 'Also this', false), reply('r2', 'Done', true)];
+    const [more, again] = [reply('r3', 'Not quite', false), reply('r4', 'Fixed', true)];
+    const answered = thread(ask, done);
+    const record = recordReopened(given(answered), answered, AT)!;
+    // What went out before it was reopened is not news.
+    expect(isSendNews(record, answered, went(replyKey(ask)))).toBe(false);
+    const wish = revisitKey(record, answered)!;
+    expect(isSendNews(record, thread(ask, done, again), went(wish))).toBe(true);
+    const both = went(replyKey(ask), replyKey(more));
+    expect(isSendNews(record, thread(ask, done, more, again), both)).toBe(true);
+    const settled = recordGiven(record, { comments: [thread(ask, done, more, again)] }, AT);
+    expect(isGiven(settled, thread(ask, done, more, again))).toBe(true);
   });
 
   it('keeps what an earlier handoff gave when a review sends more', () => {

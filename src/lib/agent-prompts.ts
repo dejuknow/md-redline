@@ -200,7 +200,8 @@ export function buildAddressCommentsPrompt({
 
   // An empty list scopes to nothing, which would read "the following IDs: ."
   // and forbid touching every marker, so it means unscoped instead.
-  const scopedIds = commentIds && commentIds.length > 0 ? commentIds : null;
+  // Once each: a file and its copy hold the same ids.
+  const scopedIds = commentIds && commentIds.length > 0 ? [...new Set(commentIds)] : null;
   const scopeInstruction = scopedIds
     ? `Address ONLY the comments with the following IDs: ${scopedIds.map((id) => `\`${id}\``).join(', ')}. Do not reply to, resolve, or remove any other comment marker in the file. The one exception is when your edit rewrites text another marker points at: then update that marker's \`anchor\` and its context fields as "Keeping anchors valid" below describes, and change nothing else in it.`
     : null;

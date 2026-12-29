@@ -4,6 +4,7 @@ import {
   isWordingKnown,
   sentInSession,
   standingKeys,
+  wentOut,
 } from '../lib/answered-comments';
 import {
   isSendNews,
@@ -193,12 +194,13 @@ export function useSentToHandedOff(
         const standing = standingKeys(comments, path, (c) => revisitKey(record, c));
         // What one review sent says nothing about the wording another did.
         const sent = comments.filter((c) =>
-          lists.some((list) =>
-            c.agentInitiated
-              ? list.keys.has(lastReaderReply(c) ?? '') && isSendNews(record, c)
+          lists.some((list) => {
+            const went = (key: string) => wentOut(list, path, key);
+            return c.agentInitiated
+              ? went(lastReaderReply(c) ?? '') && isSendNews(record, c, went)
               : isCommentSent(c.id, [list], standing) &&
-                isSendNews(record, c, isWordingKnown(list, standing.get(c.id))),
-          ),
+                  isSendNews(record, c, went, isWordingKnown(list, standing.get(c.id)));
+          }),
         );
         if (sent.length > 0) given.push({ path, comments: sent, inFile: comments, byReview: true });
       }

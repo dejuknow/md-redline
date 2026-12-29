@@ -159,17 +159,34 @@ export function sentInSession(s: {
   return { commentIds: new Set(s.sentCommentIds), keys: new Set(s.sentReplyIds) };
 }
 
-const newestIn = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, string>>();
-/** The key that went out last about each thing (`subjectOf`). */
-function newestSent(keys: ReadonlySet<string>): ReadonlyMap<string, string> {
+interface Newest {
+  /** The key that went out last about each thing (`subjectOf`). */
+  last: ReadonlyMap<string, string>;
+  /** The things some file is on record for, without the file. */
+  filed: ReadonlySet<string>;
+}
+
+const newestIn = new WeakMap<ReadonlySet<string>, Newest>();
+function newestSent(keys: ReadonlySet<string>): Newest {
   let newest = newestIn.get(keys);
-  if (!newest) newestIn.set(keys, (newest = new Map([...keys].map((k) => [subjectOf(k), k]))));
+  if (!newest) {
+    const all = [...keys];
+    newest = {
+      last: new Map(all.map((k) => [subjectOf(k), k])),
+      filed: new Set(all.filter((k) => FILE_TAG.test(k)).map((k) => subjectOf(untagged(k)))),
+    };
+    newestIn.set(keys, newest);
+  }
   return newest;
 }
 
+/** Whether a review sent `key` from `file`. An answer to a question names no file. */
+export const wentOut = (sent: Sent, file: string, key: string): boolean =>
+  sent.keys.has(key) || sent.keys.has(fileTag(file) + key);
+
 /** Whether a review recorded a wording for the comment that stands so (`standingKeys`). */
 export const isWordingKnown = (sent: Sent, standing: readonly string[] = []): boolean =>
-  standing.some((k) => TEXT_KEY.test(untagged(k)) && newestSent(sent.keys).has(subjectOf(k)));
+  standing.some((k) => TEXT_KEY.test(untagged(k)) && newestSent(sent.keys).last.has(subjectOf(k)));
 
 /**
  * Whether a comment has gone to the agent as it stands now (`standing`, see
@@ -185,16 +202,17 @@ export function isCommentSent(
   standing: ReadonlyMap<string, readonly string[]>,
 ): boolean {
   return sent.some(({ commentIds, keys }) => {
-    const newest = newestSent(keys);
+    const { last, filed } = newestSent(keys);
     return (
       commentIds.has(id) &&
       (standing.get(id) ?? []).every((key) => {
-        const last = newest.get(subjectOf(key));
-        if (last !== undefined) return last === key;
-        // Recorded by an earlier version, which named no file and no wording;
-        // or the file was not open here when the comment went out by its id.
+        const sentLast = last.get(subjectOf(key));
+        if (sentLast !== undefined) return sentLast === key;
         const bare = untagged(key);
-        const older = newest.get(subjectOf(bare));
+        // It went out from a copy of this file, which says nothing of this one.
+        if (filed.has(subjectOf(bare))) return false;
+        // Recorded by an earlier version, which named no file and no wording.
+        const older = last.get(subjectOf(bare));
         return older === undefined ? TEXT_KEY.test(bare) : older === bare;
       })
     );

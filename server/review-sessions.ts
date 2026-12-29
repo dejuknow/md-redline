@@ -1218,16 +1218,30 @@ export class ReviewSessionStore {
    * resolve a promise nobody holds; the batch would be silently lost (see
    * parkedWaitCount).
    */
-  sendBatch(id: string, prompt: string, commentIds: string[], replyIds: string[] = []): boolean {
+  sendBatch(
+    id: string,
+    prompt: string,
+    commentIds: string[],
+    replyIds: string[] = [],
+    commentCountsByPath: Map<string, number> = new Map(),
+  ): boolean {
     const s = this.sessions.get(id);
     if (!s || s.status !== 'open' || s.waitingForAgent || s.parkedWaitCount === 0) return false;
+
+    // Only the server knows all that has gone out: another window may have sent
+    // some of these since this page last heard, and the agent answered them.
+    const revisitIds = this.revisitIn(s, commentIds, replyIds);
+    const told =
+      revisitIds.length > 0
+        ? this.batchPrompt(s, commentIds, revisitIds, commentCountsByPath, true)
+        : prompt;
 
     // Accumulate sent IDs
     this.recordSent(s, commentIds, replyIds);
     this.noteGiven(s, 'comments', commentIds.length);
 
     // Resolve the current waiter
-    s.resolver({ status: 'batch', prompt, commentIds, ...this.editedFilesField(s) });
+    s.resolver({ status: 'batch', prompt: told, commentIds, ...this.editedFilesField(s) });
     // Told once: the next batch names only what the reader edits after this.
     this.noteEditsTold(s);
     s.readerEdits.clear();
@@ -1335,7 +1349,8 @@ export class ReviewSessionStore {
 
   /**
    * Prompt for a batch the server assembled itself (a queued batch, alone or
-   * folded into a finish) rather than one the browser built.
+   * folded into a finish, or one with comments to look at again) rather than
+   * one the browser built.
    */
   private batchPrompt(
     s: InternalSession,
@@ -1422,12 +1437,15 @@ export class ReviewSessionStore {
     s.queuedBatch = null;
     let finalPrompt = prompt;
     let finalIds = commentIds;
-    if (queued) {
-      finalIds = Array.from(new Set([...queued.commentIds, ...(commentIds ?? [])]));
+    if (queued || revisitIds.length > 0) {
+      finalIds = Array.from(new Set([...(queued?.commentIds ?? []), ...(commentIds ?? [])]));
       // The browser's counts are taken at finish, so they win over the ones
       // recorded when the batch was queued.
-      const counts = new Map([...queued.commentCountsByPath, ...(commentCountsByPath ?? [])]);
-      const revisit = Array.from(new Set([...queued.revisitIds, ...revisitIds]));
+      const counts = new Map([
+        ...(queued?.commentCountsByPath ?? []),
+        ...(commentCountsByPath ?? []),
+      ]);
+      const revisit = Array.from(new Set([...(queued?.revisitIds ?? []), ...revisitIds]));
       finalPrompt = this.batchPrompt(s, finalIds, revisit, counts, false);
     }
 
