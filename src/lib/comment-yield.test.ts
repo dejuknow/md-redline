@@ -9,6 +9,7 @@ import {
   removeComment,
   removeReply,
   resolveComment,
+  setVerdict,
   transformCommentMarkers,
 } from './comment-parser';
 import {
@@ -256,6 +257,83 @@ describe('carryCommentWork', () => {
     // With the text around it changed too, the words alone could be any copy.
     const unsure = disk.replace('quite a while', 'days');
     expect(carryCommentWork(before, local, unsure)).toMatchObject({ dropped: 1, text: unsure });
+  });
+});
+
+describe('carryCommentWork: a save that landed without the page hearing of it', () => {
+  // The disk has the comment, or the reply, as first posted: the base does not.
+  it('takes what the reader changed on their own comment since', () => {
+    const disk = byAgent(addReply(withA, 'a', 'Agent answer.', 'Claude'));
+    const local = addReply(editComment(withA, 'a', 'Why this?'), 'a', 'And how?', 'Dennis');
+    const out = carryCommentWork(base, local, disk);
+    expect(out).toMatchObject(clean);
+    expect(get(out.text)?.text).toBe('Why this?');
+    expect(replies(out.text)).toEqual(['Agent answer.', 'And how?']);
+    expect(get(carryCommentWork(base, resolveComment(withA, 'a'), disk).text)?.status).toBe(
+      'resolved',
+    );
+    // Left as it was made: what others did to it since stands.
+    const resolved = resolveComment(disk, 'a');
+    expect(carryCommentWork(base, withA, resolved)).toMatchObject({ ...clean, text: resolved });
+  });
+
+  it('takes a reply reworded since', () => {
+    const posted = addReply(withA, 'a', 'Use the short one.', 'Dennis');
+    const id = get(posted)!.replies![0].id;
+    const local = editReply(posted, 'a', id, 'Use the long one.');
+    const out = carryCommentWork(withA, local, byAgent(posted));
+    expect(out).toMatchObject(clean);
+    expect(replies(out.text)).toEqual(['Use the long one.']);
+  });
+});
+
+describe('carryCommentWork: two people at one comment', () => {
+  it('keeps the answer given first, and the words of the other as a reply', () => {
+    const asking = change(withA, 'a', (c) => ({ ...c, expectsReply: true }));
+    const pick = (n: number, note: string) =>
+      setVerdict(asking, 'a', { option: n, label: `Option ${n}` }, note, 'Dennis');
+    const disk = pick(0, 'Ship it');
+    const out = carryCommentWork(asking, pick(1, 'Not yet'), disk);
+    expect(out).toMatchObject({ ...clean, dropped: 1 });
+    expect(get(out.text)?.replies?.map((r) => [r.text, r.verdict])).toEqual([
+      ['Ship it', { option: 0, label: 'Option 0' }],
+      ['Not yet', undefined],
+    ]);
+    expect(carryCommentWork(asking, pick(1, ''), disk)).toMatchObject({ dropped: 1, text: disk });
+  });
+
+  it('leaves a comment someone else moved where they put it', () => {
+    const theirs = moveComment(withA, 'a', 'paragraph', withA.lastIndexOf('paragraph'));
+    expect(carryCommentWork(withA, moveComment(withA, 'a', 'Plan'), theirs)).toMatchObject({
+      ...clean,
+      dropped: 1,
+      text: theirs,
+    });
+    expect(carryCommentWork(withA, removeComment(withA, 'a'), theirs)).toMatchObject({
+      ...clean,
+      keptDeletes: 1,
+      text: theirs,
+    });
+    expect(carryCommentWork(withA, theirs, theirs)).toMatchObject({ ...clean, text: theirs });
+  });
+});
+
+describe('carryCommentWork: a comment with no draft to bring it back', () => {
+  const noDraft = () => false;
+  it('is put back with its thread where its words came through', () => {
+    const undone = addReply(withA, 'a', 'Agent answer.', 'Claude');
+    const disk = base.replace('# Plan', '# A plan');
+    const out = carryCommentWork(base, undone, disk, noDraft);
+    expect(out).toMatchObject(clean);
+    expect(out.text).toBe(undone.replace('# Plan', '# A plan'));
+  });
+  it('is counted where they did not', () => {
+    const disk = base.replace('first', 'opening');
+    expect(carryCommentWork(base, withA, disk, noDraft)).toMatchObject({
+      ...clean,
+      dropped: 1,
+      text: disk,
+    });
   });
 });
 

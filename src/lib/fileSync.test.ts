@@ -572,6 +572,36 @@ describe('FileSync reader choices', () => {
     expect(sync.isDirty(P)).toBe(false);
   });
 
+  it('an edit made right after an install is unsaved work to anyone waiting for the file', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A mine', { user: true, delay: 300 });
+    const b = v('B');
+    sync.observe(P, b);
+    let answerRead!: (v: DiskVersion) => void;
+    const taken = sync.takeDisk(
+      P,
+      () => new Promise((r) => (answerRead = r)),
+      heldKey(b),
+      (base, local) => {
+        expect([base, local]).toEqual(['A', 'A mine']);
+        sync.edit(P, 'B mine', { user: true });
+      },
+    );
+    // Asked for while the read is out, as Duplicate does before it copies.
+    let settled = false;
+    const idle = sync.whenIdle(P).then(() => (settled = true));
+    await Promise.resolve();
+    answerRead(v('B'));
+    await expect(taken).resolves.toBe('installed');
+    await tick();
+    expect(settled).toBe(false);
+    expect(calls.map((c) => c.content)).toEqual(['B mine']);
+    await calls[0].land();
+    await idle;
+    expect(sync.isDirty(P)).toBe(false);
+  });
+
   it('Use the file on disk keeps everything when the reader types during its read', async () => {
     const { sync, installs } = setup();
     sync.load(P, v('A'));

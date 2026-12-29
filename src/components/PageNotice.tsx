@@ -27,7 +27,7 @@ const CONFLICT_COPY: Record<EditConflictKind, { line: string; detail: string }> 
   // when taking it in at once failed.
   read: {
     line: 'Changed on disk before your comment saved',
-    detail: 'Use the file on disk to take the new version; your comments and replies are kept.',
+    detail: 'Use the file on disk to take the new version; your comments go back on it.',
   },
   gone: {
     line: 'Deleted on disk while you were editing',

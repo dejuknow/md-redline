@@ -574,6 +574,45 @@ test('a reply put back while the file is open for editing leaves the editor on t
   await expect(conflictNotice(page)).toHaveCount(0);
 });
 
+test("edit mode opened while the agent's version is being read gets the reply put back on it", async ({
+  page,
+}) => {
+  writeFileSync(FIXTURE, NOTED);
+  await page.route('**/api/watch**', (route) => route.abort());
+  await openFixture(page);
+  const { release, state } = await holdFirstSave(page);
+  await replyTo(page, 'Which template?', 'The short one, please.');
+  await expect.poll(() => state.held).toBe(true);
+  writeFileSync(FIXTURE, NOTED_BY_AGENT);
+  let answerRead!: () => void;
+  const gate = new Promise<void>((r) => (answerRead = r));
+  let reading = false;
+  await page.route('**/api/file?*', async (route) => {
+    if (route.request().method() !== 'GET' || reading) return route.fallback();
+    reading = true;
+    await gate;
+    return route.fallback();
+  });
+  release();
+  await expect.poll(() => reading).toBe(true);
+  await pencil(page).click();
+  await expect(editor(page)).toBeVisible();
+  answerRead();
+  const line = editor(page).locator('.cm-line', { hasText: 'Overview by the agent' }).first();
+  await expect(line).toBeVisible();
+  await expect.poll(() => notedOnDisk()?.replies?.length).toBe(2);
+  await line.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' and me');
+  await expect
+    .poll(() => readFileSync(FIXTURE, 'utf-8'))
+    .toContain('## Overview by the agent and me');
+  expect(notedOnDisk()?.replies?.map((r) => r.text)).toEqual([
+    'The welcome one.',
+    'The short one, please.',
+  ]);
+});
+
 test("a deleted thread and a deleted reply refused the same way are not taken for an agent's", async ({
   page,
 }) => {

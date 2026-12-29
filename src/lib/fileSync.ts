@@ -693,11 +693,17 @@ export class FileSync {
    * (no hold needed). Pauses writes, lets a write still out land, reads the
    * file, and installs the read unless the reader typed meanwhile or a newer
    * version came in, in which case the hold stays (now on the newest).
+   *
+   * `onInstalled` runs right after the install, before anyone waiting for the
+   * file to settle hears of it: an edit it makes (the reader's comment work,
+   * put back on the new version) is still theirs, not on disk yet. It gets
+   * the version the replaced text was built on, and that text.
    */
   async takeDisk(
     path: string,
     read: () => Promise<Observation | null>,
     shownKey?: string,
+    onInstalled?: (base: string, local: string) => void,
   ): Promise<TakeDiskResult> {
     const r = this.records.get(path);
     if (!r) return 'stale-choice';
@@ -752,6 +758,7 @@ export class FileSync {
       return finish('gone');
     }
     const prior = r.local;
+    const builtOn = r.base?.content ?? prior;
     r.base = v;
     r.goneSeen = null;
     r.local = v.content;
@@ -759,6 +766,7 @@ export class FileSync {
     r.held = null;
     r.failed = null;
     this.hooks.install(path, v, prior);
+    onInstalled?.(builtOn, prior);
     return finish('installed');
   }
 

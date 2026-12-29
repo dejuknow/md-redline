@@ -5348,6 +5348,9 @@ export default function App() {
   const yieldingRef = useRef(new Set<string>());
   const heldCommentWorkRef = useRef<(path: string) => object | null>(() => null);
   const yieldCommentsToDiskRef = useRef<(path: string) => Promise<void>>(async () => {});
+  const putCommentWorkBackRef = useRef<
+    (path: string, base: string, local: string, drafted: ReadonlySet<string>) => void
+  >(() => {});
   yieldCommentsToDiskRef.current = async (path) => {
     if (yieldingRef.current.has(path)) return;
     yieldingRef.current.add(path);
@@ -5363,9 +5366,9 @@ export default function App() {
         // Only a comment posted from the comment box has a draft that outlives
         // its refused save; one put back by an undo, say, has none.
         const drafted = new Set(draftStore.draftsFor(path).map((d) => d.commentId));
-        const comingBack = carryCommentWork(work.base, work.local, work.disk)
-          .added.map((c) => c.id)
-          .filter((id) => drafted.has(id));
+        const comingBack = carryCommentWork(work.base, work.local, work.disk, (id) =>
+          drafted.has(id),
+        ).added.map((c) => c.id);
         // Only the active file's yield touches the one pending re-anchor: a
         // background tab's must not clear the active tab's while it waits.
         if (path === activeFilePathRef.current) {
@@ -5380,42 +5383,10 @@ export default function App() {
               : null;
         }
         yieldBaseRef.current.set(path, work.base);
-        const result = await takeDisk(path, work.key).finally(() =>
-          yieldBaseRef.current.delete(path),
-        );
-        if (result === 'installed') {
-          // Onto the text the tab has now: the read can be newer than the
-          // version that was held.
-          const taken = fileSync.textOf(path) ?? work.disk;
-          const carried = carryCommentWork(work.base, work.local, taken);
-          if (carried.text !== taken) saveCarried(path, carried.text);
-          if (carried.stranded.length > 0) {
-            const { comments: there } = parseComments(carried.text);
-            for (const { target, text, base } of carried.stranded) {
-              keepUnsavedCardText(path, target, text, base, there);
-            }
-          }
-          const backAsDrafts = carried.added.filter((c) => drafted.has(c.id));
-          // Reworded or replied to since it was posted: its draft still holds
-          // what was posted.
-          for (const c of backAsDrafts) {
-            const draft = draftStore.draftsFor(path).find((d) => d.commentId === c.id);
-            const text = wordsOf(c);
-            if (draft && text !== '' && draft.text.trim() !== text) {
-              draftStore.upsert({ ...draft, text }, { immediate: true });
-            }
-          }
-          const message = commentYieldMessage({
-            unchanged: work.base === work.local,
-            drafts: backAsDrafts.length,
-            stranded: carried.stranded,
-            keptDeletes: carried.keptDeletes,
-            dropped: carried.dropped + carried.added.length - backAsDrafts.length,
-          });
-          const name = path === activeFilePathRef.current ? undefined : path.split(/[\\/]/).pop();
-          if (message) showToast(name ? `${name}: ${message}` : message, 'info');
-          return;
-        }
+        const result = await takeDisk(path, work.key, (base, local) =>
+          putCommentWorkBackRef.current(path, base, local, drafted),
+        ).finally(() => yieldBaseRef.current.delete(path));
+        if (result === 'installed') return;
         if (reanchorRef.current?.path === path) reanchorRef.current = null;
         if (result === 'read-failed' || result === 'save-failed') {
           showToast("Couldn't read the file on disk. Use the file on disk to try again.", 'error');
@@ -5428,16 +5399,49 @@ export default function App() {
       yieldingRef.current.delete(path);
     }
   };
-  /** The reader's comment work, made again on a version just taken from disk. */
-  function saveCarried(path: string, text: string) {
-    if (path === activeFilePathRef.current) {
-      discardPendingEditorSave();
-      rawMarkdownRef.current = text;
-      if (editMode) liveEditorRef.current?.syncText(text);
+  /**
+   * Makes the reader's comment work (`base` to `local`) again on the version
+   * of `path` just taken from disk, and saves it. Through a ref: the read it
+   * waited for can outlast this render, and Edit mode can be entered meanwhile.
+   */
+  putCommentWorkBackRef.current = (path, base, local, drafted) => {
+    const taken = fileSync.textOf(path);
+    if (taken === undefined) return;
+    const carried = carryCommentWork(base, local, taken, (id) => drafted.has(id));
+    if (carried.text !== taken) {
+      if (path === activeFilePathRef.current) {
+        discardPendingEditorSave();
+        rawMarkdownRef.current = carried.text;
+        liveEditorRef.current?.syncText(carried.text);
+      }
+      updateTab(path, { rawMarkdown: carried.text });
+      saveFileAt(path, carried.text);
     }
-    updateTab(path, { rawMarkdown: text });
-    saveFileAt(path, text);
-  }
+    if (carried.stranded.length > 0) {
+      const { comments: there } = parseComments(carried.text);
+      for (const { target, text, base: was } of carried.stranded) {
+        keepUnsavedCardText(path, target, text, was, there);
+      }
+    }
+    // Reworded or replied to since it was posted: its draft still holds what
+    // was posted.
+    for (const c of carried.added) {
+      const draft = draftStore.draftsFor(path).find((d) => d.commentId === c.id);
+      const text = wordsOf(c);
+      if (draft && text !== '' && draft.text.trim() !== text) {
+        draftStore.upsert({ ...draft, text }, { immediate: true });
+      }
+    }
+    const message = commentYieldMessage({
+      unchanged: base === local,
+      drafts: carried.added.length,
+      stranded: carried.stranded,
+      keptDeletes: carried.keptDeletes,
+      dropped: carried.dropped,
+    });
+    const name = path === activeFilePathRef.current ? undefined : path.split(/[\\/]/).pop();
+    if (message) showToast(name ? `${name}: ${message}` : message, 'info');
+  };
   heldCommentWorkRef.current = heldCommentWork;
   /** The held version and the reader's text, when all they changed is comment work. */
   function heldCommentWork(path: string) {
