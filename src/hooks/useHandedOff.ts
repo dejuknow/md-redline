@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { computeUserRepliedLast, isCommentSent } from '../lib/answered-comments';
 import {
+  isGiven,
   isUnrecorded,
   lastReaderReply,
   parseRecord,
@@ -187,7 +188,7 @@ export function useSentToHandedOff(
       if (told.length > 0) tellEdits(told.sort((a, b) => b.at - a.at));
 
       // What a review lists as sent while a batch is queued has not all gone
-      // out: Cancel review would drop it. It is read once the queue is empty.
+      // out: the agent cancelling would drop it. It is read once the queue is empty.
       const delivered = from.filter((s) => !s.hasQueuedBatch);
       const given: Given[] = [];
       for (const [path, comments] of commentsByFile) {
@@ -199,7 +200,8 @@ export function useSentToHandedOff(
         const repliedLast = computeUserRepliedLast(comments);
         const sent = comments.filter(
           (c) =>
-            isUnrecorded(record, c) &&
+            // One Hand off had copied before is on record, but not as sent.
+            (isUnrecorded(record, c) || (isGiven(record, c) && !record?.sent?.includes(c.id))) &&
             (c.agentInitiated
               ? keys.has(lastReaderReply(c) ?? '')
               : isCommentSent(c.id, ids, keys, repliedLast)),
@@ -211,6 +213,7 @@ export function useSentToHandedOff(
             path,
             comments: sent.map((c) => ({ ...c, text: held(c.id) ?? c.text })),
             inFile: comments,
+            byReview: true,
           });
       }
       if (given.length > 0) give(given);

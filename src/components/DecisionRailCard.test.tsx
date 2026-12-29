@@ -34,7 +34,7 @@ describe('DecisionRailCard', () => {
     expect(screen.getByText('Claude · Shapes scope')).toBeInTheDocument();
     // Unanswered shows no answer block: the status line says where it stands.
     expect(screen.queryByText('Your answer')).toBeNull();
-    expect(screen.getByText('Waiting for you to send')).toBeInTheDocument();
+    expect(screen.getByText('Needs your answer')).toBeInTheDocument();
     expect(document.querySelector('[data-decision-rail-card]')).toHaveAttribute('tabindex', '0');
     const card = screen.getByRole('article', { name: 'Cap at 3?' });
     expect(card).toBe(document.querySelector('[data-decision-rail-card]'));
@@ -57,6 +57,7 @@ describe('DecisionRailCard', () => {
       ],
     };
     render(<DecisionRailCard comment={c} active={true} onActivate={vi.fn()} />);
+    expect(screen.getByText('Ready to send')).toBeInTheDocument();
     expect(screen.getByText('Raise')).toBeInTheDocument();
     expect(screen.getByText('to 5')).toBeInTheDocument();
     expect(screen.getByText('Understood, raising it.')).toBeInTheDocument();
@@ -91,7 +92,7 @@ describe('DecisionRailCard', () => {
       />,
     );
     expect(screen.getByText('Keep')).toBeInTheDocument();
-    expect(screen.getByText(/^Sent to Claude/)).toBeInTheDocument();
+    expect(screen.getByText('Sent · 5m ago')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Open decision' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Resolve' }));
     expect(onResolve).toHaveBeenCalledWith('d1');
@@ -119,11 +120,11 @@ describe('DecisionRailCard', () => {
       'data-decision-state',
       'sent',
     );
-    expect(screen.getByText(/^Sent to Claude/)).toBeInTheDocument();
+    expect(screen.getByText(/^Sent · /)).toBeInTheDocument();
     expect(screen.getByText('Raise')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Open decision' })).toBeNull();
     expect(screen.queryByRole('radio')).toBeNull();
-    expect(screen.queryByText('Waiting for you to send')).toBeNull();
+    expect(screen.queryByText(/Needs your answer|Ready to send/)).toBeNull();
   });
 
   it('after End review it says the answer was never sent', () => {
@@ -148,7 +149,7 @@ describe('DecisionRailCard', () => {
     );
     expect(screen.getByText('Raise')).toBeInTheDocument();
     expect(screen.getByText('Not sent')).toBeInTheDocument();
-    expect(screen.queryByText(/^Sent to/)).toBeNull();
+    expect(screen.queryByText(/^Sent/)).toBeNull();
   });
 
   it('while pending there is no Resolve or Delete, so a live deck cannot be cleared by accident', () => {

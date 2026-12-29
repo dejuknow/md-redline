@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { timeAgo } from './time-ago';
+import { timeAgo, timeAgoInWords } from './time-ago';
 
 describe('timeAgo', () => {
   // Pin "now" so the relative buckets are deterministic.
@@ -59,4 +59,19 @@ describe('timeAgo', () => {
     expect(timeAgo('not-a-date')).toBeNull();
     expect(timeAgo('2026-13-99')).toBeNull();
   });
+});
+
+describe('timeAgoInWords', () => {
+  const NOW = Date.parse('2026-04-06T18:00:00.000Z');
+  it.each([
+    ['2026-04-06T18:00:05.000Z', 'just now'],
+    ['2026-04-06T17:59:01.000Z', 'just now'],
+    ['2026-04-06T17:59:00.000Z', '1 minute ago'],
+    ['2026-04-06T17:01:00.000Z', '59 minutes ago'],
+    ['2026-04-06T17:00:00.000Z', '1 hour ago'],
+    ['2026-04-05T19:00:00.000Z', '23 hours ago'],
+    ['2026-04-05T18:00:00.000Z', '1 day ago'],
+    ['2026-03-27T18:00:00.000Z', '10 days ago'],
+    ['not a time', null],
+  ])('%s reads %s', (at, words) => expect(timeAgoInWords(at, NOW)).toBe(words));
 });

@@ -79,7 +79,7 @@ function renderRailDefaults(props: Partial<React.ComponentProps<typeof CommentsR
     activeCommentId: null,
     missingAnchors: new Set(['c2']),
     unpaintedAnchors: new Set<string>(),
-    sentCommentIds: [],
+    givenMarks: new Map(),
     onActivate: vi.fn(),
     onReply: vi.fn(),
     onDelete: vi.fn(),

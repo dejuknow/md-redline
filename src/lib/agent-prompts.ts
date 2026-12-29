@@ -158,7 +158,7 @@ export interface BuildAddressCommentsPromptOptions {
   /**
    * The review session the agent can post `mdr_ask` questions into. Only a
    * session that stays open after this prompt is delivered qualifies: a
-   * clipboard handoff has none, and Send & finish closes its session, so in
+   * clipboard handoff has none, and a send that ends the review closes it, so in
    * both cases the prompt leaves `mdr_ask` out rather than point the agent at
    * a sessionId it does not have.
    */

@@ -10,6 +10,7 @@ import { useSettings } from '../contexts/SettingsContext';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DraftCard } from './DraftCard';
 import { deleteAllMessage } from '../lib/delete-all-copy';
+import type { GivenMark } from '../lib/handed-off';
 
 export interface SidebarContextMenuInfo {
   commentId: string;
@@ -50,7 +51,8 @@ interface Props {
   requestedEditor?: SidebarCommentEditorState;
   requestedFocus?: SidebarCommentFocusRequest | null;
   onFocusHandled?: () => void;
-  sentCommentIds?: string[];
+  /** How each comment that went to an agent got there. */
+  givenMarks?: ReadonlyMap<string, GivenMark>;
   answeredCommentIds?: ReadonlySet<string>;
   selectionText?: string | null;
   selectionOffset?: number | null;
@@ -135,7 +137,7 @@ export function CommentListSurface({
   requestedEditor,
   requestedFocus,
   onFocusHandled,
-  sentCommentIds,
+  givenMarks,
   answeredCommentIds,
   selectionText,
   selectionOffset,
@@ -480,7 +482,7 @@ export function CommentListSurface({
                 selectionText={selectionText ?? null}
                 selectionOffset={selectionOffset ?? null}
                 onReanchorToSelection={onReanchorToSelection}
-                sent={sentCommentIds?.includes(comment.id) ?? false}
+                given={givenMarks?.get(comment.id)}
                 answered={answeredCommentIds?.has(comment.id) ?? false}
                 onSelect={onActivate}
                 onResolve={resolveEnabled ? onResolve : undefined}
@@ -522,7 +524,7 @@ export function CommentListSurface({
             anchorMissing={missingAnchors.has(comment.id)}
             anchorHidden={unpaintedAnchors?.has(comment.id) ?? false}
             onReanchorToSelection={onReanchorToSelection}
-            sent={sentCommentIds?.includes(comment.id) ?? false}
+            given={givenMarks?.get(comment.id)}
             answered={answeredCommentIds?.has(comment.id) ?? false}
             onSelect={onActivate}
             onResolve={resolveEnabled ? onResolve : undefined}
@@ -569,7 +571,7 @@ export function CommentListSurface({
             anchorMissing={missingAnchors.has(comment.id)}
             anchorHidden={unpaintedAnchors?.has(comment.id) ?? false}
             onReanchorToSelection={onReanchorToSelection}
-            sent={sentCommentIds?.includes(comment.id) ?? false}
+            given={givenMarks?.get(comment.id)}
             answered={answeredCommentIds?.has(comment.id) ?? false}
             onSelect={onActivate}
             onResolve={resolveEnabled ? onResolve : undefined}

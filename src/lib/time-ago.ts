@@ -26,3 +26,22 @@ export function timeAgo(timestamp: string | undefined | null): string | null {
   if (diffDay < 7) return `${diffDay}d ago`;
   return new Date(timestamp).toLocaleDateString();
 }
+
+/**
+ * The same in words ("just now", "4 minutes ago", "1 hour ago"), for a line of
+ * text rather than a byline. Days are not capped: how long it has been is the
+ * point where this is used.
+ */
+export function timeAgoInWords(timestamp: string, now: number = Date.now()): string | null {
+  const then = new Date(timestamp).getTime();
+  if (Number.isNaN(then)) return null;
+  const minutes = Math.floor((now - then) / 60_000);
+  if (minutes < 1) return 'just now';
+  const [n, unit] =
+    minutes < 60
+      ? [minutes, 'minute']
+      : minutes < 60 * 24
+        ? [Math.floor(minutes / 60), 'hour']
+        : [Math.floor(minutes / (60 * 24)), 'day'];
+  return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+}

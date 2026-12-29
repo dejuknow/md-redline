@@ -66,7 +66,7 @@ of these may need an update in `demo/demo.spec.ts`:
 
 | What changed in the UI                     | Fix                                            |
 | ------------------------------------------ | ---------------------------------------------- |
-| Button label ("View diff", "Send & finish") | Update the `getByRole({ name: ... })` call     |
+| Button label ("View diff", "Send 2 comments") | Update the `getByRole({ name: ... })` call     |
 | Banner got a new testid                    | Update `getByTestId('review-banner')`          |
 | Comment form data attribute renamed        | Update `[data-comment-form]` CSS + selectors   |
 | Doc body copy changed                      | Update `demo/fixtures/sample-before.md`        |

@@ -64,7 +64,7 @@ test.describe('Review session banner', () => {
     await abortAllSessions(baseURL!, request);
   });
 
-  test('happy path: banner appears and Send & finish hands off the session', async ({
+  test('End review with an unsent comment asks, and Send and end hands it over', async ({
     page,
     request,
     baseURL,
@@ -74,12 +74,29 @@ test.describe('Review session banner', () => {
 
     const banner = page.getByTestId('review-banner');
     await expect(banner).toBeVisible({ timeout: 12_000 });
-    await expect(banner).toContainText('Agent is waiting');
-    await expect(banner).toContainText(FIXTURE_BASENAME);
+    await expect(banner).toContainText(`Your turn. Review ${FIXTURE_BASENAME}`);
+    await expect(banner.getByRole('button', { name: 'Send 1 comment' })).toBeEnabled({
+      timeout: 10_000,
+    });
 
     const waitPromise = request.get(`${baseURL}/api/review-sessions/${sessionId}/wait`);
 
-    await banner.getByRole('button', { name: /Send \d+ & finish|Finish review/i }).click();
+    await banner.getByRole('button', { name: 'End review' }).click();
+    const ask = page.getByRole('alertdialog', { name: 'Send your comment before ending?' });
+    const sendAndEnd = ask.getByRole('button', { name: 'Send and end' });
+    await expect(sendAndEnd).toBeFocused();
+
+    // Keep reviewing changes nothing.
+    await ask.getByRole('button', { name: 'Keep reviewing' }).click();
+    await expect(ask).toBeHidden();
+    await expect(banner.getByRole('button', { name: 'Send 1 comment' })).toBeEnabled();
+
+    await banner.getByRole('button', { name: 'End review' }).click();
+    await sendAndEnd.click();
+    await expect(page.getByText('Sent 1 comment and ended the review')).toBeVisible();
+    await expect(banner).toBeHidden();
+    // The card keeps saying where the comment went.
+    await expect(page.locator('[data-given="sent"]')).toHaveText('Sent');
 
     const waitRes = await waitPromise;
     expect(waitRes.status()).toBe(200);
@@ -89,7 +106,11 @@ test.describe('Review session banner', () => {
     expect(waitBody.prompt).toContain(FIXTURE_PATH);
   });
 
-  test('cancel path: Cancel review aborts the session', async ({ page, request, baseURL }) => {
+  test('End without sending ends the review and tells the agent comments were left', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
     const sessionId = await createSession(baseURL!, request);
 
     await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
@@ -97,21 +118,29 @@ test.describe('Review session banner', () => {
     const banner = page.getByTestId('review-banner');
     await expect(banner).toBeVisible({ timeout: 12_000 });
 
-    // Start the /wait long-poll BEFORE clicking Cancel to avoid race.
+    await expect(banner.getByRole('button', { name: 'Send 1 comment' })).toBeEnabled({
+      timeout: 10_000,
+    });
+
+    // Start the /wait long-poll before ending the review, to avoid a race.
     const waitPromise = request.get(`${baseURL}/api/review-sessions/${sessionId}/wait`);
 
-    // Click the "Cancel review" button
-    await banner.getByRole('button', { name: 'Cancel review' }).click();
+    await banner.getByRole('button', { name: 'End review' }).click();
+    await page
+      .getByRole('alertdialog')
+      .getByRole('button', { name: 'End without sending' })
+      .click();
+    await expect(banner).toBeHidden();
 
-    // Await the /wait response
     const waitRes = await waitPromise;
     expect(waitRes.status()).toBe(200);
-    const waitBody = (await waitRes.json()) as { status: string; reason?: string };
-    expect(waitBody.status).toBe('aborted');
-    expect(waitBody.reason).toBe('user_cancelled');
+    expect(await waitRes.json()).toEqual({ status: 'done', leftUnsent: true });
+    // Nothing went out, so the card says nothing, and Hand off has it.
+    await expect(page.locator('[data-given]')).toHaveCount(0);
+    await expect(page.getByTestId('handoff-button')).toContainText('1');
   });
 
-  test('batched review: send batch keeps session open, send & finish closes it', async ({
+  test('batched review: a send passes the turn to the agent, End review closes it', async ({
     page,
     request,
     baseURL,
@@ -135,18 +164,19 @@ test.describe('Review session banner', () => {
     const batchBody = (await batchResponse.json()) as { status: string };
     expect(batchBody.status).toBe('batch');
 
-    // Banner should still be visible (session still open)
-    await expect(banner).toBeVisible();
+    // The agent has it now, and there is nothing to send again.
+    await expect(banner).toContainText("The agent's turn. You sent 1 comment");
+    await expect(page.locator('[data-given="sent"]')).toHaveText('Sent');
+    await expect(banner.getByRole('button', { name: /^Send/ })).toHaveCount(0);
 
-    // The batch button should now show "Waiting for agent..." (waitingForAgent is true)
-    // We need the agent to "pick up" by calling waitForSession, which clears waitingForAgent.
-    // In E2E, the /wait endpoint itself calls waitForSession. Start a new /wait.
+    // The agent comes back for more.
     const waitPromise2 = request.get(`${baseURL}/api/review-sessions/${sessionId}/wait`);
+    await expect(banner).toContainText('Your turn. The agent is ready for more feedback', {
+      timeout: 12_000,
+    });
 
-    // After the batch sends the only comment, the optimistic sentCommentIds update
-    // makes unsentIds empty, so the button text becomes "Finish review" (not "Send & finish").
-    const finishButton = banner.getByRole('button', { name: /finish/i });
-    await finishButton.click();
+    // Nothing is left unsent, so ending it asks nothing.
+    await banner.getByRole('button', { name: 'End review' }).click();
 
     const finishResponse = await waitPromise2;
     expect(finishResponse.status()).toBe(200);

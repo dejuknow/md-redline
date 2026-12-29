@@ -100,10 +100,13 @@ function countOrZero(value: unknown): number {
 /**
  * `editedFiles` names the files whose text the reader changed themselves since
  * the agent last heard from this review; absent when there are none.
+ * `leftUnsent` is set when the reader may have written comments the agent did
+ * not get: they ended without sending some, or with a file that did not save or
+ * was not open on the page.
  */
 export type ReviewResult = (
   | { status: 'batch'; prompt: string; commentIds: string[] }
-  | { status: 'done'; prompt?: string }
+  | { status: 'done'; prompt?: string; leftUnsent?: true }
   | { status: 'aborted'; reason: 'user_cancelled' | 'browser_disconnected' | 'agent_silent' }
 ) & { editedFiles?: string[] };
 
@@ -240,6 +243,29 @@ export interface LastDeck {
   decided: number;
   skipped: number;
 }
+
+/**
+ * What the reader last gave the agent in a review, and when: the comments of a
+ * Send, the decisions of a critique, the answers to an mdr_ask.
+ */
+export interface LastGiven {
+  what: 'comments' | 'decisions' | 'answers';
+  count: number;
+  at: string;
+}
+
+/**
+ * What the agent has posted into a review since the reader last gave it
+ * something, its questions and critiques aside.
+ */
+export interface AgentPosted {
+  comments: number;
+  replies: number;
+  /** When the last of its comments came, or of its replies while there are only those. */
+  at: string | null;
+}
+
+const nothingPosted = (): AgentPosted => ({ comments: 0, replies: 0, at: null });
 
 export interface PendingAsk {
   askId: string;
@@ -379,6 +405,18 @@ export interface ReviewSession {
   /** The last deck this session sent; absent until one is. */
   lastDeck?: LastDeck;
   /**
+   * The agent has stopped to wait for the reader: it has asked for them again
+   * since they last gave it something. On a user-origin session, also:
+   * nothing the reader sent is still out with it. On an agent-origin one: it
+   * has started waiting (mdr_wait) since it last posted, so an agent that never
+   * waits never sets it. A pending question or critique is not counted, since
+   * the page reads those from the file.
+   */
+  agentWaiting: boolean;
+  /** Absent until the reader has given the agent something here. */
+  lastGiven?: LastGiven;
+  agentPosted: AgentPosted;
+  /**
    * What the agent was last told of the reader's edits to each file, by path;
    * absent until it is. The page clears its own record of those edits by it
    * (src/lib/handed-off.ts).
@@ -400,10 +438,10 @@ export type SessionTerminalReason =
   | 'agent_silent'
   | null;
 
-// hasQueuedBatch is derived from queuedBatch in toPublic, never stored.
+// hasQueuedBatch and agentWaiting are derived in toPublic, never stored.
 interface InternalSession extends Omit<
   ReviewSession,
-  'lastAgentActivityAt' | 'hasQueuedBatch' | 'toldEdits'
+  'lastAgentActivityAt' | 'hasQueuedBatch' | 'agentWaiting' | 'toldEdits'
 > {
   /**
    * Question markers whose ask restoreState closed as file_untrusted (#273).
@@ -418,6 +456,12 @@ interface InternalSession extends Omit<
    * since. Its return is what finishes a round (agentRounds).
    */
   awaitingAgentReturn: boolean;
+  /**
+   * The reader's answers or decisions went to the agent and it has not started
+   * waiting since. They go back through the tool call that asked, which none of
+   * the round bookkeeping sees, and are not a round of their own.
+   */
+  answersOut: boolean;
   /**
    * Agent posts so far (every recordAgentComments call), and how many there
    * had been when the last agent-origin round was counted. A round needs a
@@ -581,9 +625,14 @@ export interface PersistedSession {
   livenessShiftMs?: number;
   /** Optional: absent until the session sends a deck. */
   lastDeck?: LastDeck;
+  /** Optional: absent until the reader gives the agent something. */
+  lastGiven?: LastGiven;
+  /** Optional: files written before it restore with none. */
+  agentPosted?: AgentPosted;
   /** Optional: files written before agent rounds were counted restore with 0 (#244). */
   agentRounds?: number;
   awaitingAgentReturn?: boolean;
+  answersOut?: boolean;
   agentPostSeq?: number;
   agentPostSeqAtRound?: number;
   /** Optional: only written when a restore closed a question (#273). */
@@ -728,8 +777,10 @@ export class ReviewSessionStore {
       livenessShiftMs: 0,
       agentRounds: 0,
       awaitingAgentReturn: false,
+      answersOut: false,
       agentPostSeq: 0,
       agentPostSeqAtRound: 0,
+      agentPosted: nothingPosted(),
       closedQuestions: [],
       readerEdits: new Map(),
       toldEdits: new Map(),
@@ -945,6 +996,7 @@ export class ReviewSessionStore {
     // again and nothing waits on the reader.
     const returned = s.awaitingAgentReturn;
     s.awaitingAgentReturn = false;
+    this.agentBackFromAnswers(s);
 
     // If a batch was queued while the agent was busy, deliver it now by
     // resolving the current waiter and returning it before replacing it.
@@ -1130,6 +1182,7 @@ export class ReviewSessionStore {
     if (!s) throw new Error(`Session not found: ${id}`);
     // Already done — resolve immediately
     if (s.sessionDoneAt) return Promise.resolve();
+    this.agentBackFromAnswers(s);
     // The agent posted and now waits on the reader: a round is over. Its
     // 90s re-polls with nothing posted in between do not count again.
     if (s.agentPostSeq > s.agentPostSeqAtRound) {
@@ -1160,6 +1213,7 @@ export class ReviewSessionStore {
 
     // Accumulate sent IDs
     this.recordSent(s, commentIds, replyIds);
+    this.noteGiven(s, 'comments', commentIds.length);
 
     // Resolve the current waiter
     s.resolver({ status: 'batch', prompt, commentIds, ...this.editedFilesField(s) });
@@ -1199,6 +1253,7 @@ export class ReviewSessionStore {
     if (!s || s.status !== 'open') return false;
     // Update the sent ids so the UI correctly disables the button after queuing.
     this.recordSent(s, commentIds, replyIds);
+    this.noteGiven(s, 'comments', commentIds.length);
     if (s.queuedBatch) {
       const mergedIds = Array.from(new Set([...s.queuedBatch.commentIds, ...commentIds]));
       const mergedCounts = new Map(s.queuedBatch.commentCountsByPath);
@@ -1236,6 +1291,24 @@ export class ReviewSessionStore {
     for (const rid of replyIds) {
       if (!s.sentReplyIds.includes(rid)) s.sentReplyIds.push(rid);
     }
+  }
+
+  private noteGiven(
+    s: InternalSession,
+    what: LastGiven['what'],
+    count: number,
+    at = new Date().toISOString(),
+  ): void {
+    if (count === 0) return;
+    s.lastGiven = { what, count, at };
+    s.agentPosted = nothingPosted();
+    if (what !== 'comments') s.answersOut = true;
+  }
+
+  private agentBackFromAnswers(s: InternalSession): void {
+    if (!s.answersOut) return;
+    s.answersOut = false;
+    this.onChange?.();
   }
 
   /**
@@ -1287,7 +1360,8 @@ export class ReviewSessionStore {
    * union, replacing any client prompt, the same way waitForSession rebuilds
    * a queued batch. `commentCountsByPath` is the browser's current per-file
    * count and wins over the count recorded at queue time. Without a queued
-   * batch the client prompt passes through unchanged.
+   * batch the client prompt passes through unchanged. `leftUnsent` says the
+   * reader may have written comments this does not carry (see ReviewResult).
    */
   finish(
     id: string,
@@ -1295,12 +1369,13 @@ export class ReviewSessionStore {
     commentIds?: string[],
     commentCountsByPath?: Map<string, number>,
     replyIds: string[] = [],
+    leftUnsent = false,
   ): boolean {
     const s = this.sessions.get(id);
     if (!s || s.status !== 'open') return false;
     if (
       this.deferClose(id, 'finished', () =>
-        this.finish(id, prompt, commentIds, commentCountsByPath, replyIds),
+        this.finish(id, prompt, commentIds, commentCountsByPath, replyIds, leftUnsent),
       )
     )
       return true;
@@ -1315,7 +1390,7 @@ export class ReviewSessionStore {
     const aborted = this.abortAsks(id, 'session_cancelled');
 
     // A queued batch is delivered with this result instead of dropped: its
-    // ids are already in sentCommentIds, so the browser's Send & finish does
+    // ids are already in sentCommentIds, so the browser's Send and end does
     // not include them in `commentIds`, and discarding the queue here would
     // lose them while they still read as sent.
     const queued = s.queuedBatch;
@@ -1337,15 +1412,15 @@ export class ReviewSessionStore {
     const result: ReviewResult = {
       status: 'done',
       ...(finalPrompt ? { prompt: finalPrompt } : {}),
+      ...(leftUnsent ? { leftUnsent: true as const } : {}),
       ...this.editedFilesField(s),
     };
     s.terminalResult = result;
     s.resolver(result);
     this.noteEditsToldAtEnd(s);
     // Unblock any pending mdr_wait. For an agent-origin session, /finish was
-    // invoked via the user-batch flow rather than the agent banner's Done
-    // button — surface that to the agent so it doesn't claim "the user
-    // clicked Done" when they actually clicked Finish review.
+    // invoked via the user-batch flow rather than /agent-done, so surface that
+    // to the agent: the user did not go through its comments.
     this.markDoneWaiterResolved(s, 'finished');
     if (aborted.length > 0 && this.onSessionAborted) {
       try {
@@ -1715,13 +1790,15 @@ export class ReviewSessionStore {
 
   /**
    * Hands an ask's answers to its agent. `replyKeys` names the reader's replies
-   * they came from, so the page knows they went out (`sentReplyIds`).
+   * they came from, so the page knows they went out (`sentReplyIds`). `by` is
+   * 'agent' when the agent settled its own question instead.
    */
   resolveReplies(
     sessionId: string,
     askId: string,
     replies: Array<{ commentId: string; text: string }>,
     replyKeys: string[] = [],
+    by: 'reader' | 'agent' = 'reader',
   ): boolean {
     const ask = this.pendingAsks.get(askId);
     if (!ask || ask.sessionId !== sessionId) return false;
@@ -1734,7 +1811,10 @@ export class ReviewSessionStore {
     ask.resolver({ status: 'reply', replies: ordered, totalQuestions: ask.questions.length });
     this.pendingAsks.delete(askId);
     const s = this.sessions.get(sessionId);
-    if (s) this.recordSent(s, [], replyKeys);
+    if (s) {
+      this.recordSent(s, [], replyKeys);
+      if (by === 'reader') this.noteGiven(s, 'answers', ordered.length);
+    }
     this.onChange?.();
     return true;
   }
@@ -1850,6 +1930,7 @@ export class ReviewSessionStore {
         decided: record.result.decisions.length - skipped,
         skipped,
       };
+      this.noteGiven(s, 'decisions', s.lastDeck.decided, record.sentAt);
       this.recordSent(s, record.sentCommentIds, record.sentReplyIds);
     }
     this.onChange?.();
@@ -1959,6 +2040,25 @@ export class ReviewSessionStore {
     const name = author.trim().slice(0, MAX_SESSION_AUTHOR_LEN);
     if (!name || name === 'Agent') return;
     s.author = name;
+    this.onChange?.();
+  }
+
+  /**
+   * Count what a batch left for the reader, once it has succeeded: the row says
+   * "left 4 comments". Apart from `agentCommentCount`, which counts questions
+   * and critique cards too.
+   */
+  recordAgentPosted(sessionId: string, posted: Pick<AgentPosted, 'comments' | 'replies'>): void {
+    const s = this.sessions.get(sessionId);
+    if (!s || posted.comments + posted.replies === 0) return;
+    const { comments, replies, at } = s.agentPosted;
+    s.agentPosted = {
+      comments: comments + posted.comments,
+      replies: replies + posted.replies,
+      // The row names the comments when there are any, so a reply after them
+      // does not make them new.
+      at: at && comments > 0 && posted.comments === 0 ? at : new Date().toISOString(),
+    };
     this.onChange?.();
   }
 
@@ -2185,8 +2285,11 @@ export class ReviewSessionStore {
         agentCommentCount: s.agentCommentCount,
         livenessShiftMs: s.livenessShiftMs,
         ...(s.lastDeck ? { lastDeck: { ...s.lastDeck } } : {}),
+        ...(s.lastGiven ? { lastGiven: { ...s.lastGiven } } : {}),
+        agentPosted: { ...s.agentPosted },
         agentRounds: s.agentRounds,
         awaitingAgentReturn: s.awaitingAgentReturn,
+        answersOut: s.answersOut,
         agentPostSeq: s.agentPostSeq,
         agentPostSeqAtRound: s.agentPostSeqAtRound,
         ...(s.closedQuestions.length > 0
@@ -2390,8 +2493,15 @@ export class ReviewSessionStore {
           (Number.isFinite(persisted.livenessShiftMs) ? (persisted.livenessShiftMs as number) : 0) +
           downtimeMs,
         ...(persisted.lastDeck ? { lastDeck: { ...persisted.lastDeck } } : {}),
+        ...(persisted.lastGiven ? { lastGiven: { ...persisted.lastGiven } } : {}),
+        agentPosted: {
+          comments: countOrZero(persisted.agentPosted?.comments),
+          replies: countOrZero(persisted.agentPosted?.replies),
+          at: persisted.agentPosted?.at ?? null,
+        },
         agentRounds: countOrZero(persisted.agentRounds),
         awaitingAgentReturn: persisted.awaitingAgentReturn === true,
+        answersOut: persisted.answersOut === true,
         agentPostSeq: countOrZero(persisted.agentPostSeq),
         agentPostSeqAtRound: countOrZero(persisted.agentPostSeqAtRound),
         closedQuestions: (persisted.closedQuestions ?? []).map((q) => ({ ...q })),
@@ -2495,6 +2605,14 @@ export class ReviewSessionStore {
     return { untrustedAsks };
   }
 
+  /** See ReviewSession.agentWaiting. */
+  private isAgentWaiting(s: InternalSession): boolean {
+    if (s.answersOut) return false;
+    if (s.origin === 'user') return !s.awaitingAgentReturn && s.queuedBatch === null;
+    // Starting to wait brings the round up to the last post (waitForSessionDone).
+    return s.agentPostSeq > 0 && s.agentPostSeqAtRound === s.agentPostSeq;
+  }
+
   private toPublic(s: InternalSession): ReviewSession {
     return {
       id: s.id,
@@ -2514,6 +2632,9 @@ export class ReviewSessionStore {
       agentRounds: s.agentRounds,
       hasQueuedBatch: s.queuedBatch !== null,
       ...(s.lastDeck ? { lastDeck: { ...s.lastDeck } } : {}),
+      agentWaiting: this.isAgentWaiting(s),
+      ...(s.lastGiven ? { lastGiven: { ...s.lastGiven } } : {}),
+      agentPosted: { ...s.agentPosted },
       ...(s.toldEdits.size > 0 ? { toldEdits: Object.fromEntries(s.toldEdits) } : {}),
     };
   }

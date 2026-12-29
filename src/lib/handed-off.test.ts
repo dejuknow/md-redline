@@ -4,6 +4,8 @@ import {
   canHandOff,
   copiedMessage,
   formatGivenAt,
+  givenMark,
+  givenMarks,
   handoffState,
   hasEditsToTell,
   isGiven,
@@ -104,6 +106,38 @@ describe('what counts as given', () => {
     expect(isGiven(record, many[0])).toBe(true);
     expect(isGiven(record, many[1])).toBe(false);
     expect(isGiven(record, comment('last'))).toBe(true);
+  });
+});
+
+describe('the mark a card carries', () => {
+  const [a, b] = [comment('a'), comment('b')];
+
+  it('tells what a review sent from what was copied, by the last way out', () => {
+    const sent = recordGiven(given(a), { comments: [b], byReview: true }, AT + 1);
+    expect([a, b].map((c) => givenMark(sent, c))).toEqual(['handed-off', 'sent']);
+    const copied = recordGiven(sent, { comments: [a, b] }, AT + 2);
+    expect([a, b].map((c) => givenMark(copied, c))).toEqual(['handed-off', 'handed-off']);
+    const again = recordGiven(copied, { comments: [a], byReview: true }, AT + 3);
+    expect(givenMark(again, a)).toBe('sent');
+  });
+
+  it('comes off once the comment is not what the agent has', () => {
+    const record = recordGiven(undefined, { comments: [a], byReview: true }, AT);
+    expect(givenMark(undefined, a)).toBeNull();
+    expect(givenMark(record, b)).toBeNull();
+    expect(givenMark(record, { ...a, text: 'reworded' })).toBeNull();
+    expect(givenMark(record, { ...a, replies: [reply('r1', 'more', false)] })).toBeNull();
+    expect(givenMark(recordReopened(record, a), a)).toBeNull();
+  });
+
+  it('goes by what the open review sent while that review offers the rest again', () => {
+    const question = comment('q', { agentInitiated: true, replies: [reply('r1', 'yes', false)] });
+    const before = recordGiven(undefined, { comments: [a, b, question], byReview: true }, 1);
+    const marks = (onOffer: boolean) =>
+      Object.fromEntries(givenMarks([a, b, question], before, new Set(['b']), onOffer));
+    expect(marks(false)).toEqual({ a: 'sent', b: 'sent', q: 'sent' });
+    // An answer is not on offer: it went back with the question.
+    expect(marks(true)).toEqual({ b: 'sent', q: 'sent' });
   });
 });
 
@@ -258,7 +292,13 @@ describe('canHandOff', () => {
 describe('parseRecord', () => {
   it('reads back what is stored', () => {
     const edited = recordWrite(given(comment('a')), 'A', 'B')!;
-    const record: HandedOffRecord = { ...edited, told: 'k', heard: AT, again: { a: 'r' } };
+    const record: HandedOffRecord = {
+      ...edited,
+      sent: ['a'],
+      told: 'k',
+      heard: AT,
+      again: { a: 'r' },
+    };
     expect(parseRecord(JSON.parse(JSON.stringify(record)))).toEqual(record);
   });
 
@@ -267,13 +307,9 @@ describe('parseRecord', () => {
     (stored) => expect(parseRecord(stored)).toBeUndefined(),
   );
 
-  it('keeps the comments of one whose edit it cannot read', () => {
-    expect(parseRecord({ comments: { a: 'h' }, replies: [], edit: { after: 3 }, at: 'x' })).toEqual(
-      {
-        comments: { a: 'h' },
-        replies: [],
-      },
-    );
+  it('keeps the comments of one it can only partly read', () => {
+    const stored = { comments: { a: 'h' }, replies: [], sent: 'a', edit: { after: 3 }, at: 'x' };
+    expect(parseRecord(stored)).toEqual({ comments: { a: 'h' }, replies: [] });
   });
 });
 

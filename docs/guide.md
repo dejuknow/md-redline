@@ -96,7 +96,9 @@ The common flow right after an agent drafts a document. Tell the agent:
 
 > "Let me review docs/specs/feature-x.md in mdr before you continue."
 
-The agent calls `mdr_request_review` and pauses. md-redline opens the file, you highlight text and leave comments, then click **Send N comments**. The agent receives your feedback as a structured prompt and starts addressing your comments. You can keep sending follow-up batches while it works; **Send N & finish** sends the last batch and closes the loop. The review is opt-in per request. The agent only pauses when you ask for it. If the agent edits the document before asking you to review it, it calls `mdr_baseline` first, so the diff shows its changes on the first round.
+The agent calls `mdr_request_review` and pauses. md-redline opens the file, you highlight text and leave comments, then click **Send N comments**. The agent receives your feedback as a structured prompt and starts addressing your comments. You can keep sending follow-up batches while it works, and **End review** closes the loop. If you still have comments that did not go out, it asks whether to send them first. The review is opt-in per request. The agent only pauses when you ask for it. If the agent edits the document before asking you to review it, it calls `mdr_baseline` first, so the diff shows its changes on the first round.
+
+**Whose turn it is.** While a review is open, the bar at the bottom of the page says so. **Your turn.** (on red) means the agent is waiting for you. **Claude's turn.** (plain) means it has what you sent, and says when you sent it. The app cannot see whether an agent is working, only whether it has come back. Each comment that went out is marked **Sent** (or **Handed off**, if you used **Hand off**) until the agent replies.
 
 **Automatic before copies.** A capable agent calls `mdr_baseline` on its own, but a smaller or hurried one skips it, and then the diff button is greyed out on the round you most want it. A hook makes it automatic. Add this to `~/.claude/settings.json`:
 
@@ -129,7 +131,7 @@ https://github.com/user-attachments/assets/a08027f5-124b-49e9-a873-034541d6c4cb
 
 Inside any active session, the agent can hit a fork where your answer changes what it should do next. Rather than guessing, it can call `mdr_ask` to post anchored questions into the doc and block until you answer:
 
-- You get a toast with a **View** button, a banner chip ("N questions awaiting your reply"), and a "(N questions)" tab title, so you notice even from another window.
+- You get a toast with a **View** button, a **Go to question** button in the bar at the bottom, and a "(N questions)" tab title, so you notice even from another window.
 - Each question is a normal comment card anchored to the sentence it is about. Reply right on the card.
 - The moment every question has an answer, the agent unblocks with your reply text. No **End review** needed.
 
@@ -145,7 +147,7 @@ For "what do I need to decide here?" rather than a line-by-line review, turn on 
 
 - Each card has a question, why it matters, two to four options, and often a suggestion along with what would make that suggestion the wrong call.
 - Pick an option, **Write my own answer** when none of them fit, or **Ask before deciding** to get the agent's answer first. **Decide later** (the button beside Prev until you answer, when it turns into **Next**) moves a card to the end, and picking your answer again takes it back.
-- Nothing reaches the agent until you send. **Review and send** shows a summary of your answers, and **Send N decisions** there delivers them. Answers you pick sit in the file as drafts until then.
+- Nothing reaches the agent until you send. **Go to summary** shows all your answers, and **Send N decisions** there delivers them. Answers you pick sit in the file as drafts until then.
 - After you send, picked options and your own answers turn into resolved threads in the file, and an Ask before deciding stays open so the agent can answer it on the same thread. Once it has, the thread is marked **Your call** and offers the card's options under **Decide now**: one click sends your pick.
 - Cards you left unanswered stay in the file for later. The **Critique** button picks them back up (it shows how many), as does **Resume critique** on any one of them. It only asks your agent for a new critique when the file has none waiting.
 - If the review ended before you sent (the agent stopped waiting, say), a resumed deck offers **Copy N decisions for an agent** instead of sending: paste it to any agent and it applies your answers by editing the file.
@@ -332,5 +334,5 @@ rather than adding new ones.
 
 - **The agent says it has no mdr tools.** Restart your MCP client after `mdr mcp install`; most clients only discover new servers at launch. For non-Claude clients, confirm `mdr` is on the `PATH` the client actually uses (see [MCP setup](#mcp-setup)).
 - **The browser opened but the page will not load.** A stale server may be holding the port. Run `mdr --stop`, then reopen your file.
-- **A review banner is stuck on screen.** Click **End review** (agent reviews) or **Cancel review** (your reviews). A session survives a server restart that comes back within a few minutes; comments always survive, since they live in the file.
+- **A review banner is stuck on screen.** Click **End review**. It asks first if you have comments or answers that did not go out. A session survives a server restart that comes back within a few minutes; comments always survive, since they live in the file.
 - **Something went wrong mid-session.** The file is always the source of truth. Comments and agent questions live in the markdown itself as `<!-- @comment{...} -->` markers, so you can read, edit, or delete them in any editor, and the agent is always told to re-read the file when a session ends unexpectedly.

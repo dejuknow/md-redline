@@ -117,7 +117,7 @@ test.describe('Agent review scenarios', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Scenario 2: "Agent is reviewing..." spinner banner clears after comments arrive
+  // Scenario 2: the row says what the agent left once its comments arrive
   //
   // Bug: commentCounts only counts USER comments. The banner's hasAgentComments
   // check used commentCounts and got 0 even though agent comments existed.
@@ -126,7 +126,7 @@ test.describe('Agent review scenarios', () => {
   // Fixed in: commit cbdae53 (added agentCommentCounts map in useComments.ts)
   // -------------------------------------------------------------------------
 
-  test('scenario 2 (spinner banner): reviewing banner stays up with count after comments arrive', async ({
+  test('scenario 2 (stuck row): the row stays up and counts the comments once they arrive', async ({
     page,
     request,
     baseURL,
@@ -142,13 +142,14 @@ test.describe('Agent review scenarios', () => {
     expect(create.status()).toBe(201);
     const { sessionId } = (await create.json()) as { sessionId: string };
 
-    // 2. Navigate to the session — spinner banner should show immediately.
+    // 2. Navigate to the session: the row shows at once.
     await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
     await expect(page.getByTestId('review-banner')).toBeVisible({ timeout: 12_000 });
     await expect(page.getByRole('heading', { name: 'Spec' })).toBeVisible({ timeout: 10_000 });
 
-    // The "is reviewing" spinner must be visible before comments.
-    await expect(page.getByText(/is reviewing/i)).toBeVisible({ timeout: 5_000 });
+    // Nothing has been left yet, and nothing is asked of the reader.
+    const banner = page.getByTestId('review-banner');
+    await expect(banner).toContainText("The agent's turn. Reviewing spec.md", { timeout: 5_000 });
 
     // Allow SSE to establish.
     await page.waitForTimeout(500);
@@ -172,28 +173,28 @@ test.describe('Agent review scenarios', () => {
     });
     expect(post.status()).toBe(201);
 
-    // 4. Wait for sidebar to populate. Banner stays up (unified active-review banner)
-    //    and now shows the comment count.
+    // 4. Wait for the sidebar to fill. The row stays up and counts them. It is
+    //    still the agent's turn: it has not stopped to wait for the reader.
     await expect(page.locator('[data-comment-card-id]')).toHaveCount(2, { timeout: 10_000 });
-    // Banner remains visible with "is reviewing" copy — it does NOT clear on comment arrival.
-    await expect(page.getByText(/is reviewing/i)).toBeVisible({ timeout: 5_000 });
-    // The Dismiss button should be present
-    await expect(page.getByRole('button', { name: /end review/i })).toBeVisible();
+    await expect(banner).toContainText("The agent's turn. The agent left 2 comments on spec.md", {
+      timeout: 5_000,
+    });
+    await expect(banner.getByRole('button', { name: 'End review' })).toBeVisible();
   });
 
   // -------------------------------------------------------------------------
-  // Scenario 3: No "Agent is waiting on your review" banner for completed
-  //             fire-and-forget agent session
+  // Scenario 3: A completed fire-and-forget agent session does not claim to
+  //             wait for the reader
   //
   // Bug: After fire-and-forget posting, session stays open server-side.
-  // Banner fell through to user-mode default ("Agent is waiting on your review
-  // of X" with Send/Finish/Cancel buttons). Wrong state for agent-origin.
+  // The banner fell through to the row of a review the reader was asked for,
+  // with its Send buttons. Wrong state for agent-origin.
   //
   // Fixed in: commit 704fa53 (ReviewBanner.tsx: return null for agent-origin
   //           past reviewing state)
   // -------------------------------------------------------------------------
 
-  test('scenario 3 (no stale waiting banner): agent-origin session with comments shows no "waiting" banner', async ({
+  test('scenario 3 (no stale wait): an agent that has not stopped to wait leaves no "Your turn"', async ({
     page,
     request,
     baseURL,
@@ -237,15 +238,20 @@ test.describe('Agent review scenarios', () => {
     await expect(page.getByTestId('review-banner')).toBeVisible({ timeout: 12_000 });
     await expect(page.locator('[data-comment-card-id]')).toHaveCount(2, { timeout: 10_000 });
 
-    // 4. The "Agent is waiting on your review" banner must NOT appear.
-    await expect(page.getByText(/Agent is waiting on your review/i)).toHaveCount(0);
+    // 4. The row says what was left, and does not ask for the reader.
+    const banner = page.getByTestId('review-banner');
+    await expect(banner).toContainText("The agent's turn. The agent left 2 comments on spec.md");
+    await expect(banner).not.toContainText('Your turn.');
 
-    // 5. The "Finish review" button must NOT appear (user-mode action).
-    await expect(page.getByRole('button', { name: /Finish review/i })).toHaveCount(0);
+    // 5. No Send: the agent reads replies from the file.
+    await expect(banner.getByRole('button', { name: /^Send/ })).toHaveCount(0);
+    await expect(banner.getByRole('button', { name: 'End review' })).toBeVisible();
 
-    // 6. The unified "is reviewing" banner IS present — it stays up until dismissed.
-    await expect(page.getByText(/is reviewing/i)).toBeVisible();
-    await expect(page.getByRole('button', { name: /end review/i })).toBeVisible();
+    // 6. Once the agent does stop to wait, it is the reader's turn.
+    await request.get(`${baseURL}/api/review-sessions/${sessionId}/agent-wait?timeout=1`);
+    await expect(banner).toContainText('Your turn. The agent left 2 comments on spec.md', {
+      timeout: 12_000,
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -316,7 +322,7 @@ test.describe('Agent review scenarios', () => {
   //           for completed agent sessions (704fa53).
   // -------------------------------------------------------------------------
 
-  test('scenario 5 (no stacked banners): three deduplicated agent calls produce exactly zero persistent banners after comments post', async ({
+  test('scenario 5 (no stacked banners): three deduplicated agent calls produce exactly one row after comments post', async ({
     page,
     request,
     baseURL,
@@ -355,22 +361,19 @@ test.describe('Agent review scenarios', () => {
     await expect(page.getByTestId('review-banner')).toBeVisible({ timeout: 12_000 });
     await expect(page.locator('[data-comment-card-id]')).toHaveCount(2, { timeout: 10_000 });
 
-    // 4. No spinner banner (comments have been posted).
-    await expect(page.getByText(/Agent is reviewing this file/i)).toHaveCount(0);
+    // 4. One review, one row.
+    await expect(page.getByTestId('review-banner')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Other reviews' })).toHaveCount(0);
 
-    // 5. No "waiting on your review" banner (origin is agent, not user).
-    await expect(page.getByText(/Agent is waiting on your review/i)).toHaveCount(0);
-
-    // 6. No "Awaiting your reply" sidebar section header (expectsReply was false,
+    // 5. No "Awaiting your reply" sidebar section header (expectsReply was false,
     //    so no pending ask exists). Individual fire-and-forget agent comment cards
     //    do NOT show "Awaiting your reply" since agentQuestion is only true for
     //    pending-ask cards. We check the dedicated awaiting-reply-section element.
     await expect(page.getByTestId('awaiting-reply-section')).toHaveCount(0);
 
-    // 7. The unified "is reviewing" banner is present and shows a Dismiss button.
-    //    (It stays up until the user explicitly dismisses — no auto-clear on comment arrival.)
-    await expect(page.getByText(/is reviewing/i)).toBeVisible();
-    await expect(page.getByRole('button', { name: /end review/i })).toBeVisible();
+    // 6. It says what was left, and stays up until the reader ends the review.
+    await expect(page.getByTestId('review-banner')).toContainText('left 2 comments on spec.md');
+    await expect(page.getByRole('button', { name: 'End review' })).toBeVisible();
   });
 
   // -------------------------------------------------------------------------

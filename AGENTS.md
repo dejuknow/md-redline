@@ -154,8 +154,10 @@ failure.
 - `src/components/PageNotice.tsx`: `PageNotice`, a bar floating at the top of the page for a failed reload (with Retry), a clash with the file on disk, or lost access with its Allow button; `PageLoadingLine`, the thin line at the top of the page card for a slow first load. Each renders nothing otherwise
 - `src/lib/pageCover.ts`: how much of the page's top the page notice covers, for jumps that land a target at the top
 - `src/components/CommentsButton.tsx`: the comments split button in the tab strip: the rail toggle plus a menu with Anchored/List, prev/next and the bulk actions
-- `src/components/ReviewBanner.tsx`: review session rows (send batch, finish, cancel, end review); `layout="header"` is the review band's one-row form
-- `src/components/ReviewRow.tsx`: the shared review row shape (`SessionRow`), the agent row and the pending-question chip
+- `src/components/ReviewBanner.tsx`: the review rows' state and what Send and End review do; `layout="header"` is the review band's one-row form
+- `src/components/ReviewRow.tsx`: one review's row: whose turn it is and why, and its actions
+- `src/lib/review-turn.ts`: `reviewTurn`, whose turn a review is on, and `reviewLeftover`, what ending it now would leave behind
+- `src/components/EndReviewDialog.tsx`: what End review asks when something is left over
 - `src/components/ReviewHeaderMenus.tsx`: the review band's Other reviews popover, the More review actions menu, and `useDismiss`
 - `src/lib/header-session.ts`: `pickHeaderSessions`, which review takes the review band and which wait behind "+N"
 - `src/components/DocStrip.tsx`: the document panel's tab row: tabs on the left; on the right find, Copy document, the View options menu (rendered/raw, diff), the comments button, Critique and Hand off
@@ -209,7 +211,7 @@ Some text <!-- @comment{"id":"uuid","anchor":"highlighted text","text":"comment 
 - `status` — `open` or `resolved`, written by the resolve workflow. A `resolved` marker counts as resolved whether or not the reader has the workflow on (#159): the workflow only decides what happens to a comment once it is addressed, marked resolved or removed from the file; a comment is an **orphan** when its `anchor` can no longer be located in the current document _and_ position recovery found nothing to attach it to
 - `contextBefore` / `contextAfter` — surrounding text for fuzzy re-matching when anchor is edited
 - `agentInitiated` — `true` when the marker was created by an agent (via `mdr_ask` or `mdr_comment`). Like a reply stamped `agent: true`, such a comment gets no Edit, on its card or in the highlight's context menu; Delete and the reply field stay.
-- `expectsReply` — `true` while an `mdr_ask` question is awaiting the user's answer. Cleared when the user replies (addReply/appendReply), when the session ends (End review / Finish review), or by the stranded-marker sweep after a server restart. A marker with `agentInitiated: true` but no `expectsReply` is "asked, closed": a record, not a pending question.
+- `expectsReply` — `true` while an `mdr_ask` question is awaiting the user's answer. Cleared when the user replies (addReply/appendReply), when the session ends (End review), or by the stranded-marker sweep after a server restart. A marker with `agentInitiated: true` but no `expectsReply` is "asked, closed": a record, not a pending question.
 - `sessionId` — links an agent-initiated marker to a review session for reply routing.
 - `decision`: present on a marker created by `mdr_critique` (a decision card). An object
   `{ why, stakes, options[], suggested?, unless?, cites? }`: `why` is the agent's rationale, `stakes` is
@@ -220,7 +222,7 @@ Some text <!-- @comment{"id":"uuid","anchor":"highlighted text","text":"comment 
   passages the decision rests on. The question itself is the marker's `text`, the same field a plain
   comment uses, so a viewer that knows nothing about decisions still shows something sensible.
   `sentAt?` only exists on markers sent by an earlier build, which stamped it and kept the `decision`
-  object; those legacy markers are user data, read as a read-only "Sent to <agent>" record and never
+  object; those legacy markers are user data, read as a read-only `Sent` record and never
   rewritten. Every way a deck ends without a send (End review, cancel, tab closed) clears
   `expectsReply` and leaves the `decision` object and any verdict in place, so an unsent deck is
   still recognizable as one.
@@ -395,10 +397,10 @@ chooses, not about every byte that can reach disk during a request.
 **Review sessions**
 
 - `POST /api/review-sessions` — create a session (`{ filePaths, enableResolve?, origin?: 'user' | 'agent', clientId? }`). `enableResolve` defaults to the READER's saved setting, falling back to `DEFAULT_ENABLE_RESOLVE` in `src/lib/settings.ts` (currently resolve mode) when none is saved; an explicit boolean from the caller still wins. The two used to be independent, which let the sidebar show Open/Resolved while the agent had been handed remove-mode instructions telling it to delete every marker it addressed, destroying any comment that was a question. `origin` defaults to `'user'`; the `mdr_comment` MCP tool passes `'agent'` to enable agent-specific banner states and GC behavior. `clientId` is an opaque caller identity that scopes dedupe: two different agents on the same files get distinct sessions, while the same agent batching successive calls reuses its own. Reuse needs an exact match on the requested file set, compared against both the session's current files and the files it started with, so a session widened by `mdr_add_files` is found again when its original files are asked for (#117). A larger session is never joined for a smaller request, since one Done would then end both reviews. The MCP client sends a process-scoped UUID, or `MD_REDLINE_CLIENT_ID` when set (`resolveClientId` in `server/mcp-stdio/client.ts`), for clients that start a fresh `mdr mcp` per tool call and would otherwise never match their own session. It must be at most 256 characters, checked when `mdr mcp` starts.
-- `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in; the page no longer reads it), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session.
+- `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in; the page no longer reads it), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session. Whose turn the review is on comes from `agentWaiting`, `lastGiven` and `agentPosted` (see Review banner).
 - `GET /api/review-sessions/:id` — get session details
 - `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) names the reviewer replies the batch carries, one per thread being sent that has a reviewer reply last. Each entry is a reply id plus a hash of the reply text (`replyKey` in `src/lib/answered-comments.ts`), so an edited reply, which keeps its id, counts as new; the server treats entries as opaque. They are recorded, deduplicated, in the session's `sentReplyIds` next to `sentCommentIds`, and never join `commentIds`, which the agent's prompt is built from verbatim. The replies that answered an `mdr_ask` and the answers a critique's Send delivered are recorded there too. The banner uses `sentReplyIds` to stop offering a reply that already went out.
-- `POST /api/review-sessions/:id/finish` — send final batch and close session (`{ prompt?, commentIds?, replyIds?, commentCounts? }`). A batch still queued is delivered with the finishing result, not dropped: the terminal prompt is rebuilt for the queued ids plus `commentIds`, with `commentCounts` taking precedence over the counts recorded at queue time, and replaces any `prompt` sent. With nothing queued the `prompt` passes through unchanged. `replyIds` is validated and recorded exactly as on `/batch`. Pending asks do not block finish: inline replies found in the markers are delivered to the agent first, and remaining unanswered asks close as `done_without_reply` with their markers preserved (flags cleared).
+- `POST /api/review-sessions/:id/finish` — send final batch and close session (`{ prompt?, commentIds?, replyIds?, commentCounts?, leftUnsent? }`). `leftUnsent: true` says the reader ended the review with comments of theirs not sent (or with a file not loaded, so the page cannot tell); it goes out on the `/wait` result, and `mdr_request_review` tells the agent not to take the end as approval. A batch still queued is delivered with the finishing result, not dropped: the terminal prompt is rebuilt for the queued ids plus `commentIds`, with `commentCounts` taking precedence over the counts recorded at queue time, and replaces any `prompt` sent. With nothing queued the `prompt` passes through unchanged. `replyIds` is validated and recorded exactly as on `/batch`. Pending asks do not block finish: inline replies found in the markers are delivered to the agent first, and remaining unanswered asks close as `done_without_reply` with their markers preserved (flags cleared).
 - `POST /api/review-sessions/:id/files` — add files to an open session (`{ filePaths }`, #117). Paths go through the same checks as creating a session (`resolveReviewPaths`: canonical, allowed roots, markdown files (`.md`, `.markdown`) only), at most 64 per call and 256 per session (the total is checked in `ReviewSessionStore.addFiles` on the live list, so concurrent adds can't overshoot). Records each added file's time in `fileAddedAt`. Returns `{ sessionId, filePaths, added }`; 404 for an unknown session, 409 for one that has ended. A tab showing the session opens each newly added file in the background and toasts "{author} added b.md to this review" (`useOpenAddedReviewFiles`). A file counts as added when it appears after the tab first saw the session, or, for the review the page's `?review=` link opened, when its `fileAddedAt` is after the page loaded (covers a file added before the first poll; other reviews skip this, so a long-lived tab that only now shows a review doesn't open its older additions). Each opens at most once per page, so a file the reader closed is never reopened.
 - `POST /api/review-sessions/:id/abort` — cancel session
 - The three ways to end a review (`/finish`, `/abort`, `/agent-done`) answer `{ ok: true, session }`, the session as it closed. It has left `GET /api/review-sessions` by then, so this is how the page learns what the end itself delivered (inline answers, `toldEdits`). An end the server puts off while an ask is being written answers `{ ok: true }` alone, so what it goes on to deliver stays on offer in Hand off. A cancel takes the ids of a batch still queued back out of `sentCommentIds` and `sentReplyIds`, since it never went out; so does a restart that drops one because its files are no longer allowed.
@@ -477,8 +479,8 @@ changed in another window. Reopen the deck and send again.' }` with no `retry`. 
 the comment card, the reply is stored inside the marker and saved via `PUT
 /api/file`. The save handler sweeps pending asks: an ask whose every question now
 has a reply resolves immediately (the agent unblocks without any End review
-click). Partially answered asks stay pending until End review / Finish review,
-which deliver whatever replies exist.
+click). Partially answered asks stay pending until End review,
+which delivers whatever replies exist.
 
 **Restart recovery**: review sessions survive a restart that comes back
 within a few minutes (#116). Each server saves its sessions (including each
@@ -1242,7 +1244,7 @@ The banner renders the same list (`shownSessions` from `useReviewSession`), so a
 tab never shows a review it is letting expire; `mdr sessions` sees them all.
 Server sweeps abandoned sessions after 30 minutes without a heartbeat
 (`HEARTBEAT_TIMEOUT_MS`). If the agent is waiting and the browser disconnects,
-the server waits 60s before clearing `waitingForAgent`.
+the server waits 60s before clearing `waitingForAgent` (which no longer decides what the page shows, see Review banner).
 
 ## UI features
 
@@ -1428,10 +1430,9 @@ While a review is shown, `ReviewBand.tsx` (`[data-review-band]`) is docked
 along the bottom edge of the page card: a 44px row across the full page width
 (document and comments column) with the card's bottom radius. Its emphasis
 follows the review the row shows (`ReviewBanner`'s `onShownChange`, held in
-App's `shownReview`): while that review needs the reader (an agent question, or
-a user review not waiting on the agent) it is tinted crimson (`bg-primary-bg`)
+App's `shownReview`): while it is the reader's turn (see Review banner) it is tinted crimson (`bg-primary-bg`)
 under a 2px crimson top line (`data-review-band-emphasis`), so it reads as work
-waiting on them rather than a status footer; while it waits on the agent it is
+waiting on them rather than a status footer; on the agent's turn it is
 a plain row under a hairline. The tabs of that review's files (only the shown
 review's, so they match what its Send covers) carry a short crimson line inset
 inside their top edge (`[data-tab-in-review]`, `TabBar`'s `reviewFilePaths`), so
@@ -1753,33 +1754,95 @@ all, so that dot is their only signal.
 ### Review banner
 
 When a review session is active, the review band (see Review band) is the review's
-status and actions (`ReviewBanner layout="header"`). Each row puts its status on
-the left (truncating in the header) and its actions on the right in the order
-pending-question chip, quiet, secondary, primary, so the jump to a waiting
-question comes first and the primary is always last. A reviewer-origin row's
-status dot is amber (`bg-warning`).
-Crimson fill (`bg-primary`) is only on **Send N comments** (and Hand off, when
-no review covers the active file); **End review** and
-**Cancel review** are quiet (no fill), and the question chip is the crimson tint
-(`bg-primary-bg`).
+status and actions (`ReviewBanner layout="header"`). Every review reads the same way,
+whoever opened it (`ReviewRow`): **whose turn it is and why** on the left (truncating in
+the header), its actions on the right in the order quiet, secondary, primary, so the
+primary is always last. The dot (`[data-turn="reader" | "agent"]`) is amber on the
+reader's turn and grey on the agent's.
+
+**Whose turn** is `reviewTurn` in `src/lib/review-turn.ts`. It says only what the page
+and the server know: an agent does not report that it is working, so its turn runs from
+what it was given until it comes back, and the row gives the time ("4 minutes ago")
+instead of a claim. The session carries what it needs (`server/review-sessions.ts`):
+
+- `agentWaiting`: the agent has come back for the reader. True on a review the agent
+  asked for until something is sent, and again once it calls `/wait` with nothing
+  queued for it; on one the agent opened, once it has called `/agent-wait` since it last
+  posted, so an agent that never waits never sets it. Answers and decisions go back through
+  the tool call that asked, so after those it is false until the next `/wait` or
+  `/agent-wait` (`answersOut`). Unlike `waitingForAgent` it is not
+  cleared by the 60s sweep, since silence is not a return.
+- `lastGiven` (`{ what: 'comments' | 'decisions' | 'answers', count, at }`): what the
+  reader last gave the agent. A batch queued for a busy agent counts at once.
+- `agentPosted` (`{ comments, replies, at }`): what the agent has posted since the reader
+  last gave it something, and when the last of its comments came (of its replies, while
+  there are only those).
+
+All three survive a server restart. A pending question or critique is read from the
+file's markers, which are ahead of the session list, and always makes it the reader's turn.
+
+| Row | When | Primary |
+| --- | --- | --- |
+| **Your turn.** Review `plan.md` | the agent asked for a review, nothing sent yet | **Send N comments** |
+| **Claude's turn.** You sent 3 comments 4 minutes ago | sent, and the agent has not come back | **Send N comments** once there are new ones |
+| **Your turn.** Claude is ready for more feedback | it has come back | **Send N comments** once there are new ones |
+| **Claude's turn.** Reviewing `plan.md` | a review the agent opened, nothing posted yet | none |
+| **Claude's turn.** Claude left 4 comments on `plan.md` 3 minutes ago | posted, but not stopped to wait (it may never) | none |
+| **Your turn.** Claude left 4 comments on `plan.md` | posted, and waiting ("replied in `plan.md`" when it only replied) | none |
+| **Your turn.** Claude asked you a question | a pending `mdr_ask` | **Go to question** |
+| **Your turn.** 2 of 3 decisions answered | a pending critique | **Open critique**, or **Go to summary** once it is open or all are answered |
+
+An agent that has not named itself is "the agent". Several files read "`a.md` and 2 more",
+or "in 3 files" after a count; the row's tooltip lists them all. In the Other reviews list,
+a row whose reason does not name its file ends with it, and a critique's with its agent
+too. "Your turn." is a live region (`role="status"`) of its own, so a changed turn is
+read out and the ticking time is not.
+
+**Send N comments** is the only way comments go out, and is crimson as the primary
+(beside **Go to question** or **Open critique** it is outlined, and it leaves the row to
+the deck's own Send while its summary shows). **End review** is the only way to end a
+review: quiet beside other actions, outlined when it is all there is left to do on the
+reader's turn. Crimson fill is only on the primary (and Hand off, when no review covers
+the active file).
+
+**End review asks when something would be left behind** (`reviewLeftover`,
+`EndReviewDialog`), and Enter never loses anything (the focused button is marked *):
+
+| Left over | Asks | Buttons |
+| --- | --- | --- |
+| unsent comments (a review the agent asked for) | "Send your 3 comments before ending?" | Keep reviewing, End without sending, **Send and end*** |
+| answered decisions never sent | "Send your 2 decisions before ending?" | End without sending, **Go to summary*** |
+| an unanswered question or critique | "End without answering Claude's question?" | Keep reviewing*, **End review** |
+| a file of the review with no tab here, whose comments this page cannot see | "b.md isn't open here" | Keep reviewing*, **End review** |
+
+With both unsent comments and something the agent asked, the first one also says what the
+agent will hear it did not get, and each of the first three names a file that is not open.
+The question stays up if what it asked about settles meanwhile (a send that landed), and
+its End buttons wait while one is posting. Ending without sending leaves everything in the
+file, and the agent is told that the reader may have kept comments back (`leftUnsent` on
+`/finish`, then on `/wait`), so it does not take the end for approval. The same goes for an
+end with a file that is not open here, or that did not save (**End anyway**). On a review
+the agent opened, whose agent reads the files anyway, `/agent-done` says nothing of the
+kind. A review the reader ends always goes through `/finish` or `/agent-done`; the page no
+longer calls `/abort`.
 
 The band shows one review. `pickHeaderSessions` picks it. A review of the file
 the reader has open comes first, so the row's buttons act on what they are
 looking at; then reviews of other files; and last, whatever file it covers, a
-review whose critique has gone out with nothing asked or posted by its agent
-since (`lastDeck.sentAt` against `lastAgentActivityAt`), which stays open only so
+review on the agent's turn whose critique has gone out with nothing asked or posted by its
+agent since (`lastDeck.sentAt` against `lastAgentActivityAt`), which stays open only so
 the reader can end it. Within each of those: a review with an agent
 question awaiting a reply or a live critique deck (any card count, answered or not, since it
-still needs its Send) first, then a reviewer-origin review that is ready to
-send (every file's count loaded, not `waitingForAgent`, and at least one unsent
-comment), then the first in the list; ties keep list order. So a question on
+still needs its Send) first, then one on the reader's turn with comments ready to
+send (every file's count loaded, and at least one unsent), then any other on the
+reader's turn, then the first in the list; ties keep list order. So a question on
 another file does not take the row: it marks the **+N** button (below), beside
 the toast that announced it. That pick is redone
 on every render unless the row is **held**: the pointer is over the row
 (including its More menu and the Other reviews popover), the Other reviews
 popover or the More review actions menu is open, keyboard focus is inside the
 row (focus a click leaves behind does not count once the pointer is gone), or a
-send, send & finish, finish, cancel or end of the shown review is in flight. A held review
+send or an end of the shown review is in flight. A held review
 keeps the row, so a click never lands on another review's button that just
 took its place. If the held review ends while the pointer is on the row, the
 next review by priority takes it with its actions inert (`[data-row-actions]`
@@ -1803,47 +1866,36 @@ strip's View menu uses the same `useDismiss` hook (`src/hooks/useDismiss.ts`).
 App's Escape guard treats the popover as owning the key.
 
 When the wide row does not fit the band (measured, see Review band) the row is
-**compact**: its quiet and secondary actions move into a menu button (`aria-label="More review actions"`, a
-`role="menu"` of `menuitem`s with the same labels). The primary action and the
-pending-question chip stay in the row, on agent and reviewer rows alike.
+**compact**: the actions beside the primary move into a menu button (`aria-label="More review actions"`, a
+`role="menu"` of `menuitem`s with the same labels). The primary stays in the row, and so
+does End review when there is no primary.
 
 The default `layout="banner"` (a bar of its own, one row per session) is what
 the component tests render; the app always uses the header layout.
 
-Row states:
+**What counts as unsent.** A comment counts as unsent until it is sent; a sent one counts
+as unsent again only when the reviewer's last reply on it is not recorded in
+`sentReplyIds` (a resolved thread is skipped in either mode). A reply is recorded by its id
+plus a hash of its text, so an edit made after sending counts as new. So a reply on a sent
+thread turns Send on once, sending it turns Send off until the reviewer writes or edits
+a reply, and Send and end never repeats a reply that already went out. What the tab
+has just sent counts as sent at once (App keeps the ids and reply keys and passes them
+back as `optimisticSent`, per session and until that session ends), so the gap before the
+next session refresh cannot send the same batch twice, and another review of the same file
+still offers it. The same rule hides the **Sent** mark
+on a card whose thread is waiting on a reply that has not gone out
+(`effectiveSentCommentIds`).
 
-- **User-initiated** (`origin='user'`): "Agent is waiting on your review of file.md".
-  Three actions: **Send N comments** (send current batch, keep session open), **Send N &
-  finish** / **Finish review** (send and close), **Cancel review** (link style). Sent
-  comments get a dimmed "Sent" badge on their card. If an agent asks a question
-  mid-handoff, a crimson-tinted chip appears with the actions: "N questions
-  awaiting your reply", clickable to jump to the first question card.
-  A comment counts as unsent until it is sent; a sent one counts as unsent again only
-  when the reviewer's last reply on it is not recorded in `sentReplyIds` (a resolved
-  thread is skipped in either mode). A reply is recorded by its id plus
-  a hash of its text, so an edit made after sending counts as new. So a reply on a sent
-  thread turns Send on once, sending it turns Send off until the reviewer writes or edits
-  a reply, and Send & finish never repeats a reply that already went out. What the tab
-  has just sent counts as sent at once (App keeps the ids and reply keys and passes them
-  back as `optimisticSent`, cleared when the sessions end), so the gap before the next
-  session refresh cannot send the same batch twice. The same rule hides the "Sent" badge
-  on a card whose thread is waiting on a reply that has not gone out
-  (`effectiveSentCommentIds`).
-- **Agent is reviewing** (`origin='agent'`, no pending questions): "{Agent} is reviewing
-  file.md" with a spinner while the agent is active (including just-started sessions
-  with no posts yet) and a static dot once the agent has been quiet for 30s. Shows
-  the comment count in parentheses (resolved agent comments are left out). Single
-  action: **End review** (quiet).
-- **Awaiting your reply** (`origin='agent'`, pending `mdr_ask` questions): the row
-  switches to "{Agent} is waiting on your reply." with a pulsing warning dot and the
-  question-count chip (click to jump). **End review** stays available but asks for
-  confirmation: unanswered questions are reported back to the agent as unanswered.
+A review the agent opened has no Send: its agent reads replies and edits from the file.
 
-**End review** waits for the files' saves, then posts to `/agent-done`: inline
-replies in the markers are delivered to the agent, the session closes, and the row clears. The agent's name is
+**What End review does.** It waits for the files' saves, at most 3s, and asks when one
+didn't land (see What a click does, under Hand off), then posts to `/finish`, or to `/agent-done`
+on a review the agent opened: inline replies in the markers are delivered to the agent, the
+session closes, and the row clears. It can be pressed while a send is still waiting for
+saves, and takes its place. The agent's name is
 the session's `author`: the server stores the first name any batch supplies,
 comments or replies (`recordAgentComments`), ignoring the "Agent" fallback the
-markers get. The banner shows "Agent" until then. It used to be read back out of
+markers get. The banner says "the agent" until then. It used to be read back out of
 comment markers in open tabs, which missed reply-only sessions and files with no
 open tab (#113).
 
@@ -3840,18 +3892,27 @@ told of. A comment counts as given:
 
 - once Hand off copied it (the app cannot see whether it was pasted, which is why
   a click always copies again);
-- once a review sent it: the banner's Send and finishes, through `prepareSend`'s
+- once a review sent it: the banner's Send and Send and end, through `prepareSend`'s
   commit, and anything a session reports in `sentCommentIds` or `sentReplyIds`,
   while it is open or in the answer to its end (`useSentToHandedOff`: a
   critique's Send, an answered `mdr_ask`, a Send in another window). The record
   outlives the session, so ending a review does not bring its comments back.
   A batch queued behind a busy agent counts only once the agent has taken it:
   while the session has one (`hasQueuedBatch`) nothing is taken from its sent
-  lists, since Cancel review would drop it. The comments are recorded with
+  lists, since a cancel (`/abort`) would drop it. The comments are recorded with
   the wording they had at the Send (`hold`), so one reworded meanwhile is new again.
   A critique's Send does the same with the comments it carries. A finish the
   server puts off (`{ ok: true }` with no `session`) is treated as queued, since a
   cancel from another window can still win.
+
+The cards say so (`givenMark`, with `data-given` on the mark): a grey **Sent** for a comment
+a review sent, **Handed off** for one Hand off copied (`HandedOffRecord.sent` tells them
+apart, so the mark outlives the review), and a green **Answered** in its place once the
+agent has replied. Nothing fades for having gone out. While a review the agent asked for
+is open its Send offers everything still open in the file, whatever went out before it, so
+only what that review sent is marked (`givenMarks`). A comment that is new again, or
+whose thread has a reader reply that has not gone out, shows no mark. (While the review that
+sent it is open this goes by id, so rewording the comment does not take the mark off.)
 
 A reply the reader adds, an edit to a comment and Reopen make it new again. After
 an edit or Reopen the agent's reply can still be the last in the thread, which
@@ -3883,18 +3944,18 @@ What a click does (`src/hooks/useHandoff.ts`):
   reports this per path (`FileSync.saveState`); a load error is not a failed
   save. A successful write leaves the tab dirty while newer edits for it are
   still unsent, so a failure of those still reads as failed.
-  The review banner's Send, Send & finish, Finish review and End review run
+  The review banner's Send and End review run
   the same check (`prepareSend`), with comments to send or without: the agent
   goes back to work on these files either way, and the reader may have edited
   their text (see "The reader's own edits" under Review sessions). With a file
-  that could not be saved, Send says so in a toast and stops, and the ones that
-  end the review ask first: "<file> didn't save" (or "2 files didn't save", each
+  that could not be saved, Send says so in a toast and stops, and End review
+  asks first: "<file> didn't save" (or "2 files didn't save", each
   named below), with **Keep reviewing** (focused) and **End anyway**. End anyway
   goes ahead without the files it named, and asks again if another one has failed
   since. It sends only the comments and replies that are on disk (`onDisk`). The wait is for the review's own files, not for a
-  save stuck in another tab. Cancel review waits too, at most 2s, and then
-  goes ahead whatever the saves did; it stays available while another send is
-  still waiting for saves, and takes its place. Neither then reports a save that failed. The banner claims a per-session busy slot before that
+  save stuck in another tab. An end waits at most 3s and then counts what is still
+  out as not saved, so a save that hangs cannot keep a review open; End anyway comes
+  after that wait and does not wait again. The banner claims a per-session busy slot before that
   wait, so a second click cannot post the same thing twice while another
   review's buttons keep working. Safari refuses a clipboard write that starts
   after that wait, outside the click's own task, so when a save is still out at
@@ -6478,14 +6539,14 @@ document rather than as ordinary comment cards, one at a time
   which answers a waiting `mdr_ask` like any reply and shows **Decided** until the agent replies. `DecisionRailCard` only shows pending and
   ended-unsent markers, plus legacy `decision.sentAt` markers as a read-only record.
 - The command palette's **Critique: open** / **Critique: leave** (only listed
-  once a deck exists) and **Critique: review and send** (not listed while a
+  once a deck exists) and **Critique: go to summary** (not listed while a
   resumed deck is shown, unless the file also has a live deck), plus
   **Critique: resume unsent decisions** (see "Resuming an ended critique" below).
 - The banner's row for a pending deck reads
-  `"{Agent} is waiting on N decisions · k answered."` with **Review and send**;
-  **End review** on a deck confirms first, saying that ending tells the agent
-  nothing about the answers (they stay in the file as drafts) and pointing at
-  **Review and send** (at **Send** while the deck shows its summary).
+  `Your turn. k of N decisions answered` with **Open critique**, or **Go to summary**
+  once the deck is open or every card is answered. **End review** on a deck asks first:
+  with answers never sent it offers the summary, and with none it says the agent will
+  be told there was no answer (see Review banner).
 
 The **Critique** toolbar button and its palette command only appear
 while the `enableFocus` setting ("Critique (beta)", off by default) is on. Rendering
@@ -6564,12 +6625,12 @@ ignores every key as well.
 **Summary and send.** The summary is the only place a deck is sent from.
 Pressing Next on the last card, clicking the progress bar (`data-focus-progress`,
 "k / n answered" (an own answer or a question with no words yet does not count until it
-has them, here, in the tier labels and in the banner's `k answered`; `hasCompleteAnswer`), then per stakes tier a label, `data-focus-progress-tier`, reading
+has them, here, in the tier labels and in the banner's `k of N decisions answered`; `hasCompleteAnswer`), then per stakes tier a label, `data-focus-progress-tier`, reading
 `<tier> · K left` or `<tier> ✓` when done, the current card's tier in full color
 (`data-current`), over a bar with one segment per tier, `data-focus-progress-bar`, sized
 by the tier's share of the deck; a tier with no cards has neither; the tier strip is
-hidden while the summary is open), the banner's **Review and send**, or the palette's **Critique:
-review and send** opens it (`data-focus-summary`; from outside the deck it opens
+hidden while the summary is open), the banner's **Go to summary**, or the palette's **Critique:
+go to summary** opens it (`data-focus-summary`; from outside the deck it opens
 the deck on its summary, or jumps an already open deck there without losing its
 skips; a note still in the focused field is committed first): every card
 grouped by stakes tier (each heading, `data-focus-summary-tier`, adds `· K unanswered`
@@ -6595,13 +6656,13 @@ goes (and the mark cleared if it fails), because the server writes the file befo
 answers: that write raises no external-change toast. A successful send toasts `"Sent N decisions, K left for later"`, closes
 the deck if the sent deck is the one currently shown, and compacts the sent markers into
 ordinary threads (see `decided` in the comment format), which takes the pending deck off
-the banner. A sent decision then renders as a standard `ThreadCard` tagged `Decision`. Outside the deck a still-pending decision renders as a decision record wherever it
+the banner. A sent decision then renders as a standard `ThreadCard` tagged `Sent`, then `Decision` once the agent replies. Outside the deck a still-pending decision renders as a decision record wherever it
 appears (rail, popover, mermaid thread panel, via `ThreadOrDecisionCard`):
 a header line `<agent> · <stakes>` with the status at its right, the question, **Your answer**
 (the option label, `Own answer` or `Ask before deciding`; left out while unanswered), the note,
 the agent's replies, and a footer of actions only. The status reads
-`Waiting for you to send` with **Open decision** while the deck is pending,
-`Sent to <agent> · <time>` for a legacy `decision.sentAt` marker, and `Not sent` for a
+`Needs your answer`, then `Ready to send` once the card has one, with **Open decision** while the deck is pending,
+`Sent · <time>` for a legacy `decision.sentAt` marker, and `Not sent` for a
 deck that ended any other way or a card skipped in a sent deck, with **Resume critique**
 (`data-decision-resume`) while that record is unresolved. Resolve and Delete appear
 only once the deck is no longer pending.
@@ -6645,7 +6706,7 @@ copies nothing. Two refusals toast an error and copy nothing: `Couldn't copy: no
 these decisions is ready to copy any more.` (every card stopped being copyable while the
 copy waited) and `Couldn't copy: N answers need your words.` (`1 answer needs` for one).
 Copy writes nothing to the file and is not a delivery: no `sentAt`, no
-compaction, no `Sent to` line. The prompt carries the file path and, per card, its ID,
+compaction, no `Sent` line. The prompt carries the file path and, per card, its ID,
 anchor, question, why, options with details, the suggestion and its `unless`, cites, the
 verdict and the note. It tells the agent to act only on the listed decision IDs in this
 file; to check, before acting on a card, that its marker still exists, still has a
@@ -6655,13 +6716,12 @@ saying what changed and set `"status":"resolved"`; for a Discuss, to answer in a
 and leave the marker open; to keep anchors valid; and to sign its replies with its own
 tool or model name.
 
-The banner row for a pending deck has one primary action, **Review and send**. It goes while that
+The banner row for a pending deck has one primary action, **Open critique** or **Go to summary**. It goes while that
 deck's own summary is on screen, which has the deck's **Send N decisions** (`FocusDeck`'s `onSummaryChange`,
-the banner's `summarySessionId`), so there is one send to press. **End review** is a quiet text button, since it delivers
-nothing. After a send, with no pending deck and no pending plain ask, the row
-reads `Sent N decisions to <agent>.` (from the session's `lastDeck`) with the same quiet
-End review; a pending plain ask, such as a Discuss follow-up, keeps the waiting-for-reply
-row instead.
+the banner's `summarySessionId`), so there is one send to press. After a send, with no pending deck and no pending plain ask, the row
+reads `<Agent>'s turn. You sent N decisions 2 minutes ago` (from the session's `lastGiven`)
+with a quiet End review; a pending plain ask, such as a Discuss follow-up, makes it
+the reader's turn again.
 
 **`Cmd+.` checks, in order:** deck open -> exit the deck (which exits focus
 mode with it, in the same press). Else document-only focus already on ->

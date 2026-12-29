@@ -3,7 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { useMemo } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { replyKey } from '../lib/answered-comments';
-import { isGiven } from '../lib/handed-off';
+import { givenMark, isGiven } from '../lib/handed-off';
 import { textKeyOf } from '../lib/reader-edits';
 import type { MdComment } from '../types';
 import { HANDED_OFF_STORAGE_KEY, useHandedOff, useSentToHandedOff } from './useHandedOff';
@@ -149,7 +149,17 @@ describe('useSentToHandedOff', () => {
     ]);
     // Kept after the review ends, when no session says so any more.
     rerender({ comments: [own, comment('c2'), question], sessions: [] });
-    expect(isGiven(result.current.read('/a.md'), question)).toBe(true);
+    expect(givenMark(result.current.read('/a.md'), question)).toBe('sent');
+    expect(givenMark(result.current.read('/a.md'), own)).toBe('sent');
+  });
+
+  it('says a review sent one that Hand off had copied before', () => {
+    const own = comment('c1');
+    const { result, rerender } = setup([own], []);
+    act(() => result.current.give([{ path: '/a.md', comments: [own] }]));
+    expect(givenMark(result.current.read('/a.md'), own)).toBe('handed-off');
+    rerender({ comments: [own], sessions: [session({ sentCommentIds: ['c1'] })] });
+    expect(givenMark(result.current.read('/a.md'), own)).toBe('sent');
   });
 
   it("does not take a comment's later wording for the one that was sent", () => {

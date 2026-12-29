@@ -90,7 +90,7 @@ export const MDR_TOOLS = [
       'inside an active review session. Each question becomes an inline marker the user ' +
       'sees and can reply to in the md-redline UI. Returns with the reply text as soon ' +
       'as the user has answered every question, or with whatever partial replies exist ' +
-      'when they finish the review (Done / Finish review), or empty-handed if the ' +
+      'when they end the review (End review), or empty-handed if the ' +
       'session ends another way. Replies also land in the marker threads on disk, so ' +
       'when this tool returns without reply text you should re-read the file(s) before ' +
       'concluding the user did not answer. Use this when a comment is unclear, or when ' +
@@ -164,10 +164,10 @@ export const MDR_TOOLS = [
       'is the opposite of what they asked for.\n\n' +
       'Returns IMMEDIATELY after posting (never blocks). In the `filePaths` form ' +
       'the returned `sessionId` MUST be passed to mdr_wait afterward to block until ' +
-      'the user clicks Done — that is a two-tool flow: mdr_comment (post) → mdr_wait ' +
+      'the user clicks End review — that is a two-tool flow: mdr_comment (post) → mdr_wait ' +
       '(block). This does NOT apply to the `sessionId` form below, which posts into ' +
       'a session you did not open; mdr_wait rejects user-origin sessions. Skipping ' +
-      "mdr_wait leaves a banner on the user's screen until they click Done; you " +
+      "mdr_wait leaves the review open on the user's screen until they end it; you " +
       'will not see their replies or edits before continuing, and any user feedback ' +
       'will be invisible to you for this turn.\n\n' +
       'The comments appear as inline markers anchored to specific text, which ' +
@@ -251,7 +251,7 @@ export const MDR_TOOLS = [
     description:
       'Block until the user has finished engaging with an mdr_comment session. ' +
       'Call this once after you have posted all your feedback batches via mdr_comment. ' +
-      'Returns when the user clicks Done in the mdr UI. ' +
+      'Returns when the user clicks End review in the mdr UI. ' +
       'If the wait times out (90s), returns {status:"pending"} — call mdr_wait again ' +
       'with the same sessionId to keep waiting. ' +
       'After this returns {status:"done"}, read the file(s) to see the user\'s ' +

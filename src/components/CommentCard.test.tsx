@@ -130,19 +130,6 @@ describe('CommentCard - answered indicator', () => {
     expect(screen.queryByText('Answered')).toBeNull();
   });
 
-  it('stands in for the Sent pill rather than stacking beside it', async () => {
-    // Three badges on a 280px margin card squeeze the anchor quote down to a
-    // word or two, and a comment cannot be answered without having been sent.
-    renderCard({ comment: answeredComment, answered: true, sent: true });
-    expect(await screen.findByText('Answered')).toBeTruthy();
-    expect(screen.queryByText('Sent')).toBeNull();
-  });
-
-  it('still shows Sent on a comment nobody has answered', () => {
-    renderCard({ comment: baseComment, answered: false, sent: true });
-    expect(screen.queryByText('Sent')).toBeTruthy();
-  });
-
   it('still marks an answered question in resolve mode, beside Open', async () => {
     // Resolve mode reports per-comment state for an EDIT, which ends
     // resolved. A question is told to stay open, so without the pill an
@@ -163,40 +150,61 @@ describe('CommentCard - answered indicator', () => {
   });
 });
 
-describe('CommentCard - sent dimming', () => {
-  // `sent` marks a comment already handed to the agent. Dimming it at rest
-  // says so; dimming it while the user is working in it says nothing useful
-  // and reads as disabled, which is what the whole sidebar looked like after
-  // every Send. `isResolved` already gets this right by living inside the
-  // isActive ternary, so this is the same rule applied to the sibling flag.
-  it('dims a sent comment at rest', () => {
-    const { container } = renderCard({ sent: true, isActive: false });
-    expect((container.firstChild as HTMLElement).className).toContain('opacity-50');
+describe('CommentCard - what an agent has been given', () => {
+  const mark = () => document.querySelector('[data-given]');
+  const reply = (id: string, agent: boolean) => ({
+    id,
+    text: id,
+    author: agent ? 'Claude' : 'Dennis',
+    timestamp: 't',
+    agent,
   });
 
-  it('does not dim a sent comment while it is active', () => {
-    const { container } = renderCard({ sent: true, isActive: true });
-    expect((container.firstChild as HTMLElement).className).not.toContain('opacity-50');
+  it.each([
+    ['sent', 'Sent', 'This comment has been sent to the agent'],
+    ['handed-off', 'Handed off', 'Copied for your agent by Hand off'],
+  ] as const)('%s: a gray mark, and the card does not fade', (given, label, title) => {
+    const { container } = renderCard({
+      given,
+      comment: { ...baseComment, agentInitiated: false },
+    });
+    expect(mark()?.textContent).toBe(label);
+    expect(mark()?.getAttribute('title')).toBe(title);
+    expect(mark()?.className).toContain('text-content-secondary');
+    expect((container.firstChild as HTMLElement).className).not.toContain('opacity');
   });
 
-  it('leaves an unsent comment undimmed either way', () => {
-    const atRest = renderCard({ sent: false, isActive: false });
-    expect((atRest.container.firstChild as HTMLElement).className).not.toContain('opacity-50');
-    const active = renderCard({ sent: false, isActive: true });
-    expect((active.container.firstChild as HTMLElement).className).not.toContain('opacity-50');
+  it("speaks of the reader's reply on an agent's thread", () => {
+    renderCard({
+      given: 'sent',
+      comment: { ...baseComment, agentInitiated: true, replies: [reply('mine', false)] },
+    });
+    expect(mark()?.getAttribute('title')).toBe('Your reply has been sent to the agent');
   });
 
-  it('never stacks two opacity classes on a sent, resolved card', async () => {
-    // opacity-50 and opacity-60 on one element is settled by Tailwind's
-    // stylesheet order, not by position in the string, so which one wins is
-    // invisible from the call site. Resolved owns the dimming here.
-    const { container } = renderCard(
-      { sent: true, isActive: false, comment: { ...baseComment, status: 'resolved' } },
+  it('gives way to Answered, until a later reply of the reader has gone out too', () => {
+    // Three badges on a 280px margin card squeeze the anchor quote down to a
+    // word or two, so the card shows one or the other.
+    const own = { ...baseComment, author: 'Dennis', agentInitiated: false };
+    const replies = [reply('r1', true)];
+    renderCard({ given: 'sent', answered: true, comment: { ...own, replies } });
+    expect(screen.getByText('Answered')).toBeTruthy();
+    expect(mark()).toBeNull();
+    cleanup();
+
+    replies.push(reply('r2', false));
+    renderCard({ given: 'sent', answered: true, comment: { ...own, replies } });
+    expect(screen.queryByText('Answered')).toBeNull();
+    expect(mark()?.textContent).toBe('Sent');
+  });
+
+  it('says nothing on a resolved comment, which is already finished', async () => {
+    renderCard(
+      { given: 'sent', comment: { ...baseComment, status: 'resolved' } },
       { enableResolve: true },
     );
-    const card = () => (container.firstChild as HTMLElement).className;
-    await waitFor(() => expect(card()).toContain('opacity-60'));
-    expect(card()).not.toContain('opacity-50');
+    await waitFor(() => expect(screen.getByText('Resolved')).toBeTruthy());
+    expect(mark()).toBeNull();
   });
 });
 
@@ -1150,10 +1158,29 @@ describe('CommentCard decided tag', () => {
     ],
   };
 
-  it('tags a sent decision, with when it was sent in the title', () => {
+  it('reads Sent until the agent answers, resolved or not, with when in the title', () => {
+    // A sent decision is resolved with its Send, unless it only asks.
+    const resolved: MdComment = { ...decidedComment, status: 'resolved', resolved: true };
+    for (const comment of [decidedComment, resolved]) {
+      renderCard({ comment, given: 'sent' });
+      const tag = screen.getByText('Sent');
+      expect(tag.getAttribute('title')).toMatch(/sent to the agent 5m ago$/);
+      expect(screen.queryByText('Decision')).toBeNull();
+      cleanup();
+    }
+
+    const reply = { id: 'r9', text: 'Applied.', author: 'Claude', timestamp: 't', agent: true };
+    const answered = { ...decidedComment, replies: [...decidedComment.replies!, reply] };
+    renderCard({ comment: answered, given: 'sent', answered: true });
+    expect(screen.getByText('Answered')).toBeTruthy();
+    expect(screen.getByText('Decision')).toBeTruthy();
+    expect(screen.queryByText('Sent')).toBeNull();
+  });
+
+  it('does not say Sent over a reply of the reader that has not gone out', () => {
     renderCard({ comment: decidedComment });
-    const tag = screen.getByText('Decision');
-    expect(tag.getAttribute('title')).toMatch(/sent to the agent 5m ago$/);
+    expect(screen.getByText('Decision')).toBeTruthy();
+    expect(screen.queryByText('Sent')).toBeNull();
   });
 
   it('shows no decision tag on an ordinary comment', () => {

@@ -329,6 +329,50 @@ describe('useReviewSession', () => {
     }
   });
 
+  // The review row opens with these, so a poll that differs in nothing else
+  // must still replace the session, and one that does not must not.
+  it.each([
+    ['agentWaiting', true, false],
+    [
+      'lastGiven',
+      { what: 'comments', count: 1, at: 't1' },
+      { what: 'comments', count: 1, at: 't2' },
+    ],
+    ['agentPosted', { comments: 1, replies: 0, at: 'a' }, { comments: 2, replies: 0, at: 'a' }],
+    ['agentPosted', { comments: 1, replies: 0, at: 'a' }, { comments: 1, replies: 0, at: 'b' }],
+  ])('updates sessions when only %s changes', async (field, before, after) => {
+    let current: unknown = before;
+    fetchMock.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({
+        sessions: [
+          {
+            id: 'rev_1',
+            filePaths: ['/tmp/a.md'],
+            enableResolve: false,
+            status: 'open',
+            sentCommentIds: [],
+            waitingForAgent: false,
+            [field]: structuredClone(current),
+          },
+        ],
+      }),
+    }));
+    const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+    const poll = () =>
+      act(async () => {
+        vi.advanceTimersByTime(5_000);
+        for (let j = 0; j < 5; j++) await Promise.resolve();
+      });
+    await poll();
+    const first = result.current.sessions;
+    await poll();
+    expect(result.current.sessions).toBe(first);
+    current = after;
+    await poll();
+    expect(result.current.sessions[0]).toMatchObject({ [field]: after });
+  });
+
   it('updates sessions when only sentReplyIds changes', async () => {
     // The banner reads sentReplyIds to stop offering a reply that went out, so
     // a poll that differs in nothing else must still replace the session.

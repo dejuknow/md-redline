@@ -175,7 +175,7 @@ export function FocusDeck({
   useEffect(() => {
     if (!summary) setConfirming(false);
   }, [summary]);
-  // Before paint, so the review row's Review and send never shows beside Send.
+  // Before paint, so the review row's Go to summary never shows beside Send.
   useLayoutEffect(() => {
     onSummaryChange?.(summary);
     return () => onSummaryChange?.(false);

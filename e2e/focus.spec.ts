@@ -177,13 +177,13 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-summary]')).toBeVisible();
     await expect(page.getByText('Skipped earlier')).toBeVisible();
     // The summary has its own Send, so the review row does not offer a second.
-    const reviewAndSend = page.getByRole('button', { name: 'Review and send' });
-    await expect(reviewAndSend).toHaveCount(0);
+    const goToSummary = page.getByRole('button', { name: 'Go to summary' });
+    await expect(goToSummary).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'End review with Claude' })).toBeVisible();
     await page.getByRole('button', { name: 'Prev' }).click();
-    await expect(reviewAndSend).toBeVisible();
+    await expect(goToSummary).toBeVisible();
     await page.getByTestId('focus-progress').click();
-    await expect(reviewAndSend).toHaveCount(0);
+    await expect(goToSummary).toHaveCount(0);
     await page.getByRole('button', { name: 'Send 2 decisions' }).click();
     await page.getByRole('button', { name: 'Send anyway' }).click();
 
@@ -203,9 +203,11 @@ test.describe('Focus', () => {
 
     await expect(deck).toBeHidden();
     await expect(page.getByText('Sent 2 decisions, 1 left for later')).toBeVisible();
-    // The banner stops asking and says what went out, with End review quiet.
-    await expect(page.getByText('Sent 2 decisions to Claude.')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Review and send' })).toBeHidden();
+    // The row passes the turn on and says what went out, with End review quiet.
+    await expect(page.getByTestId('review-banner')).toContainText(
+      "Claude's turn. You sent 2 decisions",
+    );
+    await expect(goToSummary).toBeHidden();
     await expect(page.getByRole('button', { name: 'End review with Claude' })).not.toHaveClass(
       /bg-primary/,
     );
@@ -218,9 +220,79 @@ test.describe('Focus', () => {
     expect(after).toContain('"text":"Before deciding: why optional at all?"');
     expect(after.match(/"decision":\{/g)).toHaveLength(1);
     expect(after).toContain('Rename the doc?');
+    // Its card says it went out, though a sent decision is resolved at once.
+    await page.locator('[data-doc-page] mark', { hasText: 'capped at 3 seats' }).click();
+    await expect(
+      page.locator('[data-comment-card-id]', { hasText: 'Cap at 3?' }).locator('[data-given]'),
+    ).toHaveText('Sent');
     expect(
       await (await request.get(`${baseURL}/api/review-sessions/${sessionId}/asks`)).json(),
     ).toEqual({ asks: [] });
+  });
+
+  test('End review asks about answers that were never sent, and offers the summary', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('end-unsent');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    const focus = await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+      data: {
+        filePath: file,
+        author: 'Claude',
+        decisions: ['capped at 3 seats', 'invite step is optional'].map((anchor, i) => ({
+          anchor,
+          question: `Question ${i + 1}?`,
+          why: 'w',
+          stakes: 'blocks',
+          options: [{ label: 'Yes' }, { label: 'No' }],
+        })),
+      },
+    });
+    const { askId } = (await focus.json()) as { askId: string };
+    const waiting = request.get(`${baseURL}/api/review-sessions/${sessionId}/asks/${askId}/wait`);
+
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await expect(page.getByRole('heading', { name: 'Question 1?' })).toBeVisible({
+      timeout: 15_000,
+    });
+    const banner = page.getByTestId('review-banner');
+    const end = banner.getByRole('button', { name: 'End review with Claude' });
+    const dialog = page.getByRole('alertdialog');
+
+    // Nothing answered yet: it asks about the questions, and Enter stays.
+    await end.click();
+    await expect(dialog).toContainText("End without answering Claude's 2 decisions?");
+    await expect(dialog.getByRole('button', { name: 'Keep reviewing' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toHaveCount(0);
+
+    await page.keyboard.press('1');
+    await expect(banner).toContainText('Your turn. 1 of 2 decisions answered');
+    // The rail's cards say the same, once the deck is out of the way.
+    await page.keyboard.press(withMod('.'));
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+    const delivery = page.locator('[data-decision-delivery]');
+    await expect(delivery).toHaveText(['Ready to send', 'Needs your answer']);
+
+    // One answered: the dialog leads to the summary, which is where it is sent.
+    await end.click();
+    await expect(dialog).toContainText('Send your decision before ending?');
+    await dialog.getByRole('button', { name: 'Go to summary' }).click();
+    await expect(page.locator('[data-focus-summary]')).toBeVisible();
+
+    await end.click();
+    await dialog.getByRole('button', { name: 'End without sending' }).click();
+    await expect(banner).toBeHidden();
+    // Ending is not sending: the agent gets no decisions, and the answer stays in the file.
+    expect(((await (await waiting).json()) as { status: string }).status).not.toBe('decided');
+    expect(readFileSync(file, 'utf8')).toContain('"verdict":{"option":0,"label":"Yes"}');
   });
 
   test('a sent Discuss is a thread the agent can ask on and the reader decides in the card', async ({
@@ -370,7 +442,7 @@ test.describe('Focus', () => {
       await expect(handOff).not.toContainText('2');
 
       await page.keyboard.press('1');
-      await page.getByRole('button', { name: 'Review and send' }).click();
+      await page.getByRole('button', { name: 'Go to summary' }).click();
       const send = page.getByRole('button', { name: 'Send 1 decision' });
       if (reworded) {
         let letPollsGo!: () => void;
@@ -389,9 +461,11 @@ test.describe('Focus', () => {
       } else {
         await send.click();
       }
-      await expect(page.getByText(/^Sent 1 decision to /)).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByTestId('review-banner')).toContainText('You sent 1 decision', {
+        timeout: 10_000,
+      });
       // Sent with the deck, it stays out of Hand off while that review is open.
-      await expect(page.getByText('Sent', { exact: true })).toBeVisible();
+      await expect(page.locator('[data-given="sent"]')).toHaveText('Sent');
       await expect(handOff).toContainText('1');
       await expect(handOff).not.toContainText('2');
       // And once it ends: the agent has it, and the answer, already.
@@ -441,7 +515,7 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
     await expect(page.locator('[data-comment-card-id]')).toHaveCount(1);
     await page
-      .getByRole('button', { name: /Open .*'s critique/ })
+      .getByRole('button', { name: /^Open critique/ })
       .first()
       .click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
@@ -481,13 +555,14 @@ test.describe('Focus', () => {
         ],
       },
     });
-    await expect(page.getByText("Agent's critique: 1 decision for you to make.")).toBeVisible({
-      timeout: 15_000,
-    });
+    await expect(page.getByTestId('review-banner')).toContainText(
+      'Your turn. 0 of 1 decision answered',
+      { timeout: 15_000 },
+    );
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
     await expect(composer).toHaveValue('half a thought');
     await page
-      .getByRole('button', { name: /Open .*'s critique/ })
+      .getByRole('button', { name: /^Open critique/ })
       .first()
       .click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
@@ -642,7 +717,7 @@ test.describe('Focus', () => {
     // B's link opens before B posts its deck, the way the tool hands it over.
     const b = await session('agent-b');
     await page.goto(`/?review=${encodeURIComponent(b)}`);
-    await expect(page.getByText("Codex's critique: 1 decision for you to make.")).toBeVisible({
+    await expect(page.getByRole('button', { name: 'Open critique from Codex' })).toBeVisible({
       timeout: 15_000,
     });
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
@@ -713,7 +788,7 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
   });
 
-  test('a note still in the focused field when Review and send fires goes out with its verdict', async ({
+  test('a note still in the focused field when Go to summary fires goes out with its verdict', async ({
     page,
     request,
     baseURL,
@@ -761,7 +836,7 @@ test.describe('Focus', () => {
     await expect(note).toBeFocused();
     // A click event with no pointer down, so the note field never loses focus
     // and nothing but the send itself can save the note.
-    await page.getByRole('button', { name: 'Review and send' }).dispatchEvent('click');
+    await page.getByRole('button', { name: 'Go to summary' }).dispatchEvent('click');
     await expect(page.locator('[data-focus-summary]')).toBeVisible();
     await page.getByRole('button', { name: 'Send 1 decision' }).dispatchEvent('click');
 
@@ -774,7 +849,7 @@ test.describe('Focus', () => {
     expect(result.decisions[0].note).toBe('but make it 5');
   });
 
-  test('the palette reviews and sends the deck being opened, even before its ask has loaded', async ({
+  test('the palette goes to the summary of the deck being opened, even before its ask has loaded', async ({
     page,
     request,
     baseURL,
@@ -814,11 +889,11 @@ test.describe('Focus', () => {
     await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
     await page.keyboard.press(withMod('.'));
     await expect(page.locator('[data-focus-deck]')).toBeHidden();
-    await expect(page.getByText("Codex's critique: 1 decision for you to make.")).toBeVisible({
+    await expect(page.getByRole('button', { name: 'Open critique from Codex' })).toBeVisible({
       timeout: 15_000,
     });
     // From here B's ask answers slowly, so its deck is still loading when the
-    // palette sends.
+    // palette asks for its summary.
     await page.route(
       (url) => url.pathname === `/api/review-sessions/${b}/asks`,
       async (route) => {
@@ -826,7 +901,7 @@ test.describe('Focus', () => {
         await route.continue().catch(() => {});
       },
     );
-    await page.getByRole('button', { name: "Open Codex's critique" }).click();
+    await page.getByRole('button', { name: 'Open critique from Codex' }).click();
     await expect(page.getByRole('heading', { name: 'Require invites?' })).toBeHidden();
 
     const sent: string[] = [];
@@ -834,12 +909,12 @@ test.describe('Focus', () => {
       if (r.url().includes('/decisions/send')) sent.push(r.url());
     });
     await page.keyboard.press(withMod('k'));
-    await page.getByPlaceholder('Type a command...').fill('Critique: review and send');
+    await page.getByPlaceholder('Type a command...').fill('Critique: go to summary');
     await page.keyboard.press('Enter');
     // Nothing is sent from the palette: B's deck opens on its summary.
     await expect(page.locator('[data-focus-summary]')).toBeVisible({ timeout: 15_000 });
-    // B's deck, not the active file's session: its own Send names it.
-    await expect(page.getByText('Codex', { exact: false }).first()).toBeVisible();
+    // B's deck, not the active file's session.
+    await expect(page.locator('[data-focus-summary]')).toContainText('Require invites?');
     await expect(page.getByRole('button', { name: /^Send \d+ decision/ })).toBeDisabled();
     expect(sent).toEqual([]);
   });
@@ -892,11 +967,15 @@ test.describe('Focus', () => {
     const otherReviews = page.getByRole('button', { name: 'Other reviews' });
     await expect(otherReviews).toHaveText('+1', { timeout: 15_000 });
     await otherReviews.click();
-    await expect(page.getByText("Codex's critique: 1 decision for you to make.")).toBeVisible();
-    await expect(page.getByText("Claude's critique: 1 decision for you to make.")).toBeVisible();
+    // In the list, the agent's name tells two critiques of one file apart.
+    await expect(page.locator('[data-review-popover] [data-row-status]')).toHaveText(
+      /^Your turn\. 0 of 1 decision answered \u00b7 (Codex|Claude) \u00b7 spec\.md$/,
+    );
+    await expect(page.getByRole('button', { name: 'Open critique from Codex' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Open critique from Claude' })).toBeVisible();
 
     // From B's row, wherever it sits.
-    const openB = page.getByRole('button', { name: "Open Codex's critique" });
+    const openB = page.getByRole('button', { name: 'Open critique from Codex' });
     if (!(await openB.isVisible())) await otherReviews.click();
     await openB.click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
@@ -936,7 +1015,7 @@ test.describe('Focus', () => {
       await request.get(`${baseURL}/api/review-sessions/${a.sessionId}/asks`)
     ).json()) as { asks: Array<{ askId: string }> };
     expect(asksA.asks.map((x) => x.askId)).toEqual([a.askId]);
-    const claudeRow = page.getByText("Claude's critique: 1 decision for you to make.");
+    const claudeRow = page.getByRole('button', { name: 'Open critique from Claude' });
     if (!(await claudeRow.isVisible())) await otherReviews.click();
     await expect(claudeRow).toBeVisible();
     expect(readFileSync(file, 'utf8')).toMatch(/"text":"Cap at 3\?"[^>]*"expectsReply":true/);
@@ -1332,7 +1411,7 @@ test.describe('Focus', () => {
       await page.keyboard.press(withMod('k'));
       await page.getByPlaceholder('Type a command...').fill('Critique');
       await expect(page.getByText('Critique: leave')).toBeVisible();
-      await expect(page.getByText('Critique: review and send')).toHaveCount(0);
+      await expect(page.getByText('Critique: go to summary')).toHaveCount(0);
       await expect(page.getByText('Critique: resume unsent decisions')).toHaveCount(0);
     });
 

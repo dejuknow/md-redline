@@ -40,6 +40,14 @@ const DONE_PREAMBLE =
 const DONE_NO_COMMENTS =
   'Review complete. The user has no more feedback. Continue with your original plan.';
 
+const LEFT_UNSENT =
+  'The user may have written comments in the file(s) that they did not send, so do not take ' +
+  'the end of the review as their approval. Any other @comment markers there are not yours ' +
+  'to act on: leave them exactly as they are.';
+
+const DONE_LEFT_UNSENT = (note: string) =>
+  `Review ended. ${LEFT_UNSENT} ${note ? `${note} ` : ''}Continue with your original plan.`;
+
 /**
  * Says which files the user edited themselves, or '' when there are none. The
  * agent wrote the text it knows, so nothing else tells it that the file moved
@@ -312,7 +320,12 @@ function reviewToolResult(
       [preamble, note, '===', prompt].filter(Boolean).join('\n\n') + baselineNote;
     if (result.status === 'batch') return withComments(BATCH_PREAMBLE(sessionId), result.prompt);
     if (result.status === 'done') {
-      if (result.prompt) return withComments(DONE_PREAMBLE, result.prompt);
+      if (result.prompt)
+        return withComments(
+          result.leftUnsent ? `${DONE_PREAMBLE}\n\n${LEFT_UNSENT}` : DONE_PREAMBLE,
+          result.prompt,
+        );
+      if (result.leftUnsent) return DONE_LEFT_UNSENT(note) + baselineNote;
       return (note ? DONE_EDITS_ONLY(note) : DONE_NO_COMMENTS) + baselineNote;
     }
     const reasonText =
@@ -602,7 +615,7 @@ const WAIT_ABORTED_TEXT: Record<
   agent_silent:
     'The session timed out because no further activity was detected. No user feedback to apply.',
   finished:
-    'The user closed the review (via Finish review) without engaging directly with your comments. Read the file for any user-side changes, then continue with your original plan.',
+    'The user closed the review without engaging directly with your comments. Read the file for any user-side changes, then continue with your original plan.',
 };
 
 export async function handleWaitToolCall(
