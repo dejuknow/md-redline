@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { FocusDeck, useFocusDocFraction } from './FocusDeck';
 import { renderHook, act } from '@testing-library/react';
 import type { MdComment, DecisionSpec } from '../types';
+import { keepCritiqueNotes, readCritiqueNotes } from '../lib/critique-notes';
 
 afterEach(() => cleanup());
 
@@ -445,6 +446,57 @@ describe('FocusDeck summary label', () => {
 });
 
 describe('FocusDeck send integrity', () => {
+  describe('a note typed before the answer', () => {
+    const field = () => screen.getByLabelText('Add a note for the agent');
+    const type = (value: string) => fireEvent.change(field(), { target: { value } });
+
+    it('is there again when the ended deck is resumed, and goes with the answer', () => {
+      const [d1, d2] = [decision('d1', 'blocks'), decision('d2', 'shapes')];
+      const live = render(<FocusDeck {...props({ deck: deckOf([d1, d2]) })} />);
+      type('only for new users');
+      live.unmount();
+
+      const p = props({ deck: resumedDeckOf([d1, d2].map(ended)) });
+      const { rerender, unmount } = render(<FocusDeck {...p} />);
+      expect(field()).toHaveValue('only for new users');
+      fireEvent.keyDown(document, { key: '2' });
+      expect(p.onPick).toHaveBeenCalledWith('d1', 1, 'Raise', 'only for new users');
+
+      // The answer holds it from here on, so nothing brings the old text back.
+      const answered = decision('d1', 'blocks', { option: 1, label: 'Raise' }, {}, 'reworded');
+      rerender(<FocusDeck {...p} deck={resumedDeckOf([answered, d2].map(ended))} />);
+      unmount();
+      render(<FocusDeck {...p} />);
+      expect(field()).toHaveValue('');
+    });
+
+    it('stays when its answer is taken back, and goes when it is emptied', () => {
+      const answered = decision('d1', 'blocks', { option: 1, label: 'Raise' }, {}, 'two weeks');
+      const open = decision('d1', 'blocks');
+      const p = props({ deck: deckOf([answered]) });
+      const first = render(<FocusDeck {...p} />);
+      fireEvent.click(screen.getByRole('radio', { checked: true }));
+      expect(p.onClear).toHaveBeenCalledWith('d1');
+      first.rerender(<FocusDeck {...p} deck={deckOf([open])} />);
+      first.unmount();
+
+      const second = render(<FocusDeck {...p} deck={deckOf([open])} />);
+      expect(field()).toHaveValue('two weeks');
+      type('');
+      second.unmount();
+      render(<FocusDeck {...p} deck={deckOf([open])} />);
+      expect(field()).toHaveValue('');
+    });
+
+    it('leaves alone what another window is typing on the same card', () => {
+      const deck = () => deckOf([decision('d1', 'blocks')]);
+      const here = render(<FocusDeck {...props({ deck: deck() })} />);
+      keepCritiqueNotes(new Map([['d1', 'from the other window']]));
+      here.rerender(<FocusDeck {...props({ deck: deck() })} />);
+      expect(readCritiqueNotes().get('d1')).toBe('from the other window');
+    });
+  });
+
   it('freezes picks, notes and navigation while sending', async () => {
     let finish!: (r: { ok: false; error: string }) => void;
     const onSend = vi.fn(

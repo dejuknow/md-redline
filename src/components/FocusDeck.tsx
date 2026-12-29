@@ -12,6 +12,7 @@ import type { MdComment, DecisionSpec, DecisionStakes } from '../types';
 import { decisionVerdict, isDecision, verdictLabel, verdictNeedsNote } from '../types';
 import { STAKES_LABEL, discussAnswered, isCopyable } from '../lib/decisions';
 import { timeAgo } from '../lib/time-ago';
+import { keepCritiqueNotes, readCritiqueNotes } from '../lib/critique-notes';
 import type { AnyDeck as Deck, SendResult } from '../hooks/useFocusDeck';
 import type { ShowToast } from '../hooks/useToast';
 import { DecisionCard } from './DecisionCard';
@@ -183,7 +184,19 @@ export function FocusDeck({
   const [sending, setSending] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState<{ n: number; at: string } | null>(null);
+  // Notes typed here, over the ones kept from before (critique-notes.ts).
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [keptNotes] = useState(readCritiqueNotes);
+  // An answer holds its own note, so only an unanswered card's is kept. What
+  // was not typed here is left alone: another window may be writing it.
+  useEffect(() => {
+    const notes = new Map<string, string>();
+    for (const d of deck.decisions) {
+      if (decisionVerdict(d) !== null) notes.set(d.id, '');
+      else if (drafts[d.id] !== undefined) notes.set(d.id, drafts[d.id]);
+    }
+    keepCritiqueNotes(notes);
+  }, [deck.decisions, drafts]);
   // Picks, notes and navigation stop while a send is in flight, so what is
   // sent is what the reader saw when they pressed Send.
   const frozen = sending || copying || frozenOutside;
@@ -436,7 +449,7 @@ export function FocusDeck({
             sectionLabel={sectionLabelFor(current.id)}
             skippedEarlier={skipped.includes(current.id)}
             anchorMissing={missingAnchors.has(current.id)}
-            draftNote={drafts[current.id] ?? ''}
+            draftNote={drafts[current.id] ?? keptNotes.get(current.id) ?? ''}
             onPick={(o, label, note) => onPick(current.id, o, label, note)}
             onDiscuss={(note) => onDiscuss(current.id, note)}
             onOwn={(note) => onOwn(current.id, note)}

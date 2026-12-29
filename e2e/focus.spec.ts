@@ -1250,6 +1250,38 @@ test.describe('Focus', () => {
       await expect.poll(() => readFileSync(file, 'utf8')).toContain('typed then left');
     });
 
+    test('a note typed before the answer is still there after leaving and after a reload', async ({
+      page,
+      request,
+      baseURL,
+    }) => {
+      const { file } = await endedDeck(page, request, baseURL!);
+      const field = page.locator('[data-decision-note]');
+      const resume = async () => {
+        await railCard(page, 'Rename the doc?')
+          .getByRole('button', { name: 'Resume critique' })
+          .click();
+        await expect(page.getByRole('heading', { name: 'Rename the doc?' })).toBeVisible();
+      };
+      const leave = async () => {
+        await page.keyboard.press(withMod('.'));
+        await expect(page.locator('[data-focus-deck]')).toBeHidden();
+      };
+      await resume();
+      await field.fill('call it the seat plan');
+      await leave();
+      await resume();
+      await expect(field).toHaveValue('call it the seat plan');
+
+      await leave();
+      await page.reload();
+      await resume();
+      await expect(field).toHaveValue('call it the seat plan');
+      expect(readFileSync(file, 'utf8')).not.toContain('call it the seat plan');
+      await page.locator('[data-decision-option="1"]').click();
+      await expect.poll(() => readFileSync(file, 'utf8')).toContain('call it the seat plan');
+    });
+
     test('copy waits for the save', async ({ page, request, baseURL }) => {
       const { file } = await endedDeck(page, request, baseURL!);
       let holding = false;
