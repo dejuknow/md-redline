@@ -1,6 +1,20 @@
 import { randomUUID } from 'crypto';
+import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
 import type { CommentStatus } from '../src/types';
+import { fileLockKey } from './file-lock-key';
+import { mergeReaderEdit, textRevOf, type ReaderEdit } from './reader-edits';
+
+/** Whether two paths name one file on disk, just written under one of them. */
+function isSameFile(a: string, b: string): boolean {
+  try {
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * How long we keep a session alive without a heartbeat before assuming the
@@ -62,10 +76,15 @@ function countOrZero(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
 }
 
-export type ReviewResult =
+/**
+ * `editedFiles` names the files whose text the reader changed themselves since
+ * the agent last heard from this review; absent when there are none.
+ */
+export type ReviewResult = (
   | { status: 'batch'; prompt: string; commentIds: string[] }
   | { status: 'done'; prompt?: string }
-  | { status: 'aborted'; reason: 'user_cancelled' | 'browser_disconnected' | 'agent_silent' };
+  | { status: 'aborted'; reason: 'user_cancelled' | 'browser_disconnected' | 'agent_silent' }
+) & { editedFiles?: string[] };
 
 export interface AskQuestion {
   commentId: string;
@@ -170,14 +189,16 @@ export type DecidedResult = {
   comments?: CarriedComment[];
 };
 
-export type AskResult =
+/** `editedFiles` as on ReviewResult. */
+export type AskResult = (
   | {
       status: 'reply';
       replies: Array<{ questionIndex: number; text: string }>;
       totalQuestions: number;
     }
   | DecidedResult
-  | { status: 'no_reply'; reason: AskNoReplyReason };
+  | { status: 'no_reply'; reason: AskNoReplyReason }
+) & { editedFiles?: string[] };
 
 /**
  * What a deck send commits to, stored on the ask (and saved) before the file
@@ -330,8 +351,8 @@ export interface ReviewSession {
   agentRounds: number;
   /**
    * A batch the reviewer sent while the agent was busy is waiting to go out.
-   * A finish folds it into the final prompt, so the browser checks that the
-   * files have saved before finishing whenever one is queued.
+   * A finish folds it into the final prompt. The page no longer reads this (it
+   * waits for saves on every finish); one loaded before an update still does.
    */
   hasQueuedBatch: boolean;
   /** The last deck this session sent; absent until one is. */
@@ -377,6 +398,11 @@ interface InternalSession extends Omit<ReviewSession, 'lastAgentActivityAt' | 'h
   agentPostSeqAtRound: number;
   /** The files the session was created with, before any addFiles (#117). */
   originalFilePaths: string[];
+  /**
+   * The reader's own changes to the files' text, by path, that no batch or
+   * answered ask has told the agent about yet. See recordReaderEdit.
+   */
+  readerEdits: Map<string, ReaderEdit>;
   resolver: (result: ReviewResult) => void;
   waiter: Promise<ReviewResult>;
   /**
@@ -521,6 +547,8 @@ export interface PersistedSession {
   agentPostSeqAtRound?: number;
   /** Optional: only written when a restore closed a question (#273). */
   closedQuestions?: ClosedQuestion[];
+  /** Optional: only written while the agent has not heard of the reader's edits. */
+  readerEdits?: [string, ReaderEdit][];
 }
 
 /**
@@ -662,6 +690,7 @@ export class ReviewSessionStore {
       agentPostSeq: 0,
       agentPostSeqAtRound: 0,
       closedQuestions: [],
+      readerEdits: new Map(),
     };
 
     this.sessions.set(id, session);
@@ -752,6 +781,67 @@ export class ReviewSessionStore {
   }
 
   /**
+   * The reader saved `next` over `previous` (null: the file was gone) from
+   * the page. A change to the text itself is remembered on every open review
+   * of the file until its agent is told: the agent knows the text it wrote,
+   * so it has no reason of its own to read the file again.
+   */
+  recordReaderEdit(filePath: string, previous: string | null, next: string): void {
+    const key = fileLockKey(filePath, process.platform);
+    const covering = [...this.sessions.values()].flatMap((s) => {
+      if (s.status !== 'open') return [];
+      // Another spelling of the name counts only when it is the same file: a
+      // case-sensitive volume can hold two whose names differ only in case.
+      const path = s.filePaths.includes(filePath)
+        ? filePath
+        : s.filePaths.find(
+            (p) => fileLockKey(p, process.platform) === key && isSameFile(p, filePath),
+          );
+      return path === undefined ? [] : [{ s, path }];
+    });
+    if (covering.length === 0) return;
+    const previousRev = previous === null ? null : textRevOf(previous);
+    const nextRev = textRevOf(next);
+    if (previousRev === nextRev) return;
+    for (const { s, path } of covering) {
+      const merged = mergeReaderEdit(s.readerEdits.get(path), previousRev, nextRev);
+      if (merged) s.readerEdits.set(path, merged);
+      else s.readerEdits.delete(path);
+    }
+    this.onChange?.();
+  }
+
+  /**
+   * An ask's result with the files the reader edited. An answer sends the
+   * agent back to work on them, so it counts as telling it, as a batch does:
+   * what the reader changes next, even back again, is news. An ask that ended
+   * without one leaves the record for the review's own end to name.
+   */
+  private withEditedFiles(sessionId: string, result: AskResult): AskResult {
+    const s = this.sessions.get(sessionId);
+    if (!s) return result;
+    const named = { ...result, ...this.editedFilesField(s) };
+    if (result.status !== 'no_reply') s.readerEdits.clear();
+    return named;
+  }
+
+  /** Files whose text the reader changed and the agent has not heard of, in the session's order. */
+  getEditedFiles(id: string): string[] {
+    const s = this.sessions.get(id);
+    return s ? this.editedFilesOf(s) : [];
+  }
+
+  private editedFilesOf(s: InternalSession): string[] {
+    return s.filePaths.filter((p) => s.readerEdits.has(p));
+  }
+
+  /** `editedFiles` for a result about to go out, or nothing when there are none. */
+  private editedFilesField(s: InternalSession): { editedFiles?: string[] } {
+    const editedFiles = this.editedFilesOf(s);
+    return editedFiles.length > 0 ? { editedFiles } : {};
+  }
+
+  /**
    * Returns the session's resolution promise. Throws if the session does not
    * exist — callers should check existence first (the HTTP layer already does).
    *
@@ -792,7 +882,13 @@ export class ReviewSessionStore {
       s.queuedBatch = null;
       const prompt = this.batchPrompt(s, queued.commentIds, queued.commentCountsByPath, true);
       const resolvedWaiter = s.waiter;
-      s.resolver({ status: 'batch', prompt, commentIds: queued.commentIds });
+      s.resolver({
+        status: 'batch',
+        prompt,
+        commentIds: queued.commentIds,
+        ...this.editedFilesField(s),
+      });
+      s.readerEdits.clear();
       // Create a fresh waiter for the next poll cycle.
       let resolver!: (result: ReviewResult) => void;
       s.waiter = new Promise<ReviewResult>((resolve) => {
@@ -993,7 +1089,9 @@ export class ReviewSessionStore {
     this.recordSent(s, commentIds, replyIds);
 
     // Resolve the current waiter
-    s.resolver({ status: 'batch', prompt, commentIds });
+    s.resolver({ status: 'batch', prompt, commentIds, ...this.editedFilesField(s) });
+    // Told once: the next batch names only what the reader edits after this.
+    s.readerEdits.clear();
 
     // Create a NEW waiter for the next batch/finish
     let resolver!: (result: ReviewResult) => void;
@@ -1160,9 +1258,11 @@ export class ReviewSessionStore {
 
     s.status = 'done';
     s.terminalAt = new Date();
-    const result: ReviewResult = finalPrompt
-      ? { status: 'done', prompt: finalPrompt }
-      : { status: 'done' };
+    const result: ReviewResult = {
+      status: 'done',
+      ...(finalPrompt ? { prompt: finalPrompt } : {}),
+      ...this.editedFilesField(s),
+    };
     s.terminalResult = result;
     s.resolver(result);
     // Unblock any pending mdr_wait. For an agent-origin session, /finish was
@@ -1213,7 +1313,7 @@ export class ReviewSessionStore {
     s.queuedBatch = null;
     s.status = 'aborted';
     s.terminalAt = new Date();
-    const result: ReviewResult = { status: 'aborted', reason };
+    const result: ReviewResult = { status: 'aborted', reason, ...this.editedFilesField(s) };
     s.terminalResult = result;
     s.resolver(result);
     // Unblock any pending mdr_wait with the actual abort reason so the agent
@@ -1310,8 +1410,9 @@ export class ReviewSessionStore {
     // Every way an ask ends (reply, release, session abort) goes through this
     // resolver, so the result is kept here for a poll that arrives after it.
     const resolver = (result: AskResult) => {
-      this.rememberSettledAsk(askId, sessionId, result);
-      settle(result);
+      const named = this.withEditedFiles(sessionId, result);
+      this.rememberSettledAsk(askId, sessionId, named);
+      settle(named);
     };
     this.pendingAsks.set(askId, {
       askId,
@@ -1916,23 +2017,7 @@ export class ReviewSessionStore {
             )
           )
             continue;
-          const aborted = this.abortAsks(id, 'browser_disconnected');
-          s.status = 'aborted';
-          s.terminalAt = new Date(now);
-          const result: ReviewResult = { status: 'aborted', reason: 'browser_disconnected' };
-          s.terminalResult = result;
-          s.resolver(result);
-          // Same as the explicit abort() path: wake any parked mdr_wait so
-          // the agent doesn't hang waiting for a Done that will never come.
-          this.markDoneWaiterResolved(s, 'browser_disconnected');
-          if (aborted.length > 0 && this.onSessionAborted) {
-            try {
-              this.onSessionAborted(id, aborted);
-            } catch {
-              /* swallow */
-            }
-          }
-          this.onChange?.();
+          this.abort(id, 'browser_disconnected');
         } else if (
           s.waitingForAgent &&
           s.waitingForAgentSince &&
@@ -2021,6 +2106,14 @@ export class ReviewSessionStore {
         agentPostSeqAtRound: s.agentPostSeqAtRound,
         ...(s.closedQuestions.length > 0
           ? { closedQuestions: s.closedQuestions.map((q) => ({ ...q })) }
+          : {}),
+        ...(s.readerEdits.size > 0
+          ? {
+              readerEdits: [...s.readerEdits].map(([path, edit]): [string, ReaderEdit] => [
+                path,
+                { ...edit },
+              ]),
+            }
           : {}),
         sessionDoneAt: s.sessionDoneAt ? s.sessionDoneAt.toISOString() : null,
         terminalReason: s.terminalReason,
@@ -2216,6 +2309,11 @@ export class ReviewSessionStore {
         agentPostSeq: countOrZero(persisted.agentPostSeq),
         agentPostSeqAtRound: countOrZero(persisted.agentPostSeqAtRound),
         closedQuestions: (persisted.closedQuestions ?? []).map((q) => ({ ...q })),
+        readerEdits: new Map(
+          (persisted.readerEdits ?? [])
+            .filter(([path]) => isPathAllowed(path))
+            .map(([path, edit]) => [path, { ...edit }]),
+        ),
       };
 
       this.sessions.set(session.id, session);
@@ -2250,8 +2348,9 @@ export class ReviewSessionStore {
       // Mirrors addAsk's resolver: every way an ask ends still needs to land
       // in settledAsks so a poll that arrives after it is answered.
       const resolver = (result: AskResult) => {
-        this.rememberSettledAsk(ask.askId, ask.sessionId, result);
-        settle(result);
+        const named = this.withEditedFiles(ask.sessionId, result);
+        this.rememberSettledAsk(ask.askId, ask.sessionId, named);
+        settle(named);
       };
       this.pendingAsks.set(ask.askId, {
         askId: ask.askId,

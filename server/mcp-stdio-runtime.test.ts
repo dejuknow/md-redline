@@ -1696,3 +1696,121 @@ describe('handleFocusToolCall', () => {
     expect(client.postFocus).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('files the user edited themselves', () => {
+  const editedFiles = ['/abs/a.md'];
+  const client = (overrides: Partial<MdrClient>): MdrClient =>
+    ({
+      grantAccess: vi.fn().mockResolvedValue(undefined),
+      createSession: vi.fn().mockResolvedValue({ sessionId: 'rev_1', url: '/?review=rev_1' }),
+      getSessionFilePaths: vi.fn().mockResolvedValue([]),
+      listBaselines: vi.fn().mockResolvedValue({ baselines: [] }),
+      abortSession: vi.fn(),
+      releaseAsk: vi.fn().mockResolvedValue(undefined),
+      ...overrides,
+    }) as unknown as MdrClient;
+  const review = async (result: unknown, mode: 'new' | 'continue' = 'new') => {
+    const answer = await handleRequestReviewToolCall(
+      mode === 'new'
+        ? { mode, filePaths: ['/abs/a.md'], enableResolve: false }
+        : { mode, sessionId: 'rev_1' },
+      {
+        client: client({ waitForSession: vi.fn().mockResolvedValue(result) }),
+        openInBrowser: vi.fn().mockResolvedValue(undefined),
+        baseUrl: 'http://localhost:1',
+      },
+    );
+    return answer.content[0].text;
+  };
+
+  it.each(['new', 'continue'] as const)('a finish without comments says so (%s)', async (mode) => {
+    const text = await review({ status: 'done', editedFiles }, mode);
+    expect(text).toContain('edited the text of `/abs/a.md` directly');
+    expect(text).toContain('Read that file again');
+    expect(text).toContain('continue with your original plan');
+    // Nothing may tell the agent there is nothing to pick up.
+    expect(text).not.toContain('no more feedback');
+  });
+
+  it.each([
+    ['batch', { status: 'batch', prompt: 'PROMPT', commentIds: ['c1'], editedFiles }],
+    ['final batch', { status: 'done', prompt: 'PROMPT', editedFiles }],
+  ])('a %s says so ahead of the comments', async (_name, result) => {
+    const text = await review(result);
+    expect(text.indexOf('edited the text of')).toBeGreaterThan(0);
+    expect(text.indexOf('edited the text of')).toBeLessThan(text.indexOf('PROMPT'));
+  });
+
+  it('a cancelled review says so', async () => {
+    const text = await review({ status: 'aborted', reason: 'user_cancelled', editedFiles });
+    expect(text).toContain('was not completed');
+    expect(text).toContain('edited the text of');
+  });
+
+  it('names several files', async () => {
+    const text = await review({ status: 'done', editedFiles: ['/abs/a.md', '/abs/b.md'] });
+    expect(text).toContain('`/abs/a.md`, `/abs/b.md`');
+    expect(text).toContain('Read those files again');
+  });
+
+  it('mdr_wait, mdr_ask and mdr_critique say so', async () => {
+    const waited = await handleWaitToolCall(
+      { sessionId: 'rev_1' },
+      {
+        client: client({
+          waitForReview: vi.fn().mockResolvedValue({ status: 'done', editedFiles }),
+        }),
+      },
+    );
+    const asked = await handleAskToolCall(
+      { sessionId: 'rev_1', questions: [{ filePath: '/abs/a.md', anchor: 'a', text: 'q?' }] },
+      {
+        client: client({
+          postAgentComments: vi.fn().mockResolvedValue({ askId: 'ask_1' }),
+          waitForAsk: vi.fn().mockResolvedValue({
+            status: 'reply',
+            replies: [{ questionIndex: 0, text: 'yes' }],
+            totalQuestions: 1,
+            editedFiles,
+          }),
+        }),
+      },
+    );
+    const decided = await handleFocusToolCall(
+      {
+        filePath: '/abs/a.md',
+        author: 'Claude',
+        decisions: [
+          {
+            anchor: 'a',
+            question: 'Cap?',
+            why: 'lever',
+            stakes: 'blocks',
+            options: [{ label: 'Keep' }, { label: 'Raise' }],
+          },
+        ],
+      },
+      {
+        client: client({
+          postFocus: vi
+            .fn()
+            .mockResolvedValue({ askId: 'ask_1', commentIds: ['c1'], warnings: [] }),
+          waitForAsk: vi.fn().mockResolvedValue({
+            status: 'decided',
+            decisions: [
+              { commentId: 'c1', question: 'Cap?', verdict: { option: 1, label: 'Raise' } },
+            ],
+            editedFiles,
+          }),
+        }),
+        openInBrowser: vi.fn().mockResolvedValue(undefined),
+        baseUrl: 'http://localhost:1',
+        focusEnabled: () => true,
+      },
+    );
+    for (const result of [waited, asked, decided]) {
+      expect(result.isError).toBeUndefined();
+      expect(result.content[0].text).toContain('edited the text of `/abs/a.md` directly');
+    }
+  });
+});

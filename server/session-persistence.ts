@@ -88,6 +88,7 @@ function isTerminalReason(value: unknown): boolean {
 function isReviewResult(value: unknown): boolean {
   if (value === null) return true;
   if (!isRecord(value)) return false;
+  if (value.editedFiles !== undefined && !isStringArray(value.editedFiles)) return false;
   if (value.status === 'batch')
     return typeof value.prompt === 'string' && isStringArray(value.commentIds);
   if (value.status === 'done')
@@ -152,6 +153,22 @@ function isClosedQuestions(value: unknown): boolean {
   );
 }
 
+/** Map entries: a path and the text revisions around the reader's edit of it. */
+function isReaderEdits(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === 'string' &&
+        isRecord(entry[1]) &&
+        isNullableString(entry[1].before) &&
+        typeof entry[1].after === 'string',
+    )
+  );
+}
+
 function isPersistedSession(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return (
@@ -172,6 +189,7 @@ function isPersistedSession(value: unknown): boolean {
     isStringArray(value.sentCommentIds) &&
     (value.sentReplyIds === undefined || isStringArray(value.sentReplyIds)) &&
     (value.closedQuestions === undefined || isClosedQuestions(value.closedQuestions)) &&
+    (value.readerEdits === undefined || isReaderEdits(value.readerEdits)) &&
     typeof value.waitingForAgent === 'boolean' &&
     isNullableString(value.waitingForAgentSince) &&
     typeof value.agentCommentCount === 'number' &&
@@ -244,6 +262,7 @@ function isCarriedComment(value: unknown): boolean {
 
 function isAskResult(value: unknown): value is AskResult {
   if (!isRecord(value)) return false;
+  if (value.editedFiles !== undefined && !isStringArray(value.editedFiles)) return false;
   if (value.status === 'reply') {
     return (
       typeof value.totalQuestions === 'number' &&

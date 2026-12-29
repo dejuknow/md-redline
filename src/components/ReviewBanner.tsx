@@ -25,13 +25,16 @@ interface ReviewBannerProps {
   /** Called after a send that handed comments to the agent. */
   onHandoffSuccess?: (session: ReviewSession) => void;
   /**
-   * Run at the click, before anything is posted. Reads the files' text as it
-   * is now, waits for any write still out on them, and resolves to a commit
-   * that records that text as the diff reference once the send succeeds, or
-   * to null (after telling the reviewer why) if a write failed. The agent
-   * reads the files on disk, so a send then would miss the latest comments.
+   * Run at the click of anything that hands the files back to the agent (a
+   * send, a finish, End review), before it is posted. Reads the files' text as
+   * it is now, waits for any write still out on them, and resolves to a commit
+   * that records that text as the diff reference once a send succeeds, or to
+   * null (after telling the reviewer why) if a write failed. The agent reads
+   * the files on disk, so going on then would miss the latest changes. A
+   * failure is only told while `isWanted`: a send that Cancel replaced has
+   * nothing left to refuse.
    */
-  prepareSend?: (filePaths: string[]) => Promise<(() => void) | null>;
+  prepareSend?: (filePaths: string[], isWanted: () => boolean) => Promise<(() => void) | null>;
   onResolved: () => void;
   /**
    * Called after a successful send (batch or send & finish) with the comment
@@ -61,12 +64,15 @@ interface ReviewBannerProps {
   onOpenFocus?: (sessionId: string) => void;
   /** Open Focus on the session's deck, on its summary: the one place a deck is sent from. */
   onReviewAndSend?: (sessionId: string) => void;
+  /** The file the reader has open: its review takes the header's row. */
+  activeFilePath?: string | null;
   /** The session whose deck is open in Focus right now, if any. */
   openDeckSessionId?: string | null;
   /**
    * `'banner'` (the default) is a bar of its own with one row per review.
    * `'header'` sits inside the app header: no bar styling, one row for the
-   * review that needs the reviewer most (`pickHeaderSessions`), and a "+N"
+   * open file's review or the one that needs the reviewer most
+   * (`pickHeaderSessions`), and a "+N"
    * button that lists the others in a popover with their full actions.
    */
   layout?: 'banner' | 'header';
@@ -127,6 +133,18 @@ function unsentCommentIds(
 // offered again for the same reply text.
 const NO_COMMIT = () => {};
 
+/** One click's hold on a session's sends (see `claimsRef`). */
+interface Claim {
+  waitingForSaves: boolean;
+}
+
+/** Where a claimed send is: still waiting for saves, or past them. */
+type SendPhase = 'saving' | 'posting';
+const NO_SENDS: ReadonlyMap<string, SendPhase> = new Map();
+
+/** How long Cancel review waits for saves before it goes ahead without them. */
+const CANCEL_SAVE_WAIT_MS = 2_000;
+
 function replyKeysFor(ids: string[], userRepliedLast: ReadonlyMap<string, string>): string[] {
   return ids.flatMap((id) => userRepliedLast.get(id) ?? []);
 }
@@ -175,12 +193,15 @@ export function ReviewBanner({
   decisionCountsBySession,
   onOpenFocus,
   onReviewAndSend,
+  activeFilePath = null,
   openDeckSessionId,
   layout = 'banner',
   compact = false,
   onShownChange,
 }: ReviewBannerProps) {
-  const [busyId, setBusyId] = useState<string | null>(null);
+  // Each review's send in flight. Two can be out at once, so one review's
+  // buttons never read another's.
+  const [sends, setSends] = useState(NO_SENDS);
   // The review the header shows in its row. While the row is held (see
   // `pickHeaderSessions`) it stays there, so a click never lands on another
   // review's button that took its place.
@@ -234,25 +255,50 @@ export function ReviewBanner({
   // Sessions with a send in flight, claimed synchronously at the click,
   // before any await: a second click landing while the first waits on a save
   // must not post the same batch. Keyed by session, so another review's
-  // buttons keep working meanwhile.
-  const sendingRef = useRef(new Set<string>());
-  // Sessions whose Send the server queued, mapped to how many sent ids the
-  // session reported then. A finish right after must still wait on saves, and
-  // the poll only reports `hasQueuedBatch` a few seconds later. Once a poll
-  // shows more sent ids, its own flag is current and the entry goes.
-  const [queuedHere, setQueuedHere] = useState<ReadonlyMap<string, number>>(new Map());
-  useEffect(() => {
-    setQueuedHere((prev) => {
-      if (prev.size === 0) return prev;
+  // buttons keep working meanwhile. Cancel can take the claim over from a send
+  // still waiting for saves (`waitForSaves`), so each send only acts on, and
+  // releases, a claim that is still its own.
+  const claimsRef = useRef(new Map<string, Claim>());
+  const showSend = useCallback((id: string, phase: SendPhase | null) => {
+    setSends((prev) => {
       const next = new Map(prev);
-      for (const [id, sentAtQueue] of prev) {
-        const live = sessions.find((x) => x.id === id);
-        if (!live || live.sentCommentIds.length > sentAtQueue) next.delete(id);
-      }
-      return next.size === prev.size ? prev : next;
+      if (phase) next.set(id, phase);
+      else next.delete(id);
+      return next;
     });
-  }, [sessions]);
-
+  }, []);
+  const claim = useCallback(
+    (id: string): Claim => {
+      const own: Claim = { waitingForSaves: false };
+      claimsRef.current.set(id, own);
+      showSend(id, 'posting');
+      return own;
+    },
+    [showSend],
+  );
+  const release = useCallback(
+    (id: string, own: Claim) => {
+      if (claimsRef.current.get(id) !== own) return;
+      claimsRef.current.delete(id);
+      showSend(id, null);
+    },
+    [showSend],
+  );
+  /** `prepareSend` for a claimed send: null when it refused, or Cancel took over. */
+  const waitForSaves = useCallback(
+    async (s: ReviewSession, own: Claim): Promise<(() => void) | null> => {
+      if (!prepareSend) return NO_COMMIT;
+      const isOwn = () => claimsRef.current.get(s.id) === own;
+      own.waitingForSaves = true;
+      showSend(s.id, 'saving');
+      const commit = await prepareSend(s.filePaths, isOwn);
+      own.waitingForSaves = false;
+      if (!isOwn()) return null;
+      showSend(s.id, 'posting');
+      return commit;
+    },
+    [prepareSend, showSend],
+  );
   // `stayingOpen` is false for Send & finish: the session closes with that
   // send, so the prompt must not offer mdr_ask on it.
   const buildPromptForSession = useCallback(
@@ -276,12 +322,11 @@ export function ReviewBanner({
   const handleSendBatch = useCallback(
     async (s: ReviewSession) => {
       const unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
-      if (unsentIds.length === 0 || sendingRef.current.has(s.id)) return;
-      sendingRef.current.add(s.id);
+      if (unsentIds.length === 0 || claimsRef.current.has(s.id)) return;
+      const own = claim(s.id);
       const replyKeys = replyKeysFor(unsentIds, userRepliedLast);
-      setBusyId(s.id);
       try {
-        const commit = prepareSend ? await prepareSend(s.filePaths) : NO_COMMIT;
+        const commit = await waitForSaves(s, own);
         if (!commit) return;
         const prompt = buildPromptForSession(s, unsentIds, true);
         // Pass per-file commentCounts so the server can rebuild an accurate
@@ -315,7 +360,6 @@ export function ReviewBanner({
         onHandoffSuccess?.(s);
         onBatchSent?.(unsentIds, replyKeys);
         if (data.queued) {
-          setQueuedHere((prev) => new Map(prev).set(s.id, s.sentCommentIds.length));
           showToast?.(
             `Queued ${unsentIds.length} comment${unsentIds.length === 1 ? '' : 's'}: will send after your reply`,
             'success',
@@ -327,13 +371,14 @@ export function ReviewBanner({
           );
         }
       } finally {
-        sendingRef.current.delete(s.id);
-        setBusyId(null);
+        release(s.id, own);
       }
     },
     [
       buildPromptForSession,
-      prepareSend,
+      claim,
+      release,
+      waitForSaves,
       commentIdsByFile,
       userRepliedLast,
       optimisticSent,
@@ -347,15 +392,12 @@ export function ReviewBanner({
   const handleSendAndFinish = useCallback(
     async (s: ReviewSession) => {
       const unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
-      // The agent reads the files when this finish carries comments: ours, or
-      // a batch the server queued while the agent was busy (it folds that in).
-      const carriesComments =
-        unsentIds.length > 0 || s.hasQueuedBatch === true || queuedHere.has(s.id);
-      if (sendingRef.current.has(s.id)) return;
-      sendingRef.current.add(s.id);
-      setBusyId(s.id);
+      if (claimsRef.current.has(s.id)) return;
+      const own = claim(s.id);
       try {
-        const commit = carriesComments && prepareSend ? await prepareSend(s.filePaths) : NO_COMMIT;
+        // With nothing to send too: the reader may have edited the text, and
+        // the agent goes back to work on these files either way.
+        const commit = await waitForSaves(s, own);
         if (!commit) return;
         const replyKeys = replyKeysFor(unsentIds, userRepliedLast);
         // A batch queued behind a busy agent is delivered with the finish, so
@@ -399,14 +441,14 @@ export function ReviewBanner({
         showToast?.('Review finished and sent to agent', 'success');
         onResolved();
       } finally {
-        sendingRef.current.delete(s.id);
-        setBusyId(null);
+        release(s.id, own);
       }
     },
     [
       buildPromptForSession,
-      prepareSend,
-      queuedHere,
+      claim,
+      release,
+      waitForSaves,
       commentIdsByFile,
       commentCounts,
       userRepliedLast,
@@ -420,8 +462,11 @@ export function ReviewBanner({
 
   const handleDone = useCallback(
     async (s: ReviewSession) => {
-      setBusyId(s.id);
+      if (claimsRef.current.has(s.id)) return;
+      const own = claim(s.id);
       try {
+        // Replies, verdicts and edits reach the agent through the file.
+        if (!(await waitForSaves(s, own))) return;
         let res: Response;
         try {
           res = await fetch(`/api/review-sessions/${s.id}/agent-done`, {
@@ -440,16 +485,28 @@ export function ReviewBanner({
         }
         onResolved();
       } finally {
-        setBusyId(null);
+        release(s.id, own);
       }
     },
-    [onResolved, showToast],
+    [claim, release, waitForSaves, onResolved, showToast],
   );
 
   const handleCancel = useCallback(
     async (s: ReviewSession) => {
-      setBusyId(s.id);
+      const held = claimsRef.current.get(s.id);
+      if (held && !held.waitingForSaves) return;
+      // A send still waiting for saves gives way, and posts nothing.
+      const own = claim(s.id);
       try {
+        // Edits just typed still count, but this never refuses: it is the way
+        // out of a review whose files can't be saved. So it says nothing about
+        // a failed save either, which the file's own notice reports.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          prepareSend?.(s.filePaths, () => false),
+          new Promise((resolve) => (timer = setTimeout(resolve, CANCEL_SAVE_WAIT_MS))),
+        ]);
+        clearTimeout(timer);
         let res: Response;
         try {
           res = await fetch(`/api/review-sessions/${s.id}/abort`, {
@@ -471,10 +528,10 @@ export function ReviewBanner({
         showToast?.('Review cancelled', 'info');
         onResolved();
       } finally {
-        setBusyId(null);
+        release(s.id, own);
       }
     },
-    [onResolved, showToast],
+    [claim, release, prepareSend, onResolved, showToast],
   );
 
   if (sessions.length === 0) {
@@ -526,7 +583,7 @@ export function ReviewBanner({
           agentCommentCount={agentCommentCount}
           pendingAskCount={pendingAskCountsBySession?.get(s.id) ?? 0}
           decisions={decisionCountsBySession?.get(s.id)}
-          busy={busyId === s.id}
+          busy={sends.has(s.id)}
           onDone={handleDone}
           onJumpToAsk={onJumpToAsk && leaving(onJumpToAsk)}
           onOpenFocus={onOpenFocus && leaving(onOpenFocus)}
@@ -543,7 +600,7 @@ export function ReviewBanner({
 
     const ready = sessionIsReady(s, commentCounts);
     const unsentIds = unsentCommentIds(s, commentIdsByFile, userRepliedLast, optimisticSent);
-    const disabled = busyId === s.id || !ready;
+    const disabled = sends.has(s.id) || !ready;
     const userSessionAskCount = pendingAskCountsBySession?.get(s.id) ?? 0;
     return (
       <SessionRow
@@ -577,7 +634,7 @@ export function ReviewBanner({
         quiet={{
           label: 'Cancel review',
           onClick: () => void handleCancel(s),
-          disabled: busyId === s.id,
+          disabled: sends.get(s.id) === 'posting',
         }}
         secondary={{
           label: !ready
@@ -586,7 +643,7 @@ export function ReviewBanner({
               ? `Send ${unsentIds.length} & finish`
               : 'Finish review',
           onClick: () => void handleSendAndFinish(s),
-          disabled: busyId === s.id || !ready,
+          disabled,
         }}
         primary={{
           label: s.waitingForAgent
@@ -631,8 +688,9 @@ export function ReviewBanner({
           othersOpen ||
           menuOpen ||
           rowFocused ||
-          (busyId !== null && busyId === shownId),
+          (shownId !== null && sends.has(shownId)),
       },
+      activeFilePath,
     );
     const primaryId = primary?.id ?? null;
     shownReviewRef.current = primary

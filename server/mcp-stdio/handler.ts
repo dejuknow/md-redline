@@ -28,17 +28,42 @@ const BATCH_PREAMBLE = (sessionId: string) =>
   `mdr_request_review again with sessionId "${sessionId}" (no filePaths). ` +
   `The review is NOT complete. The user may have more feedback. ` +
   `Do not summarize or report to the user until the tool ` +
-  `returns a "done" signal.\n\n===\n\n`;
+  `returns a "done" signal.`;
 
 const DONE_PREAMBLE =
   'Review handed off (final batch). The user has finished reviewing. ' +
   'Address ONLY the comments listed below. Do not reply to, resolve, or remove ' +
   'any other comment marker in the file, except to keep its anchor and context ' +
   'fields valid when your edit rewrites the text it points at, as the ' +
-  'instructions below describe. Do not poll for more feedback.\n\n===\n\n';
+  'instructions below describe. Do not poll for more feedback.';
 
 const DONE_NO_COMMENTS =
   'Review complete. The user has no more feedback. Continue with your original plan.';
+
+/**
+ * Says which files the user edited themselves, or '' when there are none. The
+ * agent wrote the text it knows, so nothing else tells it that the file moved
+ * on, and its next edit would be made from the old copy.
+ */
+function editedNote(editedFiles: string[] | undefined): string {
+  if (!editedFiles || editedFiles.length === 0) return '';
+  const one = editedFiles.length === 1;
+  return (
+    `The user also edited the text of ${editedFiles.map((p) => `\`${p}\``).join(', ')} directly ` +
+    `during this review. Read ${one ? 'that file' : 'those files'} again before you change or ` +
+    `rely on ${one ? 'it' : 'them'}, and keep the user's edits unless they ask you to change them.`
+  );
+}
+
+const DONE_EDITS_ONLY = (note: string) =>
+  `Review complete. The user has no more comments. ${note} ` +
+  'Then continue with your original plan.';
+
+/** `text` with the edited-files note as its own paragraph, when there is one. */
+function withEditedNote(text: string, editedFiles: string[] | undefined): string {
+  const note = editedNote(editedFiles);
+  return note ? `${text}\n\n${note}` : text;
+}
 
 const NO_BASELINE_NOTE = (paths: string[]) =>
   `\n\nNote: mdr held no before copy for ${paths.join(', ')} when this review opened, ` +
@@ -231,44 +256,7 @@ export async function handleRequestReviewToolCall(
   // this is the only result that can say it.
   const baselineNote = missingBaseline.length > 0 ? NO_BASELINE_NOTE(missingBaseline) : '';
 
-  if (result.status === 'pending') {
-    return {
-      content: [{ type: 'text', text: STILL_WAITING(session.sessionId) + baselineNote }],
-    };
-  }
-
-  if (result.status === 'batch') {
-    return {
-      content: [
-        { type: 'text', text: BATCH_PREAMBLE(session.sessionId) + result.prompt + baselineNote },
-      ],
-    };
-  }
-
-  if (result.status === 'done') {
-    if (result.prompt) {
-      return {
-        content: [{ type: 'text', text: DONE_PREAMBLE + result.prompt + baselineNote }],
-      };
-    }
-    return {
-      content: [{ type: 'text', text: DONE_NO_COMMENTS + baselineNote }],
-    };
-  }
-
-  // status === 'aborted'
-  const reasonText =
-    result.reason === 'browser_disconnected'
-      ? 'the mdr browser tab was closed before review was completed'
-      : 'the user cancelled the review';
-  return {
-    content: [
-      {
-        type: 'text',
-        text: `Review was not completed (${reasonText}). No comments to address. Continue with your original plan.`,
-      },
-    ],
-  };
+  return reviewToolResult(session.sessionId, result, baselineNote);
 }
 
 export async function handleContinueReviewToolCall(
@@ -307,41 +295,36 @@ export async function handleContinueReviewToolCall(
     ctx.signal?.removeEventListener('abort', cancelListener);
   }
 
-  if (result.status === 'pending') {
-    return {
-      content: [{ type: 'text', text: STILL_WAITING(sessionId) }],
-    };
-  }
+  return reviewToolResult(sessionId, result);
+}
 
-  if (result.status === 'batch') {
-    return {
-      content: [{ type: 'text', text: BATCH_PREAMBLE(sessionId) + result.prompt }],
-    };
-  }
-
-  if (result.status === 'done') {
-    if (result.prompt) {
-      return {
-        content: [{ type: 'text', text: DONE_PREAMBLE + result.prompt }],
-      };
+/** What mdr_request_review returns for a poll's result, first call or not. */
+function reviewToolResult(
+  sessionId: string,
+  result: WaitResult,
+  baselineNote = '',
+): ToolCallResult {
+  const text = (): string => {
+    if (result.status === 'pending') return STILL_WAITING(sessionId) + baselineNote;
+    const note = editedNote(result.editedFiles);
+    // The note goes ahead of the comments, whose prompt can run long.
+    const withComments = (preamble: string, prompt: string) =>
+      [preamble, note, '===', prompt].filter(Boolean).join('\n\n') + baselineNote;
+    if (result.status === 'batch') return withComments(BATCH_PREAMBLE(sessionId), result.prompt);
+    if (result.status === 'done') {
+      if (result.prompt) return withComments(DONE_PREAMBLE, result.prompt);
+      return (note ? DONE_EDITS_ONLY(note) : DONE_NO_COMMENTS) + baselineNote;
     }
-    return {
-      content: [{ type: 'text', text: DONE_NO_COMMENTS }],
-    };
-  }
-
-  const reasonText =
-    result.reason === 'browser_disconnected'
-      ? 'the mdr browser tab was closed before review was completed'
-      : 'the user cancelled the review';
-  return {
-    content: [
-      {
-        type: 'text',
-        text: `Review was not completed (${reasonText}). No comments to address. Continue with your original plan.`,
-      },
-    ],
+    const reasonText =
+      result.reason === 'browser_disconnected'
+        ? 'the mdr browser tab was closed before review was completed'
+        : 'the user cancelled the review';
+    return (
+      `Review was not completed (${reasonText}). No comments to address. ` +
+      `${note ? `${note} ` : ''}Continue with your original plan.`
+    );
   };
+  return { content: [{ type: 'text', text: text() }] };
 }
 
 const ASK_PROGRESS_INTERVAL_MS = 10_000;
@@ -517,14 +500,16 @@ export async function handleAskToolCall(
       content: [
         {
           type: 'text',
-          text:
+          text: withEditedNote(
             `mdr_ask: user replied to ${countPhrase} question(s).\n\n` +
-            '```json\n' +
-            JSON.stringify(askResult.replies, null, 2) +
-            '\n```' +
-            (replyCount < totalCount
-              ? `\n\nAny comments without replies were not addressed this round.`
-              : ''),
+              '```json\n' +
+              JSON.stringify(askResult.replies, null, 2) +
+              '\n```' +
+              (replyCount < totalCount
+                ? `\n\nAny comments without replies were not addressed this round.`
+                : ''),
+            askResult.editedFiles,
+          ),
         },
       ],
     };
@@ -591,7 +576,10 @@ export async function handleAskToolCall(
     content: [
       {
         type: 'text',
-        text: `mdr_ask: no reply received. Reason: ${detail.text}.${tail}`,
+        text: withEditedNote(
+          `mdr_ask: no reply received. Reason: ${detail.text}.${tail}`,
+          askResult.editedFiles,
+        ),
       },
     ],
   };
@@ -704,7 +692,9 @@ export async function handleWaitToolCall(
   ctx.signal?.removeEventListener('abort', cancelListener);
 
   if (result.status === 'done') {
-    return { content: [{ type: 'text', text: WAIT_DONE }] };
+    return {
+      content: [{ type: 'text', text: withEditedNote(WAIT_DONE, result.editedFiles) }],
+    };
   }
 
   if (result.status === 'aborted') {
@@ -712,7 +702,10 @@ export async function handleWaitToolCall(
       content: [
         {
           type: 'text',
-          text: WAIT_ABORTED_TEXT[result.reason] ?? `Review session ended (${result.reason}).`,
+          text: withEditedNote(
+            WAIT_ABORTED_TEXT[result.reason] ?? `Review session ended (${result.reason}).`,
+            result.editedFiles,
+          ),
         },
       ],
     };
@@ -1149,21 +1142,23 @@ export async function handleFocusToolCall(
       content: [
         {
           type: 'text',
-          text:
+          text: withEditedNote(
             `mdr_critique: user decided ${decided} of ${result.decisions.length} decision(s). ` +
-            `Session ID: ${session.sessionId}.${warn}\n\n` +
-            lines.join('\n') +
-            commentsBlock +
-            (carried.length > 0
-              ? '\n\nHandle the comments above like any review comment: make the change, or reply with mdr_comment. They will not be sent to you again.'
-              : '') +
-            '\n\n```json\n' +
-            JSON.stringify(result.decisions, null, 2) +
-            '\n```\n\n' +
-            "Picked options and own answers are resolved in the file; Discuss threads stay open for your reply. An own answer is the reader's final call in their words: " +
-            'apply it as written and do not ask about it again. Answer each Discuss verdict after this call with mdr_ask, ' +
-            'passing that decision\'s commentId and this Session ID. A reply of "Decided: <option>" there is the reader\'s final call: apply it and resolve the thread. Skipped decisions stay in the file for the reader to decide later: ' +
-            'do not act on them or ask about them again.',
+              `Session ID: ${session.sessionId}.${warn}\n\n` +
+              lines.join('\n') +
+              commentsBlock +
+              (carried.length > 0
+                ? '\n\nHandle the comments above like any review comment: make the change, or reply with mdr_comment. They will not be sent to you again.'
+                : '') +
+              '\n\n```json\n' +
+              JSON.stringify(result.decisions, null, 2) +
+              '\n```\n\n' +
+              "Picked options and own answers are resolved in the file; Discuss threads stay open for your reply. An own answer is the reader's final call in their words: " +
+              'apply it as written and do not ask about it again. Answer each Discuss verdict after this call with mdr_ask, ' +
+              'passing that decision\'s commentId and this Session ID. A reply of "Decided: <option>" there is the reader\'s final call: apply it and resolve the thread. Skipped decisions stay in the file for the reader to decide later: ' +
+              'do not act on them or ask about them again.',
+            result.editedFiles,
+          ),
         },
       ],
     };
@@ -1194,10 +1189,12 @@ export async function handleFocusToolCall(
       content: [
         {
           type: 'text',
-          text:
+          text: withEditedNote(
             `mdr_critique: no verdicts received. Reason: ${reasons.send_state_lost}; ` +
-            'do not call mdr_critique again for this deck. Re-read the file: if its markers now carry "decided", ' +
-            'those are the answers the user sent; otherwise any verdicts in the file are drafts, not decisions.',
+              'do not call mdr_critique again for this deck. Re-read the file: if its markers now carry "decided", ' +
+              'those are the answers the user sent; otherwise any verdicts in the file are drafts, not decisions.',
+            result.editedFiles,
+          ),
         },
       ],
     };
@@ -1206,10 +1203,12 @@ export async function handleFocusToolCall(
     content: [
       {
         type: 'text',
-        text:
+        text: withEditedNote(
           `mdr_critique: no verdicts received. Reason: ${reasons[result.reason] ?? result.reason}. ` +
-          "Verdicts left in the file were never sent: they are the user's drafts, not decisions. Do not act on them. " +
-          'Continue with your plan.',
+            "Verdicts left in the file were never sent: they are the user's drafts, not decisions. Do not act on them. " +
+            'Continue with your plan.',
+          result.editedFiles,
+        ),
       },
     ],
   };

@@ -2125,10 +2125,12 @@ export function registerReviewSessionRoutes(
     // clicked Done" when they actually cancelled or disconnected.
     const buildSettledResponse = () => {
       const reason = reviewSessions.getTerminalReason(id);
+      const edited = reviewSessions.getEditedFiles(id);
+      const editedFiles = edited.length > 0 ? { editedFiles: edited } : {};
       if (reason === null || reason === 'done') {
-        return { status: 'done' as const };
+        return { status: 'done' as const, ...editedFiles };
       }
-      return { status: 'aborted' as const, reason };
+      return { status: 'aborted' as const, reason, ...editedFiles };
     };
 
     if (timeoutMs > 0) {

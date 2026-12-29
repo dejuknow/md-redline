@@ -109,6 +109,7 @@ failure.
 - `src/editor/scroller.ts`: `scrollerFor`, how an editor finds the document scroller (`[data-doc-scroller]`) from its own host at mount
 - `src/components/RawSheet.tsx`: the App-owned scroller and sheet shared by RawView and SourceEditor, and `RawPlace`
 - `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
+- `server/reader-edits.ts`: `textRevOf` (a file's text without its comment markers, named by hash) and `mergeReaderEdit`, what a review remembers of the reader's own edits until its agent is told
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`), `claimBootTime` (a boot that sorts after the last server's, #400) and `VersionConflict`
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/routes/file-actions.ts`: New file, Duplicate, Rename and Move to Trash (`/api/files/create|duplicate|rename|trash`): name rules, the no-overwrite rename, and moving comment drafts and baselines with the file
@@ -393,13 +394,14 @@ chooses, not about every byte that can reach disk during a request.
 **Review sessions**
 
 - `POST /api/review-sessions` — create a session (`{ filePaths, enableResolve?, origin?: 'user' | 'agent', clientId? }`). `enableResolve` defaults to the READER's saved setting, falling back to `DEFAULT_ENABLE_RESOLVE` in `src/lib/settings.ts` (currently resolve mode) when none is saved; an explicit boolean from the caller still wins. The two used to be independent, which let the sidebar show Open/Resolved while the agent had been handed remove-mode instructions telling it to delete every marker it addressed, destroying any comment that was a question. `origin` defaults to `'user'`; the `mdr_comment` MCP tool passes `'agent'` to enable agent-specific banner states and GC behavior. `clientId` is an opaque caller identity that scopes dedupe: two different agents on the same files get distinct sessions, while the same agent batching successive calls reuses its own. Reuse needs an exact match on the requested file set, compared against both the session's current files and the files it started with, so a session widened by `mdr_add_files` is found again when its original files are asked for (#117). A larger session is never joined for a smaller request, since one Done would then end both reviews. The MCP client sends a process-scoped UUID, or `MD_REDLINE_CLIENT_ID` when set (`resolveClientId` in `server/mcp-stdio/client.ts`), for clients that start a fresh `mdr mcp` per tool call and would otherwise never match their own session. It must be at most 256 characters, checked when `mdr mcp` starts.
-- `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session.
+- `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in; the page no longer reads it), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session.
 - `GET /api/review-sessions/:id` — get session details
 - `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) names the reviewer replies the batch carries, one per thread being sent that has a reviewer reply last. Each entry is a reply id plus a hash of the reply text (`replyKey` in `src/lib/answered-comments.ts`), so an edited reply, which keeps its id, counts as new; the server treats entries as opaque. They are recorded, deduplicated, in the session's `sentReplyIds` next to `sentCommentIds`, and never join `commentIds`, which the agent's prompt is built from verbatim. The banner uses `sentReplyIds` to stop offering a reply that already went out.
 - `POST /api/review-sessions/:id/finish` — send final batch and close session (`{ prompt?, commentIds?, replyIds?, commentCounts? }`). A batch still queued is delivered with the finishing result, not dropped: the terminal prompt is rebuilt for the queued ids plus `commentIds`, with `commentCounts` taking precedence over the counts recorded at queue time, and replaces any `prompt` sent. With nothing queued the `prompt` passes through unchanged. `replyIds` is validated and recorded exactly as on `/batch`. Pending asks do not block finish: inline replies found in the markers are delivered to the agent first, and remaining unanswered asks close as `done_without_reply` with their markers preserved (flags cleared).
 - `POST /api/review-sessions/:id/files` — add files to an open session (`{ filePaths }`, #117). Paths go through the same checks as creating a session (`resolveReviewPaths`: canonical, allowed roots, markdown files (`.md`, `.markdown`) only), at most 64 per call and 256 per session (the total is checked in `ReviewSessionStore.addFiles` on the live list, so concurrent adds can't overshoot). Records each added file's time in `fileAddedAt`. Returns `{ sessionId, filePaths, added }`; 404 for an unknown session, 409 for one that has ended. A tab showing the session opens each newly added file in the background and toasts "{author} added b.md to this review" (`useOpenAddedReviewFiles`). A file counts as added when it appears after the tab first saw the session, or, for the review the page's `?review=` link opened, when its `fileAddedAt` is after the page loaded (covers a file added before the first poll; other reviews skip this, so a long-lived tab that only now shows a review doesn't open its older additions). Each opens at most once per page, so a file the reader closed is never reopened.
 - `POST /api/review-sessions/:id/abort` — cancel session
 - `POST /api/review-sessions/:id/heartbeat` — keep session alive (each browser tab sends every 10s for sessions covering a file it has open)
+- **The reader's own edits.** The agent knows the text it wrote, so nothing else tells it that the reader changed a file by hand. A versioned save (`expectedRev` or `expectedAbsent` on `PUT /api/file`, which only the page sends) is compared with the text it replaced, comment markers, line endings and a final newline aside (`textRevOf` in `server/reader-edits.ts`); a difference is recorded on every open session covering the file (`recordReaderEdit`), and saved with the session. An edit undone again is dropped, unless something else wrote the file in between; a deleted file the reader put back counts as edited. The paths go out as `editedFiles`, absent when there are none, on `/wait` (batch, done, aborted), `/agent-wait` (done, aborted) and `/asks/:askId/wait` (reply, decided, no_reply). Telling the agent once is enough: a delivered batch, an answered ask and a sent critique clear the record as they settle, so a later result names only later edits, and changing the text back after that counts as one. An ask that ends unanswered names them but keeps the record, so the review's end does too. A late `/agent-wait` for a session already dropped from memory (5 minutes after it ended) no longer has them; `mdr_wait` tells the agent to read the file in any case. The MCP tools turn it into "The user also edited the text of ... directly during this review" (`editedNote` in `server/mcp-stdio/handler.ts`). Edits made in another editor, or before the review opened, are not known to be the reader's and are not reported.
 - `GET /api/review-sessions/:id/wait` — long-poll for the user-batch flow; agent blocks here until a batch or finish arrives. 409 on agent-origin sessions (use `/agent-wait`). Optional `?timeout=<seconds>` returns `{ status: 'pending' }` for re-polling clients.
 - `GET /api/review-sessions/:id/agent-wait` — long-poll for agent-origin sessions; resolves when the user clicks End review (`{ status: 'done' }`) or the session ends another way (`{ status: 'aborted', reason }`). Same `?timeout` contract as `/wait`. Backs the `mdr_wait` tool.
 - `POST /api/review-sessions/:id/agent-done` — the End review click. Delivers any inline replies sitting in the markers to a pending ask (partial delivery allowed), clears `expectsReply` on unanswered markers, then resolves the agent's `/agent-wait`. 409 on user-origin sessions.
@@ -1758,11 +1760,18 @@ no review covers the active file); **End review** and
 **Cancel review** are quiet (no fill), and the question chip is the crimson tint
 (`bg-primary-bg`).
 
-The band shows one review. `pickHeaderSessions` picks it: a review with an agent
+The band shows one review. `pickHeaderSessions` picks it. A review of the file
+the reader has open comes first, so the row's buttons act on what they are
+looking at; then reviews of other files; and last, whatever file it covers, a
+review whose critique has gone out with nothing asked or posted by its agent
+since (`lastDeck.sentAt` against `lastAgentActivityAt`), which stays open only so
+the reader can end it. Within each of those: a review with an agent
 question awaiting a reply or a live critique deck (any card count, answered or not, since it
 still needs its Send) first, then a reviewer-origin review that is ready to
 send (every file's count loaded, not `waitingForAgent`, and at least one unsent
-comment), then the first in the list; ties keep list order. That pick is redone
+comment), then the first in the list; ties keep list order. So a question on
+another file does not take the row: it marks the **+N** button (below), beside
+the toast that announced it. That pick is redone
 on every render unless the row is **held**: the pointer is over the row
 (including its More menu and the Other reviews popover), the Other reviews
 popover or the More review actions menu is open, keyboard focus is inside the
@@ -1827,8 +1836,8 @@ Row states:
   question-count chip (click to jump). **End review** stays available but asks for
   confirmation: unanswered questions are reported back to the agent as unanswered.
 
-**End review** posts to `/agent-done`: inline replies in the markers are delivered
-to the agent, the session closes, and the row clears. The agent's name is
+**End review** waits for the files' saves, then posts to `/agent-done`: inline
+replies in the markers are delivered to the agent, the session closes, and the row clears. The agent's name is
 the session's `author`: the server stores the first name any batch supplies,
 comments or replies (`recordAgentComments`), ignoring the "Agent" fallback the
 markers get. The banner shows "Agent" until then. It used to be read back out of
@@ -3820,14 +3829,17 @@ What a click does (`src/hooks/useHandoff.ts`):
   reports this per path (`FileSync.saveState`); a load error is not a failed
   save. A successful write leaves the tab dirty while newer edits for it are
   still unsent, so a failure of those still reads as failed.
-  The review banner's Send runs the same check (`prepareSend`), and so does
-  Send & finish when it carries comments: its own, or a batch the server queued
-  while the agent was busy, which the session reports as `hasQueuedBatch`
-  (`waitingForAgent` is not a proxy: a batch also queues between agent polls).
-  Right after a Send the server queued, the banner also treats the batch as
-  queued until a poll shows more sent ids, since the poll reports the flag a
-  few seconds late. The banner claims a per-session busy slot before that
-  wait, so a second click cannot post the same batch twice while another
+  The review banner's Send, Send & finish, Finish review and End review run
+  the same check (`prepareSend`), with comments to send or without: the agent
+  goes back to work on these files either way, and the reader may have edited
+  their text (see "The reader's own edits" under Review sessions). One that is
+  refused leaves the review open. The wait is for the review's own files, not for a
+  save stuck in another tab. Cancel review waits too, at most 2s, and then
+  goes ahead whatever the saves did; it stays available while another send is
+  still waiting for saves, and takes its place. Neither then reports a save that failed. An agent's review has no Cancel: when a
+  file can't be saved, dropping the unsaved text (Use the file on disk, or
+  reloading the page) is what lets it end. The banner claims a per-session busy slot before that
+  wait, so a second click cannot post the same thing twice while another
   review's buttons keep working. Safari refuses a clipboard write that starts
   after that wait, outside the click's own task, so when a save is still out at
   the click Hand off starts the write at once with a `ClipboardItem` whose

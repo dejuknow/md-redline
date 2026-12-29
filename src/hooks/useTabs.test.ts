@@ -535,6 +535,43 @@ describe('useTabs save state', () => {
     expect(result.current.getSaveState(path)).toBe('failed');
     expect(result.current.isTabDirty(path)).toBe(true);
   });
+
+  it('whenSaved for named files settles while another file is still saving', async () => {
+    const path = '/tmp/doc.md';
+    const other = '/tmp/other.md';
+    const puts = new Map<string, (res: Response) => void>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === 'PUT') {
+          const to = (JSON.parse(String(init.body)) as { path: string }).path;
+          return new Promise<Response>((resolve) => puts.set(to, resolve));
+        }
+        const opened = url.includes(encodeURIComponent(other)) ? other : path;
+        return Promise.resolve(
+          jsonResponse(200, { path: opened, content: '# Doc\n', mtime: 1, ...stamp('# Doc\n') }),
+        );
+      }),
+    );
+    const { result } = renderHook(() => useTabs());
+    await act(() => result.current.openTab(path));
+    await act(() => result.current.openTab(other));
+    act(() => {
+      result.current.saveFileAt(path, 'mine');
+      result.current.saveFileAt(other, 'stuck');
+    });
+    await waitFor(() => expect(puts.size).toBe(2));
+
+    const named = vi.fn();
+    const all = vi.fn();
+    void result.current.whenSaved([path]).then(named);
+    void result.current.whenSaved().then(all);
+    await act(async () => {
+      puts.get(path)!(jsonResponse(200, { success: true, path, mtime: 2, ...stamp('mine') }));
+    });
+    await waitFor(() => expect(named).toHaveBeenCalled());
+    expect(all).not.toHaveBeenCalled();
+  });
 });
 
 describe('useTabs: flushSaves', () => {

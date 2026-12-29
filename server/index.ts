@@ -1298,6 +1298,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
       let conflictResponse: Response | null = null;
       let writtenMtime = 0;
       let writtenSeq = 0;
+      // What this save replaced, read by the version check: null for a file
+      // that was gone, undefined when nothing was read or nothing changed.
+      let replaced: string | null | undefined;
       const writtenRev = revOf(body.content);
       const currentWrite = prevLock
         // Settle, don't succeed. See withFileLock. A save that queued behind
@@ -1360,13 +1363,26 @@ export function createAppFull(options: CreateAppOptions = {}) {
                     }
                   } catch (err) {
                     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-                      if (expectAbsent) return;
+                      if (expectAbsent) {
+                        replaced = null;
+                        return;
+                      }
                       throw new VersionConflict(null);
                     }
                     throw err;
                   }
                   const rev = revOf(bytes);
-                  if ((!expectAbsent && rev === expectedRev) || rev === writtenRev) return;
+                  // Already this text, so this save changes nothing. On a retry
+                  // someone else wrote it while the rename bounced (one that
+                  // landed never gets back here), so it is no edit of the reader's.
+                  if (rev === writtenRev) {
+                    replaced = undefined;
+                    return;
+                  }
+                  if (!expectAbsent && rev === expectedRev) {
+                    replaced = bytes.toString('utf-8');
+                    return;
+                  }
                   throw new VersionConflict({ content: bytes.toString('utf-8'), rev, mtime });
                 };
           try {
@@ -1405,6 +1421,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
           writtenSeq = versionClock.next();
           // A tab now holds this text, which the watcher never sent.
           fileWatchers.get(resolved)?.noteServed(body.content);
+          // Only the page saves here, so what changed is the reader's doing,
+          // and the agents reviewing this file have to be told to read it again.
+          if (replaced !== undefined) {
+            reviewSessions.recordReaderEdit(resolved, replaced, body.content);
+          }
           console.log(
             `[SAVE OK] ${resolved} — ${commentCount} comment(s), ${body.content.length} bytes`,
           );

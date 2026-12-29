@@ -13,8 +13,8 @@ export interface UseHandoffParams {
   rawMarkdownRef: RefObject<string | undefined>;
   tabs: ReadonlyArray<{ filePath: string; rawMarkdown: string }>;
   getSaveState: (path: string) => SaveState;
-  /** Settles once every write queued so far has finished. */
-  whenSaved: () => Promise<void>;
+  /** Settles once every write queued so far on these files has finished. */
+  whenSaved: (filePaths: readonly string[]) => Promise<void>;
   /**
    * Resolves true when the prompt reached the clipboard. With `ready`, the
    * write starts at once and copies only if `ready` resolves true.
@@ -53,22 +53,25 @@ export function useHandoff({
   draftCountFor,
 }: UseHandoffParams) {
   const ensureSaved = useCallback(
-    async (filePaths: string[]): Promise<boolean> => {
+    async (filePaths: string[], isWanted: () => boolean = () => true): Promise<boolean> => {
       // Saves are local and usually land in milliseconds, so wait rather than
       // make the reviewer click again. Hand off starts its clipboard write
       // before this wait, since Safari refuses one that begins after it (#226).
       // Edit mode's last keystrokes wait out a debounce before their save is
       // queued; sent now, they are part of what the agent reads.
       flushPendingEdits?.();
-      if (filePaths.some((path) => getSaveState(path) === 'saving')) await whenSaved();
+      // Only these files' writes: another tab's stalled save is no reason to wait.
+      if (filePaths.some((path) => getSaveState(path) === 'saving')) await whenSaved(filePaths);
       // Only a failure refuses. A write queued after the wait began is an edit
       // made after the click, not part of what is being handed off.
       const failed = filePaths.find((path) => getSaveState(path) === 'failed');
       if (failed === undefined) return true;
-      showToast(
-        `${getPathBasename(failed)} didn't save, so an agent would miss your latest comments.`,
-        'error',
-      );
+      if (isWanted()) {
+        showToast(
+          `${getPathBasename(failed)} didn't save, so an agent would miss your latest changes.`,
+          'error',
+        );
+      }
       return false;
     },
     [flushPendingEdits, getSaveState, whenSaved, showToast],
@@ -131,15 +134,16 @@ export function useHandoff({
   );
 
   /**
-   * The banner's Send, run at the click: read the session files' text now
+   * The banner's sends and finishes, run at the click: read the session files' text now
    * (the active tab may change while the request is out), wait for their
    * saves, and hand back the commit that records that text once the send
    * succeeds. Only the session's files move, never the active tab as such.
+   * `isWanted` is asked before a failed save is reported.
    */
   const prepareSend = useCallback(
-    async (filePaths: string[]): Promise<(() => void) | null> => {
+    async (filePaths: string[], isWanted?: () => boolean): Promise<(() => void) | null> => {
       const atClick = contentsOf(filePaths);
-      if (!(await ensureSaved(filePaths))) return null;
+      if (!(await ensureSaved(filePaths, isWanted))) return null;
       return () => captureReferences(atClick, 'handoff');
     },
     [contentsOf, ensureSaved, captureReferences],

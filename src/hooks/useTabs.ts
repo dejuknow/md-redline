@@ -1218,8 +1218,19 @@ export function useTabs(options?: {
     [sync],
   );
 
-  /** Settles once no file has a write in flight or due (held or failed counts as settled). */
-  const whenSaved = useCallback((): Promise<void> => sync.whenAllIdle(), [sync]);
+  /**
+   * Settles once no file, or none of `paths`, has a write in flight or due
+   * (held or failed counts as settled). Resolved like getSaveState.
+   */
+  const whenSaved = useCallback(
+    async (paths?: readonly string[]): Promise<void> => {
+      if (!paths) return sync.whenAllIdle();
+      await Promise.all(
+        paths.map((path) => sync.whenIdle(findTabKey(tabDataRef.current, path) ?? path)),
+      );
+    },
+    [sync],
+  );
 
   const getTabSnapshot = useCallback((path: string): TabState | undefined => {
     // Resolved like updateTab, so a tab keyed apart from its filePath is found.
