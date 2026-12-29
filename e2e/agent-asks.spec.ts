@@ -181,7 +181,10 @@ test.describe('Agent asks', () => {
 
     // Answers go back through the file, so the row never offers a Send.
     const banner = page.getByTestId('review-banner');
-    await expect(banner).toContainText('Your turn. The agent asked you a question');
+    // The row hears of it on the next session poll (every 5s), the card at once.
+    await expect(banner).toContainText('Your turn. The agent asked you a question', {
+      timeout: 12_000,
+    });
     await expect(banner.getByRole('button', { name: 'Go to question' })).toBeVisible();
     await expect(banner.getByRole('button', { name: 'End review' })).toBeVisible();
     await expect(page.getByRole('button', { name: /send \d+ comment/i })).toHaveCount(0);
