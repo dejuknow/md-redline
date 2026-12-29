@@ -11,6 +11,7 @@ import {
   type Given,
   type HandedOffRecord,
 } from '../lib/handed-off';
+import type { ToldEdit } from '../lib/reader-edits';
 import type { MdComment } from '../types';
 import type { ReviewSession } from './useReviewSession';
 
@@ -53,8 +54,8 @@ export interface HandedOff {
   read: (path: string) => HandedOffRecord | undefined;
   /** Comments, and any edits on record, reached an agent. */
   give: (given: readonly Given[]) => void;
-  /** A review told its agent of the reader's edits, up to the text named `text` (`textKeyOf`). */
-  tellEdits: (told: ReadonlyArray<{ path: string; text: string }>) => void;
+  /** Reviews told their agents of the reader's edits, newest first. */
+  tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) => void;
   /** A save of the reader's landed: `before` is the text it replaced, null for a file that was gone. */
   noteWrite: (path: string, before: string | null, after: string) => void;
   /** The reader reopened a resolved comment. */
@@ -121,12 +122,9 @@ export function useHandedOff(): HandedOff {
           return given.length > 0;
         });
       },
-      tellEdits: (told: ReadonlyArray<{ path: string; text: string }>) =>
+      tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) =>
         update((map) =>
-          told.reduce(
-            (any, t) => change(map, t.path, (r) => recordEditTold(r, t.text)) || any,
-            false,
-          ),
+          told.reduce((any, t) => change(map, t.path, (r) => recordEditTold(r, t)) || any, false),
         ),
       noteWrite: (path: string, before: string | null, after: string) =>
         update((map) => change(map, path, (r) => recordWrite(r, before, after))),
@@ -160,24 +158,20 @@ export function useSentToHandedOff(
   commentsByFile: ReadonlyMap<string, readonly MdComment[]>,
   { read, give, tellEdits }: Pick<HandedOff, 'read' | 'give' | 'tellEdits'>,
 ): (ended: ReviewSession) => void {
-  // A session keeps listing what it told: each is taken once, so it cannot
-  // stand in for something the reader changed later.
-  const toldRef = useRef(new Map<string, string>());
   const remember = useCallback(
     (from: readonly ReviewSession[]) => {
       const told = from.flatMap((s) =>
-        Object.entries(s.toldEdits ?? {}).flatMap(([path, text]) => {
-          const key = `${s.id}\0${path}`;
-          if (toldRef.current.get(key) === text) return [];
-          toldRef.current.set(key, text);
-          return [{ path, text }];
-        }),
+        Object.entries(s.toldEdits ?? {}).map(([path, edit]) => ({ path, ...edit })),
       );
-      if (told.length > 0) tellEdits(told);
+      // Newest first: what an older one said has been overtaken.
+      if (told.length > 0) tellEdits(told.sort((a, b) => b.at - a.at));
 
+      // What a review lists as sent while a batch is queued has not all gone
+      // out: Cancel review would drop it. It is read once the queue is empty.
+      const delivered = from.filter((s) => !s.hasQueuedBatch);
       const given: Given[] = [];
       for (const [path, comments] of commentsByFile) {
-        const covering = from.filter((s) => s.filePaths.includes(path));
+        const covering = delivered.filter((s) => s.filePaths.includes(path));
         const ids = new Set(covering.flatMap((s) => s.sentCommentIds));
         const keys = new Set(covering.flatMap((s) => s.sentReplyIds ?? []));
         if (ids.size === 0 && keys.size === 0) continue;

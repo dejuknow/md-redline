@@ -167,7 +167,12 @@ describe('useHandoff', () => {
       expect(giveHandedOff.mock.calls).toEqual([
         [[{ path: '/a.md', comments: [c2], inFile: [c1, c2] }]],
       ]);
-      expect(params.captureReferences).toHaveBeenCalled();
+      expect(params.captureReferences).toHaveBeenCalledTimes(1);
+
+      // Queued, they have not reached it yet.
+      act(() => prepared.commit(['c1'], true));
+      expect(giveHandedOff).toHaveBeenCalledTimes(1);
+      expect(params.captureReferences).toHaveBeenCalledTimes(2);
     });
 
     it('names a session file that failed to save, and what of it the agent will find', async () => {

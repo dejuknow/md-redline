@@ -3854,7 +3854,10 @@ review only the server knows what its agent was told, so the page clears them by
 the session's `toldEdits` and never on its own: edits made before the review
 opened, or in one whose agent never waited, stay on offer. Either way only the
 edits up to the text that was told of go, and ones saved after it stay for the
-next time. An edit still being written when the reader closes the page past the
+next time. Each telling is taken once (`heard` on the record), since the session
+goes on listing it. After one the button offers the edits again as it does after
+a copy ("Handed off at ..."), in case that agent is gone. An edit still being
+written when the reader closes the page past the
 browser's "Leave site?" question reaches the disk but is not remembered.
 
 What a click does (`src/hooks/useHandoff.ts`):

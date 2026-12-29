@@ -477,9 +477,14 @@ export function registerReviewSessionRoutes(
 
   /**
    * The answer to an end: the session as it closed. It has left the list by
-   * then, so this is how the page hears what the end itself delivered.
+   * then, so this is how the page hears what the end itself delivered. An end
+   * put off until a write in flight lands has not closed it yet, and has
+   * nothing to say.
    */
-  const endedResponse = (id: string) => ({ ok: true, session: reviewSessions.getSession(id) });
+  const endedResponse = (id: string) => {
+    const session = reviewSessions.getSession(id);
+    return session && session.status !== 'open' ? { ok: true, session } : { ok: true };
+  };
 
   const MAX_ADD_FILES_PER_CALL = 64;
   const MAX_SESSION_FILES = 256;
@@ -772,7 +777,7 @@ export function registerReviewSessionRoutes(
       })
     ) {
       console.log(`[review-session] finish for ${id} deferred while a write is in flight`);
-      return c.json({ ok: true });
+      return c.json(endedResponse(id));
     }
     if (!(await performFinish())) {
       return c.json({ error: 'Session is not open' }, 409);
@@ -2065,7 +2070,7 @@ export function registerReviewSessionRoutes(
       })
     ) {
       console.log(`[review-session] agent-done for ${id} deferred while a write is in flight`);
-      return c.json({ ok: true });
+      return c.json(endedResponse(id));
     }
     const doneError = await performDone();
     if (doneError) return c.json({ error: doneError }, 409);

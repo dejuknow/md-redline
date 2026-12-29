@@ -1,7 +1,7 @@
 import type { MdComment } from '../types';
 import { isAgentReply, replyKey } from './answered-comments';
 import { hashDocKey } from './comment-drafts';
-import { mergeReaderEdit, textKeyOf, type ReaderEdit } from './reader-edits';
+import { mergeReaderEdit, textKeyOf, type ReaderEdit, type ToldEdit } from './reader-edits';
 
 /**
  * What the reader has given an agent from one file, by Hand off or by a
@@ -26,6 +26,11 @@ export interface HandedOffRecord {
    * again tells of them again.
    */
   told?: string;
+  /**
+   * The `at` of the last telling taken from a review (`ToldEdit`). A review
+   * keeps listing it, and it must not clear what the reader changes later.
+   */
+  heard?: number;
 }
 
 /** What Hand off has to offer for a file. */
@@ -154,15 +159,15 @@ export function recordGiven(
   };
 }
 
-/**
- * `record` after a review told its agent that the reader left the text named
- * `told`. Not a handoff to copy again on its own: a review's agent has it.
- */
+/** `record` after a review told its agent of the reader's edits. Taken once. */
 export function recordEditTold(
   record: HandedOffRecord | undefined,
-  told: string,
+  { text, at }: ToldEdit,
 ): HandedOffRecord | undefined {
-  return record?.edit ? { ...withEditTold(record, told), told } : record;
+  if (at <= (record?.heard ?? 0)) return record;
+  const heard = { ...(record ?? { comments: {}, replies: [] }), heard: at };
+  if (!heard.edit) return heard;
+  return { ...withEditTold(heard, text), at: Math.max(heard.at ?? 0, at), told: text };
 }
 
 /** `record` after the reader's save took the file from `before` (null: it was gone) to `after`. */
@@ -178,7 +183,7 @@ export function recordWrite(
   const merged = mergeReaderEdit(edit, previous, next);
   if (merged) return { ...rest, edit: merged };
   // The reader undid it, on a file nothing was ever handed off from.
-  return rest.at === undefined ? undefined : rest;
+  return rest.at === undefined && rest.heard === undefined ? undefined : rest;
 }
 
 /** `record` once the reader reopened a comment: they want it looked at again. */
@@ -199,7 +204,7 @@ const isStringMap = (v: unknown): v is Record<string, string> =>
 /** A stored record, or undefined for one this version cannot read. */
 export function parseRecord(value: unknown): HandedOffRecord | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { at, comments, replies, edit, told } = value as Record<string, unknown>;
+  const { at, comments, replies, edit, told, heard } = value as Record<string, unknown>;
   if (!isStringMap(comments)) return undefined;
   if (!Array.isArray(replies) || !replies.every((r) => typeof r === 'string')) return undefined;
   const e = edit as Partial<ReaderEdit> | null | undefined;
@@ -211,6 +216,7 @@ export function parseRecord(value: unknown): HandedOffRecord | undefined {
     ...(typeof at === 'number' ? { at } : {}),
     ...(readable ? { edit: { before: e.before ?? null, after: e.after! } } : {}),
     ...(typeof told === 'string' ? { told } : {}),
+    ...(typeof heard === 'number' ? { heard } : {}),
   };
 }
 

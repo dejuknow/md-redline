@@ -3,7 +3,12 @@ import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
 import type { CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
-import { mergeReaderEdit, textKeyOf, type ReaderEdit } from '../src/lib/reader-edits';
+import {
+  mergeReaderEdit,
+  textKeyOf,
+  type ReaderEdit,
+  type ToldEdit,
+} from '../src/lib/reader-edits';
 
 /** Whether two paths name one file on disk, just written under one of them. */
 function isSameFile(a: string, b: string): boolean {
@@ -358,11 +363,11 @@ export interface ReviewSession {
   /** The last deck this session sent; absent until one is. */
   lastDeck?: LastDeck;
   /**
-   * The text the reader had left in each file when the agent was last told they
-   * edited it (`textKeyOf`), by path; absent until it is. The page clears its
-   * own record of that edit by it (src/lib/handed-off.ts).
+   * What the agent was last told of the reader's edits to each file, by path;
+   * absent until it is. The page clears its own record of those edits by it
+   * (src/lib/handed-off.ts).
    */
-  toldEdits?: Record<string, string>;
+  toldEdits?: Record<string, ToldEdit>;
 }
 
 /**
@@ -413,7 +418,7 @@ interface InternalSession extends Omit<
    */
   readerEdits: Map<string, ReaderEdit>;
   /** See ReviewSession.toldEdits. Not saved: the page has read it long before a restart. */
-  toldEdits: Map<string, string>;
+  toldEdits: Map<string, ToldEdit>;
   resolver: (result: ReviewResult) => void;
   waiter: Promise<ReviewResult>;
   /**
@@ -438,7 +443,11 @@ interface InternalSession extends Omit<
    * rebuild a single prompt from the union — concatenating prebuilt prompts
    * duplicates the system instructions and confuses the agent.
    */
-  queuedBatch: { commentIds: string[]; commentCountsByPath: Map<string, number> } | null;
+  queuedBatch: {
+    commentIds: string[];
+    replyIds: string[];
+    commentCountsByPath: Map<string, number>;
+  } | null;
   /**
    * Total number of comments posted by the agent to this session.
    * Used by gcSilentAgentSessions to distinguish sessions where the agent has
@@ -541,7 +550,12 @@ export interface PersistedSession {
   terminalReason: SessionTerminalReason;
   terminalAt: string | null;
   terminalResult: ReviewResult | null;
-  queuedBatch: { commentIds: string[]; commentCountsByPath: [string, number][] } | null;
+  queuedBatch: {
+    commentIds: string[];
+    /** Optional: files written before it have none. */
+    replyIds?: string[];
+    commentCountsByPath: [string, number][];
+  } | null;
   /**
    * Downtime credit the silent-agent clock already carries from earlier
    * restarts. Saved so a second crash adds to it instead of dropping it,
@@ -839,14 +853,28 @@ export class ReviewSessionStore {
     return named;
   }
 
+  /** When edits were last told of, in any session; see noteEditsTold. */
+  private lastToldAt = 0;
+
+  /**
+   * Each time gets a later `at` than the one before it, so the page can tell a
+   * second telling of the same text from the first, and one it has taken from
+   * one it has not.
+   */
   private noteEditsTold(s: InternalSession): void {
-    for (const [path, { after }] of s.readerEdits) s.toldEdits.set(path, after);
+    if (s.readerEdits.size === 0) return;
+    this.lastToldAt = Math.max(Date.now(), this.lastToldAt + 1);
+    for (const [path, { after }] of s.readerEdits) {
+      s.toldEdits.set(path, { text: after, at: this.lastToldAt });
+    }
   }
 
   /**
    * The session is ending, and its result names the reader's edits. A review
    * the agent opened may have nobody to hear it: `mdr_comment` alone never
-   * waits. Its edits then stay with the page, for Hand off to offer.
+   * waits. Its edits then stay with the page, for Hand off to offer. An agent
+   * that did wait may be gone by now, which nothing here can see: like comments
+   * sent to it, its edits count as told, and Hand off can copy them again.
    */
   private noteEditsToldAtEnd(s: InternalSession): void {
     if (s.origin === 'user' || s.doneWaiter) this.noteEditsTold(s);
@@ -1166,11 +1194,13 @@ export class ReviewSessionStore {
       }
       s.queuedBatch = {
         commentIds: mergedIds,
+        replyIds: Array.from(new Set([...s.queuedBatch.replyIds, ...replyIds])),
         commentCountsByPath: mergedCounts,
       };
     } else {
       s.queuedBatch = {
         commentIds: [...commentIds],
+        replyIds: [...replyIds],
         commentCountsByPath: new Map(commentCountsByPath),
       };
     }
@@ -1338,10 +1368,14 @@ export class ReviewSessionStore {
     }
     const askReason = reason === 'user_cancelled' ? 'session_cancelled' : 'browser_disconnected';
     const aborted = this.abortAsks(id, askReason);
-    // Drop any queued batch — it can't be delivered on an aborted session,
-    // and holding the prompt + commentIds in memory until TERMINAL_RETENTION_MS
-    // GC is wasteful.
-    s.queuedBatch = null;
+    // A queued batch can't be delivered on an aborted session. It was listed as
+    // sent when it was queued, and it never went out.
+    if (s.queuedBatch) {
+      const { commentIds, replyIds } = s.queuedBatch;
+      s.sentCommentIds = s.sentCommentIds.filter((cid) => !commentIds.includes(cid));
+      s.sentReplyIds = s.sentReplyIds.filter((rid) => !replyIds.includes(rid));
+      s.queuedBatch = null;
+    }
     s.status = 'aborted';
     s.terminalAt = new Date();
     const result: ReviewResult = { status: 'aborted', reason, ...this.editedFilesField(s) };
@@ -2161,6 +2195,7 @@ export class ReviewSessionStore {
         queuedBatch: s.queuedBatch
           ? {
               commentIds: [...s.queuedBatch.commentIds],
+              replyIds: [...s.queuedBatch.replyIds],
               commentCountsByPath: [...s.queuedBatch.commentCountsByPath.entries()],
             }
           : null,
@@ -2268,6 +2303,7 @@ export class ReviewSessionStore {
         if (savedCounts.length === 0 || counts.length > 0) {
           queuedBatch = {
             commentIds: [...persisted.queuedBatch.commentIds],
+            replyIds: [...(persisted.queuedBatch.replyIds ?? [])],
             commentCountsByPath: new Map(counts),
           };
         }

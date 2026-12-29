@@ -382,7 +382,7 @@ export function ReviewBanner({
           return;
         }
         const data = (await res.json()) as { ok: boolean; queued?: boolean };
-        prepared.commit(unsentIds);
+        prepared.commit(unsentIds, data.queued === true);
         onHandoffSuccess?.(s);
         onBatchSent?.(unsentIds, replyKeys);
         if (data.queued) {

@@ -8357,7 +8357,7 @@ describe("the reader's own edits reach the agent", () => {
       const ended = await post(`/api/review-sessions/${id}/${end}`, {});
       expect(ended.body).toMatchObject({
         ok: true,
-        session: { id, toldEdits: { [path]: textKeyOf(edited) } },
+        session: { id, toldEdits: { [path]: { text: textKeyOf(edited) } } },
       });
       await parked;
     }

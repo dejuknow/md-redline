@@ -16,6 +16,13 @@ export interface ReaderEdit {
   after: string;
 }
 
+/** A review told its agent of the reader's edits to a file, up to the text named `text`. */
+export interface ToldEdit {
+  text: string;
+  /** When, epoch ms: later each time, so telling of the same text twice is two of these. */
+  at: number;
+}
+
 /**
  * A file's text without its comment markers, whatever its line endings and
  * whether or not its last line ends in one: a comment on a file that is only

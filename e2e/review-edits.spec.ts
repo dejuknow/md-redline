@@ -132,7 +132,7 @@ test('Hand off keeps an edit from before the review, and drops one the review to
   await editPlan(page, second, ' Twice.');
   await finish.click();
   expect(await (await told).json()).toEqual({ status: 'done', editedFiles: [PLAN] });
-  await expect(handOff).toBeDisabled();
+  await expect(handOff).toHaveAttribute('title', /^Handed off at .*Click to copy again/);
 });
 
 test('Finish review asks before it leaves out an edit held beside a newer version', async ({

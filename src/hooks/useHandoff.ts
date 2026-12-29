@@ -45,9 +45,10 @@ export interface PreparedSend {
   onDisk: readonly MdComment[];
   /**
    * Run once comments went out: they are remembered as given, and the diff
-   * reference moves to the text the agent has.
+   * reference moves to the text the agent has. Queued ones are not given yet:
+   * the session tells when they are (`useSentToHandedOff`).
    */
-  commit: (sentIds: readonly string[]) => void;
+  commit: (sentIds: readonly string[], queued?: boolean) => void;
 }
 
 /** The toast for a file whose text could not be saved before it was needed. */
@@ -191,7 +192,9 @@ export function useHandoff({
       return {
         unsaved,
         onDisk: readable.flatMap(({ comments }) => comments),
-        commit: (sentIds) => {
+        commit: (sentIds, queued = false) => {
+          captureReferences(new Map([...atClick].filter(([path]) => !failed.has(path))), 'handoff');
+          if (queued) return;
           const sent = new Set(sentIds);
           giveHandedOff?.(
             readable
@@ -202,7 +205,6 @@ export function useHandoff({
               }))
               .filter(({ comments }) => comments.length > 0),
           );
-          captureReferences(new Map([...atClick].filter(([path]) => !failed.has(path))), 'handoff');
         },
       };
     },

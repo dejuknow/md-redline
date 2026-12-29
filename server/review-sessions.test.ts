@@ -730,6 +730,23 @@ describe('ReviewSessionStore', () => {
       }
     });
 
+    it('abort() takes back what a queued batch listed as sent', () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      store.beginWaitPark(session.id);
+      store.waitForSession(session.id);
+      store.sendBatch(session.id, 'batch1', ['c1'], ['r1']);
+      store.queueBatch(session.id, ['c2'], new Map([['/tmp/a.md', 2]]), ['r2']);
+      store.queueBatch(session.id, ['c3'], new Map([['/tmp/a.md', 3]]), ['r3']);
+
+      store.abort(session.id, 'user_cancelled');
+
+      expect(store.getSession(session.id)).toMatchObject({
+        sentCommentIds: ['c1'],
+        sentReplyIds: ['r1'],
+        hasQueuedBatch: false,
+      });
+    });
+
     it('finish() without a queued batch passes the client prompt through unchanged', async () => {
       const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
       store.beginWaitPark(session.id);
@@ -1478,6 +1495,9 @@ describe('persistence (#116)', () => {
     const after = new ReviewSessionStore();
     after.restoreState(state, { now: new Date(), savedAt });
     expect(after.getSession(session.id)?.sentReplyIds).toEqual(['r1', 'r2']);
+    // The queued one is still known as such: a cancel takes it back.
+    after.abort(session.id, 'user_cancelled');
+    expect(after.getSession(session.id)?.sentReplyIds).toEqual(['r1']);
     after.dispose();
   });
 
@@ -2928,6 +2948,9 @@ describe("the reader's own edits", () => {
   describe('says which edits its agent was told of', () => {
     const FILE = '/tmp/a.md';
     const told = (id: string) => store.getSession(id)?.toldEdits;
+    const upTo = (text: string) => ({
+      [FILE]: { text: textKeyOf(text), at: expect.any(Number) },
+    });
 
     it('by a batch, up to the text it went out with', () => {
       const id = open();
@@ -2936,14 +2959,36 @@ describe("the reader's own edits", () => {
       store.beginWaitPark(id);
       void store.waitForSession(id);
       store.sendBatch(id, 'P1', ['c1']);
-      expect(told(id)).toEqual({ [FILE]: textKeyOf('two\n') });
+      expect(told(id)).toEqual(upTo('two\n'));
       // Later edits are not in it until the next one goes out.
       store.recordReaderEdit(FILE, 'two\n', 'three\n');
-      expect(told(id)).toEqual({ [FILE]: textKeyOf('two\n') });
+      expect(told(id)).toEqual(upTo('two\n'));
       store.queueBatch(id, ['c2'], new Map());
-      expect(told(id)).toEqual({ [FILE]: textKeyOf('two\n') });
+      expect(told(id)).toEqual(upTo('two\n'));
       void store.waitForSession(id);
-      expect(told(id)).toEqual({ [FILE]: textKeyOf('three\n') });
+      expect(told(id)).toEqual(upTo('three\n'));
+    });
+
+    it('anew when the reader puts the same text back', () => {
+      vi.useFakeTimers();
+      try {
+        const id = open();
+        const send = () => {
+          store.recordReaderEdit(FILE, 'theirs\n', 'two\n');
+          store.beginWaitPark(id);
+          void store.waitForSession(id);
+          store.sendBatch(id, 'P', ['c1']);
+          return told(id)![FILE];
+        };
+        const [first, second] = [send(), send()];
+        expect(second.text).toBe(first.text);
+        // Later even within one millisecond, and when the clock is set back.
+        expect(second.at).toBeGreaterThan(first.at);
+        vi.setSystemTime(Date.now() - 60_000);
+        expect(send().at).toBeGreaterThan(second.at);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('by an answer, but not by a question the agent stopped waiting on', () => {
@@ -2955,7 +3000,7 @@ describe("the reader's own edits", () => {
       store.releaseAsk(id, ask());
       expect(told(id)).toBeUndefined();
       store.resolveReplies(id, ask(), [{ commentId: 'q1', text: 'yes' }]);
-      expect(told(id)).toEqual({ [FILE]: textKeyOf('two\n') });
+      expect(told(id)).toEqual(upTo('two\n'));
     });
 
     it.each([
@@ -2967,7 +3012,7 @@ describe("the reader's own edits", () => {
       if (origin === 'agent') void store.waitForSessionDone(id);
       store.recordReaderEdit(FILE, 'one\n', 'two\n');
       end(id);
-      expect(told(id)).toEqual({ [FILE]: textKeyOf('two\n') });
+      expect(told(id)).toEqual(upTo('two\n'));
     });
 
     it('not by the end of a review nobody waited on', () => {

@@ -128,6 +128,7 @@ describe('useSentToHandedOff', () => {
       },
       { initialProps: { comments, sessions } },
     );
+  const toldB = { text: textKeyOf('B'), at: 1_000 };
   const answer = { id: 'r1', text: 'Yes', author: 'Dana', timestamp: 't', agent: false };
   const question = comment('q1', { author: 'Claude', agentInitiated: true, replies: [answer] });
 
@@ -173,7 +174,7 @@ describe('useSentToHandedOff', () => {
     rerender({ comments: [question], sessions: [] });
     act(() =>
       result.current.rememberEnded(
-        session({ sentReplyIds: [replyKey(answer)], toldEdits: { '/a.md': textKeyOf('B') } }),
+        session({ sentReplyIds: [replyKey(answer)], toldEdits: { '/a.md': toldB } }),
       ),
     );
     expect(isGiven(result.current.read('/a.md'), question)).toBe(true);
@@ -194,7 +195,7 @@ describe('useSentToHandedOff', () => {
       expect(isGiven(result.current.read('/a.md'), question)).toBe(true);
       expect(edit()).toBeDefined();
 
-      const told = { ...answered, toldEdits: { '/a.md': textKeyOf('B') } };
+      const told = { ...answered, toldEdits: { '/a.md': toldB } };
       hook.rerender({ comments: [question, comment('c1')], sessions: [told] });
       expect(edit()).toBeUndefined();
     });
@@ -204,20 +205,48 @@ describe('useSentToHandedOff', () => {
       result = hook.result;
       act(() => result.current.noteWrite('/a.md', 'A', 'B'));
       act(() => result.current.noteWrite('/a.md', 'B', 'C'));
-      const told = session({ toldEdits: { '/a.md': textKeyOf('B') } });
+      const told = session({ toldEdits: { '/a.md': toldB } });
       hook.rerender({ comments: [question], sessions: [told] });
       expect(edit()).toEqual({ before: textKeyOf('B'), after: textKeyOf('C') });
     });
 
     it('are told of once: the review still lists it when the same text is back', () => {
-      const told = session({ toldEdits: { '/a.md': textKeyOf('B') } });
+      const told = session({ toldEdits: { '/a.md': toldB } });
       const hook = setup([question], [told]);
       result = hook.result;
       // The agent rewrote it since, and the reader put their text back.
       act(() => result.current.noteWrite('/a.md', 'X', 'B'));
       hook.rerender({ comments: [question], sessions: [{ ...told, waitingForAgent: true }] });
       expect(edit()).toBeDefined();
+      // Nor does it take the listing for a new one after a reload.
+      hook.unmount();
+      result = setup([question], [told]).result;
+      expect(edit()).toBeDefined();
     });
+  });
+
+  it('goes by the newest telling when two reviews cover the file', () => {
+    const newer = { text: textKeyOf('X'), at: 2_000 };
+    const { result, rerender } = setup([question], []);
+    // Both were told while the page was not looking, and the reader went back to B.
+    act(() => result.current.noteWrite('/a.md', 'X', 'B'));
+    const sessions = [
+      session({ toldEdits: { '/a.md': toldB } }),
+      session({ id: 'rev_2', toldEdits: { '/a.md': newer } }),
+    ];
+    rerender({ comments: [question], sessions });
+    expect(result.current.read('/a.md')?.edit).toEqual({
+      before: textKeyOf('X'),
+      after: textKeyOf('B'),
+    });
+  });
+
+  it('waits with a queued batch until the agent has taken it', () => {
+    const queued = session({ sentCommentIds: ['c1'], hasQueuedBatch: true });
+    const { result, rerender } = setup([comment('c1')], [queued]);
+    expect(result.current.read('/a.md')).toBeUndefined();
+    rerender({ comments: [comment('c1')], sessions: [{ ...queued, hasQueuedBatch: false }] });
+    expect(isGiven(result.current.read('/a.md'), comment('c1'))).toBe(true);
   });
 
   it('settles on a file with more delivered comments than it keeps', () => {

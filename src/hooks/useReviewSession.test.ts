@@ -301,18 +301,21 @@ describe('useReviewSession', () => {
     expect(result.current.sessions[0].sentCommentIds).toEqual(['c1']);
   });
 
-  it('updates sessions when only toldEdits changes', async () => {
-    // The page drops its own record of the reader's edits by it.
-    const answers = [undefined, { '/tmp/a.md': 'text-1' }, { '/tmp/a.md': 'text-2' }];
+  // The page's memory of what went out follows both.
+  const told = (at: number) => ({ toldEdits: { '/tmp/a.md': { text: 'k', at } } });
+  it.each<[string, Partial<ReviewSession>[]]>([
+    ['toldEdits', [{}, told(1), told(2)]],
+    ['hasQueuedBatch', [{ hasQueuedBatch: true }, { hasQueuedBatch: false }]],
+  ])('updates sessions when only %s changes', async (_field, answers) => {
     let polls = 0;
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
       if (String(input) !== '/api/review-sessions') {
         return { ok: true, json: async () => ({ ok: true }) } as Response;
       }
-      const toldEdits = answers[Math.min(polls++, answers.length - 1)];
+      const answer = answers[Math.min(polls++, answers.length - 1)];
       return {
         ok: true,
-        json: async () => ({ sessions: [mkSession({ id: 'rev_1', toldEdits })] }),
+        json: async () => ({ sessions: [mkSession({ id: 'rev_1', ...answer })] }),
       } as Response;
     });
 
@@ -322,7 +325,7 @@ describe('useReviewSession', () => {
         if (i > 0) vi.advanceTimersByTime(5_000);
         for (let j = 0; j < 5; j++) await Promise.resolve();
       });
-      expect(result.current.sessions[0].toldEdits).toEqual(expected);
+      expect(result.current.sessions[0]).toEqual(mkSession({ id: 'rev_1', ...expected }));
     }
   });
 

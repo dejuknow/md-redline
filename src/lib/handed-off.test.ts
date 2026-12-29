@@ -145,16 +145,32 @@ describe('the reader edits', () => {
     const second = recordWrite(first, B, C)!;
     const left = { before: textKeyOf(B), after: textKeyOf(C) };
     expect(recordGiven(second, { comments: [], edit: first.edit }, AT).edit).toEqual(left);
-    expect(recordEditTold(second, textKeyOf(B))?.edit).toEqual(left);
+    expect(recordEditTold(second, { text: textKeyOf(B), at: AT })?.edit).toEqual(left);
   });
 
-  it('told by a review that carried no comments, is not something to copy again', () => {
+  it('told by a review, can be copied again: its agent may have been gone', () => {
     const edited = recordWrite(undefined, A, B)!;
-    const told = recordEditTold(edited, textKeyOf(B));
-    expect(told?.edit).toBeUndefined();
-    expect(canHandOff(handoffState(told, [], B))).toBe(false);
-    // Copied again with comments, it names the edits too.
-    expect(hasEditsToTell(told, B)).toBe(true);
+    const told = recordEditTold(edited, { text: textKeyOf(B), at: AT });
+    expect(handoffState(told, [], B)).toEqual({ fresh: 0, edited: false, givenAt: AT });
+    // The page may hear of it only after a later handoff.
+    const later = recordEditTold({ ...edited, at: AT + 5 }, { text: textKeyOf(B), at: AT });
+    expect(later?.at).toBe(AT + 5);
+  });
+
+  it('takes each telling once, however long the review lists it', () => {
+    const told = { text: textKeyOf(B), at: AT };
+    // With nothing on record, and with an edit made and told of before.
+    for (const start of [undefined, recordWrite(undefined, A, B)]) {
+      const heard = recordEditTold(start, told)!;
+      expect(recordEditTold(heard, told)).toBe(heard);
+      // The agent rewrote it since, and the reader put their text back.
+      const again = recordWrite(heard, C, B)!;
+      expect(recordEditTold(again, told)).toBe(again);
+      expect(recordEditTold(again, { ...told, at: AT + 1 })?.edit).toBeUndefined();
+    }
+    // An edit undone does not bring the old telling back.
+    const undone = recordWrite(recordWrite(recordEditTold(undefined, told), A, C), C, A);
+    expect(recordEditTold(undone, told)).toBe(undone);
   });
 });
 
@@ -196,7 +212,7 @@ describe('canHandOff', () => {
 describe('parseRecord', () => {
   it('reads back what is stored', () => {
     const edited = recordWrite(given(comment('a')), 'A', 'B')!;
-    const record: HandedOffRecord = { ...edited, told: 'k' };
+    const record: HandedOffRecord = { ...edited, told: 'k', heard: AT };
     expect(parseRecord(JSON.parse(JSON.stringify(record)))).toEqual(record);
   });
 

@@ -322,7 +322,10 @@ describe('ReviewBanner', () => {
     });
   });
 
-  it('Send records the diff reference only after the post succeeds', async () => {
+  it.each([
+    ['at once', { ok: true }, false],
+    ['queued behind a busy agent', { ok: true, queued: true }, true],
+  ])('Send commits only after the post succeeds, going out %s', async (_how, body, queued) => {
     let answer: (res: Response) => void = () => {};
     fetchMock.mockReturnValue(new Promise<Response>((resolve) => (answer = resolve)));
     const commit = vi.fn();
@@ -345,9 +348,9 @@ describe('ReviewBanner', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     expect(commit).not.toHaveBeenCalled();
 
-    answer({ ok: true, json: async () => ({ ok: true }) } as Response);
+    answer({ ok: true, json: async () => body } as Response);
     await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
-    expect(commit).toHaveBeenCalledWith(['c1']);
+    expect(commit).toHaveBeenCalledWith(['c1'], queued);
   });
 
   // The busy state used to be claimed after the save wait, so a second click
@@ -491,7 +494,11 @@ describe('ReviewBanner', () => {
     ['Cancel review', session],
     ['End review', { ...session, origin: 'agent' } satisfies ReviewSession],
   ])('%s hands on the review as it closed', async (name, review) => {
-    const ended = { ...review, status: 'done', toldEdits: { '/tmp/spec-a.md': 'k' } };
+    const ended = {
+      ...review,
+      status: 'done',
+      toldEdits: { '/tmp/spec-a.md': { text: 'k', at: 1 } },
+    };
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true, session: ended }) });
     const onResolved = vi.fn();
     render(

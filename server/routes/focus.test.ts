@@ -1028,6 +1028,8 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       body: '{}',
     });
     expect(done.status).toBe(200);
+    // Not closed yet, so there is no review as it closed to answer with.
+    expect(await done.json()).toEqual({ ok: true });
     expect(reviewSessions.getSession(sessionId)?.status).toBe('open');
     held.release();
     expect((await sending).status).toBe(200);
@@ -1046,11 +1048,12 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
     const held = holdWrite(filePath);
     const sending = send({ askId, expected });
     await held.hit;
-    await app.request(`/api/review-sessions/${sessionId}/abort`, {
+    const cancelled = await app.request(`/api/review-sessions/${sessionId}/abort`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{}',
     });
+    expect(await cancelled.json()).toEqual({ ok: true });
     expect(reviewSessions.getSession(sessionId)?.status).toBe('open');
     held.release();
     expect((await sending).status).toBe(200);
