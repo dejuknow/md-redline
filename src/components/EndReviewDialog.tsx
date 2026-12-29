@@ -48,17 +48,22 @@ export function EndReviewDialog({
   // Again when it comes to ask something else, whose buttons are others.
   useEffect(() => focusRef.current?.focus(), [leftover.kind]);
   const them = (n: number, noun: string) => (n === 1 ? noun : `${n} ${noun}s`);
+  const { unopened } = leftover;
+  const alsoUnopened =
+    unopened.length > 0 &&
+    `${notOpen(unopened)}, so comments ${unopened.length === 1 ? 'in it' : 'in them'} won't be sent.`;
+  const sentences = (...parts: (string | false | null)[]) => parts.filter(Boolean).join(' ');
 
   if (leftover.kind === 'unanswered' || leftover.kind === 'unopened') {
     const [title, message] =
       leftover.kind === 'unanswered'
         ? [
             `End without answering ${agent}'s ${them(leftover.count, leftover.what)}?`,
-            toldMessage(agent, 'answer'),
+            sentences(toldMessage(agent, 'answer'), alsoUnopened),
           ]
         : [
-            notOpen(leftover.files),
-            leftover.files.length === 1
+            notOpen(unopened),
+            unopened.length === 1
               ? "If you left comments in it, they won't be sent. They stay in the file either way."
               : "If you left comments in them, they won't be sent. They stay in the files either way.",
           ];
@@ -101,7 +106,7 @@ export function EndReviewDialog({
     return (
       <AlertDialog
         title={`Send your ${them(leftover.count, 'decision')} before ending?`}
-        message={stays}
+        message={sentences(stays, alsoUnopened)}
         onCancel={onCancel}
       >
         {endWithout}
@@ -117,17 +122,11 @@ export function EndReviewDialog({
     );
   }
 
-  const message = [
-    stays,
-    leftover.also && toldMessage(agent, leftover.also),
-    leftover.unopened.length > 0 &&
-      `${notOpen(leftover.unopened)}, so comments there won't be sent.`,
-  ];
   return (
     <AlertDialog
       wide
       title={`Send your ${them(leftover.count, 'comment')} before ending?`}
-      message={message.filter(Boolean).join(' ')}
+      message={sentences(stays, leftover.also && toldMessage(agent, leftover.also), alsoUnopened)}
       onCancel={onCancel}
     >
       <button type="button" className={`${SECONDARY_ACTION} ${FOCUS}`} onClick={onCancel}>

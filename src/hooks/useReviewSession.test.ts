@@ -338,7 +338,8 @@ describe('useReviewSession', () => {
       { what: 'comments', count: 1, at: 't1' },
       { what: 'comments', count: 1, at: 't2' },
     ],
-    ['agentPosted', { comments: 1, replies: 0 }, { comments: 2, replies: 0 }],
+    ['agentPosted', { comments: 1, replies: 0, at: 'a' }, { comments: 2, replies: 0, at: 'a' }],
+    ['agentPosted', { comments: 1, replies: 0, at: 'a' }, { comments: 1, replies: 0, at: 'b' }],
   ])('updates sessions when only %s changes', async (field, before, after) => {
     let current: unknown = before;
     fetchMock.mockImplementation(async () => ({

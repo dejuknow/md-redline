@@ -239,7 +239,7 @@ import {
 } from './components/FocusDeck';
 import { applySpotlight, clearSpotlight, sectionLabel } from './lib/focus-spotlight';
 import { paintCites } from './lib/cite-highlights';
-import { ReviewBanner, type ShownReview } from './components/ReviewBanner';
+import { ReviewBanner, type OptimisticSent, type ShownReview } from './components/ReviewBanner';
 import { stripReviewParamFromUrl } from './lib/review-url';
 import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
 import { selectAgentAsks } from './lib/agent-asks';
@@ -8087,24 +8087,23 @@ export default function App() {
   // sent, before the server round-trip completes. Merged with the sessions'
   // sentCommentIds and sentReplyIds so the "Sent" marks appear instantly on
   // click, and so the banner does not offer the same batch again in the gap
-  // before the next refresh reports it.
-  const [optimisticSentIds, setOptimisticSentIds] = useState<string[]>([]);
-  const [optimisticSentReplyKeys, setOptimisticSentReplyKeys] = useState<string[]>([]);
+  // before the next refresh reports it. By session: what went to one agent has
+  // not gone to another reviewing the same file.
+  const [optimisticSent, setOptimisticSent] = useState<ReadonlyMap<string, OptimisticSent>>(
+    () => new Map(),
+  );
   const handleBatchSent = useCallback(
-    (ids: string[], replyKeys: string[]) => {
-      setOptimisticSentIds((prev) => [...prev, ...ids]);
-      setOptimisticSentReplyKeys((prev) => [...prev, ...replyKeys]);
+    (sessionId: string, ids: string[], replyKeys: string[]) => {
+      setOptimisticSent((prev) => {
+        const before = prev.get(sessionId);
+        return new Map(prev).set(sessionId, {
+          commentIds: new Set([...(before?.commentIds ?? []), ...ids]),
+          replyKeys: new Set([...(before?.replyKeys ?? []), ...replyKeys]),
+        });
+      });
       refreshReviewSessions();
     },
     [refreshReviewSessions],
-  );
-  // Comment ids are unique across files, so one set serves every session.
-  const optimisticSent = useMemo(
-    () => ({
-      commentIds: new Set(optimisticSentIds),
-      replyKeys: new Set(optimisticSentReplyKeys),
-    }),
-    [optimisticSentIds, optimisticSentReplyKeys],
   );
 
   // A sent thread the reviewer has replied to since stays out of this list
@@ -8117,11 +8116,14 @@ export default function App() {
     () =>
       effectiveSentCommentIds(
         reviewSessions.flatMap((s) => s.sentCommentIds),
-        optimisticSentIds,
+        [...optimisticSent.values()].flatMap((sent) => [...sent.commentIds]),
         userRepliedLast,
-        [...reviewSessions.flatMap((s) => s.sentReplyIds ?? []), ...optimisticSentReplyKeys],
+        [
+          ...reviewSessions.flatMap((s) => s.sentReplyIds ?? []),
+          ...[...optimisticSent.values()].flatMap((sent) => [...sent.replyKeys]),
+        ],
       ).join('\0'),
-    [reviewSessions, optimisticSentIds, optimisticSentReplyKeys, userRepliedLast],
+    [reviewSessions, optimisticSent, userRepliedLast],
   );
   const sentCommentIds = useMemo(
     () => (sentCommentIdsKey ? sentCommentIdsKey.split('\0') : []),
@@ -8140,16 +8142,13 @@ export default function App() {
     [comments, activeHandedOff, sentCommentIdSet, activeFileOnOffer],
   );
 
-  // Clear optimistic IDs when the review session ends
+  // A review takes its own along when it ends.
   useEffect(() => {
-    if (
-      reviewSessions.length === 0 &&
-      (optimisticSentIds.length > 0 || optimisticSentReplyKeys.length > 0)
-    ) {
-      setOptimisticSentIds([]);
-      setOptimisticSentReplyKeys([]);
+    const open = new Set(reviewSessions.map((s) => s.id));
+    if ([...optimisticSent.keys()].some((id) => !open.has(id))) {
+      setOptimisticSent(new Map([...optimisticSent].filter(([id]) => open.has(id))));
     }
-  }, [reviewSessions, optimisticSentIds, optimisticSentReplyKeys]);
+  }, [reviewSessions, optimisticSent]);
 
   // Tab badges answer "does this file have open comments", so they include
   // agent-initiated ones. The handoff button counts what it sends

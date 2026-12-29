@@ -5513,7 +5513,10 @@ describe('POST /agent-comments with replies and expectsReply=false', () => {
     expect(body.repliesWritten).toBe(1);
     // Verify no pendingAsks created for this session
     expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(0);
-    expect(reviewSessions.getSession(sessionId)?.agentPosted).toEqual({ comments: 2, replies: 1 });
+    expect(reviewSessions.getSession(sessionId)?.agentPosted).toMatchObject({
+      comments: 2,
+      replies: 1,
+    });
     // A reply posted through the agent API is stamped as an agent's (#102).
     const written = await readFile(tempFile, 'utf8');
     expect(written).toMatch(/"text":"a reply"[^}]*"agent":true/);
@@ -5543,7 +5546,11 @@ describe('POST /agent-comments with replies and expectsReply=false', () => {
     expect(body.askId).toMatch(/^ask_/);
     expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(1);
     // Asked, not left.
-    expect(reviewSessions.getSession(sessionId)?.agentPosted).toEqual({ comments: 0, replies: 0 });
+    expect(reviewSessions.getSession(sessionId)?.agentPosted).toEqual({
+      comments: 0,
+      replies: 0,
+      at: null,
+    });
   });
 
   it('returns 400 with failedReplies for unknown reply commentId', async () => {

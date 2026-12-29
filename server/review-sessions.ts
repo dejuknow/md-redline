@@ -253,11 +253,18 @@ export interface LastGiven {
   at: string;
 }
 
-/** What the agent has posted into a review, its questions and critiques aside. */
+/**
+ * What the agent has posted into a review since the reader last gave it
+ * something, its questions and critiques aside.
+ */
 export interface AgentPosted {
   comments: number;
   replies: number;
+  /** When the last of its comments came, or of its replies while there are only those. */
+  at: string | null;
 }
+
+const nothingPosted = (): AgentPosted => ({ comments: 0, replies: 0, at: null });
 
 export interface PendingAsk {
   askId: string;
@@ -772,7 +779,7 @@ export class ReviewSessionStore {
       answersOut: false,
       agentPostSeq: 0,
       agentPostSeqAtRound: 0,
-      agentPosted: { comments: 0, replies: 0 },
+      agentPosted: nothingPosted(),
       closedQuestions: [],
       readerEdits: new Map(),
       toldEdits: new Map(),
@@ -1293,6 +1300,7 @@ export class ReviewSessionStore {
   ): void {
     if (count === 0) return;
     s.lastGiven = { what, count, at };
+    s.agentPosted = nothingPosted();
     if (what !== 'comments') s.answersOut = true;
   }
 
@@ -2039,12 +2047,16 @@ export class ReviewSessionStore {
    * "left 4 comments". Apart from `agentCommentCount`, which counts questions
    * and critique cards too.
    */
-  recordAgentPosted(sessionId: string, posted: AgentPosted): void {
+  recordAgentPosted(sessionId: string, posted: Pick<AgentPosted, 'comments' | 'replies'>): void {
     const s = this.sessions.get(sessionId);
-    if (!s) return;
+    if (!s || posted.comments + posted.replies === 0) return;
+    const { comments, replies, at } = s.agentPosted;
     s.agentPosted = {
-      comments: s.agentPosted.comments + posted.comments,
-      replies: s.agentPosted.replies + posted.replies,
+      comments: comments + posted.comments,
+      replies: replies + posted.replies,
+      // The row names the comments when there are any, so a reply after them
+      // does not make them new.
+      at: at && comments > 0 && posted.comments === 0 ? at : new Date().toISOString(),
     };
     this.onChange?.();
   }
@@ -2484,6 +2496,7 @@ export class ReviewSessionStore {
         agentPosted: {
           comments: countOrZero(persisted.agentPosted?.comments),
           replies: countOrZero(persisted.agentPosted?.replies),
+          at: persisted.agentPosted?.at ?? null,
         },
         agentRounds: countOrZero(persisted.agentRounds),
         awaitingAgentReturn: persisted.awaitingAgentReturn === true,

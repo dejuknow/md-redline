@@ -1774,7 +1774,9 @@ instead of a claim. The session carries what it needs (`server/review-sessions.t
   cleared by the 60s sweep, since silence is not a return.
 - `lastGiven` (`{ what: 'comments' | 'decisions' | 'answers', count, at }`): what the
   reader last gave the agent. A batch queued for a busy agent counts at once.
-- `agentPosted` (`{ comments, replies }`): what the agent has posted so far.
+- `agentPosted` (`{ comments, replies, at }`): what the agent has posted since the reader
+  last gave it something, and when the last of its comments came (of its replies, while
+  there are only those).
 
 All three survive a server restart. A pending question or critique is read from the
 file's markers, which are ahead of the session list, and always makes it the reader's turn.
@@ -1814,11 +1816,13 @@ the active file).
 | a file of the review with no tab here, whose comments this page cannot see | "b.md isn't open here" | Keep reviewing*, **End review** |
 
 With both unsent comments and something the agent asked, the first one also says what the
-agent will hear it did not get, and names a file that is not open. The question stays up if
+agent will hear it did not get, and each of the first three names a file that is not open.
+The question stays up if
 what it asked about settles meanwhile (a send that landed), and its End buttons wait while
 one is posting. Ending without sending leaves everything in the file, and
-the agent is told that the reader kept comments back (`leftUnsent` on `/finish`, then on
-`/wait`), so it does not take the end for approval. A review the reader ends always goes
+the agent is told that the reader may have kept comments back (`leftUnsent` on `/finish`,
+then on `/wait`), so it does not take the end for approval. The same goes for an end with a
+file that is not open here, or that did not save (**End anyway**). A review the reader ends always goes
 through `/finish` or `/agent-done`; the page no longer calls `/abort`.
 
 The band shows one review. `pickHeaderSessions` picks it. A review of the file
@@ -1875,8 +1879,9 @@ plus a hash of its text, so an edit made after sending counts as new. So a reply
 thread turns Send on once, sending it turns Send off until the reviewer writes or edits
 a reply, and Send and end never repeats a reply that already went out. What the tab
 has just sent counts as sent at once (App keeps the ids and reply keys and passes them
-back as `optimisticSent`, cleared when the sessions end), so the gap before the next
-session refresh cannot send the same batch twice. The same rule hides the **Sent** mark
+back as `optimisticSent`, per session and until that session ends), so the gap before the
+next session refresh cannot send the same batch twice, and another review of the same file
+still offers it. The same rule hides the **Sent** mark
 on a card whose thread is waiting on a reply that has not gone out
 (`effectiveSentCommentIds`).
 

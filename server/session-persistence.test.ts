@@ -305,7 +305,7 @@ describe('loadPersistedState', () => {
     const at = '2026-11-20T10:00:00.000Z';
     const whole = {
       lastGiven: { what: 'comments' as const, count: 2, at },
-      agentPosted: { comments: 1, replies: 0 },
+      agentPosted: { comments: 1, replies: 0, at },
     };
     expect(await load(makeSession(whole))).toMatchObject(whole);
     const left = { status: 'done' as const, leftUnsent: true as const };
@@ -317,6 +317,7 @@ describe('loadPersistedState', () => {
       { lastGiven: { what: 'cake', count: 2, at } },
       { lastGiven: { what: 'comments', count: '2', at } },
       { agentPosted: 3 },
+      { agentPosted: { comments: 1, replies: 0, at: 5 } },
     ])
       expect(await load(makeSession(bad as never))).toBeNull();
     const oddly = { status: 'done', leftUnsent: 'yes' } as never;

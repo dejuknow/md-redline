@@ -47,39 +47,33 @@ export function reviewTurn(
     return { whose: 'reader', why: given ? 'back' : 'review' };
   }
 
-  const at = s.lastAgentActivityAt;
-  const count = s.agentPosted?.comments ?? 0;
-  const posted = count > 0 || (s.agentPosted?.replies ?? 0) > 0;
-  // Nothing posted since the reader's last answer.
-  const quiet = given !== null && (!at || at <= given.at);
+  // `at` is set with the first comment or reply since the reader's last answer.
+  const { comments: count, at } = s.agentPosted ?? { comments: 0, at: null };
   if (waiting) {
-    return posted && !quiet
-      ? { whose: 'reader', why: 'posted', count }
-      : { whose: 'reader', why: 'back' };
+    return at ? { whose: 'reader', why: 'posted', count } : { whose: 'reader', why: 'back' };
   }
-  if (quiet) return { whose: 'agent', why: 'given', given };
-  return posted && at
-    ? { whose: 'agent', why: 'posted', count, at }
-    : { whose: 'agent', why: 'starting' };
+  if (at) return { whose: 'agent', why: 'posted', count, at };
+  return given ? { whose: 'agent', why: 'given', given } : { whose: 'agent', why: 'starting' };
 }
 
-/** What a review would leave behind if it ended now, for End review to ask about. */
-export type Leftover =
-  /**
-   * `also`: what else the agent will hear it did not get. `unopened`: files of
-   * the review this page has not got open, so it cannot see what is in them.
-   */
+/**
+ * What a review would leave behind if it ended now, for End review to ask about.
+ * `unopened`: files of the review this page has not got open, so it cannot see
+ * what is in them.
+ */
+export type Leftover = { unopened: readonly string[] } & (
   | {
       kind: 'comments';
       count: number;
+      /** What else the agent will hear it did not get. */
       also: 'answer' | 'decisions' | null;
-      unopened: readonly string[];
     }
-  /** Nothing else unsent, but those files may hold some. */
-  | { kind: 'unopened'; files: readonly string[] }
+  /** Nothing else unsent, but the unopened files may hold some. */
+  | { kind: 'unopened' }
   /** Answered decisions that were never sent. */
   | { kind: 'decisions'; count: number }
-  | { kind: 'unanswered'; what: 'question' | 'decision'; count: number };
+  | { kind: 'unanswered'; what: 'question' | 'decision'; count: number }
+);
 
 /** The agent's name within a sentence. It is known only once a batch has supplied one. */
 export function agentName(s: ReviewSession): string {
@@ -103,10 +97,12 @@ export function reviewLeftover(
   }
   if (turn.why === 'critique') {
     return turn.answered > 0
-      ? { kind: 'decisions', count: turn.answered }
-      : { kind: 'unanswered', what: 'decision', count: turn.total };
+      ? { kind: 'decisions', count: turn.answered, unopened }
+      : { kind: 'unanswered', what: 'decision', count: turn.total, unopened };
   }
-  if (turn.why === 'question') return { kind: 'unanswered', what: 'question', count: turn.count };
-  if (unopened.length > 0) return { kind: 'unopened', files: unopened };
+  if (turn.why === 'question') {
+    return { kind: 'unanswered', what: 'question', count: turn.count, unopened };
+  }
+  if (unopened.length > 0) return { kind: 'unopened', unopened };
   return null;
 }

@@ -204,8 +204,12 @@ function isPersistedSession(value: unknown): boolean {
     isQueuedBatch(value.queuedBatch) &&
     (value.lastDeck === undefined || isLastDeck(value.lastDeck)) &&
     (value.lastGiven === undefined || isLastGiven(value.lastGiven)) &&
-    (value.agentPosted === undefined || isRecord(value.agentPosted))
+    (value.agentPosted === undefined || isAgentPosted(value.agentPosted))
   );
+}
+
+function isAgentPosted(value: unknown): boolean {
+  return isRecord(value) && (value.at === undefined || isNullableString(value.at));
 }
 
 function isLastGiven(value: unknown): boolean {

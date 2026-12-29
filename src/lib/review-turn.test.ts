@@ -51,7 +51,7 @@ describe('reviewTurn', () => {
 
   describe('a review the agent opened', () => {
     const own = (over: Partial<ReviewSession>) => turn({ origin: 'agent', ...over });
-    const posted = { agentPosted: { comments: 4, replies: 1 }, lastAgentActivityAt: at(3) };
+    const posted = { agentPosted: { comments: 4, replies: 1, at: at(3) } };
 
     it("is the agent's while it posts, and the reader's once it waits", () => {
       expect(own({ agentWaiting: false })).toEqual({ whose: 'agent', why: 'starting' });
@@ -62,7 +62,7 @@ describe('reviewTurn', () => {
         at: at(3),
       });
       expect(own(posted)).toEqual({ whose: 'reader', why: 'posted', count: 4 });
-      expect(own({ ...posted, agentPosted: { comments: 0, replies: 1 } })).toEqual({
+      expect(own({ agentPosted: { comments: 0, replies: 1, at: at(3) } })).toEqual({
         whose: 'reader',
         why: 'posted',
         count: 0,
@@ -70,14 +70,17 @@ describe('reviewTurn', () => {
     });
 
     it("goes by the reader's last answer until the agent posts after it", () => {
-      const answered = { ...posted, lastGiven: { ...comments, what: 'answers' as const } };
+      const answered = {
+        agentPosted: { comments: 0, replies: 0, at: null },
+        lastGiven: { ...comments, what: 'answers' as const },
+      };
       expect(own({ ...answered, agentWaiting: false })).toMatchObject({
         whose: 'agent',
         why: 'given',
       });
       // It took the answer and has nothing new to show.
       expect(own(answered)).toEqual({ whose: 'reader', why: 'back' });
-      expect(own({ ...answered, lastAgentActivityAt: at(6) }).why).toBe('posted');
+      expect(own({ ...answered, ...posted }).why).toBe('posted');
     });
   });
 });
@@ -106,18 +109,22 @@ describe('reviewLeftover', () => {
   });
 
   it("is a critique's answers, or that there are none", () => {
-    expect(left(0, critique(2))).toEqual({ kind: 'decisions', count: 2 });
+    expect(left(0, critique(2))).toEqual({ kind: 'decisions', count: 2, unopened: [] });
     expect(left(0, critique(0))).toEqual({
       kind: 'unanswered',
       what: 'decision',
       count: 3,
+      unopened: [],
     });
-    expect(left(0, question)).toEqual({ kind: 'unanswered', what: 'question', count: 1 });
+    expect(left(0, question)).toMatchObject({ kind: 'unanswered', what: 'question', count: 1 });
   });
 
-  it('is a file this page cannot see into, after anything it knows of', () => {
-    expect(left(0, turn({}), ['/b.md'])).toEqual({ kind: 'unopened', files: ['/b.md'] });
-    expect(left(2, turn({}), ['/b.md'])).toMatchObject({ kind: 'comments', unopened: ['/b.md'] });
-    expect(left(0, question, ['/b.md'])).toMatchObject({ kind: 'unanswered' });
+  it('is a file this page cannot see into, beside anything it knows of', () => {
+    const unopened = ['/b.md'];
+    expect(left(0, turn({}), unopened)).toEqual({ kind: 'unopened', unopened });
+    expect(left(2, turn({}), unopened)).toMatchObject({ kind: 'comments', unopened });
+    expect(left(0, question, unopened)).toMatchObject({ kind: 'unanswered', unopened });
+    expect(left(0, critique(0), unopened)).toMatchObject({ kind: 'unanswered', unopened });
+    expect(left(0, critique(1), unopened)).toMatchObject({ kind: 'decisions', unopened });
   });
 });

@@ -78,9 +78,12 @@ const agentReview: ReviewSession = {
   filePaths: [A],
   origin: 'agent',
   author: 'Claude',
-  agentPosted: { comments: 4, replies: 0 },
+  agentPosted: { comments: 4, replies: 0, at: agoIso(3) },
   lastAgentActivityAt: agoIso(3),
 };
+
+/** The server counts from the reader's last answer. */
+const NOTHING_POSTED = { comments: 0, replies: 0, at: null };
 
 /** `comments`: the ids of the reader's comments, for each file that has loaded. */
 function renderBanner(
@@ -200,7 +203,7 @@ describe('ReviewBanner: whose turn it is', () => {
     },
     {
       name: 'an agent that has only replied',
-      session: { ...agentReview, agentPosted: { comments: 0, replies: 2 } },
+      session: { ...agentReview, agentPosted: { comments: 0, replies: 2, at: agoIso(3) } },
       says: 'Your turn. Claude replied in spec-a.md',
       offers: ['End review'],
     },
@@ -209,7 +212,7 @@ describe('ReviewBanner: whose turn it is', () => {
       session: {
         ...agentReview,
         agentWaiting: false,
-        agentPosted: { comments: 0, replies: 0 },
+        agentPosted: NOTHING_POSTED,
         lastAgentActivityAt: null,
         author: undefined,
       },
@@ -241,6 +244,7 @@ describe('ReviewBanner: whose turn it is', () => {
         ...agentReview,
         agentWaiting: false,
         lastGiven: { what: 'answers', count: 1, at: agoIso(1) },
+        agentPosted: NOTHING_POSTED,
       },
       says: "Claude's turn. You answered Claude's question 1 minute ago",
       offers: ['End review'],
@@ -263,7 +267,7 @@ describe('ReviewBanner: whose turn it is', () => {
         ...agentReview,
         agentWaiting: false,
         lastGiven: { what: 'decisions', count: 2, at: agoIso(12) },
-        lastAgentActivityAt: agoIso(20),
+        agentPosted: NOTHING_POSTED,
       },
       says: "Claude's turn. You sent 2 decisions 12 minutes ago",
       offers: ['End review'],
@@ -367,7 +371,7 @@ describe('ReviewBanner: sending comments', () => {
     expect(body.prompt).toContain('mdr_ask');
     expect(body.prompt).toContain('"rev_1"');
     expect(props.onHandoffSuccess).toHaveBeenCalledWith(asked);
-    expect(props.onBatchSent).toHaveBeenCalledWith(['c1', 'c2', 'c3'], []);
+    expect(props.onBatchSent).toHaveBeenCalledWith('rev_1', ['c1', 'c2', 'c3'], []);
     expect(all.onResolved).not.toHaveBeenCalled();
   });
 
@@ -586,7 +590,7 @@ describe('ReviewBanner: ending a review', () => {
       // The end closes the session, so the prompt must not offer mdr_ask on it.
       expect(body.prompt).not.toContain('mdr_ask');
       expect(over.onHandoffSuccess).toHaveBeenCalledWith(asked);
-      expect(over.onBatchSent).toHaveBeenCalledWith(['c1', 'c2', 'c3'], []);
+      expect(over.onBatchSent).toHaveBeenCalledWith('rev_1', ['c1', 'c2', 'c3'], []);
       expect(over.showToast.mock.calls).toEqual([
         ['Sent 3 comments and ended the review', 'success'],
       ]);
@@ -674,11 +678,34 @@ describe('ReviewBanner: ending a review', () => {
       renderBanner({}, { [A]: ['c1'] });
       fireEvent.click(endButton());
       expect(dialog()).toHaveTextContent(
-        "It stays in the file either way. spec-b.md isn't open here, so comments there won't be sent.",
+        "It stays in the file either way. spec-b.md isn't open here, so comments in it won't be sent.",
       );
       choose('Send and end');
       await waitFor(() => expect(fetchMock).toHaveBeenCalled());
       expect(bodyOf(0)).toMatchObject({ commentIds: ['c1'], leftUnsent: true });
+    });
+
+    it('one agent having it does not make it sent in another review of the same file', () => {
+      const second = { ...asked, id: 'rev_2' };
+      renderBanner({
+        sessions: [asked, second],
+        optimisticSent: new Map([['rev_1', { commentIds: new Set(['c1']), replyKeys: new Set() }]]),
+      });
+      expect(screen.getAllByRole('button', { name: 'Send 1 comment' })).toHaveLength(1);
+      const [endFirst, endSecond] = screen.getAllByRole('button', { name: /^End review with/ });
+      fireEvent.click(endSecond);
+      expect(dialog()).toHaveAccessibleName('Send your comment before ending?');
+      choose('Keep reviewing');
+      fireEvent.click(endFirst);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+
+    it('says a file is not open beside a question left unanswered', () => {
+      renderBanner({ pendingAskCountsBySession: new Map([['rev_1', 1]]) }, { [A]: [] });
+      fireEvent.click(endButton());
+      expect(dialog()).toHaveTextContent(
+        "The agent will be told you didn't answer. spec-b.md isn't open here, so comments in it won't be sent.",
+      );
     });
 
     it("says so when the agent's question goes unanswered too", () => {
@@ -787,7 +814,7 @@ describe('ReviewBanner: ending a review', () => {
       const body = bodyOf(0);
       expect(body.commentIds).toEqual(['on-disk']);
       expect(body.prompt).not.toContain('only-here');
-      expect(onBatchSent).toHaveBeenCalledWith(['on-disk'], []);
+      expect(onBatchSent).toHaveBeenCalledWith('rev_1', ['on-disk'], []);
       expect(commit).toHaveBeenCalledTimes(1);
       expect(screen.queryByRole('alertdialog')).toBeNull();
       // The reader has already waited for it once.
@@ -816,7 +843,8 @@ describe('ReviewBanner: ending a review', () => {
       await unsavedDialog();
       choose('End anyway');
       await waitFor(() => expect(onResolved).toHaveBeenCalled());
-      expect(bodyOf(0)).toEqual({ commentCounts: { [A]: 2, [B]: 0 } });
+      // The agent must not take silence for having nothing to say.
+      expect(bodyOf(0)).toEqual({ commentCounts: { [A]: 2, [B]: 0 }, leftUnsent: true });
       expect(onBatchSent).not.toHaveBeenCalled();
     });
 
@@ -841,8 +869,56 @@ describe('ReviewBanner: ending a review', () => {
       choose('Send and end');
       await unsavedDialog();
       choose('End anyway');
-      await waitFor(() => expect(onBatchSent).toHaveBeenCalledWith(['on-disk'], [second]));
-      expect(bodyOf(0)).toMatchObject({ commentIds: ['on-disk'], replyIds: [second] });
+      await waitFor(() => expect(onBatchSent).toHaveBeenCalledWith('rev_1', ['on-disk'], [second]));
+      expect(bodyOf(0)).toMatchObject({
+        commentIds: ['on-disk'],
+        replyIds: [second],
+        leftUnsent: true,
+      });
+    });
+
+    it('its question goes with the review, and lets go of the row', async () => {
+      const other = { ...agentReview, id: 'rev_other', filePaths: [B], author: 'Codex' };
+      const { update } = renderBanner(
+        {
+          layout: 'header',
+          activeFilePath: A,
+          sessions: [asked, other],
+          prepareSend: async () => unsaved(A),
+        },
+        { [A]: [], [B]: [] },
+      );
+      fireEvent.click(endButton());
+      await unsavedDialog();
+      const third = { ...asked, id: 'rev_3', filePaths: [A] };
+      update({ sessions: [third, other] });
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      const shows = () => screen.getByTestId('review-banner').textContent;
+      expect(shows()).toContain('Review spec-a.md');
+      update({ sessions: [third, other], activeFilePath: B });
+      expect(shows()).toContain('Codex');
+    });
+
+    it('ending another review meanwhile keeps the question', async () => {
+      const other = { ...asked, id: 'rev_2', filePaths: [B] };
+      let answerFirst!: (prepared: PreparedSend) => void;
+      const over = {
+        sessions: [{ ...asked, filePaths: [A] }, other],
+        prepareSend: vi
+          .fn(async () => saved())
+          .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve))),
+      };
+      renderBanner(over, { [A]: [], [B]: ['c2'] });
+      const [endFirst, endSecond] = screen.getAllByRole('button', { name: /^End review with/ });
+      fireEvent.click(endFirst);
+      fireEvent.click(endSecond);
+      expect(dialog()).toHaveAccessibleName('Send your comment before ending?');
+      await act(async () => answerFirst(unsaved(A)));
+      choose('Send and end');
+      await waitFor(() => expect(urls()).toEqual(['/api/review-sessions/rev_2/finish']));
+      await unsavedDialog();
+      choose('End anyway');
+      await waitFor(() => expect(urls()[1]).toBe('/api/review-sessions/rev_1/finish'));
     });
 
     it('names every file that did not save, and asks again about one that fails later', async () => {
@@ -908,7 +984,7 @@ describe('ReviewBanner: ending a review', () => {
       { ...asked, id: 'rev_b', filePaths: ['/tmp/b.md'] },
     ];
     renderBanner({ sessions, prepareSend }, { '/tmp/a.md': [], '/tmp/b.md': [] });
-    const [endA, endB] = screen.getAllByRole('button', { name: /^End review/ });
+    const [endA, endB] = screen.getAllByRole('button', { name: /^End review with/ });
     fireEvent.click(endB);
     expect(endA).toBeEnabled();
     fireEvent.click(endA);
@@ -935,7 +1011,7 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     session: ReviewSession;
     userRepliedLast: Map<string, string>;
     ids?: string[];
-    onBatchSent?: (ids: string[], keys: string[]) => void;
+    onBatchSent?: BannerProps['onBatchSent'];
   }
 
   // Plays the part App plays: it records what the banner reports as sent and
@@ -945,18 +1021,18 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     const [sentIds, setSentIds] = useState<string[]>([]);
     const [sentKeys, setSentKeys] = useState<string[]>([]);
     const optimisticSent = useMemo(
-      () => ({ commentIds: new Set(sentIds), replyKeys: new Set(sentKeys) }),
-      [sentIds, sentKeys],
+      () => new Map([[session.id, { commentIds: new Set(sentIds), replyKeys: new Set(sentKeys) }]]),
+      [session.id, sentIds, sentKeys],
     );
     return (
       <ReviewBanner
         sessions={[session]}
         commentCounts={new Map([[A, 2]])}
         onResolved={() => {}}
-        onBatchSent={(sent, keys) => {
+        onBatchSent={(id, sent, keys) => {
           setSentIds((prev) => [...prev, ...sent]);
           setSentKeys((prev) => [...prev, ...keys]);
-          onBatchSent?.(sent, keys);
+          onBatchSent?.(id, sent, keys);
         }}
         optimisticSent={optimisticSent}
         commentIdsByFile={new Map([[A, ids]])}
@@ -1066,7 +1142,7 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
     );
     fireEvent.click(endButton());
     fireEvent.click(button('Send and end'));
-    await waitFor(() => expect(onBatchSent).toHaveBeenCalledWith(['c2'], ['r2~b']));
+    await waitFor(() => expect(onBatchSent).toHaveBeenCalledWith('rev_1', ['c2'], ['r2~b']));
     expect(bodyOf(0)).toMatchObject({ commentIds: ['c2'], replyIds: ['r2~b'] });
     expect(bodyOf(0).prompt).not.toContain('`c1`');
   });
@@ -1385,11 +1461,9 @@ describe('ReviewBanner: header layout', () => {
       asks?: Map<string, number>;
       compact?: boolean;
     }) {
-      const [sentIds, setSentIds] = useState<string[]>([]);
-      const optimisticSent = useMemo(
-        () => ({ commentIds: new Set(sentIds), replyKeys: new Set<string>() }),
-        [sentIds],
-      );
+      const [optimisticSent, setOptimisticSent] = useState<
+        NonNullable<BannerProps['optimisticSent']>
+      >(new Map());
       return (
         <ReviewBanner
           layout="header"
@@ -1403,7 +1477,11 @@ describe('ReviewBanner: header layout', () => {
             ])
           }
           onResolved={() => {}}
-          onBatchSent={(sent) => setSentIds((prev) => [...prev, ...sent])}
+          onBatchSent={(id, sent, keys) =>
+            setOptimisticSent((prev) =>
+              new Map(prev).set(id, { commentIds: new Set(sent), replyKeys: new Set(keys) }),
+            )
+          }
           optimisticSent={optimisticSent}
           commentIdsByFile={
             new Map([

@@ -2468,7 +2468,7 @@ describe('whose turn a review is on', () => {
     store.recordAgentPosted(id, { comments: 2, replies: 1 });
     expect(turn(id)).toMatchObject({
       agentWaiting: false,
-      agentPosted: { comments: 2, replies: 1 },
+      agentPosted: { comments: 2, replies: 1, at: NOW },
     });
     void store.waitForSessionDone(id);
     expect(turn(id).agentWaiting).toBe(true);
@@ -2478,6 +2478,31 @@ describe('whose turn a review is on', () => {
       agentWaiting: false,
       agentPosted: { comments: 3, replies: 1 },
     });
+  });
+
+  it('what the agent posted is counted from the last answer, and dated by its comments', () => {
+    const id = open('agent');
+    const post = (comments: number, replies: number) => {
+      vi.advanceTimersByTime(60_000);
+      store.recordAgentPosted(id, { comments, replies });
+      return turn(id).agentPosted;
+    };
+    const minute = (n: number) => `2026-11-25T12:0${n}:00.000Z`;
+    expect(post(0, 0)).toEqual({ comments: 0, replies: 0, at: null });
+    expect(post(0, 1)).toEqual({ comments: 0, replies: 1, at: minute(2) });
+    expect(post(0, 1)).toEqual({ comments: 0, replies: 2, at: minute(3) });
+    expect(post(4, 0)).toEqual({ comments: 4, replies: 2, at: minute(4) });
+    // A reply after them does not make the comments new.
+    expect(post(0, 1)).toEqual({ comments: 4, replies: 3, at: minute(4) });
+    expect(post(1, 0)).toEqual({ comments: 5, replies: 3, at: minute(6) });
+
+    store.recordAgentComments(id, 1);
+    const { askId } = store.addAsk(id, [
+      { commentId: 'q', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' },
+    ]);
+    store.resolveReplies(id, askId, [{ commentId: 'q', text: 'yes' }]);
+    expect(turn(id).agentPosted).toEqual({ comments: 0, replies: 0, at: null });
+    expect(post(2, 0)).toMatchObject({ comments: 2, at: minute(7) });
   });
 
   it('answers count as given by the reader, and not when the agent settled its own question', () => {

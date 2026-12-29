@@ -19,9 +19,9 @@ import { OtherReviews } from './ReviewHeaderMenus';
 import { ReviewRow } from './ReviewRow';
 
 /**
- * What this tab has just sent, before a session refresh reports it: comment
- * ids, and reply keys (`replyKey` in answered-comments.ts). Owned by the
- * parent, which also passes both to `onBatchSent`.
+ * What this tab has just sent in one review, before a session refresh reports
+ * it: comment ids, and reply keys (`replyKey` in answered-comments.ts). Owned
+ * by the parent, which records what `onBatchSent` tells it.
  */
 export interface OptimisticSent {
   commentIds: ReadonlySet<string>;
@@ -49,9 +49,12 @@ interface ReviewBannerProps {
    * back as `optimisticSent`, so what just went out reads as sent before the
    * next session refresh reports it.
    */
-  onBatchSent?: (sentIds: string[], sentReplyKeys: string[]) => void;
-  /** Sent ids and reply keys the parent has recorded ahead of the session. */
-  optimisticSent?: OptimisticSent;
+  onBatchSent?: (sessionId: string, sentIds: string[], sentReplyKeys: string[]) => void;
+  /**
+   * What the parent has recorded ahead of the sessions, by session id: another
+   * review of the same file has not sent it.
+   */
+  optimisticSent?: ReadonlyMap<string, OptimisticSent>;
   /** Optional toast callback for brief confirmation and error messages. */
   showToast?: ShowToast;
   /** Comment IDs grouped by file path. */
@@ -104,7 +107,7 @@ export interface ShownReview {
 }
 
 const NO_REPLIES: ReadonlyMap<string, string> = new Map();
-const NO_OPTIMISTIC: OptimisticSent = { commentIds: new Set(), replyKeys: new Set() };
+const NO_OPTIMISTIC: ReadonlyMap<string, OptimisticSent> = new Map();
 
 // A session is ready to send only when we have an authoritative comment count
 // for every file it references. Tabs load asynchronously after `?review=<id>`
@@ -131,10 +134,11 @@ function unsentCommentIds(
   s: ReviewSession,
   commentIdsByFile: Map<string, string[]>,
   userRepliedLast: ReadonlyMap<string, string>,
-  optimistic: OptimisticSent,
+  optimisticSent: ReadonlyMap<string, OptimisticSent>,
 ): string[] {
-  const sentIds = new Set([...s.sentCommentIds, ...optimistic.commentIds]);
-  const sentKeys = new Set([...(s.sentReplyIds ?? []), ...optimistic.replyKeys]);
+  const justSent = optimisticSent.get(s.id);
+  const sentIds = new Set([...s.sentCommentIds, ...(justSent?.commentIds ?? [])]);
+  const sentKeys = new Set([...(s.sentReplyIds ?? []), ...(justSent?.replyKeys ?? [])]);
   return s.filePaths
     .flatMap((p) => commentIdsByFile.get(p) ?? [])
     .filter((id) => !isCommentSent(id, sentIds, sentKeys, userRepliedLast));
@@ -345,12 +349,19 @@ export function ReviewBanner({
   );
   // Ending a review whose file won't save is the reader's call: the review
   // would otherwise be stuck open behind a save that may never land.
-  const [unsavedEnd, setUnsavedEnd] = useState<UnsavedEnd | null>(null);
+  // One entry per review: ending a second must not drop the first's question.
+  const [unsavedEnds, setUnsavedEnds] = useState<readonly UnsavedEnd[]>([]);
+  const askAboutUnsaved = useCallback(
+    (end: UnsavedEnd) =>
+      setUnsavedEnds((ends) => [...ends.filter((e) => e.sessionId !== end.sessionId), end]),
+    [],
+  );
   // The review End review was pressed on, and what it had left over then.
   const [askingEnd, setAskingEnd] = useState<{ id: string; leftover: Leftover } | null>(null);
-  const keepReviewing = useCallback(() => {
-    setUnsavedEnd(null);
-    setAskingEnd(null);
+  /** Closes what is being asked about ending this review, and only this one. */
+  const closeEndQuestions = useCallback((id: string) => {
+    setUnsavedEnds((ends) => ends.filter((e) => e.sessionId !== id));
+    setAskingEnd((asking) => (asking?.id === id ? null : asking));
   }, []);
   // `stayingOpen` is false for a send that ends the review: the session closes
   // with it, so the prompt must not offer mdr_ask on it.
@@ -416,7 +427,7 @@ export function ReviewBanner({
         const data = (await res.json()) as { ok: boolean; queued?: boolean };
         prepared.commit(unsentIds, data.queued === true);
         onHandoffSuccess?.(s);
-        onBatchSent?.(unsentIds, replyKeys);
+        onBatchSent?.(s.id, unsentIds, replyKeys);
         const sent = countComments(unsentIds.length);
         showToast?.(
           data.queued
@@ -457,7 +468,7 @@ export function ReviewBanner({
         const prepared = await waitForSaves(s, own, endSaveWait(endWithout));
         if (!prepared) return;
         if (prepared.unsaved.some((file) => !endWithout.includes(file))) {
-          setUnsavedEnd({ sessionId: s.id, files: prepared.unsaved, send });
+          askAboutUnsaved({ sessionId: s.id, files: prepared.unsaved, send });
           return;
         }
         if (prepared.unsaved.length > 0) {
@@ -470,9 +481,12 @@ export function ReviewBanner({
           );
           unsentIds = unsentCommentIds(s, found, repliedLast, optimisticSent);
         }
-        // A file not open here may hold some this page cannot see.
+        // A file that didn't save may be missing some, and one not open here
+        // may hold some this page cannot see.
         const leftUnsent =
-          (!send && unsentIds.length > 0) || unopenedFiles(s, commentCounts).length > 0;
+          (!send && unsentIds.length > 0) ||
+          prepared.unsaved.length > 0 ||
+          unopenedFiles(s, commentCounts).length > 0;
         if (!send) unsentIds = [];
         const replyKeys = replyKeysFor(unsentIds, repliedLast);
         // A batch queued behind a busy agent is delivered with the finish, so
@@ -515,7 +529,7 @@ export function ReviewBanner({
           // so until it is done the comments stay on offer.
           prepared.commit(unsentIds, ended?.status !== 'done');
           onHandoffSuccess?.(s);
-          onBatchSent?.(unsentIds, replyKeys);
+          onBatchSent?.(s.id, unsentIds, replyKeys);
         }
         showToast?.(
           unsentIds.length > 0
@@ -533,6 +547,7 @@ export function ReviewBanner({
       claim,
       release,
       waitForSaves,
+      askAboutUnsaved,
       commentIdsByFile,
       commentCounts,
       userRepliedLast,
@@ -554,7 +569,7 @@ export function ReviewBanner({
         const prepared = await waitForSaves(s, own, endSaveWait(endWithout));
         if (!prepared) return;
         if (prepared.unsaved.some((file) => !endWithout.includes(file))) {
-          setUnsavedEnd({ sessionId: s.id, files: prepared.unsaved, send: false });
+          askAboutUnsaved({ sessionId: s.id, files: prepared.unsaved, send: false });
           return;
         }
         let res: Response;
@@ -579,10 +594,10 @@ export function ReviewBanner({
         release(s.id, own);
       }
     },
-    [claim, release, waitForSaves, onResolved, showToast],
+    [claim, release, waitForSaves, askAboutUnsaved, onResolved, showToast],
   );
   const endReview = (s: ReviewSession, send: boolean, endWithout: readonly string[] = []) => {
-    keepReviewing();
+    closeEndQuestions(s.id);
     void (s.origin === 'agent' ? endAgentReview(s, endWithout) : endOwnReview(s, send, endWithout));
   };
 
@@ -620,6 +635,11 @@ export function ReviewBanner({
   // Outside the rows: one can sit in a popover that closes on a click outside it.
   const asking = askingEnd && sessions.find((s) => s.id === askingEnd.id);
   if (askingEnd && !asking) setAskingEnd(null);
+  // Gone with its review, or the row would hold for a question nobody can see.
+  if (unsavedEnds.some((e) => !sessions.some((s) => s.id === e.sessionId))) {
+    setUnsavedEnds(unsavedEnds.filter((e) => sessions.some((s) => s.id === e.sessionId)));
+  }
+  const unsavedEnd = unsavedEnds[0];
   const ending = unsavedEnd && sessions.find((s) => s.id === unsavedEnd.sessionId);
   const dialogs =
     askingEnd && asking ? (
@@ -633,14 +653,15 @@ export function ReviewBanner({
         onSendAndEnd={() => endReview(asking, true)}
         onEnd={() => endReview(asking, false)}
         onGoToSummary={() => {
-          keepReviewing();
+          closeEndQuestions(asking.id);
           onGoToSummary?.(asking.id);
         }}
-        onCancel={keepReviewing}
+        onCancel={() => closeEndQuestions(asking.id)}
       />
     ) : (
       ending && (
         <ConfirmDialog
+          key={ending.id}
           open
           title={
             unsavedEnd.files.length === 1
@@ -656,7 +677,7 @@ export function ReviewBanner({
           cancelLabel="Keep reviewing"
           focusCancel
           onConfirm={() => endReview(ending, unsavedEnd.send, unsavedEnd.files)}
-          onCancel={keepReviewing}
+          onCancel={() => closeEndQuestions(ending.id)}
         />
       )
     );
@@ -731,7 +752,7 @@ export function ReviewBanner({
           menuOpen ||
           rowFocused ||
           askingEnd !== null ||
-          unsavedEnd !== null ||
+          unsavedEnds.length > 0 ||
           (shownId !== null && sends.has(shownId)),
       },
       activeFilePath,

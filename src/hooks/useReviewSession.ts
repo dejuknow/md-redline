@@ -33,8 +33,11 @@ export interface ReviewSession {
   agentWaiting?: boolean;
   /** Absent until the reader has given the agent something here. */
   lastGiven?: LastGiven;
-  /** What the agent has posted here, its questions and critiques aside. */
-  agentPosted?: { comments: number; replies: number };
+  /**
+   * What the agent has posted here since the reader last gave it something, its
+   * questions and critiques aside. `at` is null while that is nothing.
+   */
+  agentPosted?: { comments: number; replies: number; at: string | null };
   /**
    * Rounds of work the agent has finished and handed back to the reader; the
    * desktop app's notifications watch it go up (#244). Absent from a server
@@ -77,6 +80,7 @@ function sessionsEqual(a: ReviewSession[], b: ReviewSession[]): boolean {
       x.lastGiven?.at !== y.lastGiven?.at ||
       x.agentPosted?.comments !== y.agentPosted?.comments ||
       x.agentPosted?.replies !== y.agentPosted?.replies ||
+      x.agentPosted?.at !== y.agentPosted?.at ||
       x.hasQueuedBatch !== y.hasQueuedBatch ||
       x.agentRounds !== y.agentRounds ||
       x.lastAgentActivityAt !== y.lastAgentActivityAt ||
