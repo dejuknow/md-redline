@@ -190,7 +190,10 @@ export function DecisionCard({
   const spec = decision.decision;
   const stored = decisionVerdict(decision);
   const thread = (decision.replies ?? []).filter((r) => !r.verdict);
-  const [note, setNote] = useState(stored?.note ?? draftNote);
+  // Words typed for an answer that has none in the file were never saved (a
+  // reload, a refused save): they start the field as an edit still to write.
+  const startNote = stored?.note || draftNote;
+  const [note, setNote] = useState(startNote);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   // True once the reader typed in this field since it last matched the stored
   // note. Only an edited field writes: an untouched one must never push its
@@ -201,8 +204,8 @@ export function DecisionCard({
   // field. Keyed on the reply id rather than the note so a save made from
   // this field does not reset it mid-edit.
   useEffect(() => {
-    editedRef.current = false;
-    setNote(stored?.note ?? draftNote);
+    editedRef.current = stored !== null && startNote !== stored.note;
+    setNote(startNote);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decision.id, stored?.replyId]);
 

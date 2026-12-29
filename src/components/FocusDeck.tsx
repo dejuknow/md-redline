@@ -12,7 +12,7 @@ import type { MdComment, DecisionSpec, DecisionStakes } from '../types';
 import { decisionVerdict, isDecision, verdictLabel, verdictNeedsNote } from '../types';
 import { STAKES_LABEL, discussAnswered, isCopyable } from '../lib/decisions';
 import { timeAgo } from '../lib/time-ago';
-import { keepCritiqueNotes, readCritiqueNotes } from '../lib/critique-notes';
+import { critiqueNote, keepCritiqueNotes } from '../lib/critique-notes';
 import type { AnyDeck as Deck, SendResult } from '../hooks/useFocusDeck';
 import type { ShowToast } from '../hooks/useToast';
 import { DecisionCard } from './DecisionCard';
@@ -184,7 +184,8 @@ export function FocusDeck({
   const [sending, setSending] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState<{ n: number; at: string } | null>(null);
-  // Notes typed in this deck, over the ones kept from before it (critique-notes.ts).
+  // Notes typed in this deck, for a browser that keeps none (critique-notes.ts).
+  // The kept one comes first: another window may have typed it since.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   // Picks, notes and navigation stop while a send is in flight, so what is
   // sent is what the reader saw when they pressed Send.
@@ -364,6 +365,12 @@ export function FocusDeck({
     .map((d) => d.text);
   const showFooter = !!current && !summary && !fullDocument;
 
+  /** A send or a copy went out, so the file holds these. One left for later keeps its own. */
+  const forgetAnsweredNotes = () => {
+    const answers = deck.decisions.filter((d) => decisionVerdict(d) !== null);
+    keepCritiqueNotes(deck.filePath, new Map(answers.map((d) => [d.id, ''])));
+  };
+
   const copyCount = resumed ? ordered.filter((d) => isCopyable(d)).length : 0;
   // "Copied N" describes the set copied; a different set makes it stale.
   useEffect(() => {
@@ -375,7 +382,9 @@ export function FocusDeck({
     setCopying(true);
     try {
       const n = await onCopy();
-      if (n !== null) setCopied({ n, at: new Date().toISOString() });
+      if (n === null) return;
+      forgetAnsweredNotes();
+      setCopied({ n, at: new Date().toISOString() });
     } finally {
       setCopying(false);
     }
@@ -392,9 +401,7 @@ export function FocusDeck({
         showToast(`Couldn't send: ${r.error}`, 'error');
         return;
       }
-      // The agent has these notes now. One left for later keeps its own.
-      const sent = deck.decisions.filter((d) => decisionVerdict(d) !== null);
-      keepCritiqueNotes(new Map(sent.map((d) => [d.id, ''])));
+      forgetAnsweredNotes();
       onSent(r.decided, r.skipped, deck.askId);
     } finally {
       setSending(false);
@@ -441,14 +448,14 @@ export function FocusDeck({
             sectionLabel={sectionLabelFor(current.id)}
             skippedEarlier={skipped.includes(current.id)}
             anchorMissing={missingAnchors.has(current.id)}
-            draftNote={drafts[current.id] ?? readCritiqueNotes().get(current.id) ?? ''}
+            draftNote={critiqueNote(deck.filePath, current.id) ?? drafts[current.id] ?? ''}
             onPick={(o, label, note) => onPick(current.id, o, label, note)}
             onDiscuss={(note) => onDiscuss(current.id, note)}
             onOwn={(note) => onOwn(current.id, note)}
             onClear={() => onClear(current.id)}
             onDraftNote={(note) => {
               setDrafts((d) => ({ ...d, [current.id]: note }));
-              keepCritiqueNotes(new Map([[current.id, note]]));
+              keepCritiqueNotes(deck.filePath, new Map([[current.id, note]]));
             }}
             onNext={next}
             frozen={frozen}
