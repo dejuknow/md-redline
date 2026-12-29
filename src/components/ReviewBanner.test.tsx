@@ -518,6 +518,7 @@ describe('ReviewBanner: sending comments', () => {
 
 describe('ReviewBanner: ending a review', () => {
   const allSent = { ...asked, sentCommentIds: ['c1'] };
+  const closed = () => response({ ok: true, session: { ...asked, status: 'done' } });
   const dialog = () => screen.getByRole('alertdialog');
   const choices = () => [...dialog().querySelectorAll('button')].map((b) => b.textContent);
   const choose = (name: string) => fireEvent.click(within(dialog()).getByRole('button', { name }));
@@ -540,6 +541,17 @@ describe('ReviewBanner: ending a review', () => {
     await waitFor(() => expect(over.onResolved.mock.calls).toEqual([[ended]]));
     expect(urls()).toEqual([url]);
     expect(over.showToast.mock.calls).toEqual([['Review ended', 'success']]);
+  });
+
+  // The agent is writing to a file, so the server ends it a moment later.
+  it.each([
+    ['the reader asked for', allSent],
+    ['the agent opened', agentReview],
+  ])('one %s is not said to have ended when the server puts that off', async (_which, review) => {
+    const showToast = vi.fn();
+    renderBanner({ sessions: [review], showToast });
+    fireEvent.click(endButton());
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith('Ending the review', 'success'));
   });
 
   it('sends the counts a queued batch needs, and no prompt, when all is sent', async () => {
@@ -675,6 +687,7 @@ describe('ReviewBanner: ending a review', () => {
     it('End without sending tells the server they were left, and records nothing', async () => {
       const commit = vi.fn();
       const over = { onHandoffSuccess: vi.fn(), showToast: vi.fn() };
+      fetchMock.mockResolvedValue(closed());
       renderBanner({ prepareSend: async () => saved({ commit }), ...over }, three);
       fireEvent.click(endButton());
       choose('End without sending');
@@ -688,6 +701,7 @@ describe('ReviewBanner: ending a review', () => {
 
     it('a send that lands while it asks does not take the question away, and either answer ends it', async () => {
       const over = { showToast: vi.fn(), onResolved: vi.fn() };
+      fetchMock.mockResolvedValue(closed());
       const { update } = renderBanner(over);
       fireEvent.click(endButton());
       update({ sessions: [allSent] });
@@ -1207,13 +1221,13 @@ describe('ReviewBanner: a reviewer reply on a sent thread', () => {
       expect(offer()).toHaveTextContent('Send 1 comment');
     });
 
-    it('goes out as each file has it, since the agent only gets its id', async () => {
+    it('goes out for the file it changed in, not for the other', async () => {
       const texts = { [A]: 'Shorten this', [B]: 'Keep this' };
       render(view([A, B], [...keys(A, 'Cut this'), ...keys(B, 'Keep this')], texts));
       fireEvent.click(offer()!);
       await waitFor(() => expect(fetchMock).toHaveBeenCalled());
       expect(bodyOf(0).commentIds).toEqual(['c1']);
-      expect(bodyOf(0).replyIds).toEqual([...keys(A, 'Shorten this'), ...keys(B, 'Keep this')]);
+      expect(bodyOf(0).replyIds).toEqual(keys(A, 'Shorten this'));
     });
   });
 

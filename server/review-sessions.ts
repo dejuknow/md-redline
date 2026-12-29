@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
-import { toRevisit } from '../src/lib/answered-comments';
+import { sentInSession, toRevisit } from '../src/lib/answered-comments';
 import type { CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
 import {
@@ -1325,8 +1325,8 @@ export class ReviewSessionStore {
   private revisitIn(s: InternalSession, commentIds: string[], replyIds: string[]): string[] {
     const queue = s.queuedBatch;
     const waiting = new Set(queue?.commentIds.filter((id) => !queue.revisitIds.includes(id)));
-    const before = s.sentCommentIds.filter((id) => !waiting.has(id));
-    return toRevisit(commentIds, replyIds, before);
+    const reached = s.sentCommentIds.filter((id) => !waiting.has(id));
+    return toRevisit(commentIds, replyIds, sentInSession({ ...s, sentCommentIds: reached }));
   }
 
   private noteGiven(

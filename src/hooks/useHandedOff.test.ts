@@ -355,6 +355,25 @@ describe('useSentToHandedOff', () => {
     expect(isGiven(result.current.read('/a.md'), answeredAgain)).toBe(true);
   });
 
+  it('does not take a reply edited since for the one that went out', () => {
+    const says = (id: string, text: string, agent: boolean) => ({
+      ...answer,
+      id,
+      text,
+      author: agent ? 'Claude' : 'Dana',
+      agent,
+    });
+    const thread = (...replies: MdComment['replies'] & object) => comment('c1', { replies });
+    const keys = standingKeys([thread(says('r1', 'two weeks', false))], '/a.md').get('c1')!;
+    // The agent answered the old words before the page heard they went out.
+    const edited = says('r1', 'three weeks', false);
+    const { result } = setup(
+      [thread(edited, says('r2', 'Done', true))],
+      [session({ sentCommentIds: ['c1'], sentReplyIds: keys })],
+    );
+    expect(isGiven(result.current.read('/a.md'), thread(edited))).toBe(false);
+  });
+
   it('leaves storage alone while a review lists nothing new', () => {
     const told = session({ toldEdits: { '/a.md': toldB } });
     const { rerender } = setup([question], [told]);

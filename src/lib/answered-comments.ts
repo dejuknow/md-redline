@@ -74,28 +74,6 @@ const textKey = (c: MdComment): string => `text~${hashText(c.text)}~${c.id}`;
 export const againKey = (id: string, wish: string): string => `again~${hashText(wish)}~${id}`;
 
 /**
- * The comments of a batch the agent has to look at although an answer of its
- * own may be the last word in the thread: the ones among `keys` the reader
- * reworded or reopened after it (`againKey`), and the ones it was sent
- * `before`. Those go out again only once something changed, and an answer to
- * what they said before can still land after the send.
- */
-export function toRevisit(
-  ids: readonly string[],
-  keys: readonly string[],
-  before: readonly string[],
-): string[] {
-  const again = keys.map(untagged).filter((k) => AGAIN_KEY.test(k));
-  const known = new Set(before);
-  return [
-    ...new Set([
-      ...again.map((k) => k.replace(AGAIN_KEY, '')),
-      ...ids.filter((id) => known.has(id)),
-    ]),
-  ];
-}
-
-/**
  * Open comments whose last reply is not an agent's, mapped to that reply's key
  * (`replyKey`): the reviewer answered after the agent's last reply, so the
  * thread needs the agent again even when it was sent in an earlier batch.
@@ -178,6 +156,34 @@ function newestSent(keys: ReadonlySet<string>): Newest {
     newestIn.set(keys, newest);
   }
   return newest;
+}
+
+/**
+ * The comments of a batch the agent has to look at although an answer of its
+ * own may be the last word in the thread: the ones among `keys` the reader
+ * reworded or reopened after it (`againKey`), and the ones it was sent
+ * `before` from the same file. Those go out again only once something changed,
+ * and an answer to what they said before can still land after the send.
+ */
+export function toRevisit(ids: readonly string[], keys: readonly string[], before: Sent): string[] {
+  const { last, filed } = newestSent(before.keys);
+  const revisit = new Set<string>();
+  const worded = new Map<string, string[]>();
+  for (const key of keys) {
+    const bare = untagged(key);
+    if (AGAIN_KEY.test(bare)) revisit.add(bare.replace(AGAIN_KEY, ''));
+    if (!TEXT_KEY.test(bare)) continue;
+    const id = bare.replace(TEXT_KEY, '');
+    worded.set(id, [...(worded.get(id) ?? []), key]);
+  }
+  for (const id of ids) {
+    if (!before.commentIds.has(id)) continue;
+    const texts = worded.get(id);
+    // By its id alone when the batch or the record names no wording, and so no file.
+    const byId = !texts || !texts.some((k) => filed.has(subjectOf(untagged(k))));
+    if (byId || texts.some((k) => last.has(subjectOf(k)))) revisit.add(id);
+  }
+  return [...revisit];
 }
 
 /** Whether a review sent `key` from `file`. An answer to a question names no file. */

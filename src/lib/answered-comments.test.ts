@@ -298,25 +298,42 @@ describe('isWordingKnown', () => {
 });
 
 describe('toRevisit', () => {
-  const ids = ['c1', 'a~b', 'text~1~c'];
+  const keys = (file: string, id = 'c1', text = 'Cut this') =>
+    standingKeys([comment({ id, text })], file).get(id)!;
+  const before = (ids: string[], ...sent: string[]): Sent => ({
+    commentIds: new Set(ids),
+    keys: new Set(sent),
+  });
 
   it('names the reopened comments, whatever their ids hold', () => {
-    const keys = ids.flatMap((id) =>
+    const ids = ['c1', 'a~b', 'text~1~c'];
+    const again = ids.flatMap((id) =>
       ['r~1', 'r~2'].flatMap(
         (wish) => standingKeys([comment({ id })], '/a.md', (c) => againKey(c.id, wish)).get(id)!,
       ),
     );
-    expect(toRevisit(ids, keys, [])).toEqual(ids);
-    expect(
-      toRevisit(ids, ['r1~abc', ...standingKeys([comment()], '/a.md').get('c1')!], []),
-    ).toEqual([]);
+    expect(toRevisit(ids, again, before([]))).toEqual(ids);
+    expect(toRevisit(ids, ['r1~abc', ...keys('/a.md')], before([]))).toEqual([]);
   });
 
   // An answer to what it said before can still land after this send.
-  it('names the ones that were sent before, once each', () => {
-    expect(toRevisit(['c1', 'c2', 'c3'], [againKey('c3', 'x')], ['c1', 'c3', 'c9'])).toEqual([
-      'c3',
-      'c1',
-    ]);
+  it('names the ones that were sent before, whatever has changed on them', () => {
+    const batch = [...keys('/a.md', 'c1', 'Shorten this'), ...keys('/a.md', 'c2')];
+    const sent = before(['c1', 'c3'], ...keys('/a.md'), ...keys('/a.md', 'c3'));
+    expect(toRevisit(['c1', 'c2'], batch, sent)).toEqual(['c1']);
+    expect(toRevisit(['c1'], [...keys('/a.md'), 'r2~new'], sent)).toEqual(['c1']);
+  });
+
+  // The prompt names a comment by its id, which the file the agent answered in
+  // has too: it would answer there again.
+  it('leaves out one that was only sent from a copy of its file', () => {
+    const sent = before(['c1'], ...keys('/a.md'));
+    expect(toRevisit(['c1'], keys('/copy.md'), sent)).toEqual([]);
+    expect(toRevisit(['c1'], [...keys('/copy.md'), ...keys('/a.md')], sent)).toEqual(['c1']);
+  });
+
+  it('goes by the id where no wording is on record, or none came along', () => {
+    expect(toRevisit(['c1'], keys('/a.md'), before(['c1']))).toEqual(['c1']);
+    expect(toRevisit(['c1'], [], before(['c1'], ...keys('/a.md')))).toEqual(['c1']);
   });
 });

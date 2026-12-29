@@ -62,6 +62,11 @@ export interface Given {
   inFile?: readonly MdComment[];
   /** A review sent them, rather than Hand off copying them. */
   byReview?: boolean;
+  /**
+   * Whether a reply (`replyKey`) went out, when some in `comments` may be newer
+   * than that. Left out, all of them did.
+   */
+  wentOut?: (reply: string) => boolean;
 }
 
 /** How a card says its comment has gone out. */
@@ -226,7 +231,7 @@ function capped(keys: readonly string[], keep: ReadonlySet<string>): string[] {
 /** `record` after comments, edits or both went to an agent at `at`. */
 export function recordGiven(
   record: HandedOffRecord | undefined,
-  { comments, edit, inFile = comments, byReview = false }: Omit<Given, 'path'>,
+  { comments, edit, inFile = comments, byReview = false, wentOut }: Omit<Given, 'path'>,
   at: number,
 ): HandedOffRecord {
   const base = withEditTold(record ?? { comments: {}, replies: [] }, edit?.after);
@@ -237,7 +242,7 @@ export function recordGiven(
     // An agent's thread is known by the reader's reply on it.
     if (!c.agentInitiated) ids[c.id] = textHash(c);
   }
-  const given = new Set(comments.flatMap(readerReplies));
+  const given = new Set(comments.flatMap(readerReplies).filter((k) => !wentOut || wentOut(k)));
   const replies = [...base.replies.filter((k) => !given.has(k)), ...given];
   const sent = new Set(base.sent);
   for (const c of comments) {

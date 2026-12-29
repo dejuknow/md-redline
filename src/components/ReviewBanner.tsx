@@ -99,6 +99,14 @@ export interface ShownReview {
 
 type Standing = ReadonlyMap<string, readonly string[]>;
 type StandingByFile = ReadonlyMap<string, Standing>;
+/**
+ * A comment to send, with how it stands in its file. The server records the
+ * keys (as `replyIds`), so it is not offered again as long as it stands so.
+ */
+interface Unsent {
+  id: string;
+  keys: readonly string[];
+}
 const NO_KEYS: Standing = new Map();
 const NO_STANDING: StandingByFile = new Map();
 const NO_FILES: ReadonlySet<string> = new Set();
@@ -120,18 +128,22 @@ function unopenedFiles(s: ReviewSession, commentCounts: Map<string, number>): st
 // reworded, reopened, or with a reply from the reviewer that has not gone out.
 // Judging by what changed rather than by "the agent has not answered yet" keeps
 // a comment from being offered again while the agent is still working on it.
-function unsentCommentIds(
+function unsentComments(
   s: ReviewSession,
   commentIdsByFile: ReadonlyMap<string, readonly string[]>,
   standing: StandingByFile,
-): string[] {
+): Unsent[] {
   const sent = [sentInSession(s)];
-  return s.filePaths.flatMap((p) =>
-    (commentIdsByFile.get(p) ?? []).filter(
-      (id) => !isCommentSent(id, sent, standing.get(p) ?? NO_KEYS),
-    ),
-  );
+  return s.filePaths.flatMap((file) => {
+    const inFile = standing.get(file) ?? NO_KEYS;
+    return (commentIdsByFile.get(file) ?? [])
+      .filter((id) => !isCommentSent(id, sent, inFile))
+      .map((id) => ({ id, keys: inFile.get(id) ?? [] }));
+  });
 }
+
+/** The server puts an end off while the agent is writing to a file. */
+const endedMessage = (done: boolean) => (done ? 'Review ended' : 'Ending the review');
 
 const countComments = (n: number) => `${n} comment${n === 1 ? '' : 's'}`;
 
@@ -163,14 +175,6 @@ const END_SAVE_WAIT_MS = 3_000;
 /** End anyway comes after that wait, so it does not wait again. */
 const endSaveWait = (endWithout: readonly string[]) =>
   endWithout.length > 0 ? 0 : END_SAVE_WAIT_MS;
-
-// The keys a batch carries: how each comment in it stands. The server records
-// them (as `replyIds`) so a comment is not offered again as long as it stands so.
-// The prompt names it by its id alone, so it goes out as every file of the
-// review with that id has it: a copy of a file holds the same ones.
-function keysFor(s: ReviewSession, ids: string[], standing: StandingByFile): string[] {
-  return ids.flatMap((id) => s.filePaths.flatMap((p) => standing.get(p)?.get(id) ?? []));
-}
 
 // Per-file comment counts for a session's files, in the shape /batch and
 // /finish accept. The server uses them to rebuild an accurate prompt when a
@@ -370,11 +374,11 @@ export function ReviewBanner({
 
   const handleSendBatch = useCallback(
     async (s: ReviewSession) => {
-      const unsentIds = unsentCommentIds(s, commentIdsByFile, commentStanding);
+      const unsent = unsentComments(s, commentIdsByFile, commentStanding);
+      const unsentIds = unsent.map((c) => c.id);
       if (unsentIds.length === 0) return;
       const own = claim(s.id, false);
       if (!own) return;
-      const keys = keysFor(s, unsentIds, commentStanding);
       try {
         const prepared = await waitForSaves(s, own);
         if (!prepared) return;
@@ -395,7 +399,7 @@ export function ReviewBanner({
             body: JSON.stringify({
               prompt,
               commentIds: unsentIds,
-              replyIds: keys,
+              replyIds: unsent.flatMap((c) => c.keys),
               commentCounts: commentCountsForSession,
             }),
           });
@@ -444,8 +448,7 @@ export function ReviewBanner({
     async (s: ReviewSession, send: boolean, endWithout: readonly string[]) => {
       const own = claim(s.id, true);
       if (!own) return;
-      let unsentIds = unsentCommentIds(s, commentIdsByFile, commentStanding);
-      let standing = commentStanding;
+      let unsent = unsentComments(s, commentIdsByFile, commentStanding);
       try {
         // With nothing to send too: the reader may have edited the text, and
         // the agent goes back to work on these files either way.
@@ -471,17 +474,16 @@ export function ReviewBanner({
             const shown = commentStanding.get(path);
             onDisk.set(path, saved && shown ? shown : standingKeys(comments, path));
           }
-          standing = onDisk;
-          unsentIds = unsentCommentIds(s, found, standing);
+          unsent = unsentComments(s, found, onDisk);
         }
         // A file that didn't save may be missing some, and one not open here
         // may hold some this page cannot see.
         const leftUnsent =
-          (!send && unsentIds.length > 0) ||
+          (!send && unsent.length > 0) ||
           prepared.unsaved.length > 0 ||
           unopenedFiles(s, commentCounts).length > 0;
-        if (!send) unsentIds = [];
-        const keys = keysFor(s, unsentIds, standing);
+        if (!send) unsent = [];
+        const unsentIds = unsent.map((c) => c.id);
         // A batch queued behind a busy agent is delivered with the finish, so
         // the server needs the counts to rebuild the prompt even when there
         // are no unsent ids of our own.
@@ -492,7 +494,7 @@ export function ReviewBanner({
             ? {
                 prompt: buildPromptForSession(s, unsentIds, false),
                 commentIds: unsentIds,
-                replyIds: keys,
+                replyIds: unsent.flatMap((c) => c.keys),
               }
             : {}),
         };
@@ -527,7 +529,7 @@ export function ReviewBanner({
         const sent = countComments(unsentIds.length);
         showToast?.(
           unsentIds.length === 0
-            ? 'Review ended'
+            ? endedMessage(done)
             : done
               ? `Sent ${sent} and ended the review`
               : `Sending ${sent} and ending the review`,
@@ -582,8 +584,9 @@ export function ReviewBanner({
           showToast?.(`Couldn't end review: ${detail}`, 'error');
           return;
         }
-        showToast?.('Review ended', 'success');
-        await onResolved(await readEnded(res));
+        const ended = await readEnded(res);
+        showToast?.(endedMessage(ended?.status === 'done'), 'success');
+        await onResolved(ended);
       } finally {
         release(s.id, own);
       }
@@ -613,7 +616,7 @@ export function ReviewBanner({
    * there is no Send: it reads the file for them when the review ends.
    */
   const unsentIn = (s: ReviewSession): number =>
-    s.origin === 'agent' ? 0 : unsentCommentIds(s, commentIdsByFile, commentStanding).length;
+    s.origin === 'agent' ? 0 : unsentComments(s, commentIdsByFile, commentStanding).length;
   const leftoverOf = (s: ReviewSession) =>
     reviewLeftover(
       unsentIn(s),

@@ -202,7 +202,14 @@ export function useSentToHandedOff(
                   isSendNews(record, c, went, isWordingKnown(list, standing.get(c.id)));
           }),
         );
-        if (sent.length > 0) given.push({ path, comments: sent, inFile: comments, byReview: true });
+        if (sent.length === 0) continue;
+        given.push({
+          path,
+          comments: sent,
+          inFile: comments,
+          byReview: true,
+          wentOut: (reply) => lists.some((list) => wentOut(list, path, reply)),
+        });
       }
       if (given.length > 0) give(given);
     },
