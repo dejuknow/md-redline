@@ -1,8 +1,8 @@
 /**
- * Notes typed on critique cards that have no answer yet, by comment id, in
- * localStorage. An answer carries its note into the file; until there is one
- * the note has no other home, and it has to outlast the critique it was typed
- * in: the reader closing it, the review ending, a reload.
+ * Notes typed on critique cards, by comment id, in localStorage. An answer
+ * carries its note into the file; until one is there the note has no other home,
+ * and it has to outlast the critique it was typed in: the reader closing it, the
+ * review ending, a reload.
  */
 const STORAGE_KEY = 'md-redline-critique-notes';
 

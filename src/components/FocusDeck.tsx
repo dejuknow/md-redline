@@ -184,19 +184,8 @@ export function FocusDeck({
   const [sending, setSending] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState<{ n: number; at: string } | null>(null);
-  // Notes typed here, over the ones kept from before (critique-notes.ts).
+  // Notes typed in this deck, over the ones kept from before it (critique-notes.ts).
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [keptNotes] = useState(readCritiqueNotes);
-  // An answer holds its own note, so only an unanswered card's is kept. What
-  // was not typed here is left alone: another window may be writing it.
-  useEffect(() => {
-    const notes = new Map<string, string>();
-    for (const d of deck.decisions) {
-      if (decisionVerdict(d) !== null) notes.set(d.id, '');
-      else if (drafts[d.id] !== undefined) notes.set(d.id, drafts[d.id]);
-    }
-    keepCritiqueNotes(notes);
-  }, [deck.decisions, drafts]);
   // Picks, notes and navigation stop while a send is in flight, so what is
   // sent is what the reader saw when they pressed Send.
   const frozen = sending || copying || frozenOutside;
@@ -403,6 +392,9 @@ export function FocusDeck({
         showToast(`Couldn't send: ${r.error}`, 'error');
         return;
       }
+      // The agent has these notes now. One left for later keeps its own.
+      const sent = deck.decisions.filter((d) => decisionVerdict(d) !== null);
+      keepCritiqueNotes(new Map(sent.map((d) => [d.id, ''])));
       onSent(r.decided, r.skipped, deck.askId);
     } finally {
       setSending(false);
@@ -449,12 +441,15 @@ export function FocusDeck({
             sectionLabel={sectionLabelFor(current.id)}
             skippedEarlier={skipped.includes(current.id)}
             anchorMissing={missingAnchors.has(current.id)}
-            draftNote={drafts[current.id] ?? keptNotes.get(current.id) ?? ''}
+            draftNote={drafts[current.id] ?? readCritiqueNotes().get(current.id) ?? ''}
             onPick={(o, label, note) => onPick(current.id, o, label, note)}
             onDiscuss={(note) => onDiscuss(current.id, note)}
             onOwn={(note) => onOwn(current.id, note)}
             onClear={() => onClear(current.id)}
-            onDraftNote={(note) => setDrafts((d) => ({ ...d, [current.id]: note }))}
+            onDraftNote={(note) => {
+              setDrafts((d) => ({ ...d, [current.id]: note }));
+              keepCritiqueNotes(new Map([[current.id, note]]));
+            }}
             onNext={next}
             frozen={frozen}
             noteCommitRef={noteCommitRef}
