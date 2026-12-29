@@ -167,7 +167,7 @@ describe('useHandoff', () => {
 
       const [c1, c2] = ['c1', 'c2'].map((id) => expect.objectContaining({ id }));
       expect(giveHandedOff.mock.calls).toEqual([
-        [[{ path: '/a.md', comments: [c2], inFile: [c1, c2] }]],
+        [[{ path: '/a.md', comments: [c2], inFile: [c1, c2], byReview: true }]],
       ]);
       expect(params.captureReferences).toHaveBeenCalledTimes(1);
       expect(holdHandedOff).not.toHaveBeenCalled();
@@ -198,7 +198,7 @@ describe('useHandoff', () => {
       act(() => prepared.commit(['kept']));
       // Given as the agent will read it, so the edited text still counts as new.
       expect(giveHandedOff.mock.calls[0][0]).toEqual([
-        { path: '/a.md', comments: [asSaved], inFile: [asSaved] },
+        { path: '/a.md', comments: [asSaved], inFile: [asSaved], byReview: true },
       ]);
       // The diff must not start from text the agent never had.
       expect(params.captureReferences).toHaveBeenCalledWith(
@@ -206,6 +206,36 @@ describe('useHandoff', () => {
         'handoff',
       );
     });
+  });
+
+  it('waits for a save only as long as it is told to, and then counts it as failed', async () => {
+    vi.useFakeTimers();
+    try {
+      const states = new Map<string, SaveState>([
+        ['/a.md', 'saving'],
+        ['/b.md', 'saving'],
+      ]);
+      const never = new Promise<void>(() => {});
+      const { result } = setup({
+        getSaveState: (path) => states.get(path) ?? 'saved',
+        whenSaved: () => never,
+      });
+      const seen: (readonly string[])[] = [];
+      const ask = (atMostMs?: number) =>
+        void result.current
+          .prepareSend(['/a.md', '/b.md'], atMostMs)
+          .then(({ unsaved }) => seen.push(unsaved));
+      ask();
+      ask(3_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+      states.set('/b.md', 'saved');
+      expect(seen).toEqual([]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      // A send has no limit: it would go out without the reader's changes.
+      expect(seen).toEqual([['/a.md']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('names every file of a review that failed to save', async () => {

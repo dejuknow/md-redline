@@ -1,6 +1,6 @@
 import type { DecisionSpec, MdComment } from '../types';
 import { decisionVerdict, getEffectiveStatus, verdictLabel } from '../types';
-import { STAKES_LABEL } from '../lib/decisions';
+import { hasCompleteAnswer, STAKES_LABEL } from '../lib/decisions';
 import { timeAgo } from '../lib/time-ago';
 
 type DeliveryState = 'pending' | 'sent' | 'ended';
@@ -82,9 +82,11 @@ export function DecisionRailCard({
         </span>
         <span data-decision-delivery className="shrink-0">
           {state === 'pending'
-            ? 'Waiting for you to send'
+            ? hasCompleteAnswer(comment)
+              ? 'Ready to send'
+              : 'Needs your answer'
             : state === 'sent'
-              ? `Sent to ${comment.author}${sentAgo ? ` · ${sentAgo}` : ''}`
+              ? `Sent${sentAgo ? ` · ${sentAgo}` : ''}`
               : 'Not sent'}
         </span>
       </div>

@@ -59,7 +59,7 @@ async function typeInPlan(page: Page, text: string) {
   await page.keyboard.type(text);
 }
 
-test('Finish review right after typing saves the edit and names the file to the agent', async ({
+test('End review right after typing saves the edit and names the file to the agent', async ({
   page,
   request,
 }) => {
@@ -81,12 +81,11 @@ test('Finish review right after typing saves the edit and names the file to the 
   });
   await editPlan(page, id, ' Then rest.');
   const waiting = request.get(`/api/review-sessions/${id}/wait?timeout=20`);
-  const finish = banner(page).getByRole('button', { name: 'Finish review' });
-  await finish.click();
+  const end = banner(page).getByRole('button', { name: 'End review' });
+  await end.click();
 
   await expect.poll(() => saves).toBeGreaterThan(0);
-  await expect(finish).toBeDisabled();
-  await expect(banner(page).getByRole('button', { name: 'Cancel review' })).toBeEnabled();
+  await expect(end).toBeDisabled();
   expect(finishes).toBe(0);
   letSaveGo();
 
@@ -114,7 +113,7 @@ test('Hand off keeps an edit from before the review, and drops one the review to
   request,
 }) => {
   const handOff = page.getByTestId('handoff-button');
-  const finish = banner(page).getByRole('button', { name: 'Finish review' });
+  const end = banner(page).getByRole('button', { name: 'End review' });
   await page.goto(`/?file=${encodeURIComponent(PLAN)}`);
   await typeInPlan(page, ' Then rest.');
   await expect.poll(() => readFileSync(PLAN, 'utf-8')).toContain('Then rest.');
@@ -123,19 +122,19 @@ test('Hand off keeps an edit from before the review, and drops one the review to
   const first = await openReview(request, PLAN);
   await page.goto(`/?review=${encodeURIComponent(first)}`);
   const heard = request.get(`/api/review-sessions/${first}/wait?timeout=20`);
-  await finish.click();
+  await end.click();
   expect(await (await heard).json()).toEqual({ status: 'done' });
   await expect(handOff).toHaveAttribute('title', /^You edited this file\./);
 
   const second = await openReview(request, PLAN);
   const told = request.get(`/api/review-sessions/${second}/wait?timeout=20`);
   await editPlan(page, second, ' Twice.');
-  await finish.click();
+  await end.click();
   expect(await (await told).json()).toEqual({ status: 'done', editedFiles: [PLAN] });
   await expect(handOff).toHaveAttribute('title', /^Handed off at .*Click to copy again/);
 });
 
-test('Finish review asks before it leaves out an edit held beside a newer version', async ({
+test('End review asks before it leaves out an edit held beside a newer version', async ({
   page,
   request,
 }) => {
@@ -147,8 +146,8 @@ test('Finish review asks before it leaves out an edit held beside a newer versio
     await route.fallback();
   });
   await editPlan(page, id, ' Then rest.');
-  const finish = banner(page).getByRole('button', { name: 'Finish review' });
-  await finish.click();
+  const end = banner(page).getByRole('button', { name: 'End review' });
+  await end.click();
 
   const ask = page.getByRole('alertdialog', { name: "review-edits-plan.md didn't save" });
   await expect(ask).toContainText(
@@ -158,14 +157,14 @@ test('Finish review asks before it leaves out an edit held beside a newer versio
   await expect(keep).toBeFocused();
   await keep.click();
   await expect(ask).toBeHidden();
-  await expect(finish).toBeEnabled();
+  await expect(end).toBeEnabled();
   const session = await (await request.get(`/api/review-sessions/${id}`)).json();
   expect(session).toMatchObject({ status: 'open' });
 
   await page.unroute('**/api/file');
   await page.getByRole('button', { name: 'Keep my edits' }).click();
   const waiting = request.get(`/api/review-sessions/${id}/wait?timeout=20`);
-  await finish.click();
+  await end.click();
   expect(await (await waiting).json()).toEqual({ status: 'done', editedFiles: [PLAN] });
   expect(readFileSync(PLAN, 'utf-8')).toContain('Ship in Q2. Then rest.');
 });
@@ -178,7 +177,7 @@ test('End anyway ends a review whose file will not save', async ({ page, request
   });
   await editPlan(page, id, ' Then rest.');
   const waiting = request.get(`/api/review-sessions/${id}/wait?timeout=20`);
-  await banner(page).getByRole('button', { name: 'Finish review' }).click();
+  await banner(page).getByRole('button', { name: 'End review' }).click();
   await page.getByRole('button', { name: 'End anyway' }).click();
 
   // The edit is not on disk, so the agent is told of none.

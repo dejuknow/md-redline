@@ -1,6 +1,13 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import type { ToldEdit } from '../lib/reader-edits';
 
+/** What the reader last gave the agent in a review, and when (ISO). */
+export interface LastGiven {
+  what: 'comments' | 'decisions' | 'answers';
+  count: number;
+  at: string;
+}
+
 export interface ReviewSession {
   id: string;
   filePaths: string[];
@@ -13,7 +20,21 @@ export interface ReviewSession {
    * Absent from a server that predates reply tracking, which reads as none sent.
    */
   sentReplyIds?: string[];
+  /**
+   * A batch went out in the last minute or so and the agent has not come back.
+   * The server lets go of it on a timer, so the page does not read whose turn
+   * it is from this: see `agentWaiting`.
+   */
   waitingForAgent: boolean;
+  /**
+   * The agent has stopped to wait for the reader: nothing sent is still out
+   * with it, or, on its own review, it has started waiting since it last posted.
+   */
+  agentWaiting?: boolean;
+  /** Absent until the reader has given the agent something here. */
+  lastGiven?: LastGiven;
+  /** What the agent has posted here, its questions and critiques aside. */
+  agentPosted?: { comments: number; replies: number };
   /**
    * Rounds of work the agent has finished and handed back to the reader; the
    * desktop app's notifications watch it go up (#244). Absent from a server
@@ -52,6 +73,10 @@ function sessionsEqual(a: ReviewSession[], b: ReviewSession[]): boolean {
       x.status !== y.status ||
       x.enableResolve !== y.enableResolve ||
       x.waitingForAgent !== y.waitingForAgent ||
+      x.agentWaiting !== y.agentWaiting ||
+      x.lastGiven?.at !== y.lastGiven?.at ||
+      x.agentPosted?.comments !== y.agentPosted?.comments ||
+      x.agentPosted?.replies !== y.agentPosted?.replies ||
       x.hasQueuedBatch !== y.hasQueuedBatch ||
       x.agentRounds !== y.agentRounds ||
       x.lastAgentActivityAt !== y.lastAgentActivityAt ||

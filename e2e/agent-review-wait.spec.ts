@@ -152,12 +152,12 @@ test.describe('Agent review mdr_wait flow', () => {
     expect(body.status).toBe('pending');
   });
 
-  test('banner shows spinner when agent is actively posting, dot when idle', async ({
+  test("the row is the agent's turn until it stops to wait, then the reader's", async ({
     page,
     request,
     baseURL,
   }) => {
-    fixtureDir = makeFixtureDir('spinner');
+    fixtureDir = makeFixtureDir('turn');
     const file = resolve(fixtureDir, 'spec.md');
     writeFileSync(file, '# Spec\n\nSome text here.\n', 'utf8');
 
@@ -169,10 +169,10 @@ test.describe('Agent review mdr_wait flow', () => {
     await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
     await expect(page.getByTestId('review-banner')).toBeVisible({ timeout: 12_000 });
 
-    // A just-started session shows the spinner: the agent opened it and is
-    // about to post. The idle dot is reserved for "posted a while ago and
-    // gone quiet" (>30s after the last activity).
-    await expect(page.locator('[aria-label="Agent is active"]')).toBeVisible({ timeout: 5_000 });
+    // Nothing here spins: an agent does not say that it is working.
+    const banner = page.getByTestId('review-banner');
+    await expect(banner.locator('[data-turn]')).toHaveAttribute('data-turn', 'agent');
+    await expect(page.locator('[data-review-band-emphasis]')).toHaveCount(0);
 
     // Post a comment
     await request.post(`${baseURL}/api/review-sessions/${sessionId}/agent-comments`, {
@@ -181,7 +181,14 @@ test.describe('Agent review mdr_wait flow', () => {
       },
     });
 
-    // Still spinning (lastAgentActivityAt is within the 30s window)
-    await expect(page.locator('[aria-label="Agent is active"]')).toBeVisible({ timeout: 10_000 });
+    await expect(banner).toContainText('The agent left 1 comment on spec.md');
+    await expect(banner.locator('[data-turn]')).toHaveAttribute('data-turn', 'agent');
+
+    // Now it waits, so the band turns red and asks for the reader.
+    await request.get(`${baseURL}/api/review-sessions/${sessionId}/agent-wait?timeout=1`);
+    await expect(banner.locator('[data-turn]')).toHaveAttribute('data-turn', 'reader', {
+      timeout: 12_000,
+    });
+    await expect(page.locator('[data-review-band-emphasis]')).toHaveCount(1);
   });
 });

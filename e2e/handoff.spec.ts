@@ -215,6 +215,9 @@ test.describe('What Hand off counts', () => {
     await expect(btn).toBeEnabled();
     await expect(btn).not.toHaveClass(/bg-primary/);
     await expect(page.getByRole('button', { name: 'Hand off', exact: true })).toBeVisible();
+    // The card says it went out, and does not fade.
+    const mark = page.locator('[data-given="handed-off"]');
+    await expect(mark).toHaveText('Handed off');
     const quiet = await page.getByTestId('handoff-group').boundingBox();
     expect(quiet?.width).toBeCloseTo(crimson?.width ?? 0, 0);
     expect(quiet?.x).toBeCloseTo(crimson?.x ?? 0, 0);
@@ -227,6 +230,7 @@ test.describe('What Hand off counts', () => {
     await addComment(page, 'Rate limiting prevents', 'And this one');
     await expect(btn).toHaveText(/Hand off\s*1$/, { timeout: 10_000 });
     await expect(btn).toHaveClass(/bg-primary/);
+    await expect(mark).toHaveCount(1);
     // The number is what is new; the prompt covers every open comment.
     await btn.click();
     await expect(page.getByText('Copied 2 comments. Now paste into your agent.')).toBeVisible();
@@ -235,6 +239,7 @@ test.describe('What Hand off counts', () => {
     const prompt = await clipboard(page);
     for (const [, id] of ids) expect(prompt).toContain(id);
     await expect(btn).toHaveAttribute('title', handedOff);
+    await expect(mark).toHaveCount(2);
   });
 
   test('offers a note when only the text was edited, without turning crimson', async ({

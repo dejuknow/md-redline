@@ -353,7 +353,7 @@ test.describe('Review band and window chrome', () => {
       await expect(banner).toBeVisible({ timeout: 12_000 });
       await expect(page.getByTestId('handoff-button')).toHaveCount(0);
 
-      await banner.getByRole('button', { name: 'Cancel review' }).click();
+      await banner.getByRole('button', { name: 'End review' }).click();
       await expect(page.getByTestId('review-banner')).toHaveCount(0, { timeout: 8_000 });
       await expect(band(page)).toHaveCount(0);
       await expect(strip(page).getByTestId('handoff-button')).toBeVisible();
@@ -423,12 +423,12 @@ test.describe('Review band and window chrome', () => {
     }
   });
 
-  test("at a 760px window a user review's Send N & finish is reachable through More review actions", async ({
+  test('at the narrowest window End review is reachable through More review actions', async ({
     page,
     request,
     baseURL,
   }) => {
-    await page.setViewportSize({ width: 760, height: 800 });
+    await page.setViewportSize({ width: 640, height: 800 });
     writeFileSync(FIXTURE, COMMENTED_DOC);
     const sessionId = await createUserSession(request, baseURL!, FIXTURE);
     try {
@@ -439,11 +439,17 @@ test.describe('Review band and window chrome', () => {
       await expect(banner.getByRole('button', { name: 'Send 1 comment' })).toBeEnabled({
         timeout: 10_000,
       });
-      await expect(banner.getByRole('button', { name: /& finish/ })).toHaveCount(0);
+      await expect(banner.getByRole('button', { name: 'End review' })).toHaveCount(0);
 
       const waitPromise = request.get(`${baseURL}/api/review-sessions/${sessionId}/wait`);
       await banner.getByRole('button', { name: 'More review actions' }).click();
-      await page.getByRole('menuitem', { name: 'Send 1 & finish' }).click();
+      await page.getByRole('menuitem', { name: 'End review' }).click();
+      const ask = page.getByRole('alertdialog', { name: 'Send your comment before ending?' });
+      // Its three buttons fit the window.
+      const box = (await ask.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(640);
+      await ask.getByRole('button', { name: 'Send and end' }).click();
       const waitRes = await waitPromise;
       expect(((await waitRes.json()) as { status: string }).status).toBe('done');
       await expect(page.getByTestId('review-banner')).toHaveCount(0, { timeout: 8_000 });
@@ -477,7 +483,7 @@ test.describe('Review band and window chrome', () => {
         },
       });
       expect(ask.status()).toBe(201);
-      await expect(banner.getByRole('button', { name: /awaiting your reply/ })).toBeVisible({
+      await expect(banner.getByRole('button', { name: 'Go to question' })).toBeVisible({
         timeout: 10_000,
       });
 
@@ -509,7 +515,7 @@ test.describe('Review band and window chrome', () => {
         timeout: 5_000,
       });
       await expect(page.getByTestId('load-error')).toHaveCount(0);
-      await expect(banner.getByRole('button', { name: /awaiting your reply/ })).toBeVisible();
+      await expect(banner.getByRole('button', { name: 'Go to question' })).toBeVisible();
 
       await page.keyboard.press(withMod('.'));
       const exit = strip(page).locator('[data-focus-chip]');
@@ -685,7 +691,7 @@ test.describe('Menus, Escape and copy', () => {
     request,
     baseURL,
   }) => {
-    await page.setViewportSize({ width: 760, height: 800 });
+    await page.setViewportSize({ width: 640, height: 800 });
     writeFileSync(FIXTURE, COMMENTED_DOC);
     const sessionId = await createUserSession(request, baseURL!, FIXTURE);
     try {

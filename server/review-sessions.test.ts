@@ -2304,6 +2304,11 @@ describe('sending a deck', () => {
       decided: 1,
       skipped: 0,
     });
+    expect(session.lastGiven).toEqual({
+      what: 'decisions',
+      count: 1,
+      at: '2026-11-20T10:00:00.000Z',
+    });
     expect(session.sentCommentIds).toEqual(['c1']);
     expect(session.sentReplyIds).toEqual(['r1~abc']);
     expect(persisted).toHaveLength(1);
@@ -2394,6 +2399,156 @@ describe('a deferred silence close whose precondition no longer holds', () => {
     const { askId } = r.commit([q], 'focus');
     expect(store.getSession(s.id)?.status).toBe('aborted');
     expect(store.getSettledAsk(s.id, askId)).toEqual({ status: 'no_reply', reason: 'cancelled' });
+  });
+});
+
+describe('whose turn a review is on', () => {
+  let store: ReviewSessionStore;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    store = new ReviewSessionStore();
+  });
+
+  afterEach(() => {
+    store.dispose();
+    vi.useRealTimers();
+  });
+
+  const NOW = '2026-11-25T12:00:00.000Z';
+  const open = (origin: 'user' | 'agent') =>
+    store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false, origin }).id;
+  const turn = (id: string) => {
+    const { agentWaiting, lastGiven, agentPosted } = store.getSession(id)!;
+    return { agentWaiting, lastGiven, agentPosted };
+  };
+
+  it('a review the agent asked for: the agent has what was sent until it comes back', () => {
+    const id = open('user');
+    expect(turn(id)).toMatchObject({ agentWaiting: true, lastGiven: undefined });
+    store.beginWaitPark(id);
+    void store.waitForSession(id);
+    store.sendBatch(id, 'prompt', ['c1', 'c2']);
+    store.endWaitPark(id);
+    const given = { what: 'comments', count: 2, at: NOW };
+    expect(turn(id)).toMatchObject({ agentWaiting: false, lastGiven: given });
+
+    // Silence is not a return.
+    store.startSweep(1_000);
+    store.heartbeat(id);
+    vi.advanceTimersByTime(65_000);
+    expect(store.getSession(id)?.waitingForAgent).toBe(false);
+    expect(turn(id).agentWaiting).toBe(false);
+
+    void store.waitForSession(id);
+    expect(turn(id)).toMatchObject({ agentWaiting: true, lastGiven: given });
+  });
+
+  it('what is queued for a busy agent counts as given, and keeps the turn with it', async () => {
+    const id = open('user');
+    store.beginWaitPark(id);
+    void store.waitForSession(id);
+    store.sendBatch(id, 'prompt', ['c1']);
+    store.endWaitPark(id);
+    vi.advanceTimersByTime(60_000);
+    store.queueBatch(id, ['c2', 'c3'], new Map([['/tmp/a.md', 3]]));
+    const later = { what: 'comments', count: 2, at: '2026-11-25T12:01:00.000Z' };
+    expect(turn(id)).toMatchObject({ agentWaiting: false, lastGiven: later });
+    // Coming back only hands it over.
+    expect((await store.waitForSession(id)).status).toBe('batch');
+    expect(turn(id)).toMatchObject({ agentWaiting: false, lastGiven: later });
+  });
+
+  it('a review the agent opened: it waits once it has posted and stopped', () => {
+    const id = open('agent');
+    void store.waitForSessionDone(id);
+    expect(turn(id).agentWaiting).toBe(false);
+    store.recordAgentComments(id, 3);
+    store.recordAgentPosted(id, { comments: 2, replies: 1 });
+    expect(turn(id)).toMatchObject({
+      agentWaiting: false,
+      agentPosted: { comments: 2, replies: 1 },
+    });
+    void store.waitForSessionDone(id);
+    expect(turn(id).agentWaiting).toBe(true);
+    store.recordAgentComments(id, 1);
+    store.recordAgentPosted(id, { comments: 1, replies: 0 });
+    expect(turn(id)).toMatchObject({
+      agentWaiting: false,
+      agentPosted: { comments: 3, replies: 1 },
+    });
+  });
+
+  it('answers count as given by the reader, and not when the agent settled its own question', () => {
+    const id = open('agent');
+    // A question is a comment too, and is counted before it is asked.
+    store.recordAgentComments(id, 2);
+    const ask = (commentId: string) => {
+      const { askId, waiter } = store.addAsk(id, [
+        { commentId, filePath: '/tmp/a.md', anchor: 'x', text: 'q?' },
+      ]);
+      void waiter;
+      return askId;
+    };
+    const own = ask('own');
+    store.resolveReplies(id, own, [{ commentId: 'own', text: 'found it' }], [], 'agent');
+    expect(turn(id).lastGiven).toBeUndefined();
+    store.resolveReplies(id, ask('theirs'), [{ commentId: 'theirs', text: 'yes' }]);
+    expect(turn(id).lastGiven).toEqual({ what: 'answers', count: 1, at: NOW });
+  });
+
+  it('an agent off with an answer is not waiting, though its last wait came before', () => {
+    // A review it asked for: the first poll ran out with nothing sent, so
+    // nothing counts as out with it when it asks.
+    const asked = open('user');
+    void store.waitForSession(asked);
+    store.recordAgentComments(asked, 1);
+    const question = store.addAsk(asked, [
+      { commentId: 'q', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' },
+    ]);
+    store.resolveReplies(asked, question.askId, [{ commentId: 'q', text: 'yes' }]);
+    expect(turn(asked)).toMatchObject({ agentWaiting: false, lastGiven: { what: 'answers' } });
+    void store.waitForSession(asked);
+    expect(turn(asked).agentWaiting).toBe(true);
+    // The answer was not a round of work handed back.
+    expect(store.getSession(asked)?.agentRounds).toBe(0);
+
+    // One it opened, waiting while its question is still open.
+    const own = open('agent');
+    store.recordAgentComments(own, 1);
+    const other = store.addAsk(own, [
+      { commentId: 'q2', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' },
+    ]);
+    void store.waitForSessionDone(own);
+    store.resolveReplies(own, other.askId, [{ commentId: 'q2', text: 'yes' }]);
+    expect(turn(own).agentWaiting).toBe(false);
+    void store.waitForSessionDone(own);
+    expect(turn(own).agentWaiting).toBe(true);
+  });
+
+  it('survives a restart', () => {
+    const asked = open('user');
+    store.beginWaitPark(asked);
+    void store.waitForSession(asked);
+    store.sendBatch(asked, 'prompt', ['c1']);
+    const own = open('agent');
+    store.recordAgentPosted(own, { comments: 4, replies: 0 });
+    const answered = open('user');
+    store.recordAgentComments(answered, 1);
+    const { askId } = store.addAsk(answered, [
+      { commentId: 'q', filePath: '/tmp/a.md', anchor: 'x', text: 'q?' },
+    ]);
+    store.resolveReplies(answered, askId, [{ commentId: 'q', text: 'yes' }]);
+    const before = [turn(asked), turn(own), turn(answered)];
+    expect(before[2].agentWaiting).toBe(false);
+
+    const state = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+    const after = new ReviewSessionStore();
+    after.restoreState(state, { now: new Date(), savedAt: Date.now() });
+    store.dispose();
+    store = after;
+    expect([turn(asked), turn(own), turn(answered)]).toEqual(before);
   });
 });
 

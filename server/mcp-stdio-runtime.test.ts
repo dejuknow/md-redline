@@ -1732,6 +1732,23 @@ describe('files the user edited themselves', () => {
     expect(text).not.toContain('no more feedback');
   });
 
+  it('an end that left comments unsent says to leave them alone, edits or not', async () => {
+    const left = await review({ status: 'done', leftUnsent: true });
+    expect(left).toContain('do not take the end of the review as their approval');
+    expect(left).toContain('leave them exactly as they are');
+    expect(left).toContain('Continue with your original plan');
+    expect(left).not.toContain('no more feedback');
+    expect(left).not.toContain('edited the text of');
+    const edited = await review({ status: 'done', leftUnsent: true, editedFiles });
+    expect(edited).toContain('they did not send');
+    expect(edited).toContain('edited the text of `/abs/a.md` directly');
+    // A batch queued before the end is still theirs to address, by its ids.
+    const queued = await review({ status: 'done', leftUnsent: true, prompt: 'PROMPT' });
+    expect(queued).toContain('PROMPT');
+    expect(queued).toContain('Address ONLY the comments listed below');
+    expect(queued).toContain('do not take the end of the review as their approval');
+  });
+
   it.each([
     ['batch', { status: 'batch', prompt: 'PROMPT', commentIds: ['c1'], editedFiles }],
     ['final batch', { status: 'done', prompt: 'PROMPT', editedFiles }],

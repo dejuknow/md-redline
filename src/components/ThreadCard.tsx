@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { MdComment } from '../types';
 import { isDecision } from '../types';
+import type { GivenMark } from '../lib/handed-off';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
 import { CommentCard } from './CommentCard';
 import { DecisionRailCard } from './DecisionRailCard';
@@ -20,8 +21,8 @@ export interface ThreadCardProps {
    * every caller: a comment that is genuinely missing or stale gets that
    * treatment instead, since it is the more actionable of the two. */
   anchorHidden?: boolean;
-  /** Whether this comment has already been sent to the reviewing agent. */
-  sent?: boolean;
+  /** How it went to an agent as it stands, if it did. See CommentCard's `given`. */
+  given?: GivenMark;
   /** Whether an agent has replied to it. See CommentCard's `answered`. */
   answered?: boolean;
   /** Optional externally-managed editor state. When omitted, ThreadCard manages editor state internally. */
@@ -71,7 +72,7 @@ export function ThreadCard({
   divRef,
   anchorMissing,
   anchorHidden,
-  sent,
+  given,
   answered,
   editor: externalEditor,
   onRequestCommentEdit: externalRequestCommentEdit,
@@ -162,7 +163,7 @@ export function ThreadCard({
           isActive={active}
           anchorMissing={anchorMissing}
           anchorHidden={anchorHidden}
-          sent={sent}
+          given={given}
           answered={answered}
           onActivate={onSelect}
           onResolve={onResolve}

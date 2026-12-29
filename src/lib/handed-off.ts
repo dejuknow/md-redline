@@ -19,6 +19,8 @@ export interface HandedOffRecord {
   comments: Record<string, string>;
   /** The reader's replies given, by `replyKey`. */
   replies: string[];
+  /** The comments whose last way out was a review's Send, not a copy, by id. */
+  sent?: string[];
   /** The reader's edits to the text that no agent has been told of. */
   edit?: ReaderEdit;
   /**
@@ -57,7 +59,12 @@ export interface Given {
   edit?: ReaderEdit;
   /** Every comment in the file, when `comments` is not all there is. */
   inFile?: readonly MdComment[];
+  /** A review sent them, rather than Hand off copying them. */
+  byReview?: boolean;
 }
+
+/** How a card says its comment has gone out. */
+export type GivenMark = 'sent' | 'handed-off';
 
 /** In place of a hash: given, then resolved, then reopened, so it is new again. */
 const REOPENED = '';
@@ -96,6 +103,36 @@ export function isGiven(record: HandedOffRecord | undefined, c: MdComment): bool
   const reply = lastReaderReply(c);
   if (reply !== null && !record.replies.includes(reply)) return false;
   return c.agentInitiated ? reply !== null : record.comments[c.id] === textHash(c);
+}
+
+/** The mark for a comment an agent has as it stands; null for one it does not have. */
+export function givenMark(record: HandedOffRecord | undefined, c: MdComment): GivenMark | null {
+  if (!isGiven(record, c)) return null;
+  return record?.sent?.includes(c.id) ? 'sent' : 'handed-off';
+}
+
+/**
+ * What each comment's card says went out. Open reviews know first
+ * (`sentInReview`), and the record keeps it once they end. While a review that
+ * can send this file's comments is open (`onOffer`), what went out before it is
+ * offered again, so only its own sends count.
+ */
+export function givenMarks(
+  comments: readonly MdComment[],
+  record: HandedOffRecord | undefined,
+  sentInReview: ReadonlySet<string>,
+  onOffer: boolean,
+): Map<string, GivenMark> {
+  const marks = new Map<string, GivenMark>();
+  for (const c of comments) {
+    const mark = sentInReview.has(c.id)
+      ? 'sent'
+      : onOffer && !c.agentInitiated
+        ? null
+        : givenMark(record, c);
+    if (mark) marks.set(c.id, mark);
+  }
+  return marks;
 }
 
 /**
@@ -155,7 +192,7 @@ function capped(keys: readonly string[], keep: ReadonlySet<string>): string[] {
 /** `record` after comments, edits or both went to an agent at `at`. */
 export function recordGiven(
   record: HandedOffRecord | undefined,
-  { comments, edit, inFile = comments }: Omit<Given, 'path'>,
+  { comments, edit, inFile = comments, byReview = false }: Omit<Given, 'path'>,
   at: number,
 ): HandedOffRecord {
   const base = withEditTold(record ?? { comments: {}, replies: [] }, edit?.after);
@@ -167,10 +204,16 @@ export function recordGiven(
     if (!c.agentInitiated) ids[c.id] = textHash(c);
   }
   const replies = new Set([...base.replies, ...comments.flatMap((c) => lastReaderReply(c) ?? [])]);
+  const sent = new Set(base.sent);
+  for (const c of comments) {
+    sent.delete(c.id);
+    if (byReview) sent.add(c.id);
+  }
   const present = new Set(inFile.flatMap((c) => [c.id, lastReaderReply(c) ?? c.id]));
   return {
     ...base,
     at,
+    ...(sent.size > 0 || base.sent ? { sent: capped([...sent], present) } : {}),
     comments: Object.fromEntries(capped(Object.keys(ids), present).map((id) => [id, ids[id]])),
     replies: capped([...replies], present),
     // It covers whatever a review told before it, which the page may hear of only now.
@@ -234,12 +277,17 @@ const isStringMap = (v: unknown): v is Record<string, string> =>
   !Array.isArray(v) &&
   Object.values(v).every((x) => typeof x === 'string');
 
+const isStringList = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.every((x) => typeof x === 'string');
+
 /** A stored record, or undefined for one this version cannot read. */
 export function parseRecord(value: unknown): HandedOffRecord | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { at, comments, replies, edit, told, heard, again } = value as Record<string, unknown>;
-  if (!isStringMap(comments)) return undefined;
-  if (!Array.isArray(replies) || !replies.every((r) => typeof r === 'string')) return undefined;
+  const { at, comments, replies, sent, edit, told, heard, again } = value as Record<
+    string,
+    unknown
+  >;
+  if (!isStringMap(comments) || !isStringList(replies)) return undefined;
   const e = edit as Partial<ReaderEdit> | null | undefined;
   const readable =
     typeof e?.after === 'string' && (e.before === null || typeof e.before === 'string');
@@ -247,6 +295,7 @@ export function parseRecord(value: unknown): HandedOffRecord | undefined {
     comments,
     replies,
     ...(typeof at === 'number' ? { at } : {}),
+    ...(isStringList(sent) ? { sent } : {}),
     ...(readable ? { edit: { before: e.before ?? null, after: e.after! } } : {}),
     ...(typeof told === 'string' ? { told } : {}),
     ...(typeof heard === 'number' ? { heard } : {}),

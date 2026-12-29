@@ -39,7 +39,7 @@ interface WithEditedFiles {
 
 export type WaitResult =
   | ({ status: 'batch'; prompt: string; commentIds: string[] } & WithEditedFiles)
-  | ({ status: 'done'; prompt?: string } & WithEditedFiles)
+  | ({ status: 'done'; prompt?: string; leftUnsent?: true } & WithEditedFiles)
   | ({ status: 'aborted'; reason: string } & WithEditedFiles)
   | { status: 'pending' };
 
@@ -226,7 +226,7 @@ export type WaitForReviewResult =
   | ({ status: 'done' } & WithEditedFiles)
   | { status: 'pending' }
   /**
-   * The session ended without the user explicitly clicking Done — they
+   * The session ended without the user explicitly clicking End review — they
    * cancelled, the browser disconnected, the agent timed out (agent_silent),
    * or the agent invoked /finish from the legacy user-batch flow. The agent
    * should treat this as "no engagement" rather than "user finished".

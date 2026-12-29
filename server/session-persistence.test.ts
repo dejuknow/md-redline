@@ -288,6 +288,41 @@ describe('loadPersistedState', () => {
     expect(await loadPersistedState(path, now)).toBeNull();
   });
 
+  it('reads back what the reader and the agent last gave, and rejects a malformed one', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = new Date();
+    const load = async (session: PersistedSession) => {
+      const file = join(testDir, 'given.json');
+      await writeRawFile(file, {
+        version: 1,
+        savedAt: now.getTime(),
+        sessions: [session],
+        pendingAsks: [],
+        settledAsks: [],
+      });
+      return (await loadPersistedState(file, now))?.state.sessions[0] ?? null;
+    };
+    const at = '2026-11-20T10:00:00.000Z';
+    const whole = {
+      lastGiven: { what: 'comments' as const, count: 2, at },
+      agentPosted: { comments: 1, replies: 0 },
+    };
+    expect(await load(makeSession(whole))).toMatchObject(whole);
+    const left = { status: 'done' as const, leftUnsent: true as const };
+    expect((await load(makeTerminalSession({ terminalResult: left })))?.terminalResult).toEqual(
+      left,
+    );
+
+    for (const bad of [
+      { lastGiven: { what: 'cake', count: 2, at } },
+      { lastGiven: { what: 'comments', count: '2', at } },
+      { agentPosted: 3 },
+    ])
+      expect(await load(makeSession(bad as never))).toBeNull();
+    const oddly = { status: 'done', leftUnsent: 'yes' } as never;
+    expect(await load(makeTerminalSession({ terminalResult: oddly }))).toBeNull();
+  });
+
   it('rejects a malformed lastDeck or carried comments list', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const now = new Date();

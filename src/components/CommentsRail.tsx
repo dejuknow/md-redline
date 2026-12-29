@@ -3,6 +3,7 @@ import type { MdComment } from '../types';
 import type { MarginLayout } from '../hooks/useMarginLayout';
 import type { RailDensity } from '../hooks/usePaneLayout';
 import type { SidebarCommentEditorState } from '../lib/comment-editor-state';
+import type { GivenMark } from '../lib/handed-off';
 import { GAP, RAIL, PAD_R } from '../lib/page-geometry';
 import type { DraftView } from '../hooks/useDraftSession';
 import { ThreadOrDecisionCard } from './ThreadCard';
@@ -27,7 +28,8 @@ interface CommentsRailProps {
    * dropped (see the `placed` gate in AnchoredCards below). Distinct from
    * `missingAnchors`, which reads the file's own text rather than the DOM. */
   unpaintedAnchors: ReadonlySet<string>;
-  sentCommentIds: string[];
+  /** How each comment that went to an agent got there. */
+  givenMarks: ReadonlyMap<string, GivenMark>;
   answeredCommentIds?: ReadonlySet<string>;
   onActivate: (id: string) => void;
   onReply: (commentId: string, text: string) => void;
@@ -176,7 +178,7 @@ export function CommentsRail(props: CommentsRailProps) {
               requestedEditor={props.requestedEditor}
               requestedFocus={props.requestedFocus}
               onFocusHandled={props.onFocusHandled}
-              sentCommentIds={props.sentCommentIds}
+              givenMarks={props.givenMarks}
               answeredCommentIds={props.answeredCommentIds}
               selectionText={props.selectionText}
               selectionOffset={props.selectionOffset}
@@ -224,7 +226,7 @@ function AnchoredCards({
   activeCommentId,
   missingAnchors,
   unpaintedAnchors,
-  sentCommentIds,
+  givenMarks,
   answeredCommentIds,
   onActivate,
   onReply,
@@ -430,7 +432,7 @@ function AnchoredCards({
               unreadReplyIds={unreadReplyIds}
               anchorMissing={anchorMissingValue}
               anchorHidden={anchorHiddenValue}
-              sent={sentCommentIds.includes(comment.id)}
+              given={givenMarks.get(comment.id)}
               answered={answeredCommentIds?.has(comment.id) ?? false}
               onReanchorToSelection={onReanchorToSelection}
               onSelect={onActivate}

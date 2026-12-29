@@ -92,9 +92,9 @@ export function useHandoff({
   holdHandedOff,
   diskTextOf,
 }: UseHandoffParams) {
-  /** Waits for the files' writes, and names those that failed. */
+  /** Waits for the files' writes, for at most `atMostMs`, and names those that did not land. */
   const settleSaves = useCallback(
-    async (filePaths: string[]): Promise<string[]> => {
+    async (filePaths: string[], atMostMs?: number): Promise<string[]> => {
       // Saves are local and usually land in milliseconds, so wait rather than
       // make the reviewer click again. Hand off starts its clipboard write
       // before this wait, since Safari refuses one that begins after it (#226).
@@ -102,10 +102,29 @@ export function useHandoff({
       // queued; sent now, they are part of what the agent reads.
       flushPendingEdits?.();
       // Only these files' writes: another tab's stalled save is no reason to wait.
-      if (filePaths.some((path) => getSaveState(path) === 'saving')) await whenSaved(filePaths);
+      let gaveUp = false;
+      if (filePaths.some((path) => getSaveState(path) === 'saving')) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await (atMostMs === undefined
+          ? whenSaved(filePaths)
+          : Promise.race([
+              whenSaved(filePaths),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  gaveUp = true;
+                  resolve();
+                }, atMostMs);
+              }),
+            ]));
+        clearTimeout(timer);
+      }
       // Only a failure refuses. A write queued after the wait began is an edit
-      // made after the click, not part of what is being handed off.
-      return filePaths.filter((path) => getSaveState(path) === 'failed');
+      // made after the click, not part of what is being handed off. One still
+      // out when the wait ran out is.
+      return filePaths.filter((path) => {
+        const state = getSaveState(path);
+        return state === 'failed' || (gaveUp && state === 'saving');
+      });
     },
     [flushPendingEdits, getSaveState, whenSaved],
   );
@@ -177,16 +196,17 @@ export function useHandoff({
   );
 
   /**
-   * The banner's sends and finishes, run at the click: read the session files'
+   * The review row's sends and ends, run at the click: read the session files'
    * text now (the active tab may change while the request is out) and wait for
-   * their saves. A file that failed is named rather than refused here: a Send
-   * says so and stops, and an end asks the reader first. Only the session's
-   * files are recorded, never the active tab as such.
+   * their saves, for at most `atMostMs` when given. A file that did not save is
+   * named rather than refused here: a Send says so and stops, and an end asks
+   * the reader first. Only the session's files are recorded, never the active
+   * tab as such.
    */
   const prepareSend = useCallback(
-    async (filePaths: string[]): Promise<PreparedSend> => {
+    async (filePaths: string[], atMostMs?: number): Promise<PreparedSend> => {
       const atClick = contentsOf(filePaths);
-      const failed = new Set(await settleSaves(filePaths));
+      const failed = new Set(await settleSaves(filePaths, atMostMs));
       const readable = filePaths.map((path) => ({
         path,
         comments: commentsIn(failed.has(path) ? diskTextOf?.(path) : atClick.get(path)),
@@ -202,6 +222,7 @@ export function useHandoff({
               path,
               comments: comments.filter((c) => sent.has(c.id)),
               inFile: comments,
+              byReview: true,
             }))
             .filter(({ comments }) => comments.length > 0);
           if (queued) holdHandedOff?.(given.flatMap(({ comments }) => comments));

@@ -92,7 +92,10 @@ function isReviewResult(value: unknown): boolean {
   if (value.status === 'batch')
     return typeof value.prompt === 'string' && isStringArray(value.commentIds);
   if (value.status === 'done')
-    return value.prompt === undefined || typeof value.prompt === 'string';
+    return (
+      (value.prompt === undefined || typeof value.prompt === 'string') &&
+      (value.leftUnsent === undefined || value.leftUnsent === true)
+    );
   if (value.status === 'aborted') return typeof value.reason === 'string';
   return false;
 }
@@ -113,6 +116,7 @@ function isQueuedBatch(value: unknown): boolean {
 
 const ORIGINS = new Set(['user', 'agent']);
 const STATUSES = new Set(['open', 'done', 'aborted']);
+const GIVEN_KINDS = new Set(['comments', 'decisions', 'answers']);
 
 /**
  * Enough of PersistedSession's shape to guarantee restoreState can't throw
@@ -198,7 +202,19 @@ function isPersistedSession(value: unknown): boolean {
     isNullableString(value.terminalAt) &&
     isReviewResult(value.terminalResult) &&
     isQueuedBatch(value.queuedBatch) &&
-    (value.lastDeck === undefined || isLastDeck(value.lastDeck))
+    (value.lastDeck === undefined || isLastDeck(value.lastDeck)) &&
+    (value.lastGiven === undefined || isLastGiven(value.lastGiven)) &&
+    (value.agentPosted === undefined || isRecord(value.agentPosted))
+  );
+}
+
+function isLastGiven(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.what === 'string' &&
+    GIVEN_KINDS.has(value.what) &&
+    typeof value.count === 'number' &&
+    typeof value.at === 'string'
   );
 }
 

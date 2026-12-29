@@ -128,11 +128,11 @@ const T = {
   // unmounted form, not on the button.
   SUBMIT_RIPPLE_DWELL: 440,
 
-  // Cursor glide to "Send & finish".
+  // Cursor glide to "Send 2 comments".
   CURSOR_TO_SEND: 340,
   PRE_SEND_CLICK: 120,
 
-  // After clicking Send & finish, before the clip ends (and xfades to
+  // After clicking Send 2 comments, before the clip ends (and xfades to
   // CLI). Must be >= 1.3s so the click is clearly visible pre-xfade.
   POST_SEND_HOLD: 1800,
 
@@ -155,7 +155,7 @@ const T = {
   // minus two 0.5s crossfades.
   // -------------------------------------------------------------------------
 
-  // Dwell on the "Agent is reviewing" banner + spinner + empty sidebar before
+  // Dwell on the "Reviewing" row + empty sidebar before
   // any comments arrive. Shorter than MDR_INITIAL_DWELL: the empty state is
   // the setup beat, not the ta-da.
   REVIEW_INITIAL_DWELL: 1500,
@@ -787,8 +787,8 @@ test.describe.serial('Demo recording', () => {
     await addCommentAnimated(page, 'valid 1 hour', 'Is this too short? Other suggestions?');
     await page.waitForTimeout(T.POST_COMMENT_HOLD);
 
-    // Click "Send 2 & finish" (the button label includes the unsent count)
-    const sendBtn = banner.getByRole('button', { name: 'Send 2 & finish' });
+    // Click "Send 2 comments" (the button label includes the unsent count)
+    const sendBtn = banner.getByRole('button', { name: 'Send 2 comments' });
     const sendBox = await sendBtn.boundingBox();
     if (sendBox) {
       await slowMove(
@@ -973,7 +973,7 @@ test.describe.serial('Demo recording', () => {
 
     const capture06 = startScreenCapture(page, 'clip-06');
 
-    // Setup beat: "Agent is reviewing" banner with spinner, empty sidebar.
+    // Setup beat: the "Reviewing" row, empty sidebar.
     await page.waitForTimeout(T.REVIEW_INITIAL_DWELL);
 
     // Agent comments arrive in staggered batches via SSE.

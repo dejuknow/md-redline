@@ -382,7 +382,7 @@ describe('buildAddressCommentsPrompt — mdr_ask hint', () => {
     expect(prompt).toContain('"sess-123"');
   });
 
-  // A clipboard handoff has no session, and Send & finish closes the one it
+  // A clipboard handoff has no session, and Send and end closes the one it
   // had, so an agent told to pass "the sessionId from this review" has
   // nothing it could pass.
   it('leaves mdr_ask out when there is no live session to ask in', () => {
