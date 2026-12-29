@@ -145,7 +145,7 @@ For "what do I need to decide here?" rather than a line-by-line review, turn on 
 
 - Each card has a question, why it matters, two to four options, and often a suggestion along with what would make that suggestion the wrong call.
 - Pick an option, **Write my own answer** when none of them fit, or **Ask before deciding** to get the agent's answer first. **Decide later** (the button beside Prev until you answer, when it turns into **Next**) moves a card to the end, and picking your answer again takes it back.
-- Nothing reaches the agent until you send. **Review and send** shows a summary of your answers, and **Send N decisions** delivers them. Answers you pick sit in the file as drafts until then.
+- Nothing reaches the agent until you send. **Review and send** shows a summary of your answers, and **Send N decisions** there delivers them. Answers you pick sit in the file as drafts until then.
 - After you send, picked options and your own answers turn into resolved threads in the file, and an Ask before deciding stays open so the agent can answer it on the same thread. Once it has, the thread is marked **Your call** and offers the card's options under **Decide now**: one click sends your pick.
 - Cards you left unanswered stay in the file for later. The **Critique** button picks them back up (it shows how many), as does **Resume critique** on any one of them. It only asks your agent for a new critique when the file has none waiting.
 - If the review ended before you sent (the agent stopped waiting, say), a resumed deck offers **Copy N decisions for an agent** instead of sending: paste it to any agent and it applies your answers by editing the file.
@@ -156,8 +156,8 @@ The setting is off by default. Turning it off stops new critiques (the button, t
 
 1. Open a markdown file (`.md` or `.markdown`) with `mdr /path/to/spec.md`.
 2. Highlight text and leave inline comments.
-3. Click **Hand off** to copy instructions for the file (its arrow menu adds other open files).
-4. Paste them into your AI agent.
+3. Click **Hand off** to copy instructions for the file (its arrow menu adds other open files). The number on it counts the comments you haven't handed off yet, and the copy covers every open one.
+4. Paste them into your AI agent. If you edited the text yourself, the instructions say so, and with no new comments **Hand off** copies a short note about your edits.
 5. The agent edits the file and replies on each comment. With resolve mode on (the default), it marks the comments it acted on as resolved; with resolve mode off, it removes their markers. Comments that only needed an answer stay open with the reply.
 6. Review the result in diff view.
 

@@ -3,7 +3,28 @@ import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
 import type { CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
-import { mergeReaderEdit, textRevOf, type ReaderEdit } from './reader-edits';
+import {
+  mergeReaderEdit,
+  textKeyOf,
+  type ReaderEdit,
+  type ToldEdit,
+} from '../src/lib/reader-edits';
+
+/**
+ * The sent lists once `queue` is dropped undelivered. They list a batch from the
+ * moment it is queued, so the browser stops offering it.
+ */
+function sentWithoutQueue(
+  sent: { sentCommentIds: string[]; sentReplyIds?: string[] },
+  queue: { commentIds: string[]; replyIds?: string[] } | null,
+): { sentCommentIds: string[]; sentReplyIds: string[] } {
+  const comments = new Set(queue?.commentIds);
+  const replies = new Set(queue?.replyIds);
+  return {
+    sentCommentIds: sent.sentCommentIds.filter((id) => !comments.has(id)),
+    sentReplyIds: (sent.sentReplyIds ?? []).filter((id) => !replies.has(id)),
+  };
+}
 
 /** Whether two paths name one file on disk, just written under one of them. */
 function isSameFile(a: string, b: string): boolean {
@@ -357,6 +378,12 @@ export interface ReviewSession {
   hasQueuedBatch: boolean;
   /** The last deck this session sent; absent until one is. */
   lastDeck?: LastDeck;
+  /**
+   * What the agent was last told of the reader's edits to each file, by path;
+   * absent until it is. The page clears its own record of those edits by it
+   * (src/lib/handed-off.ts).
+   */
+  toldEdits?: Record<string, ToldEdit>;
 }
 
 /**
@@ -374,7 +401,10 @@ export type SessionTerminalReason =
   | null;
 
 // hasQueuedBatch is derived from queuedBatch in toPublic, never stored.
-interface InternalSession extends Omit<ReviewSession, 'lastAgentActivityAt' | 'hasQueuedBatch'> {
+interface InternalSession extends Omit<
+  ReviewSession,
+  'lastAgentActivityAt' | 'hasQueuedBatch' | 'toldEdits'
+> {
   /**
    * Question markers whose ask restoreState closed as file_untrusted (#273).
    * Their files could not be written then, so the expectsReply flag can still
@@ -403,6 +433,8 @@ interface InternalSession extends Omit<ReviewSession, 'lastAgentActivityAt' | 'h
    * answered ask has told the agent about yet. See recordReaderEdit.
    */
   readerEdits: Map<string, ReaderEdit>;
+  /** See ReviewSession.toldEdits. Not saved: the page has read it long before a restart. */
+  toldEdits: Map<string, ToldEdit>;
   resolver: (result: ReviewResult) => void;
   waiter: Promise<ReviewResult>;
   /**
@@ -427,7 +459,11 @@ interface InternalSession extends Omit<ReviewSession, 'lastAgentActivityAt' | 'h
    * rebuild a single prompt from the union — concatenating prebuilt prompts
    * duplicates the system instructions and confuses the agent.
    */
-  queuedBatch: { commentIds: string[]; commentCountsByPath: Map<string, number> } | null;
+  queuedBatch: {
+    commentIds: string[];
+    replyIds: string[];
+    commentCountsByPath: Map<string, number>;
+  } | null;
   /**
    * Total number of comments posted by the agent to this session.
    * Used by gcSilentAgentSessions to distinguish sessions where the agent has
@@ -530,7 +566,12 @@ export interface PersistedSession {
   terminalReason: SessionTerminalReason;
   terminalAt: string | null;
   terminalResult: ReviewResult | null;
-  queuedBatch: { commentIds: string[]; commentCountsByPath: [string, number][] } | null;
+  queuedBatch: {
+    commentIds: string[];
+    /** Optional: files written before it have none. */
+    replyIds?: string[];
+    commentCountsByPath: [string, number][];
+  } | null;
   /**
    * Downtime credit the silent-agent clock already carries from earlier
    * restarts. Saved so a second crash adds to it instead of dropping it,
@@ -691,6 +732,7 @@ export class ReviewSessionStore {
       agentPostSeqAtRound: 0,
       closedQuestions: [],
       readerEdits: new Map(),
+      toldEdits: new Map(),
     };
 
     this.sessions.set(id, session);
@@ -800,8 +842,8 @@ export class ReviewSessionStore {
       return path === undefined ? [] : [{ s, path }];
     });
     if (covering.length === 0) return;
-    const previousRev = previous === null ? null : textRevOf(previous);
-    const nextRev = textRevOf(next);
+    const previousRev = previous === null ? null : textKeyOf(previous);
+    const nextRev = textKeyOf(next);
     if (previousRev === nextRev) return;
     for (const { s, path } of covering) {
       const merged = mergeReaderEdit(s.readerEdits.get(path), previousRev, nextRev);
@@ -821,8 +863,37 @@ export class ReviewSessionStore {
     const s = this.sessions.get(sessionId);
     if (!s) return result;
     const named = { ...result, ...this.editedFilesField(s) };
+    // A released ask is one the agent stopped waiting on: nobody hears it.
+    if (result.status !== 'no_reply' || result.reason !== 'released') this.noteEditsTold(s);
     if (result.status !== 'no_reply') s.readerEdits.clear();
     return named;
+  }
+
+  /** When edits were last told of, in any session; see noteEditsTold. */
+  private lastToldAt = 0;
+
+  /**
+   * Each time gets a later `at` than the one before it, so the page can tell a
+   * second telling of the same text from the first, and one it has taken from
+   * one it has not.
+   */
+  private noteEditsTold(s: InternalSession): void {
+    if (s.readerEdits.size === 0) return;
+    this.lastToldAt = Math.max(Date.now(), this.lastToldAt + 1);
+    for (const [path, { after }] of s.readerEdits) {
+      s.toldEdits.set(path, { text: after, at: this.lastToldAt });
+    }
+  }
+
+  /**
+   * The session is ending, and its result names the reader's edits. A review
+   * the agent opened may have nobody to hear it: `mdr_comment` alone never
+   * waits. Its edits then stay with the page, for Hand off to offer. An agent
+   * that did wait may be gone by now, which nothing here can see: like comments
+   * sent to it, its edits count as told, and Hand off can copy them again.
+   */
+  private noteEditsToldAtEnd(s: InternalSession): void {
+    if (s.origin === 'user' || s.doneWaiter) this.noteEditsTold(s);
   }
 
   /** Files whose text the reader changed and the agent has not heard of, in the session's order. */
@@ -888,6 +959,7 @@ export class ReviewSessionStore {
         commentIds: queued.commentIds,
         ...this.editedFilesField(s),
       });
+      this.noteEditsTold(s);
       s.readerEdits.clear();
       // Create a fresh waiter for the next poll cycle.
       let resolver!: (result: ReviewResult) => void;
@@ -998,6 +1070,7 @@ export class ReviewSessionStore {
     const result: ReviewResult = { status: 'done' };
     s.terminalResult = result;
     s.resolver(result);
+    this.noteEditsToldAtEnd(s);
     // Remember the id and the precise reason past terminal retention so a
     // late mdr_wait poll still gets the right status after the session is
     // GC'd.
@@ -1091,6 +1164,7 @@ export class ReviewSessionStore {
     // Resolve the current waiter
     s.resolver({ status: 'batch', prompt, commentIds, ...this.editedFilesField(s) });
     // Told once: the next batch names only what the reader edits after this.
+    this.noteEditsTold(s);
     s.readerEdits.clear();
 
     // Create a NEW waiter for the next batch/finish
@@ -1136,11 +1210,13 @@ export class ReviewSessionStore {
       }
       s.queuedBatch = {
         commentIds: mergedIds,
+        replyIds: Array.from(new Set([...s.queuedBatch.replyIds, ...replyIds])),
         commentCountsByPath: mergedCounts,
       };
     } else {
       s.queuedBatch = {
         commentIds: [...commentIds],
+        replyIds: [...replyIds],
         commentCountsByPath: new Map(commentCountsByPath),
       };
     }
@@ -1265,6 +1341,7 @@ export class ReviewSessionStore {
     };
     s.terminalResult = result;
     s.resolver(result);
+    this.noteEditsToldAtEnd(s);
     // Unblock any pending mdr_wait. For an agent-origin session, /finish was
     // invoked via the user-batch flow rather than the agent banner's Done
     // button — surface that to the agent so it doesn't claim "the user
@@ -1307,15 +1384,16 @@ export class ReviewSessionStore {
     }
     const askReason = reason === 'user_cancelled' ? 'session_cancelled' : 'browser_disconnected';
     const aborted = this.abortAsks(id, askReason);
-    // Drop any queued batch — it can't be delivered on an aborted session,
-    // and holding the prompt + commentIds in memory until TERMINAL_RETENTION_MS
-    // GC is wasteful.
+    // A queued batch can't be delivered on an aborted session. It was listed as
+    // sent when it was queued, and it never went out.
+    Object.assign(s, sentWithoutQueue(s, s.queuedBatch));
     s.queuedBatch = null;
     s.status = 'aborted';
     s.terminalAt = new Date();
     const result: ReviewResult = { status: 'aborted', reason, ...this.editedFilesField(s) };
     s.terminalResult = result;
     s.resolver(result);
+    this.noteEditsToldAtEnd(s);
     // Unblock any pending mdr_wait with the actual abort reason so the agent
     // doesn't mistake an abort for a user-Done. wasSessionDone tracks the
     // id so a late mdr_wait after GC still resolves (falls back to 'done').
@@ -1635,10 +1713,15 @@ export class ReviewSessionStore {
     return ask?.waiter;
   }
 
+  /**
+   * Hands an ask's answers to its agent. `replyKeys` names the reader's replies
+   * they came from, so the page knows they went out (`sentReplyIds`).
+   */
   resolveReplies(
     sessionId: string,
     askId: string,
     replies: Array<{ commentId: string; text: string }>,
+    replyKeys: string[] = [],
   ): boolean {
     const ask = this.pendingAsks.get(askId);
     if (!ask || ask.sessionId !== sessionId) return false;
@@ -1650,6 +1733,8 @@ export class ReviewSessionStore {
     // Partial replies are accepted — comments without a reply are implicit "no reply".
     ask.resolver({ status: 'reply', replies: ordered, totalQuestions: ask.questions.length });
     this.pendingAsks.delete(askId);
+    const s = this.sessions.get(sessionId);
+    if (s) this.recordSent(s, [], replyKeys);
     this.onChange?.();
     return true;
   }
@@ -2122,6 +2207,7 @@ export class ReviewSessionStore {
         queuedBatch: s.queuedBatch
           ? {
               commentIds: [...s.queuedBatch.commentIds],
+              replyIds: [...s.queuedBatch.replyIds],
               commentCountsByPath: [...s.queuedBatch.commentCountsByPath.entries()],
             }
           : null,
@@ -2229,6 +2315,7 @@ export class ReviewSessionStore {
         if (savedCounts.length === 0 || counts.length > 0) {
           queuedBatch = {
             commentIds: [...persisted.queuedBatch.commentIds],
+            replyIds: [...(persisted.queuedBatch.replyIds ?? [])],
             commentCountsByPath: new Map(counts),
           };
         }
@@ -2279,8 +2366,7 @@ export class ReviewSessionStore {
           ? new Date(persisted.lastAgentActivityAt)
           : null,
         status: persisted.status,
-        sentCommentIds: [...persisted.sentCommentIds],
-        sentReplyIds: [...(persisted.sentReplyIds ?? [])],
+        ...sentWithoutQueue(persisted, queuedBatch ? null : persisted.queuedBatch),
         waitingForAgent: persisted.waitingForAgent,
         // Shifted like lastHeartbeatAt: the agent's 60 seconds to pick up a
         // sent batch cannot run while the server is down, or the banner
@@ -2314,6 +2400,7 @@ export class ReviewSessionStore {
             .filter(([path]) => isPathAllowed(path))
             .map(([path, edit]) => [path, { ...edit }]),
         ),
+        toldEdits: new Map(),
       };
 
       this.sessions.set(session.id, session);
@@ -2427,6 +2514,7 @@ export class ReviewSessionStore {
       agentRounds: s.agentRounds,
       hasQueuedBatch: s.queuedBatch !== null,
       ...(s.lastDeck ? { lastDeck: { ...s.lastDeck } } : {}),
+      ...(s.toldEdits.size > 0 ? { toldEdits: Object.fromEntries(s.toldEdits) } : {}),
     };
   }
 }

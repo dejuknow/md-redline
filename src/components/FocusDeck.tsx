@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -46,6 +47,8 @@ export interface FocusDeckProps {
   initialSummary?: boolean;
   /** Bumped by the parent to jump to the summary of a deck that is already open. */
   summaryRequest?: number;
+  /** Told whether the summary is showing, and so the deck's own Send. */
+  onSummaryChange?: (showing: boolean) => void;
   /** Handed to the shown card, which sets it to the commit of its note. */
   noteCommitRef?: MutableRefObject<(() => void) | null>;
   /** Resumed deck: copies the answers for an agent; how many, or null on failure. */
@@ -124,6 +127,7 @@ export function FocusDeck({
   frozen: frozenOutside = false,
   initialSummary = false,
   summaryRequest = 0,
+  onSummaryChange,
   noteCommitRef,
   onCopy,
   initialCardId,
@@ -171,6 +175,11 @@ export function FocusDeck({
   useEffect(() => {
     if (!summary) setConfirming(false);
   }, [summary]);
+  // Before paint, so the review row's Review and send never shows beside Send.
+  useLayoutEffect(() => {
+    onSummaryChange?.(summary);
+    return () => onSummaryChange?.(false);
+  }, [summary, onSummaryChange]);
   const [sending, setSending] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState<{ n: number; at: string } | null>(null);

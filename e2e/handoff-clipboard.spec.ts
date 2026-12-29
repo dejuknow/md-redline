@@ -55,9 +55,7 @@ test('Hand off copies on the first click while a save is still in flight', async
   await page.getByTestId('handoff-button').click();
   releaseSave();
 
-  await expect(
-    page.getByText('Copied agent instructions for 1 file. Now tracking changes.'),
-  ).toBeVisible();
+  await expect(page.getByText('Copied 2 comments. Now paste into your agent.')).toBeVisible();
   await expect(page.getByText("Couldn't copy to clipboard")).toHaveCount(0);
   await expect
     .poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 5000 })

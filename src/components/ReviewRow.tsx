@@ -147,6 +147,8 @@ interface AgentSessionRowProps {
   onReviewAndSend?: (sessionId: string) => void;
   /** True while this session's deck is the one open in Focus. */
   deckOpen?: boolean;
+  /** True while that deck shows its summary, which has the deck's Send on it. */
+  summaryOpen?: boolean;
   compact: boolean;
   inline: boolean;
   leading?: React.ReactNode;
@@ -199,6 +201,7 @@ export function AgentSessionRow({
   onOpenFocus,
   onReviewAndSend,
   deckOpen,
+  summaryOpen = false,
   compact,
   inline,
   leading,
@@ -253,8 +256,9 @@ export function AgentSessionRow({
 
   // With a deck there is exactly one primary action: Review and send once
   // anything is answered (it is what moves the agent forward), otherwise
-  // opening the deck. Open critique goes while the deck is already open, and
-  // End review stays the quiet way out.
+  // opening the deck. Open critique goes while the deck is already open,
+  // Review and send while the deck shows its summary, whose own Send is then
+  // the one send on screen. End review stays the quiet way out.
   const openCritique: RowAction | undefined =
     deck && !deckOpen
       ? {
@@ -264,7 +268,7 @@ export function AgentSessionRow({
         }
       : undefined;
   const reviewAndSend: RowAction | undefined =
-    deck && deck.answered > 0
+    deck && deck.answered > 0 && !summaryOpen
       ? {
           label: 'Review and send',
           onClick: () => onReviewAndSend?.(session.id),
@@ -343,7 +347,7 @@ export function AgentSessionRow({
         <ConfirmDialog
           open={confirmEndReview}
           title="End review?"
-          message={endReviewMessage(deck.answered, deck.total)}
+          message={endReviewMessage(deck.answered, deck.total, summaryOpen)}
           confirmLabel="End review"
           onConfirm={() => {
             setConfirmEndReview(false);
@@ -359,9 +363,9 @@ export function AgentSessionRow({
 /**
  * What End review does to a deck that has not been sent. /agent-done aborts
  * the pending ask with no_reply, so the agent hears nothing about the
- * answers: the copy points at Review and send rather than promising a report.
+ * answers: the copy points at the send on screen rather than promising a report.
  */
-function endReviewMessage(answered: number, total: number): string {
+function endReviewMessage(answered: number, total: number, summaryOpen: boolean): string {
   if (answered === 0) {
     return `Ending the review closes the agent's ${total} ${total === 1 ? 'decision' : 'decisions'} unanswered.`;
   }
@@ -369,6 +373,6 @@ function endReviewMessage(answered: number, total: number): string {
   const stay = answered === 1 ? 'answer stays' : 'answers stay';
   return (
     `You answered ${answered} of ${total}. Ending the review tells the agent nothing about ${it}; ` +
-    `your ${stay} in the file. Use Review and send to deliver ${it}.`
+    `your ${stay} in the file. Use ${summaryOpen ? 'Send' : 'Review and send'} to deliver ${it}.`
   );
 }

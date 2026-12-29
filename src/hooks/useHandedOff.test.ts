@@ -1,0 +1,311 @@
+// @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react';
+import { useMemo } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { replyKey } from '../lib/answered-comments';
+import { isGiven } from '../lib/handed-off';
+import { textKeyOf } from '../lib/reader-edits';
+import type { MdComment } from '../types';
+import { HANDED_OFF_STORAGE_KEY, useHandedOff, useSentToHandedOff } from './useHandedOff';
+import type { ReviewSession } from './useReviewSession';
+
+const comment = (id: string, over: Partial<MdComment> = {}): MdComment => ({
+  id,
+  anchor: 'x',
+  text: `text of ${id}`,
+  author: 'Dana',
+  timestamp: '2026-01-01T00:00:00.000Z',
+  ...over,
+});
+const stored = () => JSON.parse(localStorage.getItem(HANDED_OFF_STORAGE_KEY) ?? '{}');
+
+beforeEach(() => localStorage.clear());
+afterEach(() => vi.restoreAllMocks());
+
+describe('useHandedOff', () => {
+  it('still knows after a reload', () => {
+    const first = renderHook(() => useHandedOff());
+    act(() => first.result.current.give([{ path: '/a.md', comments: [comment('c1')] }]));
+    first.unmount();
+
+    const { result } = renderHook(() => useHandedOff());
+    expect(isGiven(result.current.records.get('/a.md'), comment('c1'))).toBe(true);
+    expect(result.current.records.get('/b.md')).toBeUndefined();
+  });
+
+  it('starts over from storage it cannot read', () => {
+    localStorage.setItem(HANDED_OFF_STORAGE_KEY, '{"/a.md": {"comments": 4}, "/b.md"');
+    const { result } = renderHook(() => useHandedOff());
+    act(() => result.current.give([{ path: '/a.md', comments: [comment('c1')] }]));
+    expect(Object.keys(stored())).toEqual(['/a.md']);
+  });
+
+  it("agrees with another window, and adds to that window's writes", () => {
+    const here = renderHook(() => useHandedOff());
+    const there = renderHook(() => useHandedOff());
+    act(() => there.result.current.give([{ path: '/a.md', comments: [comment('c1')] }]));
+    // A window's own writes raise no event in it; the browser tells the others.
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: HANDED_OFF_STORAGE_KEY }));
+    });
+    expect(isGiven(here.result.current.read('/a.md'), comment('c1'))).toBe(true);
+
+    // Written before this window has heard: both must survive.
+    act(() => there.result.current.give([{ path: '/a.md', comments: [comment('c2')] }]));
+    act(() => here.result.current.give([{ path: '/a.md', comments: [comment('c3')] }]));
+    expect(Object.keys(stored()['/a.md'].comments)).toEqual(['c1', 'c2', 'c3']);
+  });
+
+  it('goes on in memory when storage refuses a write', () => {
+    const { result } = renderHook(() => useHandedOff());
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    act(() => result.current.give([{ path: '/a.md', comments: [comment('c1')] }]));
+    act(() => result.current.give([{ path: '/a.md', comments: [comment('c2')] }]));
+    const record = result.current.records.get('/a.md');
+    expect(isGiven(record, comment('c1')) && isGiven(record, comment('c2'))).toBe(true);
+  });
+
+  it('leaves its records alone for a save that only touched comments', () => {
+    const { result } = renderHook(() => useHandedOff());
+    const before = result.current.records;
+    const marker = '<!-- @comment{"id":"c1","anchor":"A","text":"t","author":"a"} -->';
+    act(() => result.current.noteWrite('/a.md', 'A plan.', `${marker}A plan.`));
+    expect(result.current.records).toBe(before);
+    act(() => result.current.noteWrite('/a.md', `${marker}A plan.`, `${marker}A better plan.`));
+    expect(result.current.read('/a.md')?.edit).toBeDefined();
+  });
+
+  it('follows a renamed file and forgets a trashed one', () => {
+    const { result } = renderHook(() => useHandedOff());
+    act(() =>
+      result.current.give([
+        { path: '/a.md', comments: [comment('c1')] },
+        { path: '/old-b.md', comments: [comment('c9')] },
+      ]),
+    );
+    act(() => result.current.rename('/a.md', '/old-b.md'));
+    expect(Object.keys(stored())).toEqual(['/old-b.md']);
+    expect(isGiven(result.current.read('/old-b.md'), comment('c1'))).toBe(true);
+    expect(isGiven(result.current.read('/old-b.md'), comment('c9'))).toBe(false);
+    act(() => result.current.forget('/old-b.md'));
+    expect(stored()).toEqual({});
+  });
+
+  it('keeps the files touched last', () => {
+    const { result } = renderHook(() => useHandedOff());
+    act(() => {
+      for (let i = 0; i < 200; i++) result.current.give([{ path: `/${i}.md`, comments: [] }]);
+      result.current.give([{ path: '/0.md', comments: [] }]);
+      result.current.give([{ path: '/new.md', comments: [] }]);
+    });
+    expect(Object.keys(stored())).toHaveLength(200);
+    expect(result.current.read('/0.md')).toBeDefined();
+    expect(result.current.read('/1.md')).toBeUndefined();
+  });
+});
+
+describe('useSentToHandedOff', () => {
+  const session = (over: Partial<ReviewSession>): ReviewSession => ({
+    id: 'rev_1',
+    filePaths: ['/a.md'],
+    enableResolve: false,
+    status: 'open',
+    sentCommentIds: [],
+    waitingForAgent: false,
+    origin: 'agent',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    ...over,
+  });
+  const setup = (comments: MdComment[], sessions: ReviewSession[]) =>
+    renderHook(
+      (props: { comments: MdComment[]; sessions: ReviewSession[] }) => {
+        const handedOff = useHandedOff();
+        const byFile = useMemo(() => new Map([['/a.md', props.comments]]), [props.comments]);
+        const rememberEnded = useSentToHandedOff(props.sessions, byFile, handedOff);
+        return { ...handedOff, rememberEnded };
+      },
+      { initialProps: { comments, sessions } },
+    );
+  const toldB = { text: textKeyOf('B'), at: 1_000 };
+  const answer = { id: 'r1', text: 'Yes', author: 'Dana', timestamp: 't', agent: false };
+  const question = comment('q1', { author: 'Claude', agentInitiated: true, replies: [answer] });
+
+  it('remembers comments and answers a review reports as delivered', () => {
+    const own = comment('c1');
+    const { result, rerender } = setup([own, comment('c2'), question], [session({})]);
+    expect(result.current.read('/a.md')).toBeUndefined();
+
+    rerender({
+      comments: [own, comment('c2'), question],
+      sessions: [session({ sentCommentIds: ['c1'], sentReplyIds: [replyKey(answer)] })],
+    });
+    const record = result.current.read('/a.md');
+    expect([own, comment('c2'), question].map((c) => isGiven(record, c))).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    // Kept after the review ends, when no session says so any more.
+    rerender({ comments: [own, comment('c2'), question], sessions: [] });
+    expect(isGiven(result.current.read('/a.md'), question)).toBe(true);
+  });
+
+  it("does not take a comment's later wording for the one that was sent", () => {
+    const sent = [session({ sentCommentIds: ['c1'] })];
+    const { result, rerender } = setup([comment('c1')], sent);
+    const reworded = comment('c1', { text: 'reworded' });
+    rerender({ comments: [reworded], sessions: sent });
+    expect(isGiven(result.current.read('/a.md'), reworded)).toBe(false);
+  });
+
+  it("leaves a comment waiting on the reader's newer reply", () => {
+    const { result } = setup(
+      [comment('c1', { replies: [answer] })],
+      [session({ sentCommentIds: ['c1'] })],
+    );
+    expect(result.current.read('/a.md')).toBeUndefined();
+  });
+
+  it('remembers what the end of a review delivered, once it has left the list', () => {
+    const { result, rerender } = setup([question], [session({})]);
+    act(() => result.current.noteWrite('/a.md', 'A', 'B'));
+    rerender({ comments: [question], sessions: [] });
+    act(() =>
+      result.current.rememberEnded(
+        session({ sentReplyIds: [replyKey(answer)], toldEdits: { '/a.md': toldB } }),
+      ),
+    );
+    expect(isGiven(result.current.read('/a.md'), question)).toBe(true);
+    expect(result.current.read('/a.md')?.edit).toBeUndefined();
+  });
+
+  describe("the reader's edits", () => {
+    const edit = () => result.current.read('/a.md')?.edit;
+    let result: ReturnType<typeof setup>['result'];
+
+    it('stay until the review says its agent was told', () => {
+      const hook = setup([question], [session({})]);
+      result = hook.result;
+      // Made before the review opened, say: the server knows nothing of it.
+      act(() => result.current.noteWrite('/a.md', 'A', 'B'));
+      const answered = session({ sentCommentIds: ['c1'], sentReplyIds: [replyKey(answer)] });
+      hook.rerender({ comments: [question, comment('c1')], sessions: [answered] });
+      expect(isGiven(result.current.read('/a.md'), question)).toBe(true);
+      expect(edit()).toBeDefined();
+
+      const told = { ...answered, toldEdits: { '/a.md': toldB } };
+      hook.rerender({ comments: [question, comment('c1')], sessions: [told] });
+      expect(edit()).toBeUndefined();
+    });
+
+    it('stay when made after the agent was told', () => {
+      const hook = setup([question], [session({})]);
+      result = hook.result;
+      act(() => result.current.noteWrite('/a.md', 'A', 'B'));
+      act(() => result.current.noteWrite('/a.md', 'B', 'C'));
+      const told = session({ toldEdits: { '/a.md': toldB } });
+      hook.rerender({ comments: [question], sessions: [told] });
+      expect(edit()).toEqual({ before: textKeyOf('B'), after: textKeyOf('C') });
+    });
+
+    it('are told of once: the review still lists it when the same text is back', () => {
+      const told = session({ toldEdits: { '/a.md': toldB } });
+      const hook = setup([question], [told]);
+      result = hook.result;
+      // The agent rewrote it since, and the reader put their text back.
+      act(() => result.current.noteWrite('/a.md', 'X', 'B'));
+      hook.rerender({ comments: [question], sessions: [{ ...told, waitingForAgent: true }] });
+      expect(edit()).toBeDefined();
+      // Nor does it take the listing for a new one after a reload.
+      hook.unmount();
+      result = setup([question], [told]).result;
+      expect(edit()).toBeDefined();
+    });
+  });
+
+  it('goes by the newest telling when two reviews cover the file', () => {
+    const newer = { text: textKeyOf('X'), at: 2_000 };
+    const { result, rerender } = setup([question], []);
+    // Both were told while the page was not looking, and the reader went back to B.
+    act(() => result.current.noteWrite('/a.md', 'X', 'B'));
+    const sessions = [
+      session({ toldEdits: { '/a.md': toldB } }),
+      session({ id: 'rev_2', toldEdits: { '/a.md': newer } }),
+    ];
+    rerender({ comments: [question], sessions });
+    expect(result.current.read('/a.md')?.edit).toEqual({
+      before: textKeyOf('X'),
+      after: textKeyOf('B'),
+    });
+  });
+
+  it('waits with a queued batch until the agent has taken it', () => {
+    const queued = session({ sentCommentIds: ['c1'], hasQueuedBatch: true });
+    const { result, rerender } = setup([comment('c1')], [queued]);
+    expect(result.current.read('/a.md')).toBeUndefined();
+    rerender({ comments: [comment('c1')], sessions: [{ ...queued, hasQueuedBatch: false }] });
+    expect(isGiven(result.current.read('/a.md'), comment('c1'))).toBe(true);
+  });
+
+  it('counts a queued comment reworded before the page heard it went out', () => {
+    const queued = session({ sentCommentIds: ['c1'], hasQueuedBatch: true });
+    const { result, rerender } = setup([comment('c1')], [queued]);
+    result.current.hold([comment('c1')]);
+    const reworded = comment('c1', { text: 'reworded' });
+    rerender({ comments: [reworded], sessions: [{ ...queued, hasQueuedBatch: false }] });
+    expect(isGiven(result.current.read('/a.md'), reworded)).toBe(false);
+    expect(isGiven(result.current.read('/a.md'), comment('c1'))).toBe(true);
+  });
+
+  it('goes by the replies as they went out, not as they read at the Send', () => {
+    // A critique's Send rewrites a Discuss first note before it goes.
+    const note = { ...answer, text: 'why 3?' };
+    const rewritten = { ...answer, text: 'Before deciding: why 3?' };
+    const card = (reply: typeof answer) => ({ ...question, replies: [reply] });
+    const { result, rerender } = setup([card(note)], [session({})]);
+    result.current.hold([card(note)]);
+    rerender({
+      comments: [card(rewritten)],
+      sessions: [session({ sentReplyIds: [replyKey(rewritten)] })],
+    });
+    expect(isGiven(result.current.read('/a.md'), card(rewritten))).toBe(true);
+  });
+
+  it('lets go of the wording it held once the comment has been given', () => {
+    const { result, rerender } = setup([comment('c1')], [session({})]);
+    result.current.hold([comment('c1')]);
+    const reworded = comment('c1', { text: 'reworded' });
+    act(() => result.current.give([{ path: '/a.md', comments: [reworded] }]));
+    const answered = { ...reworded, replies: [answer] };
+    rerender({
+      comments: [answered],
+      sessions: [session({ sentCommentIds: ['c1'], sentReplyIds: [replyKey(answer)] })],
+    });
+    expect(isGiven(result.current.read('/a.md'), answered)).toBe(true);
+  });
+
+  it('leaves storage alone while a review lists nothing new', () => {
+    const told = session({ toldEdits: { '/a.md': toldB } });
+    const { rerender } = setup([question], [told]);
+    const reads = vi.spyOn(Storage.prototype, 'getItem');
+    rerender({ comments: [comment('c1'), question], sessions: [told] });
+    expect(reads).not.toHaveBeenCalled();
+  });
+
+  it('settles on a file with more delivered comments than it keeps', () => {
+    const many = Array.from({ length: 700 }, (_, i) => comment(`c${i}`));
+    const all = [session({ sentCommentIds: many.map((c) => c.id) })];
+    const { result, rerender } = setup(many, all);
+    const given = () => many.filter((c) => isGiven(result.current.read('/a.md'), c)).length;
+    expect(given()).toBe(700);
+
+    // One more goes out: the ones already in the file are still given.
+    const late = comment('late');
+    const sentCommentIds = [...all[0].sentCommentIds, late.id];
+    rerender({ comments: [...many, late], sessions: [session({ sentCommentIds })] });
+    expect(isGiven(result.current.read('/a.md'), late)).toBe(true);
+    expect(given()).toBe(700);
+  });
+});

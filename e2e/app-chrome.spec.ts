@@ -53,7 +53,7 @@ test.describe('Document panel strip', () => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await addComment(page, 'Section One', 'placeholder');
     await page.getByTestId('handoff-button').click();
-    await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText(/^Copied /)).toBeVisible({ timeout: 5_000 });
     await page.waitForTimeout(1000);
 
     // An outside edit after the snapshot gives the diff something to show.
@@ -87,7 +87,7 @@ test.describe('Document panel strip', () => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await addComment(page, 'Section One', 'placeholder');
     await page.getByTestId('handoff-button').click();
-    await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText(/^Copied /)).toBeVisible({ timeout: 5_000 });
     await page.waitForTimeout(1000);
 
     const current = readFileSync(FIXTURE, 'utf-8');

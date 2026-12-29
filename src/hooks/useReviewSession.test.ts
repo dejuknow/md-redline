@@ -301,6 +301,34 @@ describe('useReviewSession', () => {
     expect(result.current.sessions[0].sentCommentIds).toEqual(['c1']);
   });
 
+  // The page's memory of what went out follows both.
+  const told = (at: number) => ({ toldEdits: { '/tmp/a.md': { text: 'k', at } } });
+  it.each<[string, Partial<ReviewSession>[]]>([
+    ['toldEdits', [{}, told(1), told(2)]],
+    ['hasQueuedBatch', [{ hasQueuedBatch: true }, { hasQueuedBatch: false }]],
+  ])('updates sessions when only %s changes', async (_field, answers) => {
+    let polls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input) !== '/api/review-sessions') {
+        return { ok: true, json: async () => ({ ok: true }) } as Response;
+      }
+      const answer = answers[Math.min(polls++, answers.length - 1)];
+      return {
+        ok: true,
+        json: async () => ({ sessions: [mkSession({ id: 'rev_1', ...answer })] }),
+      } as Response;
+    });
+
+    const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+    for (const [i, expected] of answers.entries()) {
+      await act(async () => {
+        if (i > 0) vi.advanceTimersByTime(5_000);
+        for (let j = 0; j < 5; j++) await Promise.resolve();
+      });
+      expect(result.current.sessions[0]).toEqual(mkSession({ id: 'rev_1', ...expected }));
+    }
+  });
+
   it('updates sessions when only sentReplyIds changes', async () => {
     // The banner reads sentReplyIds to stop offering a reply that went out, so
     // a poll that differs in nothing else must still replace the session.

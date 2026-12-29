@@ -56,6 +56,12 @@ export interface FileSyncHooks {
   changed(path: string): void;
   /** A write landed. */
   saved?(path: string): void;
+  /**
+   * The reader's text took the place of `before` on disk (null: the file was
+   * gone). Told for a tab closed or reloaded since too: the file changed
+   * either way.
+   */
+  wrote?(path: string, before: string | null, after: string): void;
   /** A write failed for a reason other than a conflict. */
   failed?(path: string, message: string): void;
 }
@@ -186,6 +192,13 @@ export class FileSync {
   baseTextOf(path: string): string | undefined {
     const base = this.records.get(path)?.base;
     return base && !base.recreate ? base.content : undefined;
+  }
+
+  /** The newest text known to be on disk, whatever the tab holds; undefined for a deleted file. */
+  diskTextOf(path: string): string | undefined {
+    const held = this.records.get(path)?.held;
+    if (held) return isGone(held) ? undefined : held.content;
+    return this.baseTextOf(path);
   }
 
   heldOf(path: string): Observation | null {
@@ -502,7 +515,10 @@ export class FileSync {
     const live = this.records.get(path) === r;
     r.inFlight = null;
     for (const w of r.flightWaiters.splice(0)) w();
+    const wrote = () =>
+      this.hooks.wrote?.(path, sentOver.recreate ? null : sentOver.content, flight.text);
     if ('rev' in result) {
+      wrote();
       r.savedGen = Math.max(r.savedGen, flight.gen);
       r.failed = null;
       const v: DiskVersion = {
@@ -593,6 +609,7 @@ export class FileSync {
       // anything, and a new one would leave "Couldn't save" up over nothing
       // unsaved.
       r.failed = null;
+      wrote();
     }
     if (!live) {
       this.settle(r);
@@ -833,6 +850,11 @@ export class FileSync {
     }
     if (v.content === r.local) {
       if (r.inFlight) r.inFlight.superseded = true;
+      // Edits still counted as off disk are on it after all: their write
+      // failed only in its answer. With one out, its own answer tells.
+      else if (userDirty) {
+        this.hooks.wrote?.(path, r.base && !r.base.recreate ? r.base.content : null, v.content);
+      }
       r.base = v;
       r.savedGen = r.userGen;
       r.held = null;

@@ -36,6 +36,7 @@ import {
   type CreateAppOptions,
 } from './index';
 import { addReply, insertComment, parseComments, setVerdict } from '../src/lib/comment-parser';
+import { textKeyOf } from '../src/lib/reader-edits';
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
 import { handleReviewToolCall } from './mcp-stdio/handler';
 
@@ -8338,6 +8339,27 @@ describe("the reader's own edits reach the agent", () => {
         status: 'done',
         editedFiles: [await realpath(file())],
       });
+    }
+  });
+
+  it('each way to end a review answers with the review as it closed', async () => {
+    const path = await realpath(file());
+    for (const [origin, end] of [
+      ['user', 'finish'],
+      ['user', 'abort'],
+      ['agent', 'agent-done'],
+    ] as const) {
+      await writeFile(file(), BASE, 'utf-8');
+      const id = await review(origin);
+      const parked = origin === 'agent' ? answer(`${id}/agent-wait`) : null;
+      const edited = BASE.replace('Q2', 'Q3');
+      await save(edited);
+      const ended = await post(`/api/review-sessions/${id}/${end}`, {});
+      expect(ended.body).toMatchObject({
+        ok: true,
+        session: { id, toldEdits: { [path]: { text: textKeyOf(edited) } } },
+      });
+      await parked;
     }
   });
 

@@ -744,8 +744,8 @@ export function DocStrip({
               means on) except Critique and Hand off, the two ways to give the
               document to your agent. They are one joined group inside the
               strip's only outline. Critique's word is crimson and Hand off fills
-              in crimson, so Hand off leads once there are comments to send,
-              and Critique leads while Hand off is faded. No tint on Critique:
+              in crimson, so Hand off leads once there are new comments to send,
+              and Critique leads otherwise. No tint on Critique:
               a tinted half beside a faded one reads as a toggle, not a pair. */}
               {/* Under 600px both words go to screen readers only, so the pair
               folds to icons and counts, still one click each. */}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAddressCommentsPrompt,
+  buildEditedFilesPrompt,
   buildResumedDecisionsPrompt,
   buildTriagePrompt,
   handoffComments,
@@ -269,6 +270,89 @@ describe('buildAddressCommentsPrompt — anchor maintenance', () => {
       enableResolve: true,
     });
     expect(prompt).toContain('re-pointing the anchor at unrelated text');
+  });
+});
+
+describe('buildAddressCommentsPrompt: the reader edited the text too', () => {
+  const build = (editedFiles?: string[]) =>
+    buildAddressCommentsPrompt({
+      filePaths: ['/tmp/a.md', '/tmp/b.md'],
+      commentCounts: new Map([
+        ['/tmp/a.md', 1],
+        ['/tmp/b.md', 2],
+      ]),
+      enableResolve: false,
+      editedFiles,
+    });
+
+  it('names the edited file and asks for it to be read again, before the steps', () => {
+    const prompt = build(['/tmp/b.md']);
+    expect(prompt).toContain('## I also edited the text');
+    expect(prompt).toContain('I changed the text of `/tmp/b.md` directly');
+    expect(prompt).toContain('Read that file again before you change it, and keep my edits');
+    expect(prompt.indexOf('## I also edited the text')).toBeLessThan(
+      prompt.indexOf('## What to do'),
+    );
+  });
+
+  it('names every edited file', () => {
+    const prompt = build(['/tmp/a.md', '/tmp/b.md']);
+    expect(prompt).toContain('I changed the text of `/tmp/a.md`, `/tmp/b.md` directly');
+    expect(prompt).toContain('Read those files again before you change them');
+  });
+
+  it('says nothing of edits when there were none', () => {
+    expect(build([])).not.toContain('I also edited');
+    expect(build([])).toBe(build(undefined));
+  });
+});
+
+describe('buildAddressCommentsPrompt: comments the reader changed after an answer', () => {
+  const build = (revisitIds?: string[]) =>
+    buildAddressCommentsPrompt({
+      filePaths: ['/tmp/a.md'],
+      commentCounts: new Map([['/tmp/a.md', 3]]),
+      enableResolve: false,
+      commentIds: ['c1', 'c2', 'c3'],
+      revisitIds,
+    });
+
+  it('names them as not settled, right after the rule that would skip them', () => {
+    expect(build(['c1'])).toContain(
+      'add a new reply. That does not hold for `c1`: I reworded or reopened it after your answer, so it is not settled. Address it again as it reads now, and add a new reply.',
+    );
+    expect(build(['c1', 'c3'])).toContain(
+      'That does not hold for `c1`, `c3`: I reworded or reopened them after your answer, so they are not settled. Address each one again as it reads now',
+    );
+  });
+
+  it('says nothing of it when there are none', () => {
+    expect(build([])).not.toContain('That does not hold');
+    expect(build([])).toBe(build(undefined));
+  });
+});
+
+describe('buildEditedFilesPrompt', () => {
+  it('asks for the file to be read again, and for nothing to be addressed', () => {
+    const prompt = buildEditedFilesPrompt({ filePaths: ['/tmp/spec.md'] });
+    expect(prompt).toContain('I edited the text of `/tmp/spec.md` directly');
+    expect(prompt).toContain('Read the file again now, before you change or rely on it');
+    expect(prompt).toContain('Keep my edits');
+    expect(prompt).toContain('Leave every `<!-- @comment{...} -->` marker as it is');
+    expect(prompt).not.toContain('address the feedback');
+    expect(prompt).not.toContain('handed to you earlier');
+  });
+
+  it('names every file when several were edited', () => {
+    const prompt = buildEditedFilesPrompt({ filePaths: ['/tmp/a.md', '/tmp/b.md'] });
+    expect(prompt).toContain('I edited the text of `/tmp/a.md`, `/tmp/b.md` directly');
+    expect(prompt).toContain('Read each file again now, before you change or rely on them');
+  });
+
+  it('mentions comments handed over earlier, in case they were never pasted', () => {
+    const prompt = buildEditedFilesPrompt({ filePaths: ['/tmp/a.md'], commentsGiven: true });
+    expect(prompt).toContain('My open review comments were handed to you earlier');
+    expect(prompt).toContain('If you never got them, tell me');
   });
 });
 

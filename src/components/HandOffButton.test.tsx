@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { formatGivenAt, type HandoffState } from '../lib/handed-off';
 import { HandOffButton } from './HandOffButton';
+
+const GIVEN_AT = new Date().setHours(14, 14, 0, 0);
+const NOTHING: HandoffState = { fresh: 0, edited: false, givenAt: null };
+/** What there is to hand off, from each file's count of new comments. */
+const fresh = (counts: Record<string, number>) =>
+  new Map(Object.entries(counts).map(([path, n]) => [path, { ...NOTHING, fresh: n }]));
 
 afterEach(cleanup);
 
@@ -15,13 +22,7 @@ describe('HandOffButton picker', () => {
     const { rerender } = render(
       <HandOffButton
         activeFilePath="/a.md"
-        commentCounts={
-          new Map([
-            ['/a.md', 1],
-            ['/b.md', 1],
-            ['/c.md', 1],
-          ])
-        }
+        states={fresh({ '/a.md': 1, '/b.md': 1, '/c.md': 1 })}
         onCopyAgentPrompt={onCopy}
       />,
     );
@@ -33,13 +34,7 @@ describe('HandOffButton picker', () => {
     rerender(
       <HandOffButton
         activeFilePath="/a.md"
-        commentCounts={
-          new Map([
-            ['/a.md', 1],
-            ['/b.md', 0],
-            ['/c.md', 1],
-          ])
-        }
+        states={fresh({ '/a.md': 1, '/b.md': 0, '/c.md': 1 })}
         onCopyAgentPrompt={onCopy}
       />,
     );
@@ -53,12 +48,7 @@ describe('HandOffButton picker', () => {
     render(
       <HandOffButton
         activeFilePath="/a.md"
-        commentCounts={
-          new Map([
-            ['/a.md', 1],
-            ['/b.md', 1],
-          ])
-        }
+        states={fresh({ '/a.md': 1, '/b.md': 1 })}
         onCopyAgentPrompt={onCopy}
       />,
     );
@@ -76,12 +66,7 @@ describe('HandOffButton look', () => {
     render(
       <HandOffButton
         activeFilePath="/a.md"
-        commentCounts={
-          new Map([
-            ['/a.md', 1],
-            ['/b.md', 1],
-          ])
-        }
+        states={fresh({ '/a.md': 1, '/b.md': 1 })}
         onCopyAgentPrompt={vi.fn()}
       />,
     );
@@ -100,7 +85,7 @@ describe('HandOffButton look', () => {
     render(
       <HandOffButton
         activeFilePath="/a.md"
-        commentCounts={new Map([['/a.md', 0]])}
+        states={fresh({ '/a.md': 0 })}
         onCopyAgentPrompt={vi.fn()}
       />,
     );
@@ -113,5 +98,55 @@ describe('HandOffButton look', () => {
     // The visible label, with no count: the "1" belongs to the hidden width copy.
     const visible = Array.from(button.children).find((el) => !el.hasAttribute('aria-hidden'));
     expect(visible?.textContent).toBe('Hand off');
+  });
+
+  const renderQuiet = (state: Partial<HandoffState>, joined = false) => {
+    const onCopy = vi.fn(() => Promise.resolve(true));
+    render(
+      <HandOffButton
+        activeFilePath="/a.md"
+        states={new Map([['/a.md', { ...NOTHING, ...state }]])}
+        onCopyAgentPrompt={onCopy}
+        joined={joined}
+      />,
+    );
+    const button = screen.getByTestId('handoff-button') as HTMLButtonElement;
+    const visible = Array.from(button.children).find((el) => !el.hasAttribute('aria-hidden'));
+    return { onCopy, button, visible };
+  };
+
+  it.each([
+    [
+      'the reader only edited the text',
+      { edited: true },
+      'You edited this file. Copies a note asking the agent to read your changes.',
+    ],
+    [
+      'everything has been handed off',
+      { givenAt: GIVEN_AT },
+      `Handed off ${formatGivenAt(GIVEN_AT)}. Nothing new since. Click to copy again.`,
+    ],
+  ])('is outlined, clickable and without a count when %s', (_name, state, title) => {
+    const { onCopy, button, visible } = renderQuiet(state, true);
+    expect(button.disabled).toBe(false);
+    expect(button.title).toBe(title);
+    expect(visible?.textContent).toBe('Hand off');
+    expect(button.className).not.toMatch(/\bbg-primary\b/);
+    expect(button.className).toMatch(/\bring-control-border\b/);
+    expect(button.outerHTML).not.toMatch(/\bopacity-40\b/);
+    fireEvent.click(button);
+    expect(onCopy).toHaveBeenCalledWith(['/a.md']);
+  });
+
+  it('does not reopen the picker by itself after the count has gone', () => {
+    const button = (states: Map<string, HandoffState>) => (
+      <HandOffButton activeFilePath="/a.md" states={states} onCopyAgentPrompt={vi.fn()} />
+    );
+    const { rerender } = render(button(fresh({ '/a.md': 1, '/b.md': 1 })));
+    openPicker();
+    expect(screen.getByText(/Copy handoff for/)).toBeTruthy();
+    rerender(button(fresh({ '/a.md': 0, '/b.md': 1 })));
+    rerender(button(fresh({ '/a.md': 1, '/b.md': 1 })));
+    expect(screen.queryByText(/Copy handoff for/)).toBeNull();
   });
 });

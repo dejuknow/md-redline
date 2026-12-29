@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
+import type { ToldEdit } from '../lib/reader-edits';
 
 export interface ReviewSession {
   id: string;
@@ -30,6 +31,10 @@ export interface ReviewSession {
   fileAddedAt?: Record<string, string>;
   /** The last Focus deck sent from this session: answered and skipped counts. */
   lastDeck?: { sentAt: string; decided: number; skipped: number };
+  /** Comments are listed as sent that wait for the agent to come back for them. */
+  hasQueuedBatch?: boolean;
+  /** What the agent was last told of the reader's edits, by file. */
+  toldEdits?: Record<string, ToldEdit>;
 }
 
 const POLL_INTERVAL_MS = 5_000;
@@ -47,10 +52,12 @@ function sessionsEqual(a: ReviewSession[], b: ReviewSession[]): boolean {
       x.status !== y.status ||
       x.enableResolve !== y.enableResolve ||
       x.waitingForAgent !== y.waitingForAgent ||
+      x.hasQueuedBatch !== y.hasQueuedBatch ||
       x.agentRounds !== y.agentRounds ||
       x.lastAgentActivityAt !== y.lastAgentActivityAt ||
       x.author !== y.author ||
       x.lastDeck?.sentAt !== y.lastDeck?.sentAt ||
+      JSON.stringify(x.toldEdits) !== JSON.stringify(y.toldEdits) ||
       x.filePaths.length !== y.filePaths.length ||
       x.sentCommentIds.length !== y.sentCommentIds.length ||
       (x.sentReplyIds ?? []).length !== (y.sentReplyIds ?? []).length

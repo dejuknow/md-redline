@@ -93,7 +93,7 @@ async function takeSnapshotViaHandoff(page: Page, context: BrowserContext, brows
   await addComment(page, 'OAuth 2.0', 'placeholder');
   await expect(page.getByTestId('handoff-button')).toBeVisible({ timeout: 10_000 });
   await page.getByTestId('handoff-button').click();
-  await expect(page.getByText(/tracking changes/i)).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByText(/^Copied /)).toBeVisible({ timeout: 5_000 });
 }
 
 test('edit mode is off until its beta setting is turned on', async ({ page }) => {

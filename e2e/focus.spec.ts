@@ -176,6 +176,14 @@ test.describe('Focus', () => {
     await page.keyboard.press('s');
     await expect(page.locator('[data-focus-summary]')).toBeVisible();
     await expect(page.getByText('Skipped earlier')).toBeVisible();
+    // The summary has its own Send, so the review row does not offer a second.
+    const reviewAndSend = page.getByRole('button', { name: 'Review and send' });
+    await expect(reviewAndSend).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'End review with Claude' })).toBeVisible();
+    await page.getByRole('button', { name: 'Prev' }).click();
+    await expect(reviewAndSend).toBeVisible();
+    await page.getByTestId('focus-progress').click();
+    await expect(reviewAndSend).toHaveCount(0);
     await page.getByRole('button', { name: 'Send 2 decisions' }).click();
     await page.getByRole('button', { name: 'Send anyway' }).click();
 
@@ -296,77 +304,102 @@ test.describe('Focus', () => {
     await expect(card.getByRole('group', { name: 'Decide now' })).toHaveCount(0);
   });
 
-  test('Hand off leaves out the comments a live deck carries, before and after its Send', async ({
-    page,
-    request,
-    baseURL,
-  }) => {
-    fixtureDir = makeFixtureDir('handoff-hold');
-    const file = resolve(fixtureDir, 'spec.md');
-    const marker = (id: string, anchor: string, text: string, timestamp: string) =>
-      `<!-- @comment${JSON.stringify({ id, anchor, text, author: 'User', timestamp })} -->`;
-    // A comment from before the deck: Hand off still offers it.
-    writeFileSync(
-      file,
-      DOC.replace(
-        'The free tier',
-        `${marker('old', 'The free tier', 'older note', '2020-01-01T00:00:00.000Z')}The free tier`,
-      ),
-      'utf8',
-    );
-    await page.goto(`/?file=${encodeURIComponent(file)}`);
-    await expect(page.getByRole('heading', { name: 'Spec' })).toBeVisible({ timeout: 10_000 });
-    const handOff = page.getByTestId('handoff-button');
-    await expect(handOff).toContainText('1');
+  // Reworded after the Send, but before the page heard from the server which
+  // comments went out, one is new again: the agent has it as it read then.
+  for (const reworded of [false, true])
+    test(`Hand off leaves out the comments a live deck carries, before and after its Send${reworded ? ', unless reworded since' : ''}`, async ({
+      page,
+      request,
+      baseURL,
+    }) => {
+      fixtureDir = makeFixtureDir('handoff-hold');
+      const file = resolve(fixtureDir, 'spec.md');
+      const marker = (id: string, anchor: string, text: string, timestamp: string) =>
+        `<!-- @comment${JSON.stringify({ id, anchor, text, author: 'User', timestamp })} -->`;
+      // A comment from before the deck: Hand off still offers it.
+      writeFileSync(
+        file,
+        DOC.replace(
+          'The free tier',
+          `${marker('old', 'The free tier', 'older note', '2020-01-01T00:00:00.000Z')}The free tier`,
+        ),
+        'utf8',
+      );
+      await page.goto(`/?file=${encodeURIComponent(file)}`);
+      await expect(page.getByRole('heading', { name: 'Spec' })).toBeVisible({ timeout: 10_000 });
+      const handOff = page.getByTestId('handoff-button');
+      await expect(handOff).toContainText('1');
 
-    const create = await request.post(`${baseURL}/api/review-sessions`, {
-      data: { filePaths: [file], origin: 'agent' },
-    });
-    const { sessionId } = (await create.json()) as { sessionId: string };
-    await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
-      data: {
-        filePath: file,
-        decisions: [
-          {
-            anchor: 'capped at 3 seats',
-            question: 'Cap?',
-            why: 'w',
-            stakes: 'blocks',
-            options: [{ label: 'a' }, { label: 'b' }],
-          },
-        ],
-      },
-    });
-    await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
+      const create = await request.post(`${baseURL}/api/review-sessions`, {
+        data: { filePaths: [file], origin: 'agent' },
+      });
+      const { sessionId } = (await create.json()) as { sessionId: string };
+      await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+        data: {
+          filePath: file,
+          decisions: [
+            {
+              anchor: 'capped at 3 seats',
+              question: 'Cap?',
+              why: 'w',
+              stakes: 'blocks',
+              options: [{ label: 'a' }, { label: 'b' }],
+            },
+          ],
+        },
+      });
+      await expect(page.locator('[data-focus-deck]')).toBeVisible({ timeout: 15_000 });
 
-    // A comment written while the deck is live goes out with its Send, so
-    // Hand off keeps counting only the older one.
-    const withDeck = readFileSync(file, 'utf8');
-    writeFileSync(
-      file,
-      withDeck.replace(
-        'The invite step',
-        `${marker('new', 'The invite step', 'during the deck', new Date().toISOString())}The invite step`,
-      ),
-      'utf8',
-    );
-    // The tab's badge counts it once the edit has loaded: older note, the new
-    // one and the decision.
-    await expect(page.getByRole('button', { name: /^spec\.md 3\b/ })).toBeVisible({
-      timeout: 10_000,
-    });
-    await expect(handOff).toContainText('1');
-    await expect(handOff).not.toContainText('2');
+      // A comment written while the deck is live goes out with its Send, so
+      // Hand off keeps counting only the older one.
+      const withDeck = readFileSync(file, 'utf8');
+      writeFileSync(
+        file,
+        withDeck.replace(
+          'The invite step',
+          `${marker('new', 'The invite step', 'during the deck', new Date().toISOString())}The invite step`,
+        ),
+        'utf8',
+      );
+      // The tab's badge counts it once the edit has loaded: older note, the new
+      // one and the decision.
+      await expect(page.getByRole('button', { name: /^spec\.md 3\b/ })).toBeVisible({
+        timeout: 10_000,
+      });
+      await expect(handOff).toContainText('1');
+      await expect(handOff).not.toContainText('2');
 
-    await page.keyboard.press('1');
-    await page.getByRole('button', { name: 'Review and send' }).click();
-    await page.getByRole('button', { name: 'Send 1 decision' }).click();
-    await expect(page.getByText(/^Sent 1 decision to /)).toBeVisible({ timeout: 10_000 });
-    // Sent with the deck, it stays out of Hand off while that review is open.
-    await expect(page.getByText('Sent', { exact: true })).toBeVisible();
-    await expect(handOff).toContainText('1');
-    await expect(handOff).not.toContainText('2');
-  });
+      await page.keyboard.press('1');
+      await page.getByRole('button', { name: 'Review and send' }).click();
+      const send = page.getByRole('button', { name: 'Send 1 decision' });
+      if (reworded) {
+        let letPollsGo!: () => void;
+        const held = new Promise<void>((done) => (letPollsGo = done));
+        await page.route('**/api/review-sessions', async (route) => {
+          await held;
+          await route.fallback();
+        });
+        const sent = page.waitForResponse((r) => r.url().endsWith('/decisions/send') && r.ok());
+        await send.click();
+        await sent;
+        const text = readFileSync(file, 'utf8');
+        writeFileSync(file, text.replace('during the deck', 'reworded since'), 'utf8');
+        await expect(page.getByText('reworded since')).toBeVisible();
+        letPollsGo();
+      } else {
+        await send.click();
+      }
+      await expect(page.getByText(/^Sent 1 decision to /)).toBeVisible({ timeout: 10_000 });
+      // Sent with the deck, it stays out of Hand off while that review is open.
+      await expect(page.getByText('Sent', { exact: true })).toBeVisible();
+      await expect(handOff).toContainText('1');
+      await expect(handOff).not.toContainText('2');
+      // And once it ends: the agent has it, and the answer, already.
+      await page.getByRole('button', { name: /^End review/ }).click();
+      await expect(page.getByTestId('review-banner')).toBeHidden();
+      await expect(handOff).toContainText(reworded ? '2' : '1');
+      await expect(handOff).not.toContainText(reworded ? '1' : '2');
+    });
 
   test('a deck that arrives on an open tab opens straight into its cards', async ({
     page,

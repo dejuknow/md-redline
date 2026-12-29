@@ -536,6 +536,22 @@ describe('FocusDeck send integrity', () => {
     expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
   });
 
+  it('tells the parent when its summary shows, and that it is gone on closing', () => {
+    // The review row hides its own Review and send while the summary has Send.
+    const onSummaryChange = vi.fn();
+    const { unmount } = render(<FocusDeck {...props({ onSummaryChange })} />);
+    expect(onSummaryChange).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(screen.getByTestId('focus-summary')).toBeInTheDocument();
+    expect(onSummaryChange).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Prev' }));
+    expect(onSummaryChange).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByTestId('focus-progress'));
+    expect(onSummaryChange).toHaveBeenLastCalledWith(true);
+    unmount();
+    expect(onSummaryChange).toHaveBeenLastCalledWith(false);
+  });
+
   it('the shown card registers a commit of its note with the parent', async () => {
     // The parent calls it before building a send, so a note still in the
     // field goes out with its verdict.

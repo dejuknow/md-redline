@@ -18,6 +18,7 @@ import {
   transformCommentMarkers,
 } from '../../src/lib/comment-parser';
 import { isAgentThreadReply } from '../../src/lib/agent-asks';
+import { replyKey } from '../../src/lib/answered-comments';
 import { getEffectiveStatus, type MdComment } from '../../src/types';
 
 /**
@@ -204,6 +205,7 @@ export async function deliverInlineAskReplies(opts: {
   const delivered: DeliveredAsk[] = [];
   for (const ask of candidates) {
     const replies: Array<{ commentId: string; text: string }> = [];
+    const replyKeys: string[] = [];
     const unanswered: PendingAsk['questions'] = [];
     let readFailed = false;
     for (const q of ask.questions) {
@@ -222,18 +224,17 @@ export async function deliverInlineAskReplies(opts: {
         break;
       }
       const marker = comments.find((c) => c.id === q.commentId);
-      const replyTexts = (answerReplies(marker, q) ?? [])
-        .map((r) => r.text)
-        .filter((t) => t.trim().length > 0);
-      if (replyTexts.length > 0) {
-        replies.push({ commentId: q.commentId, text: replyTexts.join('\n\n') });
+      const answers = (answerReplies(marker, q) ?? []).filter((r) => r.text.trim().length > 0);
+      if (answers.length > 0) {
+        replies.push({ commentId: q.commentId, text: answers.map((r) => r.text).join('\n\n') });
+        replyKeys.push(...answers.map(replyKey));
       } else {
         unanswered.push(q);
       }
     }
     if (readFailed || replies.length === 0) continue;
     if (requireComplete && unanswered.length > 0) continue;
-    if (reviewSessions.resolveReplies(ask.sessionId, ask.askId, replies)) {
+    if (reviewSessions.resolveReplies(ask.sessionId, ask.askId, replies, replyKeys)) {
       console.log(
         `[review-session] delivered ${replies.length}/${ask.questions.length} inline reply(ies) for ask ${ask.askId} (session ${ask.sessionId})`,
       );
@@ -473,6 +474,17 @@ export function registerReviewSessionRoutes(
     );
     return i === -1 ? null : busyCopy(inputs[i]);
   }
+
+  /**
+   * The answer to an end: the session as it closed. It has left the list by
+   * then, so this is how the page hears what the end itself delivered. An end
+   * put off until a write in flight lands has not closed it yet, and has
+   * nothing to say.
+   */
+  const endedResponse = (id: string) => {
+    const session = reviewSessions.getSession(id);
+    return session && session.status !== 'open' ? { ok: true, session } : { ok: true };
+  };
 
   const MAX_ADD_FILES_PER_CALL = 64;
   const MAX_SESSION_FILES = 256;
@@ -765,12 +777,12 @@ export function registerReviewSessionRoutes(
       })
     ) {
       console.log(`[review-session] finish for ${id} deferred while a write is in flight`);
-      return c.json({ ok: true });
+      return c.json(endedResponse(id));
     }
     if (!(await performFinish())) {
       return c.json({ error: 'Session is not open' }, 409);
     }
-    return c.json({ ok: true });
+    return c.json(endedResponse(id));
   });
 
   app.post('/api/review-sessions/:id/abort', (c) => {
@@ -783,7 +795,7 @@ export function registerReviewSessionRoutes(
       return c.json({ error: 'Session is not open' }, 409);
     }
     console.log(`[review-session] aborted ${id} (user_cancelled)`);
-    return c.json({ ok: true });
+    return c.json(endedResponse(id));
   });
 
   app.post('/api/review-sessions/:id/agent-comments', async (c) => {
@@ -2058,12 +2070,12 @@ export function registerReviewSessionRoutes(
       })
     ) {
       console.log(`[review-session] agent-done for ${id} deferred while a write is in flight`);
-      return c.json({ ok: true });
+      return c.json(endedResponse(id));
     }
     const doneError = await performDone();
     if (doneError) return c.json({ error: doneError }, 409);
     console.log(`[review-session] agent-done for ${id}`);
-    return c.json({ ok: true });
+    return c.json(endedResponse(id));
   });
 
   app.get('/api/review-sessions/:id/agent-wait', async (c) => {

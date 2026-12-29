@@ -159,6 +159,8 @@ import { useModalState } from './hooks/useModalState';
 import { useSearch } from './hooks/useSearch';
 import { useCommentCardTriggers } from './hooks/useCommentCardTriggers';
 import { useDiffSnapshot, type DiffReference } from './hooks/useDiffSnapshot';
+import { useHandedOff, useSentToHandedOff } from './hooks/useHandedOff';
+import { canHandOff } from './lib/handed-off';
 import { useAgentBaselines } from './hooks/useAgentBaselines';
 import { shouldAdvanceFrontier, formatReferenceLabel } from './lib/review-frontier';
 import { useComments, focusRequestActivates, type CommentFocusOrigin } from './hooks/useComments';
@@ -213,7 +215,11 @@ function rangeForSelectionInfo(container: HTMLElement, sel: SelectionInfo): Rang
   if (at === -1 || at > sel.offset + 4) return null;
   return rangeFromVisibleOffsets(container, at, at + text.length);
 }
-import { useReviewSession, findActiveSessionForFile } from './hooks/useReviewSession';
+import {
+  useReviewSession,
+  findActiveSessionForFile,
+  type ReviewSession,
+} from './hooks/useReviewSession';
 import { useOpenAddedReviewFiles } from './hooks/useOpenAddedReviewFiles';
 import {
   deckExpected,
@@ -556,6 +562,15 @@ export default function App() {
     // symlink or a `~/` path is one entry, and matches its favorite.
     if (requestedPath !== loadedPath) renameRecentFileRef.current?.(requestedPath, loadedPath);
   }, []);
+  // What agents have been given from each file, and the reader's edits since:
+  // Hand off counts and offers only what is new.
+  const handedOff = useHandedOff();
+  const {
+    give: giveHandedOff,
+    hold: holdHandedOff,
+    rename: renameHandedOff,
+    forget: forgetHandedOff,
+  } = handedOff;
   const {
     tabs,
     activeTab,
@@ -601,6 +616,7 @@ export default function App() {
     onPathResolved,
     onDiskInstall: (path, version, prior) => diskInstallRef.current?.(path, version, prior),
     onDiskHold: (path, version) => diskHoldRef.current?.(path, version),
+    onWrote: handedOff.noteWrite,
   });
   useEffect(() => {
     const open = new Set(tabs.map((t) => t.filePath));
@@ -2348,7 +2364,7 @@ export default function App() {
     missingAnchors,
     newOrphanIds,
     commentCounts,
-    handoffCounts,
+    handoffStates,
     resolvedCommentCounts,
     commentIdsByFile,
     userRepliedLast,
@@ -2400,18 +2416,19 @@ export default function App() {
     undoSlot,
     liveSessionIds,
     handoffHold,
+    handedOff,
   });
   // Hand off's file picker leaves out files a user review owns, whose
   // comments that review's Send delivers.
-  const handoffCountsOutsideReviews = useMemo(() => {
+  const handoffStatesOutsideReviews = useMemo(() => {
     const owned = new Set(
       shownReviewSessions
         .filter((session) => session.origin === 'user')
         .flatMap((session) => session.filePaths),
     );
-    if (owned.size === 0) return handoffCounts;
-    return new Map([...handoffCounts].filter(([path]) => !owned.has(path)));
-  }, [handoffCounts, shownReviewSessions]);
+    if (owned.size === 0) return handoffStates;
+    return new Map([...handoffStates].filter(([path]) => !owned.has(path)));
+  }, [handoffStates, shownReviewSessions]);
 
   // `commentCount` is the OPEN count, so the resolved tail is whatever the
   // total has beyond it. Counted in both modes: a file can carry resolved
@@ -3085,6 +3102,7 @@ export default function App() {
   // The draft store is built further down; a hand off reads its counts here.
   const draftCountForRef = useRef<(paths: string[]) => number>(() => 0);
   const draftCountFor = useCallback((paths: string[]) => draftCountForRef.current(paths), []);
+  const diskTextOf = useCallback((path: string) => fileSync.diskTextOf(path), [fileSync]);
   const {
     handOff: handleHandoff,
     prepareSend: prepareBannerSend,
@@ -3100,6 +3118,9 @@ export default function App() {
     captureReferences,
     showToast,
     draftCountFor,
+    giveHandedOff,
+    holdHandedOff,
+    diskTextOf,
   });
 
   // The user-driven way into Focus: copies a prompt asking an agent to read
@@ -3111,14 +3132,6 @@ export default function App() {
       () => showToast("Couldn't copy to clipboard. Needs https:// or localhost.", 'error'),
     );
   }, [activeFilePath, showToast]);
-
-  // Strip `?review=<id>` from the address bar once a review resolves, so
-  // a page reload doesn't re-open the tabs of a completed review and so
-  // bookmarks don't carry a stale session ID.
-  const handleReviewResolved = useCallback(() => {
-    refreshReviewSessions();
-    stripReviewParamFromUrl();
-  }, [refreshReviewSessions]);
 
   // --- Agent-ask state ---
   const activeSession = useMemo(
@@ -3182,6 +3195,18 @@ export default function App() {
     }
     return map;
   }, [anyReviewSession, comments, tabs, activeFilePath]);
+  const rememberEnded = useSentToHandedOff(reviewSessions, commentsByFile, handedOff);
+  // Strip `?review=<id>` from the address bar once a review resolves, so
+  // a page reload doesn't re-open the tabs of a completed review and so
+  // bookmarks don't carry a stale session ID.
+  const handleReviewResolved = useCallback(
+    (ended?: ReviewSession) => {
+      if (ended) rememberEnded(ended);
+      refreshReviewSessions();
+      stripReviewParamFromUrl();
+    },
+    [rememberEnded, refreshReviewSessions],
+  );
 
   // Decision markers still asking, across the open tabs. The pending decks
   // (read above the comments) are re-read from the server the moment this
@@ -3530,6 +3555,8 @@ export default function App() {
   const handleSendShownDeck = useCallback(async (): Promise<SendResult> => {
     if (!focusDeck) return { ok: false, error: 'that deck is no longer pending' };
     const { askId, filePath } = focusDeck;
+    // The send carries the reader's own comments on the file too, as they read now.
+    holdHandedOff(commentsByFile.get(filePath) ?? []);
     const expected = buildDeckExpected(focusDeck);
     setSendingAskId(askId);
     try {
@@ -3552,7 +3579,15 @@ export default function App() {
     } finally {
       setSendingAskId((prev) => (prev === askId ? null : prev));
     }
-  }, [focusDeck, buildDeckExpected, sendFocusDeck, flushSaves, refreshDecksAfterFailedSend]);
+  }, [
+    focusDeck,
+    commentsByFile,
+    holdHandedOff,
+    buildDeckExpected,
+    sendFocusDeck,
+    flushSaves,
+    refreshDecksAfterFailedSend,
+  ]);
 
   // The resumed deck's Copy. Bound at the click to the file, the deck's
   // members and the deck itself: the shown note is committed, every write of
@@ -3622,6 +3657,8 @@ export default function App() {
   }, [shownDeck, ensureSaved, getSaveState, activeFilePathRef, rawMarkdownRef, showToast]);
 
   const [focusShownId, setFocusShownId] = useState<string | null>(null);
+  // The shown deck is on its summary, where its own Send is.
+  const [deckSummaryShown, setDeckSummaryShown] = useState(false);
   const focusCitesRef = useRef<ReturnType<typeof paintCites> | null>(null);
   const [focusCites, setFocusCites] = useState<Array<{ note?: string; found: boolean }>>([]);
 
@@ -6294,6 +6331,7 @@ export default function App() {
         moveScrollPositions(from, to);
         restoreReference(getReference(from), to);
         restoreReference(null, from);
+        renameHandedOff(from, to);
         moveBaselinePath(from, to);
         return tabMoved ? 'moved' : keepTab ? 'kept' : 'closed';
       } finally {
@@ -6323,6 +6361,7 @@ export default function App() {
       navHistory,
       restoreReference,
       getReference,
+      renameHandedOff,
       moveBaselinePath,
     ],
   );
@@ -6344,6 +6383,7 @@ export default function App() {
       navHistory.forgetPath(path);
       forgetScrollPositions(path);
       restoreReference(null, path);
+      forgetHandedOff(path);
       forgetBaselinePath(path);
     },
     [
@@ -6357,6 +6397,7 @@ export default function App() {
       removeRecentFile,
       navHistory,
       restoreReference,
+      forgetHandedOff,
       forgetBaselinePath,
     ],
   );
@@ -7810,10 +7851,10 @@ export default function App() {
         onExecute: () => void navigator.clipboard.writeText(markdown).catch(() => {}),
       });
     }
-    // Same gate as the Hand off button (handoffCounts and reviewOwnsSending),
+    // Same gate as the Hand off button (handoffStates and reviewOwnsSending),
     // not the open count, which also includes agent questions the reviewer
     // has not answered.
-    if (activeFilePath && !reviewOwnsSending && (handoffCounts.get(activeFilePath) ?? 0) > 0) {
+    if (activeFilePath && !reviewOwnsSending && canHandOff(handoffStates.get(activeFilePath))) {
       cmds.push({
         id: 'copy-agent-prompt',
         label: 'Hand off to agent (copy instructions)',
@@ -7856,7 +7897,7 @@ export default function App() {
     return cmds;
   }, [
     commentCount,
-    handoffCounts,
+    handoffStates,
     reviewOwnsSending,
     paletteSelectionMarkdown,
     resolvedCommentCount,
@@ -8618,7 +8659,7 @@ export default function App() {
                     activeFilePath && !reviewOwnsSending ? (
                       <HandOffButton
                         activeFilePath={activeFilePath}
-                        commentCounts={handoffCountsOutsideReviews}
+                        states={handoffStatesOutsideReviews}
                         onCopyAgentPrompt={handleHandoff}
                         // Same condition as onCritique above: joined to it.
                         joined={settings.enableFocus && !focusDeckOpen}
@@ -8733,6 +8774,7 @@ export default function App() {
                               carriedCount={carriedCount}
                               initialSummary={focusInitialSummary}
                               summaryRequest={focusSummaryRequest}
+                              onSummaryChange={setDeckSummaryShown}
                               missingAnchors={missingAnchors}
                               sectionLabelFor={focusSectionLabelFor}
                               onShowDecision={handleShowDecision}
@@ -9214,6 +9256,12 @@ export default function App() {
                           onJumpToAsk={handleJumpToAsk}
                           decisionCountsBySession={decisionCountsBySession}
                           openDeckSessionId={shownLiveDeck?.sessionId ?? null}
+                          summarySessionId={
+                            // A narrow window's full document hides the deck, Send and all.
+                            deckSummaryShown && !(narrowWindow && fullDocument)
+                              ? (shownLiveDeck?.sessionId ?? null)
+                              : null
+                          }
                           onOpenFocus={requestEnterFocusDeck}
                           onReviewAndSend={requestReviewAndSend}
                           onShownChange={setShownReview}

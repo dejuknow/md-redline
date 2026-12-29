@@ -1,5 +1,8 @@
 import { useCallback, type RefObject } from 'react';
+import { parseComments } from '../lib/comment-parser';
 import { getPathBasename } from '../lib/path-utils';
+import type { MdComment } from '../types';
+import type { HandedOff } from './useHandedOff';
 import type { SaveState } from './useTabs';
 import type { ShowToast } from './useToast';
 
@@ -28,6 +31,40 @@ export interface UseHandoffParams {
   showToast: ShowToast;
   /** Unsent drafts in these files. A hand off never includes them. */
   draftCountFor?: (filePaths: string[]) => number;
+  /** Where a review's send is remembered, so Hand off does not count it again. */
+  giveHandedOff?: HandedOff['give'];
+  /** The same for one the agent is still too busy to take. */
+  holdHandedOff?: HandedOff['hold'];
+  /** The file's text on disk, for one whose own text could not be saved. */
+  diskTextOf?: (path: string) => string | undefined;
+}
+
+/** A review's files, ready to go back to the agent (`prepareSend`). */
+export interface PreparedSend {
+  /** Files whose latest changes are not on disk, so the agent would miss them. */
+  unsaved: readonly string[];
+  /** The files' comments as the agent will find them, on disk. */
+  onDisk: readonly MdComment[];
+  /**
+   * Run once comments went out: they are remembered as given, and the diff
+   * reference moves to the text the agent has. Queued ones are not given yet:
+   * the session tells when they are (`useSentToHandedOff`).
+   */
+  commit: (sentIds: readonly string[], queued?: boolean) => void;
+}
+
+/** The toast for a file whose text could not be saved before it was needed. */
+export function didntSaveMessage(filePath: string): string {
+  return `${getPathBasename(filePath)} didn't save, so an agent would miss your latest changes.`;
+}
+
+function commentsIn(text: string | undefined): MdComment[] {
+  if (text === undefined) return [];
+  try {
+    return parseComments(text).comments;
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -51,9 +88,13 @@ export function useHandoff({
   captureReferences,
   showToast,
   draftCountFor,
+  giveHandedOff,
+  holdHandedOff,
+  diskTextOf,
 }: UseHandoffParams) {
-  const ensureSaved = useCallback(
-    async (filePaths: string[], isWanted: () => boolean = () => true): Promise<boolean> => {
+  /** Waits for the files' writes, and names those that failed. */
+  const settleSaves = useCallback(
+    async (filePaths: string[]): Promise<string[]> => {
       // Saves are local and usually land in milliseconds, so wait rather than
       // make the reviewer click again. Hand off starts its clipboard write
       // before this wait, since Safari refuses one that begins after it (#226).
@@ -64,17 +105,19 @@ export function useHandoff({
       if (filePaths.some((path) => getSaveState(path) === 'saving')) await whenSaved(filePaths);
       // Only a failure refuses. A write queued after the wait began is an edit
       // made after the click, not part of what is being handed off.
-      const failed = filePaths.find((path) => getSaveState(path) === 'failed');
+      return filePaths.filter((path) => getSaveState(path) === 'failed');
+    },
+    [flushPendingEdits, getSaveState, whenSaved],
+  );
+
+  const ensureSaved = useCallback(
+    async (filePaths: string[]): Promise<boolean> => {
+      const [failed] = await settleSaves(filePaths);
       if (failed === undefined) return true;
-      if (isWanted()) {
-        showToast(
-          `${getPathBasename(failed)} didn't save, so an agent would miss your latest changes.`,
-          'error',
-        );
-      }
+      showToast(didntSaveMessage(failed), 'error');
       return false;
     },
-    [flushPendingEdits, getSaveState, whenSaved, showToast],
+    [settleSaves, showToast],
   );
 
   /** The current text of each named file that is open in a tab. */
@@ -134,19 +177,39 @@ export function useHandoff({
   );
 
   /**
-   * The banner's sends and finishes, run at the click: read the session files' text now
-   * (the active tab may change while the request is out), wait for their
-   * saves, and hand back the commit that records that text once the send
-   * succeeds. Only the session's files move, never the active tab as such.
-   * `isWanted` is asked before a failed save is reported.
+   * The banner's sends and finishes, run at the click: read the session files'
+   * text now (the active tab may change while the request is out) and wait for
+   * their saves. A file that failed is named rather than refused here: a Send
+   * says so and stops, and an end asks the reader first. Only the session's
+   * files are recorded, never the active tab as such.
    */
   const prepareSend = useCallback(
-    async (filePaths: string[], isWanted?: () => boolean): Promise<(() => void) | null> => {
+    async (filePaths: string[]): Promise<PreparedSend> => {
       const atClick = contentsOf(filePaths);
-      if (!(await ensureSaved(filePaths, isWanted))) return null;
-      return () => captureReferences(atClick, 'handoff');
+      const failed = new Set(await settleSaves(filePaths));
+      const readable = filePaths.map((path) => ({
+        path,
+        comments: commentsIn(failed.has(path) ? diskTextOf?.(path) : atClick.get(path)),
+      }));
+      return {
+        unsaved: [...failed],
+        onDisk: readable.flatMap(({ comments }) => comments),
+        commit: (sentIds, queued = false) => {
+          captureReferences(new Map([...atClick].filter(([path]) => !failed.has(path))), 'handoff');
+          const sent = new Set(sentIds);
+          const given = readable
+            .map(({ path, comments }) => ({
+              path,
+              comments: comments.filter((c) => sent.has(c.id)),
+              inFile: comments,
+            }))
+            .filter(({ comments }) => comments.length > 0);
+          if (queued) holdHandedOff?.(given.flatMap(({ comments }) => comments));
+          else giveHandedOff?.(given);
+        },
+      };
     },
-    [contentsOf, ensureSaved, captureReferences],
+    [contentsOf, settleSaves, captureReferences, giveHandedOff, holdHandedOff, diskTextOf],
   );
 
   return { handOff, ensureSaved, prepareSend };

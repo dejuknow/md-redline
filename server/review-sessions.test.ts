@@ -7,6 +7,7 @@ import {
   ReviewSessionStore,
   type PersistedStoreState,
 } from './review-sessions';
+import { textKeyOf } from '../src/lib/reader-edits';
 
 describe('ReviewSessionStore', () => {
   let store: ReviewSessionStore;
@@ -727,6 +728,23 @@ describe('ReviewSessionStore', () => {
         expect(result.prompt).toMatch(/`c2`, `c3`/);
         expect(result.prompt).not.toMatch(/`r\d`/);
       }
+    });
+
+    it('abort() takes back what a queued batch listed as sent', () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      store.beginWaitPark(session.id);
+      store.waitForSession(session.id);
+      store.sendBatch(session.id, 'batch1', ['c1'], ['r1']);
+      store.queueBatch(session.id, ['c2'], new Map([['/tmp/a.md', 2]]), ['r2']);
+      store.queueBatch(session.id, ['c3'], new Map([['/tmp/a.md', 3]]), ['r3']);
+
+      store.abort(session.id, 'user_cancelled');
+
+      expect(store.getSession(session.id)).toMatchObject({
+        sentCommentIds: ['c1'],
+        sentReplyIds: ['r1'],
+        hasQueuedBatch: false,
+      });
     });
 
     it('finish() without a queued batch passes the client prompt through unchanged', async () => {
@@ -1477,6 +1495,9 @@ describe('persistence (#116)', () => {
     const after = new ReviewSessionStore();
     after.restoreState(state, { now: new Date(), savedAt });
     expect(after.getSession(session.id)?.sentReplyIds).toEqual(['r1', 'r2']);
+    // The queued one is still known as such: a cancel takes it back.
+    after.abort(session.id, 'user_cancelled');
+    expect(after.getSession(session.id)?.sentReplyIds).toEqual(['r1']);
     after.dispose();
   });
 
@@ -2621,7 +2642,9 @@ describe('restoring against the current trusted folders (#255)', () => {
     const after = new ReviewSessionStore();
     after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
     expect(after.getQueuedBatch(only)).toBeNull();
-    expect(after.getSession(only)?.hasQueuedBatch).toBe(false);
+    // Never delivered, so not listed as sent either.
+    expect(after.getSession(only)).toMatchObject({ hasQueuedBatch: false, sentCommentIds: [] });
+    expect(after.getSession(mixed)?.sentCommentIds).toEqual(['c2', 'c3']);
     // The ids name no file, so a batch with a trusted file left keeps them all.
     expect(after.getQueuedBatch(mixed)).toEqual({
       commentIds: ['c2', 'c3'],
@@ -2922,6 +2945,86 @@ describe("the reader's own edits", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('says which edits its agent was told of', () => {
+    const FILE = '/tmp/a.md';
+    const told = (id: string) => store.getSession(id)?.toldEdits;
+    const upTo = (text: string) => ({
+      [FILE]: { text: textKeyOf(text), at: expect.any(Number) },
+    });
+
+    it('by a batch, up to the text it went out with', () => {
+      const id = open();
+      store.recordReaderEdit(FILE, 'one\n', 'two\n');
+      expect(told(id)).toBeUndefined();
+      store.beginWaitPark(id);
+      void store.waitForSession(id);
+      store.sendBatch(id, 'P1', ['c1']);
+      expect(told(id)).toEqual(upTo('two\n'));
+      // Later edits are not in it until the next one goes out.
+      store.recordReaderEdit(FILE, 'two\n', 'three\n');
+      expect(told(id)).toEqual(upTo('two\n'));
+      store.queueBatch(id, ['c2'], new Map());
+      expect(told(id)).toEqual(upTo('two\n'));
+      void store.waitForSession(id);
+      expect(told(id)).toEqual(upTo('three\n'));
+    });
+
+    it('anew when the reader puts the same text back', () => {
+      vi.useFakeTimers();
+      try {
+        const id = open();
+        const send = () => {
+          store.recordReaderEdit(FILE, 'theirs\n', 'two\n');
+          store.beginWaitPark(id);
+          void store.waitForSession(id);
+          store.sendBatch(id, 'P', ['c1']);
+          return told(id)![FILE];
+        };
+        const [first, second] = [send(), send()];
+        expect(second.text).toBe(first.text);
+        // Later even within one millisecond, and when the clock is set back.
+        expect(second.at).toBeGreaterThan(first.at);
+        vi.setSystemTime(Date.now() - 60_000);
+        expect(send().at).toBeGreaterThan(second.at);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('by an answer, but not by a question the agent stopped waiting on', () => {
+      const id = open('agent');
+      store.recordAgentComments(id, 1);
+      const ask = (): string =>
+        store.addAsk(id, [{ commentId: 'q1', filePath: FILE, anchor: 'x', text: 'q?' }]).askId;
+      store.recordReaderEdit(FILE, 'one\n', 'two\n');
+      store.releaseAsk(id, ask());
+      expect(told(id)).toBeUndefined();
+      store.resolveReplies(id, ask(), [{ commentId: 'q1', text: 'yes' }]);
+      expect(told(id)).toEqual(upTo('two\n'));
+    });
+
+    it.each([
+      ['finish', 'user', (id: string): unknown => store.finish(id)],
+      ['cancel', 'user', (id: string): unknown => store.abort(id, 'user_cancelled')],
+      ['End review', 'agent', (id: string): unknown => store.setSessionDone(id)],
+    ] as const)('by the end of a review its agent waits on: %s', (_name, origin, end) => {
+      const id = open(origin);
+      if (origin === 'agent') void store.waitForSessionDone(id);
+      store.recordReaderEdit(FILE, 'one\n', 'two\n');
+      end(id);
+      expect(told(id)).toEqual(upTo('two\n'));
+    });
+
+    it('not by the end of a review nobody waited on', () => {
+      const id = open('agent');
+      store.recordReaderEdit(FILE, 'one\n', 'two\n');
+      store.setSessionDone(id);
+      expect(told(id)).toBeUndefined();
+      // Still there for a wait that comes after all.
+      expect(store.getEditedFiles(id)).toEqual([FILE]);
+    });
   });
 
   it("an agent's review keeps them after End review, for a poll that comes late", () => {
