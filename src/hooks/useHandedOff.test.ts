@@ -259,6 +259,33 @@ describe('useSentToHandedOff', () => {
     expect(isGiven(result.current.read('/a.md'), comment('c1'))).toBe(true);
   });
 
+  it('goes by the replies as they went out, not as they read at the Send', () => {
+    // A critique's Send rewrites a Discuss first note before it goes.
+    const note = { ...answer, text: 'why 3?' };
+    const rewritten = { ...answer, text: 'Before deciding: why 3?' };
+    const card = (reply: typeof answer) => ({ ...question, replies: [reply] });
+    const { result, rerender } = setup([card(note)], [session({})]);
+    result.current.hold([card(note)]);
+    rerender({
+      comments: [card(rewritten)],
+      sessions: [session({ sentReplyIds: [replyKey(rewritten)] })],
+    });
+    expect(isGiven(result.current.read('/a.md'), card(rewritten))).toBe(true);
+  });
+
+  it('lets go of the wording it held once the comment has been given', () => {
+    const { result, rerender } = setup([comment('c1')], [session({})]);
+    result.current.hold([comment('c1')]);
+    const reworded = comment('c1', { text: 'reworded' });
+    act(() => result.current.give([{ path: '/a.md', comments: [reworded] }]));
+    const answered = { ...reworded, replies: [answer] };
+    rerender({
+      comments: [answered],
+      sessions: [session({ sentCommentIds: ['c1'], sentReplyIds: [replyKey(answer)] })],
+    });
+    expect(isGiven(result.current.read('/a.md'), answered)).toBe(true);
+  });
+
   it('leaves storage alone while a review lists nothing new', () => {
     const told = session({ toldEdits: { '/a.md': toldB } });
     const { rerender } = setup([question], [told]);

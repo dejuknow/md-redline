@@ -3847,8 +3847,8 @@ told of. A comment counts as given:
   outlives the session, so ending a review does not bring its comments back.
   A batch queued behind a busy agent counts only once the agent has taken it:
   while the session has one (`hasQueuedBatch`) nothing is taken from its sent
-  lists, since Cancel review would drop it. The comments are recorded as they
-  read at the Send (`hold`), so one reworded meanwhile is new again.
+  lists, since Cancel review would drop it. The comments are recorded with
+  the wording they had at the Send (`hold`), so one reworded meanwhile is new again.
   A critique's Send does the same with the comments it carries. A finish the
   server puts off (`{ ok: true }` with no `session`) is treated as queued, since a
   cancel from another window can still win.

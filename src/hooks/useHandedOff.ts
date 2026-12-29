@@ -60,8 +60,8 @@ export interface HandedOff {
    * Send, a batch queued behind a busy agent), kept as they read at the click.
    */
   hold: (comments: readonly MdComment[]) => void;
-  /** The comment as it was held. */
-  held: (id: string) => MdComment | undefined;
+  /** What a held comment said, until it is given. */
+  held: (id: string) => string | undefined;
   /** Reviews told their agents of the reader's edits, newest first. */
   tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) => void;
   /** A save of the reader's landed: `before` is the text it replaced, null for a file that was gone. */
@@ -83,7 +83,7 @@ export function useHandedOff(): HandedOff {
   const [records, setRecords] = useState<Records>(() => load() ?? new Map());
   // The newest records, for reads and writes between renders.
   const latestRef = useRef(records);
-  const heldRef = useRef(new Map<string, MdComment>());
+  const heldRef = useRef(new Map<string, string>());
   // The last write did not reach storage, so what is there is behind.
   const unstoredRef = useRef(false);
 
@@ -128,13 +128,14 @@ export function useHandedOff(): HandedOff {
       read: (path: string) => latestRef.current.get(path),
       give: (given: readonly Given[]) => {
         const at = Date.now();
+        for (const g of given) for (const c of g.comments) heldRef.current.delete(c.id);
         update((map) => {
           for (const g of given) change(map, g.path, (r) => recordGiven(r, g, at));
           return given.length > 0;
         });
       },
       hold: (comments: readonly MdComment[]) => {
-        for (const c of comments) heldRef.current.set(c.id, c);
+        for (const c of comments) heldRef.current.set(c.id, c.text);
       },
       held: (id: string) => heldRef.current.get(id),
       tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) =>
@@ -203,8 +204,14 @@ export function useSentToHandedOff(
               ? keys.has(lastReaderReply(c) ?? '')
               : isCommentSent(c.id, ids, keys, repliedLast)),
         );
+        // Only the wording is as held: the replies that went are in the lists,
+        // and a critique's Send rewrites its own.
         if (sent.length > 0)
-          given.push({ path, comments: sent.map((c) => held(c.id) ?? c), inFile: comments });
+          given.push({
+            path,
+            comments: sent.map((c) => ({ ...c, text: held(c.id) ?? c.text })),
+            inFile: comments,
+          });
       }
       if (given.length > 0) give(given);
     },
