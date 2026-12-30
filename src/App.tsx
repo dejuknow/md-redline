@@ -8711,6 +8711,7 @@ export default function App() {
                       surfaceVisible={commentsSurfaceVisible}
                       openCount={commentCount}
                       draftCount={draftSession.draftCount}
+                      draftsLoading={draftSession.draftsLoading}
                       toggleLabel={`Toggle comments rail (${getPrimaryModifierLabel()}+\\)`}
                       onToggle={toggleCommentsSurface}
                       density={railCapable && geometry.railFits ? railDensity : null}
@@ -9228,6 +9229,7 @@ export default function App() {
                                       onOpenFocus={openFocusForMarker}
                                       draftViews={railDraftViews}
                                       fileDraftCount={draftSession.draftCount}
+                                      draftsLoading={draftSession.draftsLoading}
                                       filePath={activeFilePath}
                                       unpaintedDraftIds={
                                         renderedViewerActive
@@ -9509,6 +9511,7 @@ export default function App() {
             onOpenFocus={openFocusForMarker}
             draftViews={railDraftViews}
             fileDraftCount={draftSession.draftCount}
+            draftsLoading={draftSession.draftsLoading}
             filePath={activeFilePath}
             draftMaxLength={settings.commentMaxLength}
             draftResumeInRendered={!renderedViewerActive}
@@ -9707,7 +9710,7 @@ export default function App() {
           <ConfirmDialog
             open={confirmDeleteAll}
             title="Delete all comments"
-            message={deleteAllMessage(draftSession.draftCount)}
+            message={deleteAllMessage(draftSession.draftCount, draftSession.draftsLoading)}
             confirmLabel="Delete All"
             onConfirm={() => {
               setConfirmDeleteAll(false);

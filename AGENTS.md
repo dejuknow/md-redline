@@ -2975,7 +2975,8 @@ closes itself if the comments and drafts disappear underneath it). Delete all,
 from here, the List footer or the palette, also deletes the file's drafts and
 closes the open comment box (`handleDeleteAll`: `draftSession.discardAll`, then
 `handleBulkDelete` only when the file has comments, so a drafts-only file is not
-written). Every entry point counts the draft typed in the open box
+written). Drafts still loading from disk go too, as they arrive
+(`removeUnloaded` in the draft store). Every entry point counts the draft typed in the open box
 (`draftSession.draftCount`; the List surface takes it as `fileDraftCount`), and
 the confirm says "all comments and drafts" when there are drafts. Each confirm
 closes itself when the file changes under it or nothing is left to delete. Like

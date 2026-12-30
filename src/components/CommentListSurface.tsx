@@ -77,6 +77,8 @@ interface Props {
    * the open comment box included. Defaults to the listed drafts.
    */
   fileDraftCount?: number;
+  /** More saved drafts may still arrive: see deleteAllMessage. */
+  draftsLoading?: boolean;
   /** The open file: a confirm opened for one file never deletes another's. */
   filePath?: string | null;
 }
@@ -152,6 +154,7 @@ export function CommentListSurface({
   onDraftSelectNewText = noop,
   onDraftCancelRetarget = noop,
   fileDraftCount,
+  draftsLoading,
   filePath = null,
 }: Props) {
   const activeRef = useRef<HTMLDivElement>(null);
@@ -665,7 +668,7 @@ export function CommentListSurface({
       <ConfirmDialog
         open={confirmDeleteAll}
         title="Delete all comments"
-        message={deleteAllMessage(deletableDrafts)}
+        message={deleteAllMessage(deletableDrafts, draftsLoading)}
         confirmLabel="Delete All"
         onConfirm={() => {
           setConfirmDeleteAll(false);
