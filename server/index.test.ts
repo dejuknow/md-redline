@@ -1962,6 +1962,8 @@ describe('/api/watch', () => {
     });
 
     try {
+      // The watcher can miss a write that comes before it has settled.
+      await new Promise((r) => setTimeout(r, 300));
       readRaceGate.mode = t.mode;
       readRaceGate.muteAfter = t.muteAfter ?? false;
       readRaceGate.versions = t.landing.map((content) => ({ content, mtimeMs: mtimeOf(content) }));
@@ -2007,6 +2009,8 @@ describe('/api/watch', () => {
       readRaceGate.versions = [];
     });
     try {
+      // The watcher can miss a write that comes before it has settled.
+      await new Promise((r) => setTimeout(r, 300));
       // A write caught between emptying the file and writing its text.
       readRaceGate.mode = 'write-in-place-after-empty-read';
       readRaceGate.versions = [{ content: 'v1\n', mtimeMs: Date.now() - 60_000 }];
@@ -2454,6 +2458,8 @@ describe('/api/watch', () => {
     const { nextChange, cancel } = followChanges(response);
 
     try {
+      // The watcher can miss a write that comes before it has settled.
+      await new Promise((r) => setTimeout(r, 300));
       // An editor's atomic save replaces the file (a new inode on macOS)...
       await writeFile(`${file}.tmp`, 'v1 replaced\n');
       await rename(`${file}.tmp`, file);
