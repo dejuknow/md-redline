@@ -103,8 +103,6 @@ test('a page opened during a server restart follows the new server', async ({ pa
   let watches = 0;
   let secondAsked = () => {};
   const second = new Promise<void>((r) => (secondAsked = r));
-  let thirdAnswered = () => {};
-  const third = new Promise<void>((r) => (thirdAnswered = r));
   const title = page.getByRole('heading', { name: 'Test Document' });
   page.on('request', (r) => {
     if (r.url().includes('/api/watch')) watches++;
@@ -118,16 +116,16 @@ test('a page opened during a server restart follows the new server', async ({ pa
       return route.fulfill({ response, json: { ...(await response.json()), boot: 'old' } });
     }
     if (read === 2) await title.waitFor();
-    await route.fulfill({ response });
-    if (read === 3) thirdAnswered();
+    if (read !== 3) return route.fulfill({ response });
+    const file = await response.json();
+    const content = file.content.replace('# Test Document', '# Read again');
+    await route.fulfill({ response, json: { ...file, content, rev: 'read again' } });
   });
   await openFixture(page);
   await expect(title).toBeVisible();
   // It asked again: the stream opened once more, and read the file.
   await expect.poll(() => watches).toBe(2);
-  await expect.poll(() => reads).toBe(3);
-  await third;
-  await page.waitForTimeout(300);
+  await expect(page.getByRole('heading', { name: 'Read again' })).toBeVisible();
   writeFileSync(FIXTURE, FIXTURE_ORIGINAL.replace('# Test Document', '# Changed by an agent'));
   await expect(page.getByRole('heading', { name: 'Changed by an agent' })).toBeVisible();
 });

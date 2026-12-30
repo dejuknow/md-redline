@@ -5559,9 +5559,30 @@ export default function App() {
   const suppressedGoneRef = useRef(new Map<string, { gone: GoneVersion; asked: Mark }>());
   // A frame carries no read start, so it cannot clear a failed reload: it may
   // predate the failure. It does say the server reads the file again, so it
-  // starts one read of our own (one at a time per failure), which can.
-  const verifyingRef = useRef(new Map<string, number>());
+  // starts one read of our own, which can. One at a time per file: a frame that
+  // comes meanwhile is noted here, and has the file read once more if the
+  // notice is still up after it.
+  const verifyingRef = useRef(new Map<string, { again: boolean }>());
   const readIntoSyncRef = useRef<(path: string) => Promise<unknown>>(async () => {});
+  const failedToReload = useCallback(
+    (path: string) => {
+      const tab = getTabSnapshot(path);
+      return !!tab && isReloadError(tab) && tab.errorAt !== undefined;
+    },
+    [getTabSnapshot],
+  );
+  const verifyReadable = useCallback(
+    async (path: string) => {
+      const state = { again: true };
+      verifyingRef.current.set(path, state);
+      while (state.again && failedToReload(path)) {
+        state.again = false;
+        await readIntoSyncRef.current(path).catch(() => {});
+      }
+      verifyingRef.current.delete(path);
+    },
+    [failedToReload],
+  );
   // A watcher frame: a version of the file for the store to place.
   const onWatchedChange = useCallback(
     (event: WatchedChange) => {
@@ -5574,20 +5595,12 @@ export default function App() {
       const version = versionOf(event);
       if (!version) return;
       observeDisk(event.path, version, event.asked);
-      const tab = getTabSnapshot(event.path);
-      const failedAt = tab && isReloadError(tab) ? tab.errorAt : undefined;
-      const verifying = verifyingRef.current;
-      if (failedAt !== undefined && verifying.get(event.path) !== failedAt) {
-        verifying.set(event.path, failedAt);
-        readIntoSyncRef
-          .current(event.path)
-          .catch(() => {})
-          .finally(() => {
-            if (verifying.get(event.path) === failedAt) verifying.delete(event.path);
-          });
-      }
+      if (!failedToReload(event.path)) return;
+      const verifying = verifyingRef.current.get(event.path);
+      if (verifying) verifying.again = true;
+      else void verifyReadable(event.path);
     },
-    [getTabSnapshot, observeDisk],
+    [failedToReload, observeDisk, verifyReadable],
   );
   // A read of the file for the store to place: after a watcher (re)connects,
   // since a change made before it was listening is never sent, and when the
