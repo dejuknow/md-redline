@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { resolveSelection } from '../lib/selection-resolver';
 import { smoothScrollTo } from '../lib/smooth-scroll';
+import { foldedAway, unfold } from '../lib/details-state';
 import type { MdComment } from '../types';
 import type { DraftSelection } from '../lib/comment-drafts';
 import { getEffectiveStatus, hasNoPlace } from '../types';
@@ -258,7 +259,7 @@ function liveSelectionOffsets(
   return end > start ? { start, end, text: range.toString() } : null;
 }
 
-/** Re-select the text at `offsets` after the container's subtree was rebuilt. */
+/** Re-select the text at `offsets` after its nodes were replaced. */
 function restoreSelectionOffsets(
   container: HTMLElement,
   offsets: { start: number; end: number; text: string },
@@ -311,6 +312,11 @@ function markToAct(target: HTMLElement): HTMLElement | null {
 
 export interface MarkdownViewerHandle {
   getContainer: () => HTMLElement | null;
+  /**
+   * Says that the caller changed the page by hand (an anchor drag draws its
+   * own marks), so the next pass builds it instead of keeping it.
+   */
+  forgetPage: () => void;
   scrollToComment: (commentId: string) => void;
   getActiveMark: () => HTMLElement | null;
   getActiveMarks: () => HTMLElement[];
@@ -387,14 +393,11 @@ export const MarkdownViewer = memo(
       searchQuery: string | undefined;
       searchActiveIndex: number | undefined;
     } | null>(null);
-    // The page on screen: its first element, what it was built from, and
-    // whether that build put the selection into it. Null before the first
-    // build and after an unmount.
-    const builtRef = useRef<{
-      page: Element | null;
-      from: readonly unknown[];
-      selectionInPage: boolean;
-    } | null>(null);
+    // What the page on screen was built from, and whether that build put the
+    // selection into it. Null when the page is not one this component built:
+    // before the first build, after an unmount, and once an anchor drag has
+    // changed it.
+    const builtRef = useRef<{ from: readonly unknown[]; selectionInPage: boolean } | null>(null);
     /** Stops the watchers of the tables the last build put in the page. */
     const stopTablesRef = useRef<Array<() => void>>([]);
 
@@ -429,6 +432,9 @@ export const MarkdownViewer = memo(
 
     useImperativeHandle(ref, () => ({
       getContainer: () => containerRef.current,
+      forgetPage: () => {
+        builtRef.current = null;
+      },
       scrollToComment: (commentId: string) => {
         if (!containerRef.current) return;
         const marks = containerRef.current.querySelectorAll(COMMENT_MARK_SELECTOR);
@@ -443,6 +449,13 @@ export const MarkdownViewer = memo(
         // anchor, so the runway belongs below it). Edit mode has the same
         // rule and numbers in jumpToComment (editor/jumps.ts).
         const scroller = containerRef.current.closest<HTMLElement>('.overflow-y-auto');
+        // In a section the reader has folded away it has no place to go to
+        // until that opens, which can move the text: a jump, reported before.
+        const folded = foldedAway(mark);
+        if (folded) {
+          commentJumpCb.current?.();
+          unfold(mark);
+        }
         if (scroller) {
           const markRect = (mark as HTMLElement).getBoundingClientRect();
           const scRect = scroller.getBoundingClientRect();
@@ -457,7 +470,7 @@ export const MarkdownViewer = memo(
           // reach: a jump for Back only when that moves the page.
           const reach = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
           const landing = Math.min(Math.max(0, top), reach);
-          if (Math.abs(landing - scroller.scrollTop) >= scroller.clientHeight / 4) {
+          if (!folded && Math.abs(landing - scroller.scrollTop) >= scroller.clientHeight / 4) {
             commentJumpCb.current?.();
           }
           smoothScrollTo(scroller, top);
@@ -610,20 +623,15 @@ export const MarkdownViewer = memo(
           searchCountCb.current?.(0);
           return;
         }
-        // A move through the matches (not an arrival) is a jump for Back,
-        // reported before the scroll starts, while the reader is still where
-        // they were, and only with a match to scroll to.
-        const reportJump = searchMoved && !arriving && !!searchJumpCb.current;
-        const count = highlightSearchMatches(
-          container,
-          searchQuery,
-          searchActiveIndex ?? 0,
-          searchMoved && !reportJump,
-        );
-        if (reportJump && count > 0) {
-          searchJumpCb.current?.();
-          const active = container.querySelector(ACTIVE_MATCH);
-          if (active) scrollMarkToCenter(container, active);
+        const count = highlightSearchMatches(container, searchQuery, searchActiveIndex ?? 0, false);
+        const active = searchMoved ? container.querySelector(ACTIVE_MATCH) : null;
+        if (active) {
+          // A move through the matches (not an arrival) is a jump for Back,
+          // reported while the reader is still where they were: before the
+          // scroll starts, and before a section opens and moves the text.
+          if (!arriving) searchJumpCb.current?.();
+          unfold(active);
+          scrollMarkToCenter(container, active);
         }
         searchCountCb.current?.(count);
       };
@@ -652,33 +660,34 @@ export const MarkdownViewer = memo(
         drafts,
       ];
       const built = builtRef.current;
-      // A cancelled anchor drag puts a copy in the page's place (useDragHandles).
-      const samePage = built?.page === container.firstElementChild;
-      if (
-        prior &&
-        built &&
-        samePage &&
-        !built.selectionInPage &&
-        from.every((v, i) => v === built.from[i])
-      ) {
-        const findSelection = () =>
-          selectionText
-            ? rangesOverPage(
-                container,
-                selectionText,
-                selectionOffset ?? undefined,
-                selectionContextBefore,
-                selectionContextAfter,
-              )
-            : [];
-        let ranges = findSelection();
+      let live: ReturnType<typeof liveSelectionOffsets> | undefined;
+      if (prior && built && !built.selectionInPage && from.every((v, i) => v === built.from[i])) {
+        // The matches go first, as a build looks for the selection's form in a
+        // page without them. They move text into other nodes, so a live native
+        // selection is noted before, and put back after, as the build does.
+        if (searchChanged) {
+          live = liveSelectionOffsets(container);
+          clearSearchMatches(container);
+        }
+        const findSelection = (onLabel?: () => void) =>
+          (selectionText &&
+            rangesForText(
+              container,
+              selectionText,
+              selectionOffset ?? undefined,
+              onLabel,
+              true,
+              selectionContextBefore,
+              selectionContextAfter,
+            )) ||
+          [];
+        let ranges = selectionText ? rangesOverPage(findSelection) : [];
         if (ranges && moveActiveHighlight(container, prior.activeCommentId, activeCommentId)) {
           findActiveMark();
           if (searchChanged) {
-            clearSearchMatches(container);
             paintSearch();
-            // The marks moved its text into other nodes.
-            ranges = findSelection() ?? [];
+            ranges = findSelection();
+            if (live && ranges.length === 0) restoreSelectionOffsets(container, live);
           }
           if (ranges.length > 0) collapseNativeSelection(container);
           paintSelectionOver(container, ranges);
@@ -703,7 +712,7 @@ export const MarkdownViewer = memo(
       // A live native selection inside the container (a word a right-click
       // just selected, a drag not yet committed) dies with the subtree the
       // rebuild replaces; its text offsets are kept so it can be put back.
-      const priorSelection = liveSelectionOffsets(container);
+      const priorSelection = live === undefined ? liveSelectionOffsets(container) : live;
       const priorTableScroll = Array.from(
         container.querySelectorAll<HTMLElement>('.table-scroll__viewport'),
         (vp) => ({ key: tableScrollKey(vp), scrollLeft: vp.scrollLeft }),
@@ -1222,7 +1231,7 @@ export const MarkdownViewer = memo(
         );
         if (ranges) paintSelectionOver(container, ranges);
       }
-      builtRef.current = { page: container.firstElementChild, from, selectionInPage };
+      builtRef.current = { from, selectionInPage };
 
       findActiveMark();
 
@@ -1333,9 +1342,16 @@ export const MarkdownViewer = memo(
       // A drag that starts and ends on one highlight or link ends in a click on
       // it. The reader selected its words, and did not ask for it to open. (A
       // click from the keyboard has no press, and no detail.)
-      if (e.detail > 0 && selectionKey !== null && selectionKey !== pressedWithRef.current) {
-        e.preventDefault();
-        return;
+      if (e.detail > 0 && selectionKey !== null) {
+        const container = containerRef.current;
+        // Over the words selected already: nothing is painted anew, and the
+        // browser's own selection stays up, over the painted one.
+        const again = !!container && liveSelectionOffsets(container) !== null;
+        if (again) collapseNativeSelection(container);
+        if (again || selectionKey !== pressedWithRef.current) {
+          e.preventDefault();
+          return;
+        }
       }
       if (
         handleLocalLinkClick(e, {
@@ -1823,24 +1839,16 @@ export function rangesForText(
 }
 
 /**
- * The selection's ranges when it can be painted over the page as it stands,
- * none when the page does not have its text. Null when it has to go into the
- * page (see the build in MarkdownViewer).
+ * The ranges `find` comes to, when a selection can be painted over the page as
+ * it stands. Null when it has to go into the page (see the build in
+ * MarkdownViewer): it is on a diagram's label, which `find` tells of.
  */
-function rangesOverPage(
-  container: HTMLElement,
-  text: string,
-  offset?: number,
-  contextBefore?: string,
-  contextAfter?: string,
-): Range[] | null {
+function rangesOverPage(find: (onLabel: () => void) => Range[]): Range[] | null {
   if (!canHighlightSelection()) return null;
   let inLabel = false;
-  const onLabel = () => {
+  const ranges = find(() => {
     inLabel = true;
-  };
-  const ranges = rangesForText(container, text, offset, onLabel, true, contextBefore, contextAfter);
-  if (!ranges) return [];
+  });
   return inLabel || ranges.some(highlightMayNotPaint) ? null : ranges;
 }
 
@@ -1872,9 +1880,11 @@ function moveActiveHighlight(
   for (const mark of container.querySelectorAll<HTMLElement>(COMMENT_MARK_SELECTOR)) {
     const ids = mark.dataset.commentIds?.split(',') ?? [];
     const isActive = ids.includes(to ?? '');
-    if (isActive === ids.includes(from ?? '')) continue;
+    const wasActive = ids.includes(from ?? '');
+    if (!isActive && !wasActive) continue;
+    // Also with both on it: a label's comments each have words of their own.
     if (mark.closest('.mermaid-block')) return false;
-    changed.push([mark, isActive]);
+    if (isActive !== wasActive) changed.push([mark, isActive]);
   }
   for (const [mark, isActive] of changed) {
     // At once, as in a page just built: a mark's own transition is for hover.

@@ -2809,19 +2809,24 @@ replaced what the reader had pressed before its click came, so a link or a
 highlight clicked with text selected did nothing.
 
 - `builtRef` says what the page was built from. Anything else that changes (the
-  text, the comments, the drafts, a diagram arriving) builds it again, and so
-  does a page that is not the one built (a cancelled anchor drag puts back a
-  copy).
+  text, the comments, the drafts, a diagram arriving) builds it again. Code that
+  changes the page from outside, as an anchor drag does with its marks, calls
+  the viewer's `forgetPage`, and the next pass builds it.
 - A highlight drawn into the page is left to the build: a selection of marks or
   on a diagram's label (see below), as it comes and as it goes, and a comment on
   a diagram's label.
 - Such a pass still calls `onHighlightsPainted(null)`: what is placed beside a
   comment or the selection (the margin, the comment box) measures again.
 - The page must come out the same as a build would leave it. A test walks
-  through random changes and compares the two after each.
+  through random changes and compares the two after each. One thing is better
+  than in a build, which puts every `<details>` back as the file has it: a
+  section the reader opened or folded stays so. A jump to a match or a comment
+  in a folded one opens it (`unfold` in `src/lib/details-state.ts`), as a
+  fragment link does.
 - With nothing replaced, the browser sends the click that ends a drag made
   within one highlight or link. `handleClick` ignores it: the selection painted
-  by then is not the one that was there at the press.
+  by then is not the one that was there at the press, or the browser's own
+  selection is still up (a drag over the words already selected).
 
 ### The pending selection highlight
 

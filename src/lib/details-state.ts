@@ -40,3 +40,19 @@ export function restoreDetails(root: ParentNode, path?: string): void {
     if (open !== undefined && open !== d.open) d.open = open;
   }
 }
+
+/** The closed `<details>` that hide `el`: not one whose summary it is in. */
+function foldsOver(el: Element): HTMLDetailsElement[] {
+  const folds: HTMLDetailsElement[] = [];
+  for (let d = el.closest('details'); d; d = d.parentElement?.closest('details') ?? null)
+    if (!d.open && el.closest('summary')?.parentElement !== d) folds.push(d);
+  return folds;
+}
+
+/** Whether `el` is in a closed `<details>`: it has a box there all the same. */
+export const foldedAway = (el: Element): boolean => foldsOver(el).length > 0;
+
+/** Opens what hides `el`, so that it can be gone to. */
+export function unfold(el: Element): void {
+  for (const d of foldsOver(el)) d.open = true;
+}

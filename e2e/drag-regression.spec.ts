@@ -127,6 +127,36 @@ async function dragStartHandleLeft(page: Page, pxLeft: number) {
 // Regression: dragging start handle backwards across formatting boundary
 // ---------------------------------------------------------------------------
 
+test('a drag that ends where it began leaves the page as it was once the comment closes', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await addComment(page, 'followed by regular text', 'There and back');
+  const prose = page.locator('.prose').first();
+  await expect(page.locator('[data-drag-handle]')).toHaveCount(0);
+  const before = await prose.evaluate((el) => el.innerHTML);
+
+  await getCard(page, 'There and back').click();
+  await expect(page.locator('[data-drag-handle]')).toHaveCount(2);
+  await stableHandlePositions(page);
+  const start = (await page.locator('[data-drag-handle]').first().boundingBox())!;
+  const y = start.y + start.height / 2;
+  const marks = page.locator('.prose mark.comment-highlight-active');
+  await page.mouse.move(start.x + start.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(start.x - 120, y, { steps: 5 });
+  await expect(marks).not.toHaveText(['followed by regular text']);
+  await page.mouse.move(start.x + start.width / 2, y, { steps: 5 });
+  await expect(marks).toHaveText(['followed by regular text']);
+  // Marked by hand, so that what is left of the drag shows.
+  await marks.evaluate((el) => el.setAttribute('data-from-the-drag', ''));
+  await page.mouse.up();
+
+  await page.keyboard.press('Escape');
+  await expect(marks).toHaveCount(0);
+  expect(await prose.evaluate((el) => el.innerHTML)).toBe(before);
+});
+
 test.describe('Drag start handle backwards - regression', () => {
   test('dragging start handle left past bold formatting keeps highlight visible', async ({
     page,

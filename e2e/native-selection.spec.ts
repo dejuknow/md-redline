@@ -132,6 +132,13 @@ test('a drag inside a highlight selects its words and leaves its comment closed 
   await page.evaluate(() => new Promise((r) => setTimeout(r, 200)));
   expect(await pendingSelectionText(page)).toBe('credentials');
   await expect(page.locator('.prose .comment-highlight-active')).toHaveCount(0);
+  // The same words again.
+  await dragOver(page, 'credentials');
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 200)));
+  await expect(page.locator('.prose .comment-highlight-active')).toHaveCount(0);
+  // And a plain click still opens it.
+  await page.locator('.prose mark[data-comment-ids="c1"]').click();
+  await expect(page.locator('.prose .comment-highlight-active')).toHaveText('valid credentials');
 });
 
 test('opening a comment and searching keep the page as it is (#550)', async ({ page }) => {
@@ -165,6 +172,41 @@ test('opening a comment and searching keep the page as it is (#550)', async ({ p
   await page.keyboard.press('Escape');
   await expect(matches).toHaveCount(0);
   expect(await kept()).toBe(true);
+});
+
+test('Find and a comment open the folded section they go to (#550)', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Test Document',
+      ...Array.from({ length: 40 }, (_, i) => `Filler ${i}.`),
+      '<details open><summary>More notes</summary>',
+      'A needle and <!-- @comment{"id":"c1","anchor":"the remark","text":"Why?","author":"Sam","timestamp":"2026-01-01T00:00:00Z"} -->the remark.',
+      '</details>',
+      ...Array.from({ length: 40 }, (_, i) => `After ${i}.`),
+    ].join('\n\n'),
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  const section = page.locator('.prose details');
+  await expect(section).toHaveAttribute('open', { timeout: 10_000 });
+  const fold = () => section.locator('summary').click();
+  await fold();
+  await expect(section).not.toHaveAttribute('open');
+
+  const pane = page.locator('.overflow-y-auto', { has: page.locator('.prose') }).first();
+  await pane.evaluate((el) => el.scrollTo({ top: 0, behavior: 'instant' }));
+  await page.keyboard.press(withMod('f'));
+  await page.keyboard.type('needle');
+  await expect(page.locator('.prose [data-search-active]')).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(section).toHaveAttribute('open');
+
+  await fold();
+  await expect(section).not.toHaveAttribute('open');
+  await pane.evaluate((el) => el.scrollTo({ top: 0, behavior: 'instant' }));
+  await page.keyboard.press('n');
+  await expect(page.locator('.prose .comment-highlight-active')).toBeInViewport();
+  await expect(section).toHaveAttribute('open');
 });
 
 test("a right-click on a plain word clears the old selection and keeps the word for the browser's menu (#229)", async ({

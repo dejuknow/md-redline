@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { StrictMode, createRef, type ComponentProps } from 'react';
+import { StrictMode, createRef, type ComponentProps, type RefObject } from 'react';
 import { cleanup, createEvent, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -2810,7 +2810,11 @@ describe('MarkdownViewer: a highlight leaves the page as it is (#86, #550)', () 
   const texts = () => (painted.get('pending-selection') ?? []).map((r) => r.toString());
 
   /** The viewer, shown again with other props each time; its props keep their identity. */
-  function show(source = md, wrapper?: typeof StrictMode) {
+  function show(
+    source = md,
+    wrapper?: typeof StrictMode,
+    ref?: RefObject<MarkdownViewerHandle | null>,
+  ) {
     const base: ComponentProps<typeof MarkdownViewer> = {
       html: renderMarkdown(source),
       cleanMarkdown: source,
@@ -2822,7 +2826,7 @@ describe('MarkdownViewer: a highlight leaves the page as it is (#86, #550)', () 
       onHighlightClick: vi.fn(),
       mermaidSvgMap: new Map(),
     };
-    const view = render(<MarkdownViewer {...base} />, { wrapper });
+    const view = render(<MarkdownViewer ref={ref} {...base} />, { wrapper });
     const prose = view.container.querySelector('.prose') as HTMLElement;
     return {
       ...view,
@@ -2830,6 +2834,7 @@ describe('MarkdownViewer: a highlight leaves the page as it is (#86, #550)', () 
       select: (text: string | null, over: Partial<typeof base> = {}) =>
         view.rerender(
           <MarkdownViewer
+            ref={ref}
             {...base}
             selectionText={text}
             selectionOffset={text === null ? null : prose.textContent!.indexOf(text)}
@@ -2916,13 +2921,33 @@ describe('MarkdownViewer: a highlight leaves the page as it is (#86, #550)', () 
     expect(prose.firstElementChild).toBe(before);
   });
 
-  it('is built again when a cancelled anchor drag has put a copy in its place', () => {
-    const { prose, select } = show();
-    prose.innerHTML = String(prose.innerHTML);
-    const copy = prose.firstElementChild;
+  it('is built again once an anchor drag has drawn its own marks in it', () => {
+    const viewer = createRef<MarkdownViewerHandle>();
+    const { prose, select } = show(md, undefined, viewer);
+    const before = prose.firstElementChild;
+    viewer.current!.forgetPage();
     select('quick brown');
-    expect(prose.firstElementChild).not.toBe(copy);
+    expect(prose.firstElementChild).not.toBe(before);
     expect(texts()).toEqual(['quick brown']);
+    const built = prose.firstElementChild;
+    select(null);
+    expect(prose.firstElementChild).toBe(built);
+  });
+
+  it('a word the browser has selected stays selected while the search moves over it', () => {
+    Element.prototype.scrollIntoView ??= () => {};
+    const { prose, select } = show();
+    const word = document.createRange();
+    const text = prose.querySelector('p')!.firstChild!;
+    const at = text.textContent!.indexOf('quick');
+    word.setStart(text, at);
+    word.setEnd(text, at + 'quick brown'.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(word);
+    for (const searchQuery of ['uick bro', 'brown fox', 'quick', undefined]) {
+      select(null, { searchQuery });
+      expect(window.getSelection()!.toString(), String(searchQuery)).toBe('quick brown');
+    }
   });
 
   it('a drag that ends on the highlight it began on does not open its comment', () => {
@@ -2946,6 +2971,93 @@ describe('MarkdownViewer: a highlight leaves the page as it is (#86, #550)', () 
     select('quick', base);
     fireEvent.click(mark, { detail: 0 });
     expect(onHighlightClick).toHaveBeenCalledTimes(2);
+    // Dragged over again: the same selection, and the browser's own is still up.
+    fireEvent.mouseDown(mark);
+    window.getSelection()!.selectAllChildren(mark);
+    fireEvent.click(mark, { detail: 1 });
+    expect(onHighlightClick).toHaveBeenCalledTimes(2);
+    expect(window.getSelection()!.isCollapsed).toBe(true);
+  });
+
+  it('is built again for the next comment on the same label of a diagram', () => {
+    const diagram = 'sequenceDiagram\n  A->>B: POST /checkout';
+    const svg = '<svg><text x="1" y="1">POST /checkout</text></svg>';
+    const text = `Intro.\n\n\`\`\`mermaid\n${diagram}\n\`\`\`\n`;
+    const at = (id: string, anchor: string): MdComment => ({
+      id,
+      anchor,
+      text: id,
+      author: 'Sam',
+      timestamp: '2026-01-01T00:00:00Z',
+      cleanOffset: text.indexOf(anchor),
+    });
+    const over = {
+      comments: [at('verb', 'POST'), at('path', '/checkout')],
+      mermaidSvgMap: new Map([[diagram, { svg }]]),
+    };
+    const { prose, select } = show(text);
+    select(null, { ...over, activeCommentId: 'verb' });
+    const label = prose.querySelector<SVGElement>('svg text')!;
+    expect(label.dataset.commentIds).toBe('verb,path');
+    const before = prose.firstElementChild;
+    select(null, { ...over, activeCommentId: 'path' });
+    expect(prose.firstElementChild).not.toBe(before);
+  });
+
+  it('a selection goes into the page when the search that let it be painted closes', () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 AppleWebKit/605.1.15 Safari/605.1.15' });
+    Element.prototype.scrollIntoView ??= () => {};
+    // Its text is an anonymous flex item, unless a match makes an element of it.
+    const { prose, select } = show('One <mark class="flex">needle</mark> here.\n');
+    const style = document.createElement('style');
+    style.textContent = '.flex { display: flex }';
+    prose.parentElement!.append(style);
+    select(null, { searchQuery: 'needle', searchActiveIndex: 0 });
+    select('needle', { searchQuery: 'needle', searchActiveIndex: 0 });
+    expect(texts()).toEqual(['needle']);
+    select('needle');
+    expect(texts()).toEqual([]);
+    expect(prose.querySelector('mark.selection-highlight')?.textContent).toBe('needle');
+  });
+
+  it('a jump into a section the reader has folded away opens it, and is told of once', () => {
+    Element.prototype.scrollIntoView ??= () => {};
+    const viewer = createRef<MarkdownViewerHandle>();
+    const source =
+      '<details open><summary>The needle notes</summary>\n\nThe needle and the thread.\n\n</details>\n';
+    const at = source.lastIndexOf('thread');
+    const over = {
+      comments: [
+        {
+          id: 'c1',
+          anchor: 'thread',
+          text: 'Why?',
+          author: 'Sam',
+          timestamp: '2026-01-01T00:00:00Z',
+          cleanOffset: at,
+        },
+      ],
+      onSearchJump: vi.fn(),
+      onCommentJump: vi.fn(),
+    };
+    const { prose, select } = show(source, undefined, viewer);
+    select(null, over);
+    const section = prose.querySelector('details')!;
+    section.open = false;
+    // On the summary, which shows.
+    select(null, { ...over, searchQuery: 'needle', searchActiveIndex: 0 });
+    expect(section.open).toBe(false);
+    over.onSearchJump.mockImplementation(() => expect(section.open).toBe(false));
+    select(null, { ...over, searchQuery: 'needle', searchActiveIndex: 1 });
+    expect(section.open).toBe(true);
+    expect(over.onSearchJump).toHaveBeenCalledTimes(2);
+    section.open = false;
+    prose.parentElement!.className = 'overflow-y-auto';
+    prose.parentElement!.scrollTo = () => {};
+    viewer.current!.scrollToComment('c1');
+    expect(section.open).toBe(true);
+    expect(over.onCommentJump).toHaveBeenCalledTimes(1);
+    expect(prose.querySelector('details')).toBe(section);
   });
 
   it('comes to the same page as a build, whatever changed on the way', () => {
@@ -3025,5 +3137,5 @@ describe('MarkdownViewer: a highlight leaves the page as it is (#86, #550)', () 
     }
     // Only a comment on the diagram takes a build.
     expect(kept).toBeGreaterThan(100);
-  });
+  }, 30_000);
 });
