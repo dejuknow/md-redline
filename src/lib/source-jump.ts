@@ -117,8 +117,8 @@ export function handleLocalLinkClick(
         ) {
           d.open = true;
         }
-        // Smooth (the scroller's own behavior), saying where it is headed:
-        // a jump Back can be pressed during (lib/smooth-scroll.ts).
+        // A glide that says where it is headed, so Back can be pressed
+        // during it (lib/smooth-scroll.ts).
         // The view's scroller, found from the view: the document itself can
         // hold a scrolling block.
         const scroller =

@@ -36,7 +36,7 @@ interface Jump {
 
 /** How far it glides at the most. CodeMirror may draw no more than 500px over
  *  the screen. */
-const GLIDE = 400;
+export const GLIDE = 400;
 
 const jumpTo = StateEffect.define<Jump>();
 
@@ -107,12 +107,18 @@ function drawnBlock(view: EditorView, pos: number): Element | null {
 
 /** Puts change `index`, first drawn at `pos`, near the top of the page, as the
  *  diff in the reading view does (RenderedDiffView's scrollToChunk). A change
- *  inside a table has no mark of its own, and goes to the table. */
+ *  inside a table has no mark of its own, and goes to the table, also when it
+ *  goes on below. */
 export function jumpToChange(view: EditorView, index: number, pos: number): void {
   start(view, {
     pos,
-    element: (v) =>
-      v.contentDOM.querySelector(`[data-chunk-index="${index}"]`) ?? drawnBlock(v, pos),
+    element: (v) => {
+      const mark = v.contentDOM.querySelector(`[data-chunk-index="${index}"]`);
+      const block = drawnBlock(v, pos);
+      if (!mark || !block) return mark ?? block;
+      const markFirst = mark.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING;
+      return markFirst ? mark : block;
+    },
     place: (_top, _bottom, _height, scrollEl) => Math.max(40, pageCoverFor(scrollEl)),
     plain: { y: 'start', yMargin: 40 },
   });

@@ -490,9 +490,9 @@ export const MarkdownViewer = memo(
         }
         const sc = scroller.getBoundingClientRect();
         if (r.top >= sc.top && r.bottom <= sc.bottom) return;
-        // Instant, overriding the scroller's smooth behavior: the composer
-        // opens at the rect read right after, and an expanded composer does
-        // not follow a scroll still running.
+        // At once, not a glide: the composer opens at the rect read right
+        // after, and an expanded composer does not follow a scroll still
+        // running.
         scroller.scrollTo({
           top: scroller.scrollTop + r.top - sc.top - sc.height / 2 + r.height / 2,
           behavior: 'instant',

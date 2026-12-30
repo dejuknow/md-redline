@@ -30,14 +30,20 @@ const editor = (page: Page) => page.locator('[data-live-editor] .cm-content');
 
 /** Opens the document in edit mode with three changes marked: a reworded
  *  paragraph, a table's cell, and a paragraph gone. */
-async function openChanged(page: Page, baseURL: string) {
+async function openChanged(
+  page: Page,
+  baseURL: string,
+  change = (next: string[]) => {
+    next[12] = para(12).replace('enough', 'more than enough');
+    next[30] = table('five');
+    next.splice(50, 1);
+  },
+) {
   await page.request.post(`${baseURL}/api/baselines`, {
     data: { filePaths: [file], agentName: 'Agent' },
   });
   const next = doc.slice();
-  next[12] = para(12).replace('enough', 'more than enough');
-  next[30] = table('five');
-  next.splice(50, 1);
+  change(next);
   writeFileSync(file, `# Spec\n\n${next.join('\n\n')}\n`);
   await page.goto(`/?file=${encodeURIComponent(file)}`);
   await expect(page.getByRole('heading', { name: 'Spec' })).toBeVisible();
@@ -80,6 +86,22 @@ test('each change stepped to in edit mode lands where the reading view puts it',
     await expect(change).toBeInViewport();
     expect(Math.abs((await restingTop(page, change)) - 40)).toBeLessThanOrEqual(1);
   }
+});
+
+test('a change that starts in a table and goes on below it lands on the table', async ({
+  page,
+  baseURL,
+}) => {
+  await openChanged(page, baseURL!, (next) => {
+    next[30] = `${table('five')}\n### Seats, as given`;
+  });
+  await page.locator('button[title="Show diff"]').click();
+  await page.keyboard.press('ControlOrMeta+Shift+E');
+  await expect(editor(page)).toBeVisible();
+  await page.getByRole('button', { name: 'Next change' }).click();
+  const changed = page.locator('.cm-md-block-table', { hasText: 'five' });
+  await expect(changed).toBeInViewport();
+  expect(Math.abs((await restingTop(page, changed)) - 40)).toBeLessThanOrEqual(1);
 });
 
 test('the page follows the caret at once, with nothing in between', async ({ page }) => {

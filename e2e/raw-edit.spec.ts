@@ -411,6 +411,35 @@ test('find and heading jump work while editing', async ({ page }) => {
     .toBeLessThanOrEqual(1);
 });
 
+test('find lands in the middle of the page on lines a resize left unmeasured', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 800 });
+  await openRaw(page, VARIED_FIXTURE);
+  await startEditing(page);
+  await page.setViewportSize({ width: 760, height: 800 });
+  await sourceText(page).click();
+  await page.keyboard.press(withMod('f'));
+  const field = page.locator('[data-testid="search-bar"]').getByPlaceholder('Find...');
+  const match = sourceText(page).locator('[data-search-active]');
+  // Down, then back up.
+  for (const query of ['Line 2501 is', 'Line 402 is']) {
+    await field.fill(query);
+    await expect(match).toHaveText(query);
+    // At rest: the same place twice, some frames apart.
+    let last = NaN;
+    await expect
+      .poll(async () => {
+        const before = last;
+        last = await scrollTopOf(page);
+        return last === before;
+      })
+      .toBe(true);
+    const box = (await match.boundingBox())!;
+    const view = (await scroller(page).boundingBox())!;
+    const off = box.y + box.height / 2 - (view.y + view.height / 2);
+    expect(Math.abs(off)).toBeLessThanOrEqual(3);
+  }
+});
+
 test('drawer card scrolls to the pill and flashes it', async ({ page }) => {
   await openRaw(page);
   await startEditing(page);

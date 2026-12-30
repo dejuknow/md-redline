@@ -23,6 +23,7 @@ import {
 } from './rawMarkers';
 import { pinLineHeightSample, type LiveEditorHandle } from './LiveEditor';
 import { activeHeadingAt } from './headings';
+import { GLIDE } from './jumps';
 import { extractRawHeadings, markerSummary, type RawHeading } from '../components/RawView';
 import type { RawPlace } from '../components/RawSheet';
 import type { TocHeading } from '../components/MarkdownViewer';
@@ -96,16 +97,30 @@ function rowTop(view: EditorView, pos: number): number {
   return view.coordsAtPos(pos)?.top ?? lineTop(view, pos);
 }
 
-/** Glides to a match of the search, in the middle of the page, by geometry, so
- *  a line CodeMirror has not drawn is reached too. */
+/** Glides to a match of the search, in the middle of the page. CodeMirror only
+ *  guesses at where a line it has not drawn is, so the page first goes to a
+ *  little short of one at once, where the line is drawn, and glides from
+ *  there (as `jumps` does in the edit view). */
 function glideToMatch(view: EditorView, pos: number, scrollEl: HTMLElement | null): void {
   if (!scrollEl) return;
-  const cover = pageCoverFor(scrollEl);
-  const row = view.coordsAtPos(pos);
-  const top = row?.top ?? lineTop(view, pos);
-  const height = row ? row.bottom - row.top : view.defaultLineHeight;
-  const place = cover + (scrollEl.clientHeight - cover) / 2 - height / 2;
-  smoothScrollTo(scrollEl, scrollEl.scrollTop + top - scrollEl.getBoundingClientRect().top - place);
+  const away = () => {
+    const cover = pageCoverFor(scrollEl);
+    const row = view.coordsAtPos(pos);
+    const top = row?.top ?? lineTop(view, pos);
+    const height = row ? row.bottom - row.top : view.defaultLineHeight;
+    const place = cover + (scrollEl.clientHeight - cover) / 2 - height / 2;
+    return { by: top - scrollEl.getBoundingClientRect().top - place, drawn: row !== null };
+  };
+  let { by, drawn } = away();
+  for (let tries = 0; !drawn && tries < 5; tries += 1) {
+    scrollEl.scrollTo({
+      top: scrollEl.scrollTop + by - Math.sign(by) * GLIDE,
+      behavior: 'instant',
+    });
+    measure(view);
+    ({ by, drawn } = away());
+  }
+  smoothScrollTo(scrollEl, scrollEl.scrollTop + by);
 }
 
 /**
