@@ -37,8 +37,6 @@ const LOCK_RETRY_BASE_MS = 25;
  */
 export const LOCK_MAX_WAIT_MS = 15 * FS_RETRY_BUDGET_MS;
 
-const LOCK_MAX_ATTEMPTS = Math.ceil(LOCK_MAX_WAIT_MS / LOCK_RETRY_BASE_MS);
-
 /**
  * What a holder writes into its lock file, and the only evidence that the lock
  * on disk is still the one it took.
@@ -205,15 +203,20 @@ export class LockContentionError extends Error {
  * and release unlinks only a lock still carrying that token.
  *
  * @param {string} filePath
+ * @param {{ staleMs?: number, retryMs?: number }} [options] for a lock held
+ *   for less time, and taken more often, than the one on the preferences
  * @returns {Promise<() => Promise<void>>} release closure
  * @throws {LockContentionError} when the attempt budget runs out. Any other
  *   throw is a filesystem error with its errno intact.
  */
-export async function acquireFileLock(filePath) {
+export async function acquireFileLock(
+  filePath,
+  { staleMs = LOCK_STALE_MS, retryMs = LOCK_RETRY_BASE_MS } = {},
+) {
   const lockPath = `${filePath}${LOCK_SUFFIX}`;
   const token = mintHolderToken();
   let lastErr;
-  for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < Math.ceil(LOCK_MAX_WAIT_MS / retryMs); attempt++) {
     let fd;
     try {
       fd = await open(lockPath, 'wx');
@@ -225,7 +228,7 @@ export async function acquireFileLock(filePath) {
         // the same scanner bait as the temp file. Back off on the transient
         // codes instead of failing the whole write.
         if (!isTransientFsError(err)) throw err;
-        await sleep(LOCK_RETRY_BASE_MS);
+        await sleep(retryMs);
         continue;
       }
       // Lock exists. If it's stale (holder crashed), steal it.
@@ -243,10 +246,10 @@ export async function acquireFileLock(filePath) {
         // the entire attempt budget in a couple of milliseconds and reports
         // contention for something that is not contention.
         lastErr = statErr;
-        await sleep(LOCK_RETRY_BASE_MS);
+        await sleep(retryMs);
         continue;
       }
-      if (Date.now() - lockStat.mtimeMs > LOCK_STALE_MS) {
+      if (Date.now() - lockStat.mtimeMs > staleMs) {
         try {
           // Removing a lock this process does not hold, on the evidence of a
           // stat taken a moment ago. If the abandoned holder released and a
@@ -263,13 +266,13 @@ export async function acquireFileLock(filePath) {
             // branch exists for will not fire. Back off rather than spinning,
             // and keep the errno so the caller can say what is actually wrong.
             lastErr = unlinkErr;
-            await sleep(LOCK_RETRY_BASE_MS);
+            await sleep(retryMs);
           }
         }
         continue;
       }
       // Backoff with a small random jitter to avoid thundering herd.
-      await sleep(LOCK_RETRY_BASE_MS + Math.floor(Math.random() * LOCK_RETRY_BASE_MS));
+      await sleep(retryMs + Math.floor(Math.random() * retryMs));
       continue;
     }
 
@@ -293,7 +296,7 @@ export async function acquireFileLock(filePath) {
     if (writeErr) {
       await unlink(lockPath).catch(() => {});
       if (!isTransientFsError(writeErr)) throw writeErr;
-      await sleep(LOCK_RETRY_BASE_MS);
+      await sleep(retryMs);
       continue;
     }
 
@@ -324,7 +327,7 @@ export async function acquireFileLock(filePath) {
           console.error(
             `Could not read the lock at ${lockPath} to confirm it is still ` +
               `ours, so it was left in place; writes are blocked until it ages ` +
-              `out after ${LOCK_STALE_MS}ms:`,
+              `out after ${staleMs}ms:`,
             err,
           );
           return;
@@ -339,7 +342,7 @@ export async function acquireFileLock(filePath) {
           // one.
           console.error(
             `The lock at ${lockPath} was taken over by another writer while we ` +
-              `held it (ours was idle past ${LOCK_STALE_MS}ms), so this write ` +
+              `held it (ours was idle past ${staleMs}ms), so this write ` +
               `was not serialized against theirs. Leaving their lock in place.`,
           );
           return;
@@ -353,7 +356,7 @@ export async function acquireFileLock(filePath) {
           // mdr instance, until it ages out. Never silent.
           console.error(
             `Could not release the lock at ${lockPath}; writes are ` +
-              `blocked until it ages out after ${LOCK_STALE_MS}ms:`,
+              `blocked until it ages out after ${staleMs}ms:`,
             err,
           );
         }

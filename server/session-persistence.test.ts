@@ -324,6 +324,32 @@ describe('loadPersistedState', () => {
     expect(await load(makeTerminalSession({ terminalResult: oddly }))).toBeNull();
   });
 
+  it('reads back the last batch and the polls it answered, and rejects a malformed one', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = new Date();
+    const load = async (lastBatch: unknown) => {
+      const file = join(testDir, 'last-batch.json');
+      await writeRawFile(file, {
+        version: 1,
+        savedAt: now.getTime(),
+        sessions: [makeSession({ lastBatch } as never)],
+        pendingAsks: [],
+        settledAsks: [],
+      });
+      return (await loadPersistedState(file, now))?.state.sessions[0]?.lastBatch ?? null;
+    };
+    const result = { status: 'batch', prompt: 'P', commentIds: ['c1'], editedFiles: ['/a.md'] };
+    expect(await load({ polls: ['p1'], result })).toEqual({ polls: ['p1'], result });
+    for (const bad of [
+      'p1',
+      { polls: 'p1', result },
+      { polls: ['p1'] },
+      { polls: ['p1'], result: null },
+      { polls: ['p1'], result: { status: 'batch', prompt: 'P' } },
+    ])
+      expect(await load(bad)).toBeNull();
+  });
+
   it('rejects a malformed lastDeck or carried comments list', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const now = new Date();
@@ -837,25 +863,25 @@ describe('createSessionSaver', () => {
 });
 
 describe('startPeriodicSave (#116)', () => {
-  it('schedules a save on the interval only while sessions are open', () => {
+  it('schedules a save on the interval only while there are sessions', () => {
     vi.useFakeTimers();
     try {
       const schedule = vi.fn();
-      let open = false;
+      let any = false;
       const { stop } = startPeriodicSave({
         saver: { schedule },
-        hasOpenSessions: () => open,
+        hasSessions: () => any,
         intervalMs: 1_000,
       });
 
       vi.advanceTimersByTime(3_000);
       expect(schedule).not.toHaveBeenCalled();
 
-      open = true;
+      any = true;
       vi.advanceTimersByTime(3_000);
       expect(schedule).toHaveBeenCalledTimes(3);
 
-      open = false;
+      any = false;
       stop();
       vi.advanceTimersByTime(5_000);
       expect(schedule).toHaveBeenCalledTimes(3);

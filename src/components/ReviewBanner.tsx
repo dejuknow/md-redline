@@ -573,6 +573,9 @@ export function ReviewBanner({
           res = await fetch(`/api/review-sessions/${s.id}/agent-done`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
+            // The agent finds only what is on disk, and would take a reply
+            // that never got there for no reply.
+            ...(prepared.unsaved.length > 0 ? { body: JSON.stringify({ leftUnsent: true }) } : {}),
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : 'network error';

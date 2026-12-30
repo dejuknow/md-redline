@@ -356,7 +356,7 @@ describe('ReviewSessionStore', () => {
     expect(store.getSession(session.id)?.waitingForAgent).toBe(false);
   });
 
-  it('terminal sessions are retained for the resolution window then aged out', async () => {
+  it('an ended review waits a day for its agent, and minutes for the page', async () => {
     store.startSweep(10_000);
     const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
     store.beginWaitPark(session.id);
@@ -367,13 +367,37 @@ describe('ReviewSessionStore', () => {
     // awaiting /wait or /:id after the Send click).
     expect(store.getSession(session.id)?.status).toBe('done');
 
-    // Still retrievable four minutes later (inside the retention window).
     vi.advanceTimersByTime(4 * 60_000);
-    expect(store.getSession(session.id)?.status).toBe('done');
-
-    // Six minutes total — past the retention window. Next sweep removes it.
+    expect(store.endedAWhileAgo(session.id)).toBe(false);
     vi.advanceTimersByTime(2 * 60_000);
+    expect(store.endedAWhileAgo(session.id)).toBe(true);
+
+    vi.advanceTimersByTime(23 * 60 * 60_000);
+    expect(store.getSession(session.id)?.status).toBe('done');
+    // Until then the saved file has to stay fresh, or a crash would lose it.
+    expect(store.hasSessions()).toBe(true);
+    vi.advanceTimersByTime(60 * 60_000);
     expect(store.getSession(session.id)).toBeUndefined();
+    expect(store.hasSessions()).toBe(false);
+  });
+
+  it("the reader's last comments wait for an agent that takes its time (#527)", async () => {
+    store.startSweep(10_000);
+    const { id } = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+    store.beginWaitPark(id);
+    store.waitForSession(id);
+    store.sendBatch(id, 'first batch', ['c1']);
+    store.endWaitPark(id);
+    store.finish(id, 'last comments', ['c2'], new Map([['/tmp/a.md', 2]]));
+
+    vi.advanceTimersByTime(2 * 60 * 60_000);
+    const saved = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+    const end = { status: 'done', prompt: 'last comments' };
+    expect(await store.waitForSession(id)).toEqual(end);
+    const restarted = new ReviewSessionStore();
+    restarted.restoreState(saved, { now: new Date(), savedAt: Date.now() });
+    expect(await restarted.waitForSession(id)).toEqual(end);
+    restarted.dispose();
   });
 
   describe('ReviewSessionStore — pendingAsks', () => {
@@ -603,6 +627,28 @@ describe('ReviewSessionStore', () => {
       store.queueBatch(session.id, ['c3'], new Map(), []);
       store.finish(session.id, 'replaced', ['c2', 'c3'], new Map(), ['text~c~c2']);
       expect(((await done) as { prompt: string }).prompt).toContain('does not settle `c2`, though');
+    });
+
+    // The agent could take the reader's resolve for one it set itself (#525).
+    it('no longer names one the reader resolved while it waited', async () => {
+      const mark = (id: string, status: string) =>
+        `<!-- @comment{"id":"${id}","anchor":"Q2","text":"t","author":"a","status":"${status}"} -->`;
+      const file = (c1: string, c2: string) => `${mark('c1', c1)}${mark('c2', c2)}Q2\n`;
+      const queued = async (previous: string, next: string) => {
+        const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: true });
+        store.beginWaitPark(session.id);
+        store.waitForSession(session.id);
+        store.sendBatch(session.id, 'batch1', ['c1', 'c2'], ['text~a~c1', 'text~a~c2']);
+        store.queueBatch(session.id, ['c1', 'c2'], new Map(), ['text~b~c1', 'text~b~c2']);
+        store.recordReaderEdit('/tmp/a.md', previous, next);
+        return ((await store.waitForSession(session.id)) as { prompt: string }).prompt;
+      };
+      const saved = await queued(file('open', 'open'), file('resolved', 'open'));
+      expect(saved).toContain('IDs: `c1`, `c2`');
+      expect(saved).toContain('does not settle `c2`, though');
+      // A resolve that was on disk already is the agent's.
+      const agents = await queued(file('resolved', 'open'), file('resolved', 'open') + 'More\n');
+      expect(agents).toContain('does not settle `c1`, `c2`, though');
     });
 
     // Another window sent c1 since this page last heard, and the agent answered.
@@ -1377,6 +1423,125 @@ describe('ReviewSessionStore', () => {
       expect(store.hasParkedWaiter(session.id)).toBe(true);
       store.endWaitPark(session.id);
       expect(store.hasParkedWaiter(session.id)).toBe(false);
+    });
+  });
+
+  describe('a batch whose answer never reached the agent (#506)', () => {
+    const FILE = '/tmp/a.md';
+    const open = () => store.createSession({ filePaths: [FILE], enableResolve: false }).id;
+    /** One request, start to finish, as the route brackets it. */
+    async function poll(id: string, name?: string, whileParked?: () => void) {
+      store.beginWaitPark(id, name);
+      const waiter = store.waitForSession(id, name);
+      whileParked?.();
+      const result = await Promise.race([waiter, Promise.resolve({ status: 'pending' as const })]);
+      store.endWaitPark(id, name);
+      return result;
+    }
+    const send = (id: string, commentId: string) => () => {
+      expect(store.sendBatch(id, `batch ${commentId}`, [commentId])).toBe(true);
+    };
+
+    it('goes out again to the poll it answered, and to no other', async () => {
+      const id = open();
+      const first = await poll(id, 'p1', send(id, 'c1'));
+      expect(first).toMatchObject({ status: 'batch', prompt: 'batch c1', commentIds: ['c1'] });
+      expect(await poll(id, 'p1')).toEqual(first);
+      expect(store.getSession(id)?.waitingForAgent).toBe(true);
+      expect(await poll(id, 'p2')).toEqual({ status: 'pending' });
+    });
+
+    it('does not count the repeat as a round the agent finished', async () => {
+      const id = open();
+      await poll(id, 'p1', send(id, 'c1'));
+      await poll(id, 'p1');
+      expect(store.getSession(id)?.agentRounds).toBe(0);
+      await poll(id, 'p2');
+      expect(store.getSession(id)?.agentRounds).toBe(1);
+    });
+
+    it('keeps what was queued meanwhile for the poll after', async () => {
+      const id = open();
+      const first = await poll(id, 'p1', send(id, 'c1'));
+      store.queueBatch(id, ['c2'], new Map([[FILE, 2]]));
+      expect(await poll(id, 'p1')).toEqual(first);
+      expect(await poll(id, 'p2')).toMatchObject({ status: 'batch', commentIds: ['c2'] });
+    });
+
+    it('covers a queued batch too', async () => {
+      const id = open();
+      store.queueBatch(id, ['c1'], new Map([[FILE, 1]]));
+      const first = await poll(id, 'p1');
+      expect(first).toMatchObject({ status: 'batch', commentIds: ['c1'] });
+      expect(await poll(id, 'p1')).toEqual(first);
+    });
+
+    it('names the edits again that the lost answer told of', async () => {
+      const id = open();
+      store.recordReaderEdit(FILE, 'old', 'new');
+      const first = await poll(id, 'p1', send(id, 'c1'));
+      expect(first).toMatchObject({ editedFiles: [FILE] });
+      expect(await poll(id, 'p1')).toEqual(first);
+    });
+
+    it('comes before the end of the review, which the next poll hears of', async () => {
+      const id = open();
+      const first = await poll(id, 'p1', send(id, 'c1'));
+      store.finish(id, 'final words', ['c2']);
+      expect(await poll(id, 'p1')).toEqual(first);
+      expect(await poll(id, 'p2')).toMatchObject({ status: 'done', prompt: 'final words' });
+    });
+
+    it('stays unsent once the review was cancelled', async () => {
+      const id = open();
+      await poll(id, 'p1', send(id, 'c1'));
+      store.abort(id, 'user_cancelled');
+      expect(await poll(id, 'p1')).toMatchObject({ status: 'aborted' });
+    });
+
+    it('a request that timed out before the batch has no claim on it', async () => {
+      const id = open();
+      expect(await poll(id, 'p1')).toEqual({ status: 'pending' });
+      await poll(id, 'p2', send(id, 'c1'));
+      expect(await poll(id, 'p1')).toEqual({ status: 'pending' });
+    });
+
+    it('a retry that parks before the dead request let go keeps its name', async () => {
+      const id = open();
+      store.beginWaitPark(id, 'p1');
+      store.waitForSession(id, 'p1');
+      store.beginWaitPark(id, 'p1');
+      const retry = store.waitForSession(id, 'p1');
+      store.endWaitPark(id, 'p1');
+      send(id, 'c1')();
+      const first = await retry;
+      store.endWaitPark(id, 'p1');
+      expect(await poll(id, 'p1')).toEqual(first);
+    });
+
+    it('a client that names no poll gets each batch once, as before', async () => {
+      const id = open();
+      await poll(id, 'p1', send(id, 'c1'));
+      expect(await poll(id, undefined, send(id, 'c2'))).toMatchObject({ commentIds: ['c2'] });
+      expect(await poll(id)).toEqual({ status: 'pending' });
+      // The batch before that one is settled: the agent came back since.
+      expect(await poll(id, 'p1')).toEqual({ status: 'pending' });
+    });
+
+    it('goes out again after a restart, also when a file is no longer allowed', async () => {
+      const other = '/elsewhere/b.md';
+      const id = store.createSession({ filePaths: [FILE, other], enableResolve: false }).id;
+      const first = await poll(id, 'p1', send(id, 'c1'));
+      const state = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+      const restored = (isPathAllowed?: (p: string) => boolean) => {
+        const after = new ReviewSessionStore();
+        after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
+        after.beginWaitPark(id, 'p1');
+        const answer = Promise.race([after.waitForSession(id, 'p1'), Promise.resolve('pending')]);
+        return answer.finally(() => after.dispose());
+      };
+      expect(await restored()).toEqual(first);
+      expect(await restored((p) => p === FILE)).toEqual(first);
     });
   });
 

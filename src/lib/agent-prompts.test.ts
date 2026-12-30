@@ -326,11 +326,11 @@ describe('buildAddressCommentsPrompt: the reader edited the text too', () => {
 });
 
 describe('buildAddressCommentsPrompt: comments the reader changed after an answer', () => {
-  const build = (revisitIds?: string[]) =>
+  const build = (revisitIds?: string[], enableResolve = false) =>
     buildAddressCommentsPrompt({
       filePaths: ['/tmp/a.md'],
       commentCounts: new Map([['/tmp/a.md', 3]]),
-      enableResolve: false,
+      enableResolve,
       commentIds: ['c1', 'c2', 'c3'],
       revisitIds,
     });
@@ -342,6 +342,18 @@ describe('buildAddressCommentsPrompt: comments the reader changed after an answe
     expect(build(['c1', 'c3'])).toContain(
       'An answer of yours does not settle `c1`, `c3`, though: I reworded, reopened or replied on them since you first got them. Unless its marker has `"status":"resolved"`, address each one again as it reads now',
     );
+  });
+
+  // Its resolve can land on words it never read (#525); the reader's own means done.
+  it("tells an agent that may resolve to undo its own resolve, never the reader's", () => {
+    expect(build(['c1'], true)).toContain(
+      'A resolve of your own does not settle it either, if you set it before you had read what the comment says now, my latest reply included: set `"status":"open"` and `"resolved":false`, and address it too. Leave it alone if I resolved it.',
+    );
+    expect(build(['c1', 'c3'], true)).toContain(
+      'A resolve of your own does not settle one of them either, if you set it before',
+    );
+    expect(build(['c1'])).not.toContain('A resolve of your own');
+    expect(build([], true)).not.toContain('A resolve of your own');
   });
 
   it('says nothing of it when there are none', () => {
