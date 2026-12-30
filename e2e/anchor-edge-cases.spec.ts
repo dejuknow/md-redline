@@ -322,7 +322,15 @@ test.describe('Footnotes (#194)', () => {
     await page.mouse.down();
     await page.mouse.move(to.x, to.y, { steps: 5 });
     await page.mouse.up();
-    await submitCommentForm(page, 'which two');
+    // The words stay marked while the comment is written.
+    const form = page.locator('[data-comment-form]');
+    await form.getByRole('button', { name: 'Comment' }).click();
+    await form.getByPlaceholder('Add your comment...').fill('which two');
+    await expect(page.locator('.cm-content mark.selection-highlight').first()).toContainText(
+      'Claim one',
+    );
+    await form.getByRole('button', { name: 'Comment' }).click();
+    await expect(form).toHaveCount(0);
     await expect
       .poll(() => readFileSync(fixturePath, 'utf8'))
       .toMatch(

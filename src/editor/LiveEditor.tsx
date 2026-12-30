@@ -303,6 +303,10 @@ const paintedSelectionField = StateField.define<DecorationSet>({
 const LINE_SYNTAX =
   /^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,9}[.)][ \t]+)/gm;
 
+/** The label a footnote opens with, and a call to one: the page's numbers for
+ *  them are not the document's words (FOOTNOTE_EXTRAS_SELECTOR). */
+const NOTE_SYNTAX = /^[ \t]*\[\^[^\]\s[]+\]:[ \t]*|\[\^[^\]\s[]+\]/gm;
+
 function visibleText(doc: string, span: Span): string {
   let out = '';
   let pos = span.from;
@@ -1385,7 +1389,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       // number, a bullet, a heading's hashes); the source slice does. And it
       // comes trimmed: a drag that starts or ends on a space still matches. A
       // line break the page joins, and the indent after it, is one space there.
-      const plain = (text: string) => text.replace(LINE_SYNTAX, '').replace(/\s+/g, ' ').trim();
+      const plain = (text: string) =>
+        text.replace(LINE_SYNTAX, '').replace(NOTE_SYNTAX, '').replace(/\s+/g, ' ').trim();
       if (
         candidate &&
         plain(visibleText(view.state.doc.toString(), candidate)) === plain(selectionText)

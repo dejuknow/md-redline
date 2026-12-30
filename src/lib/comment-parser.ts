@@ -1607,7 +1607,9 @@ function footnoteSyntaxAt(md: string, at: number): number | null {
   const start = md.lastIndexOf('\n', at - 1) + 1;
   const eol = md.indexOf('\n', at);
   const line = md.slice(start, eol === -1 ? md.length : eol);
-  for (const m of line.matchAll(/\[\^[^\]\s[]+\](:[ \t]*)?/g)) {
+  // Past an escaped character: `\[^1]` is text.
+  for (const m of line.matchAll(/\\.|\[\^[^\]\s[]+\](:[ \t]*)?/g)) {
+    if (m[0][0] === '\\') continue;
     const from = start + m.index;
     const to = from + m[0].length;
     if (from > at) break;
@@ -1766,8 +1768,9 @@ export function insertComment(
       }
     }
     // A footnote's syntax: a marker in a call (`[^1]`), or before or in the
-    // label a note opens with, leaves both to be drawn as written.
-    const note = footnoteSyntaxAt(cleanMarkdown, insertionCleanOffset);
+    // label a note opens with, leaves both to be drawn as written. One on a
+    // line of its own above the label does not.
+    const note = ownLine ? null : footnoteSyntaxAt(cleanMarkdown, insertionCleanOffset);
     if (note !== null && !isInsideCodeBlock(insertionCleanOffset, protectedRanges))
       insertionCleanOffset = note;
   }
@@ -2470,8 +2473,8 @@ export function findRenderedAnchor(
     if (best && Math.abs(base + start - hint) >= Math.abs(best.start - hint)) continue;
     const last = toCleanOffset(match.end - 1);
     // A reference the page reads as one character ends where the next begins;
-    // in code each of its letters is one.
-    const reference = CHARACTER_REFERENCE_RE.exec(source.slice(last, last + 40))?.[0].length ?? 1;
+    // in code each of its letters is one. A diagram's `#amp;` is one too.
+    const reference = (decodeDiagramReferenceAt(source, last)?.end ?? last + 1) - last;
     const read = match.end >= plain.length || toCleanOffset(match.end) >= last + reference;
     best = {
       start: base + start,
@@ -2548,7 +2551,7 @@ function decodeDiagramReferenceAt(
 /** `labels`, from a diagram's source, with the characters as it draws them. */
 export function decodeDiagramText(labels: string): string {
   return labels.replace(
-    /[#&]#?\w+;/g,
+    /#\w+;|&#?\w+;/g,
     (spelled) => decodeDiagramReferenceAt(spelled, 0)?.text ?? spelled,
   );
 }
@@ -2748,6 +2751,14 @@ function opensLine(md: string, at: number): boolean {
   return /^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?$/.test(line);
 }
 
+/** Whether the fence at the line start `at` holds a diagram the page draws, and
+ *  not one it shows as code: extractMermaidSources' rule (useMermaidRenderer.ts). */
+function opensDiagram(md: string, at: number): boolean {
+  const fence = /```mermaid\s*\n[\s\S]*?^```\s*$/my;
+  fence.lastIndex = at;
+  return fence.test(md);
+}
+
 function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): StrippedText {
   const formattingMarks =
     emphasis === 'parse' ? getFormattingMarks(md) : emphasis === 'guess' ? null : emphasis.marks;
@@ -2903,9 +2914,8 @@ function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): Str
       const fenceLen = fenceEnd - i;
       if (fenceLen >= 3) {
         // Skip the opening fence line (markers + info string + newline)
-        const info = fenceEnd;
         while (fenceEnd < len && md[fenceEnd] !== '\n') fenceEnd++;
-        const isDiagram = /^[ \t]*mermaid[ \t]*$/.test(md.slice(info, fenceEnd));
+        const isDiagram = opensDiagram(md, i);
         if (fenceEnd < len) fenceEnd++;
         i = fenceEnd;
         // Process content until closing fence — add as-is (no formatting stripping)
@@ -2999,7 +3009,9 @@ function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): Str
       const cb = md.indexOf(']', i + 1);
       if (cb !== -1 && cb + 1 < len && md[cb + 1] === ':') {
         const label = md.slice(i + 1, cb);
-        if (label.length > 0 && !label.includes('\n')) {
+        // A note of one word (`[^1]: Yes`) is no link's definition.
+        const isNote = /^\^\S+$/.test(label);
+        if (label.length > 0 && !label.includes('\n') && !isNote) {
           const eol = md.indexOf('\n', cb + 2);
           const after = md.slice(cb + 2, eol === -1 ? len : eol);
           // dest = <...> or non-whitespace URL chars; title is optional

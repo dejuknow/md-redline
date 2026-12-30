@@ -1017,10 +1017,12 @@ It also leaves a question whose session another server on this machine has open,
 server's saved sessions file (`sessionsOpenElsewhere`): a server with an open review saves its file
 at least once a minute and right before it writes a question (`persistBeforeAsking`), so one older
 than the restore window belongs to a server that is gone (#333), unless a server on the port in
-the file's name still answers for the session: after a sleep every file is old until the next save
-(#540). The agent routes ask the same under the file lock, so a question on such a thread is
+the file's name still answers for the session, or is too slow to say: after a sleep every file is
+old until the next save (#540). The agent routes ask the same under the file lock, so a question on such a thread is
 refused as it is on this server's own (409 with one waiting there, 400 when that review only owns
-the thread), and an agent's plain reply leaves the waiting question pending.
+the thread), and an agent's plain reply leaves the waiting question pending. They also ask a server
+with a fresh file whether it still runs (`running`), so one that crashed refuses nobody; the sweep
+does not, since that server can be started again and restore the question.
 While a close is held (a deck being sent), a conditional close (silence, heartbeat expiry) is
 re-checked at replay and is replaced by any explicit close that follows, such as End review. The same release runs when the ask is answered through the inline-reply
 sweep, whether from `PUT /api/file` or the restore sweep. A failed registration
@@ -2048,16 +2050,18 @@ left out of the text a selection, a highlight and Find read
 (`FOOTNOTE_EXTRAS_SELECTOR` in `visible-text.ts`): on the page a call's number, the
 arrows back to it and the hidden "Footnotes" heading; in edit mode a call and a
 note's label as they are written (`[^1]`, `[^1]: `; the `cm-md-footnote` class,
-from `footnoteMark` in `linkRefs.ts`). `stripInlineFormatting` drops the same from
+from `footnoteMark` in `linkRefs.ts`, which its Find reads too). `stripInlineFormatting` drops the same from
 the source. So a selection across a call has the words on both sides as its anchor,
 which outlives a new footnote that moves the numbers on. The highlight still runs
 over the number, and copying keeps it (`shown` on `SelectionInfo`). `insertComment`
 puts no marker in a call, nor before or in a note's label (`footnoteSyntaxAt`): on
-GitHub either would be drawn as written and the note lost.
+GitHub either would be drawn as written and the note lost. One for a note's own
+code block goes on a line above the label.
 
 **Diagram labels (#194).** Mermaid spells some characters its own way (`#amp;`,
-`#quot;`, `#35;`). Inside a `mermaid` fence, `stripInlineFormatting` and
-`extractMermaidText` read them, and `&amp;`, as the character drawn, an anchor that
+`#quot;`, `#35;`). Inside a fence the page draws (`opensDiagram`: not `~~~mermaid`,
+say, which it shows as code), `stripInlineFormatting` and `extractMermaidText` read
+them, and `&amp;`, as the character drawn, an anchor that
 quotes the source is read both ways (`stripAnchorFormatting`), and edit mode
 matches its labels by the same reading (`decodeDiagramText`). Mermaid draws
 `&quot;` and `&#35;` as written in the plain SVG text of a flowchart, a state and a

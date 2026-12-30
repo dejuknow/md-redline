@@ -17,6 +17,8 @@ import {
   serializeComment,
   detectMissingAnchors,
   stripAnchorFormatting,
+  decodeDiagramText,
+  findRenderedAnchor,
   stripInlineFormatting,
   pickBestOccurrence,
   resolveComment,
@@ -4607,6 +4609,33 @@ describe('footnotes in the plain text (#194)', () => {
     expect(notes(insertComment(doc, '[^a]: The later note.', 'x'))).toBe(notes(doc));
   });
 
+  it('leaves an escaped bracket to be text', () => {
+    const doc = 'Read \\[^x] literally, not [^y].\n\n[^x]: One.\n\n[^y]: Two.\n';
+    const put = (anchor: string) =>
+      insertComment(doc, anchor, 'x').replace(/<!-- @comment.*? -->/, '#');
+    expect(put('^x] lit')).toContain('Read \\[#^x] literally');
+    expect(put('^y].')).toContain('not #[^y].');
+  });
+
+  it('has a note of one word, which a link could be defined like', () => {
+    const doc = 'Solo elsewhere, as said[^a].\n\n[^a]: Solo\n\n[b]: Solo\n';
+    const { plain, toCleanOffset } = stripInlineFormatting(doc);
+    expect(plain).toBe('Solo elsewhere, as said.\n\nSolo\n\n');
+    expect(toCleanOffset(plain.lastIndexOf('Solo'))).toBe(doc.indexOf('[^a]: Solo') + 6);
+    expect(resolveAnchorOffset(doc, 'Solo', { hintOffset: plain.lastIndexOf('Solo') })).toBe(
+      doc.indexOf('[^a]: Solo') + 6,
+    );
+  });
+
+  it("puts a marker for a note's own code on a line above the note", () => {
+    const doc =
+      'A[^a].\n\n[^a]:\n    ```js\n    const x = 1;\n    ```\n\n[^b]: ```js\n    let y;\n    ```\n';
+    const put = (anchor: string) =>
+      insertComment(doc, anchor, 'x').replace(/<!-- @comment.*? -->/, '#');
+    expect(put('const x')).toBe(doc.replace('\n[^a]:', '\n#\n[^a]:'));
+    expect(put('let y')).toBe(doc.replace('\n[^b]:', '\n#\n[^b]:'));
+  });
+
   it('places words with a call between them, and two notes in a row', () => {
     const doc = 'Claim one[^a] and two[^b].\n\n[^a]: First.\n[^b]: Second.\n';
     const at = (anchor: string) => resolveAnchorOffset(doc, anchor, { hintOffset: 0 });
@@ -4628,6 +4657,39 @@ describe('diagram labels with escaped characters (#194)', () => {
     expect(toCleanOffset(drawn)).toBe(doc.indexOf('#amp;'));
     expect(toCleanOffset(drawn + 1)).toBe(doc.indexOf('#amp;') + 5);
     expect(toPlainOffset(doc.indexOf('#amp;') + 2)).toBe(drawn);
+  });
+
+  it('reads them in a file with Windows line endings', () => {
+    const { plain } = stripInlineFormatting(doc.replace(/\n/g, '\r\n'));
+    expect(plain).toContain('A[Tom & Jerry] --> B["Go" #1 < #foo;]');
+  });
+
+  it('leaves one the page shows as code as it is written', () => {
+    const source = 'flowchart LR\n  A[Tom #amp; Jerry]\n';
+    for (const [open, close] of [
+      ['~~~mermaid', '~~~'],
+      ['````mermaid', '````'],
+      ['```mermaid title', '```'],
+      ['```mermaid', ''],
+    ]) {
+      expect(stripInlineFormatting(`${open}\n${source}${close}\n`).plain, open).toContain(
+        'Tom #amp; Jerry',
+      );
+    }
+  });
+
+  it('ends a span on one where its spelling ends', () => {
+    const end = (anchor: string, md = doc) => {
+      const found = findRenderedAnchor(md, anchor, md.indexOf('A[Tom'))!;
+      return md.slice(found.start, found.end);
+    };
+    expect(end('Tom &')).toBe('Tom #amp;');
+    expect(end('"Go"')).toBe('#quot;Go#quot;');
+    expect(end('Tom #', '~~~mermaid\nA[Tom #amp; Jerry]\n~~~\n')).toBe('Tom #');
+  });
+
+  it('reads one after a number sign of its own', () => {
+    expect(decodeDiagramText('##35;1 and &#35;2, #fff')).toBe('##1 and #2, #fff');
   });
 
   it('leaves every other code block as it is written', () => {
