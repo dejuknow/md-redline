@@ -2326,7 +2326,14 @@ describe('/api/watch', () => {
       await nextChange('v1\n');
       await writeFile(file, 'x'.repeat(100));
       await waitFor(
-        () => errors().some((e) => e.reason === 'too_large' && typeof e.path === 'string'),
+        () =>
+          errors().some(
+            (e) =>
+              e.reason === 'too_large' &&
+              typeof e.path === 'string' &&
+              typeof e.seq === 'number' &&
+              typeof e.boot === 'string',
+          ),
         'with too_large',
       );
       await writeFile(file, 'v1\n');

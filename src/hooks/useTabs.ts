@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useRef } from 'react';
+import type { WatchedNotice } from './useFileWatcher';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import {
   FileSync,
@@ -1299,6 +1300,18 @@ export function useTabs(options?: {
   );
 
   /**
+   * The watcher's word that `path` grew too large to read. One passed on the way
+   * by a version that fits is old news.
+   */
+  const noteTooLarge = useCallback(
+    ({ path, asked, ...stamp }: WatchedNotice) => {
+      const key = findTabKey(tabDataRef.current, path);
+      if (key && sync.isNews(key, stamp, asked)) noteUnreadable(path);
+    },
+    [sync, noteUnreadable],
+  );
+
+  /**
    * Reads `path` from disk as a version of the file, or null when the read
    * failed. What to do with it is the store's call (`observeDisk`). A file too
    * large to read is noted on its tab here: a page that was hidden when it grew
@@ -1613,7 +1626,7 @@ export function useTabs(options?: {
     getTabSnapshot,
     reloadFile,
     retryReload,
-    noteUnreadable,
+    noteTooLarge,
     takeDisk,
     readVersion,
     observeDisk,

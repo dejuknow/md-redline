@@ -577,17 +577,23 @@ export class FileSync {
       // any version: a write that landed before that deletion (its answer
       // late) does not take its place, or the recreate would never go.
       const fresh = this.take(r, v, asked);
-      if (fresh) r.latest = v;
-      if (fresh || !r.base || this.after(v, r.base)) r.base = v;
+      // From a process not heard from before, and asked for too early to tell
+      // whether it still serves. The text did reach the disk, so for now it is
+      // this file's newest: if it is not, the next write goes over a version
+      // the server no longer has and is refused, and what `unplaced` asks for
+      // again brings the newer one. Only a recreate chosen since stands.
+      const guessed =
+        !fresh && !this.boots.includes(v.boot) && (r.base === sentOver || !r.base?.recreate);
+      if (fresh || guessed || !r.base || this.after(v, r.base)) r.base = v;
       r.goneSeen = null;
       // The newest version settles first: a version held from before this
       // write landed is no longer the disk's, so it is dropped before the
       // reader's text is compared with anything.
-      if (r.held && r.base && this.after(r.base, r.held)) r.held = null;
+      if (r.held && r.base && (guessed || this.after(r.base, r.held))) r.held = null;
       this.reconcileText(r);
       if (live && r.open) this.hooks.saved?.(path);
       const newest = r.latest;
-      if (live && !fresh && newest && newest !== v && this.after(newest, v)) {
+      if (live && !fresh && !guessed && newest && newest !== v && this.after(newest, v)) {
         // The file changed again after this write landed, and that sighting
         // came in before this answer (it was passed over then, since it
         // matched the old base or this write was still out). Placed now
@@ -824,6 +830,16 @@ export class FileSync {
       finish('installed');
     }
     return 'installed';
+  }
+
+  /**
+   * Whether the server's word on `path`, stamped but with no version to take
+   * in (the file grew too large to read), is newer than all taken in so far.
+   */
+  isNews(path: string, stamp: { seq: number; boot: string }, asked: Mark): boolean {
+    if (!this.trusts(stamp.boot, asked)) return false;
+    const head = this.records.get(path)?.head;
+    return !head || this.after(stamp, head);
   }
 
   // ---- internals ----------------------------------------------------------

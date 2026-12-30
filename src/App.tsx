@@ -48,7 +48,7 @@ import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
 import { MAX_RECENT, useRecentFiles } from './hooks/useRecentFiles';
 import { useFavoriteFiles, type FavoriteChangeResult } from './hooks/useFavoriteFiles';
-import { useFileWatcher, type WatchedChange, type WatchedGone } from './hooks/useFileWatcher';
+import { useFileWatcher, type WatchedChange, type WatchedNotice } from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
 import { usePageVisible } from './hooks/usePageVisible';
 import { useResizablePanel } from './hooks/useResizablePanel';
@@ -594,7 +594,7 @@ export default function App() {
     getTabSnapshot,
     reloadFile,
     retryReload,
-    noteUnreadable,
+    noteTooLarge,
     takeDisk,
     readVersion,
     observeDisk,
@@ -5610,7 +5610,7 @@ export default function App() {
   readIntoSyncRef.current = readIntoSync;
   // The watcher found the file missing: a sighting of the deletion.
   const onWatchedGone = useCallback(
-    (event: WatchedGone) => {
+    (event: WatchedNotice) => {
       // The old name going away is the rename or the trash itself: the tab
       // must not show the file as deleted while the action is out. A path
       // with no tab goes on to the store, which only notes the sighting.
@@ -5695,7 +5695,7 @@ export default function App() {
     mark: markDiskAsk,
     onConnected: onWatcherConnected,
     onGone: onWatchedGone,
-    onTooLarge: noteUnreadable,
+    onTooLarge: noteTooLarge,
     keepWhileHidden: agentNotificationsOn,
     // The server leaves a file it refused out of the stream, and a grant
     // reloads that file under the same path, which leaves the set unchanged.

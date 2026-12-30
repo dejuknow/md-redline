@@ -32,15 +32,19 @@ describe('goneOf', () => {
 
 describe('tooLargeOf', () => {
   it('names the file a too_large frame is about, or the watched path', () => {
-    expect(tooLargeOf(frame({ path: '/a.md', reason: 'too_large' }), '/w.md')).toBe('/a.md');
-    expect(tooLargeOf(frame({ reason: 'too_large' }), '/w.md')).toBe('/w.md');
+    const stamp = { seq: 4, boot: 'b' };
+    const named = frame({ path: '/a.md', reason: 'too_large', ...stamp });
+    expect(tooLargeOf(named, '/w.md')).toEqual({ path: '/a.md', ...stamp });
+    const unnamed = frame({ reason: 'too_large', ...stamp });
+    expect(tooLargeOf(unnamed, '/w.md')).toEqual({ path: '/w.md', ...stamp });
   });
 
   it('ignores connection errors, other reasons and junk', () => {
     expect(tooLargeOf(new Event('error'), '/w.md')).toBeNull();
-    expect(tooLargeOf(frame({ path: '/a.md', reason: 'file_gone' }))).toBeNull();
+    const gone = frame({ path: '/a.md', reason: 'file_gone', seq: 4, boot: 'b' });
+    expect(tooLargeOf(gone)).toBeNull();
     expect(tooLargeOf(frame('not json'), '/w.md')).toBeNull();
-    expect(tooLargeOf(frame({ reason: 'too_large' }))).toBeNull();
+    expect(tooLargeOf(frame({ reason: 'too_large', seq: 4, boot: 'b' }))).toBeNull();
   });
 });
 
@@ -80,6 +84,7 @@ describe('useFileWatcher', () => {
         mark: () => mark,
         onChange: (e) => asked.push([e.content, e.asked]),
         onGone: (e) => asked.push(['gone', e.asked]),
+        onTooLarge: (e) => asked.push(['too large', e.asked]),
       }),
     );
     const change = (content: string) =>
@@ -90,6 +95,7 @@ describe('useFileWatcher', () => {
     mark = 2 as Mark;
     change('late');
     stream.dispatchEvent(frame({ path: '/a.md', reason: 'file_gone', seq: 4, boot: 'b' }));
+    stream.dispatchEvent(frame({ path: '/a.md', reason: 'too_large', seq: 5, boot: 'b' }));
     change('late too');
     // The connection dropped, so the browser asks again.
     stream.dispatchEvent(new Event('error'));
@@ -97,6 +103,7 @@ describe('useFileWatcher', () => {
     expect(asked).toEqual([
       ['late', 1],
       ['gone', 1],
+      ['too large', 1],
       ['late too', 1],
       ['new', 2],
     ]);

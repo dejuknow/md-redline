@@ -14,8 +14,8 @@ export interface WatchedChange {
   asked: Mark;
 }
 
-/** The watcher's word that the file is missing, stamped like a change. */
-export interface WatchedGone {
+/** The watcher's word about a file it has no text of (missing, too large), stamped like a change. */
+export interface WatchedNotice {
   path: string;
   seq: number;
   boot: string;
@@ -24,15 +24,19 @@ export interface WatchedGone {
 }
 
 /**
- * Reads a watcher `error` frame as a confirmed deletion, or null: a
- * connection error (no data), another reason, or a frame without a stamp
- * (the server could not confirm the file is missing).
+ * Reads a watcher `error` frame that gives `reason`, or null: a connection
+ * error (no data), another reason, or a frame without a stamp (the server
+ * could not confirm the file is missing).
  */
-export function goneOf(e: Event, fallbackPath?: string): Omit<WatchedGone, 'asked'> | null {
+function noticeOf(
+  e: Event,
+  reason: 'file_gone' | 'too_large',
+  fallbackPath?: string,
+): Omit<WatchedNotice, 'asked'> | null {
   if (!(e instanceof MessageEvent) || typeof e.data !== 'string') return null;
   try {
-    const d = JSON.parse(e.data) as Partial<WatchedGone> & { reason?: string };
-    if (d.reason !== 'file_gone' || typeof d.seq !== 'number' || typeof d.boot !== 'string') {
+    const d = JSON.parse(e.data) as Partial<WatchedNotice> & { reason?: string };
+    if (d.reason !== reason || typeof d.seq !== 'number' || typeof d.boot !== 'string') {
       return null;
     }
     const path = typeof d.path === 'string' ? d.path : fallbackPath;
@@ -42,21 +46,12 @@ export function goneOf(e: Event, fallbackPath?: string): Omit<WatchedGone, 'aske
   }
 }
 
-/**
- * The path of a watcher `error` frame saying the file grew past the size the
- * server reads, or null for any other. The frame carries no version: the tab
- * keeps the text it has.
- */
-export function tooLargeOf(e: Event, fallbackPath?: string): string | null {
-  if (!(e instanceof MessageEvent) || typeof e.data !== 'string') return null;
-  try {
-    const d = JSON.parse(e.data) as { path?: unknown; reason?: unknown };
-    if (d.reason !== 'too_large') return null;
-    return (typeof d.path === 'string' ? d.path : fallbackPath) || null;
-  } catch {
-    return null;
-  }
-}
+/** A confirmed deletion. */
+export const goneOf = (e: Event, fallbackPath?: string) => noticeOf(e, 'file_gone', fallbackPath);
+
+/** The file grew past the size the server reads. The tab keeps the text it has. */
+export const tooLargeOf = (e: Event, fallbackPath?: string) =>
+  noticeOf(e, 'too_large', fallbackPath);
 
 interface Options {
   /**
@@ -92,9 +87,9 @@ interface Options {
    */
   onConnected?: (path: string) => void;
   /** The file was deleted or moved away. */
-  onGone?: (event: WatchedGone) => void;
+  onGone?: (event: WatchedNotice) => void;
   /** The file changed on disk but is now too large for the server to read. */
-  onTooLarge?: (path: string) => void;
+  onTooLarge?: (event: WatchedNotice) => void;
   /**
    * Bumped to open the stream again for the same files: one the server left
    * out (refused) may be watchable now, or a server took over and its answers
@@ -198,7 +193,7 @@ export function useFileWatcher({
       const gone = goneOf(e, only);
       if (gone) goneRef.current?.({ ...gone, asked });
       const tooLarge = tooLargeOf(e, only);
-      if (tooLarge) tooLargeRef.current?.(tooLarge);
+      if (tooLarge) tooLargeRef.current?.({ ...tooLarge, asked });
     });
 
     return () => {

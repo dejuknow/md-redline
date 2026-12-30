@@ -1566,9 +1566,10 @@ describe('useTabs: saves and the file on disk', () => {
   it('a file the server could not read shows as a failed reload until a later read gets it', async () => {
     const { disk } = stubDisk('');
     const { result } = await openBoth();
+    const word = { seq: ++testSeq, boot: 'b', asked: result.current.fileSync.mark() };
     act(() => {
-      result.current.noteUnreadable(A);
-      result.current.noteUnreadable('/no/such/tab.md');
+      result.current.noteTooLarge({ path: A, ...word });
+      result.current.noteTooLarge({ path: '/no/such/tab.md', ...word });
     });
     const failed = result.current.getTabSnapshot(A)!;
     expect(failed).toMatchObject({ error: 'Failed to reload file', errorKind: 'generic' });
@@ -1618,32 +1619,41 @@ describe('useTabs: saves and the file on disk', () => {
     expect(result.current.getTabSnapshot(A)!.error).toBeNull();
   });
 
-  it('a late word that a file is too large gives way to what the tab learned since', async () => {
-    const { disk } = stubDisk('');
-    const { result } = await openBoth();
-    const file = disk.get(A)!;
-    // The read that heard it began at `asked`; a later one is still on its way.
-    const asked = performance.now();
-    act(() => result.current.noteUnreadable(A, asked));
-    act(() =>
-      result.current.observeDisk(
-        A,
-        { ...file, ...stamp(file.content) },
-        result.current.fileSync.mark(),
-        asked + 0.001,
-      ),
-    );
-    expect(result.current.getTabSnapshot(A)!.error).toBeNull();
+  it.each(['the same server', 'a server since replaced'])(
+    'a late word from %s that a file is too large gives way to the text taken in since',
+    async (from) => {
+      const { disk } = stubDisk('');
+      const { result } = await openBoth();
+      const { fileSync, observeDisk, noteTooLarge } = result.current;
+      const late = { path: A, seq: ++testSeq, boot: 'b', asked: fileSync.mark() };
+      const file = disk.get(A)!;
+      const boot = from === 'the same server' ? 'b' : 'b2';
+      act(() => {
+        observeDisk(A, { ...file, ...stamp(file.content), boot }, fileSync.mark());
+        noteTooLarge(late);
+      });
+      expect(result.current.getTabSnapshot(A)!.error).toBeNull();
+      const word = { path: A, seq: ++testSeq, boot, asked: fileSync.mark() };
+      act(() => noteTooLarge(word));
+      expect(result.current.getTabSnapshot(A)!.error).toBe('Failed to reload file');
+    },
+  );
 
-    const refusedAt = performance.now() + 1;
-    act(() =>
+  it('a read that says a file is too large leaves a newer failure up', async () => {
+    const { tooLarge, holdGet, releaseGet } = stubDisk('');
+    const { result } = await openBoth();
+    tooLarge.add(A);
+    holdGet(A);
+    await act(async () => {
+      const old = result.current.readVersion(A);
       result.current.updateTab(A, {
         error: 'Access denied',
         errorKind: 'access-denied',
-        errorAt: refusedAt,
-      }),
-    );
-    act(() => result.current.noteUnreadable(A, refusedAt - 0.5));
+        errorAt: performance.now() + 1,
+      });
+      releaseGet();
+      await old;
+    });
     expect(result.current.getTabSnapshot(A)!.error).toBe('Access denied');
   });
 

@@ -5375,7 +5375,10 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   late): it is dropped, and the watch stream is opened again
   (`FileSyncHooks.unplaced`), which reads every file and reports the missing
   ones, now with a fresh mark. A first load's text is
-  shown all the same, and gives way to anything the trusted process says.
+  shown all the same, and gives way to anything the trusted process says. A
+  save answered that way did reach the disk, so its text becomes the base: if
+  the file has moved on since, the next save is refused rather than sent over
+  it, and the read brings the newer version.
   `Mark` is a type of its own, so a read's start time can't be passed for one.
   `boot` still leads with the start time, which nothing here reads: a page
   opened before an upgrade orders processes by it.
@@ -5598,8 +5601,9 @@ watch stream looks for it to come back about once a second
 is not seen as deleted again, and a file a tool deletes and writes again (an
 unlink before the write, not an atomic rename) shows "Deleted on disk" for up
 to that second. A file
-replaced by one over the size limit sends a `too_large` frame: the tab keeps
-its text and shows the failed reload's notice (`useTabs.noteUnreadable`; the
+replaced by one over the size limit sends a `too_large` frame, stamped like a
+version so that one older than the tab's text is dropped (`useTabs.noteTooLarge`,
+`FileSync.isNews`): the tab keeps its text and shows the failed reload's notice (the
 app's own background reads do the same on a 413, for a page that was hidden
 when the file grew), and the next version that fits goes out even when it is the text sent last, so the
 notice goes. A GET looks for the file once more after stamping what it read, so

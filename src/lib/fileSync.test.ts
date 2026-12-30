@@ -1337,6 +1337,56 @@ describe.each(['boot0', 'boot2'])('FileSync: a server restarted as %s', (NEXT) =
     expect(sync.textOf(P)).toBe('mine');
   });
 
+  // Two servers took over while a save was out, and the newer one took it: the
+  // page hears from the one in between first.
+  describe('when the answer to a save is from a process that cannot be placed', () => {
+    const answeredAfterOneBetween = async (meanwhile?: (sync: Sync) => void) => {
+      const all = setup();
+      const { sync, calls } = all;
+      sync.load(P, v('X'));
+      const beforeRestarts = sync.mark();
+      sync.edit(P, 'Y', { user: true, delay: 0 });
+      await tick();
+      meanwhile?.(sync);
+      sync.observe('/docs/q.md', v('q', 'between'), beforeRestarts);
+      const landed = v('Y', NEXT);
+      await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: NEXT });
+      await tick();
+      return all;
+    };
+
+    it('does not send it again over text put back since', async () => {
+      const { sync, calls, installs, unplaced } = await answeredAfterOneBetween();
+      expect(calls).toHaveLength(1);
+      expect(sync.isDirty(P)).toBe(false);
+      expect(unplaced).toHaveBeenCalled();
+      expect(sync.observe(P, v('X', NEXT))).toBe('install');
+      expect(installs.at(-1)).toMatchObject({ content: 'X' });
+    });
+
+    it('sends typing that ends on a version held before the save landed', async () => {
+      const { sync, calls } = await answeredAfterOneBetween((s) => {
+        expect(s.observe(P, v('H'))).toBe('hold');
+        s.edit(P, 'H', { user: true, delay: 0 });
+      });
+      expect(calls[1]).toMatchObject({ content: 'H', expectedRev: 'rev:Y' });
+      expect(sync.observe(P, v('Y', NEXT))).toBe('ignore');
+      expect(sync.textOf(P)).toBe('H');
+      expect(sync.saveState(P)).toBe('saving');
+    });
+
+    it('shows a version that came after the save once it is read again', async () => {
+      const { sync, calls, holds } = await answeredAfterOneBetween((s) =>
+        s.edit(P, 'Y2', { user: true, delay: 0 }),
+      );
+      expect(calls[1]).toMatchObject({ content: 'Y2', expectedRev: 'rev:Y' });
+      await calls[1].answer({ ok: false, conflict: v('Z', NEXT) });
+      expect(holds).toHaveLength(1);
+      expect(sync.heldOf(P)).toMatchObject({ content: 'Z' });
+      expect(sync.textOf(P)).toBe('Y2');
+    });
+  });
+
   it('drops a read asked of a process in between that answers after it, and asks again', () => {
     const { sync, unplaced } = setup();
     sync.load(P, v('A'));

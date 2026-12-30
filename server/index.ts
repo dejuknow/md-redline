@@ -1974,7 +1974,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
           // The next version that fits is news to that tab even when it is
           // the text sent last: it is what takes the notice down.
           servedSince = true;
-          const frame = sseFrame('error', JSON.stringify({ path: resolved, reason: 'too_large' }));
+          const frame = sseFrame(
+            'error',
+            JSON.stringify({ path: resolved, reason: 'too_large', seq, boot: versionClock.boot }),
+          );
           for (const client of clients) {
             client.write(frame).catch(() => {
               clients.delete(client);

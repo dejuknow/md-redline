@@ -96,21 +96,39 @@ test.describe('File watcher - catching up on focus', () => {
 });
 
 test('a page opened during a server restart follows the new server', async ({ page }) => {
-  // The page's first load is answered by the server that is going away, and
-  // its watch stream by the one taking over.
+  // Two reads go out before the page has heard from any server. The one that is
+  // going away answers the first, and the one taking over the second, too late
+  // for the page to tell which of the two came later.
   let reads = 0;
+  let watches = 0;
+  let secondAsked = () => {};
+  const second = new Promise<void>((r) => (secondAsked = r));
+  let firstHeard = () => {};
+  const first = new Promise<void>((r) => (firstHeard = r));
+  page.on('request', (r) => {
+    if (r.url().includes('/api/watch')) watches++;
+  });
   await page.route('**/api/file?**', async (route) => {
-    reads++;
+    const read = ++reads;
+    if (read === 2) secondAsked();
     const response = await route.fetch();
-    if (reads === 1) {
-      return route.fulfill({ response, json: { ...(await response.json()), boot: 'old' } });
+    if (read === 1) {
+      await second;
+      await route.fulfill({ response, json: { ...(await response.json()), boot: 'old' } });
+      firstHeard();
+      return;
     }
-    await new Promise((r) => setTimeout(r, 300));
-    return route.fulfill({ response });
+    if (read === 2) {
+      await first;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    await route.fulfill({ response });
   });
   await openFixture(page);
-  await expect.poll(() => reads).toBeGreaterThan(1);
-  await page.waitForTimeout(500);
+  await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible();
+  // It asked again: the stream opened once more, and read the file.
+  await expect.poll(() => watches).toBe(2);
+  await expect.poll(() => reads).toBe(3);
   writeFileSync(FIXTURE, FIXTURE_ORIGINAL.replace('# Test Document', '# Changed by an agent'));
   await expect(page.getByRole('heading', { name: 'Changed by an agent' })).toBeVisible();
 });
