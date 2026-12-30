@@ -39,6 +39,7 @@ import { addReply, insertComment, parseComments, setVerdict } from '../src/lib/c
 import { textKeyOf } from '../src/lib/reader-edits';
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
 import { handleReviewToolCall } from './mcp-stdio/handler';
+import { createSessionSaver, RESTORE_WINDOW_MS, sessionsFilePath } from './session-persistence';
 
 // Fails ONLY the synchronous boot read of the prefs file, leaving the async
 // read-modify-write path working. That asymmetry is the real shape of the bug:
@@ -6711,6 +6712,63 @@ describe('Stranded expectsReply marker sweep', () => {
     }
     expect(after).toMatch(/"text":"stranded\?"/); // marker preserved as a record
     expect(after).not.toMatch(/"expectsReply":true/); // pending flag cleared
+  });
+
+  it('leaves the question of a session open in another server until that server is gone (#333)', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-other-server-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Title\n\nAn anchor sentence.\n', 'utf8');
+    const { app: asking, reviewSessions: askingSessions } = await buildTestApp({
+      allowedRoots: [tmp],
+    });
+    const create = await asking.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    // As a running server on another port does. Its save is on disk by the
+    // time the question is in the file.
+    const savedPath = sessionsFilePath(fakeHome, 7123);
+    const saver = createSessionSaver({
+      path: savedPath,
+      getState: () => askingSessions.exportState(),
+    });
+    const savedOver: string[] = [];
+    askingSessions.setPersistNow(async () => {
+      savedOver.push(await readFile(filePath, 'utf8'));
+      await saver.flushDurable();
+    });
+    await asking.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'ask',
+        questions: [{ filePath, anchor: 'An anchor', text: 'still waiting?' }],
+      }),
+    });
+    expect(savedOver[0]).not.toContain('expectsReply');
+
+    const { app: reading } = await buildTestApp({ allowedRoots: [tmp] });
+    const read = async () => {
+      const res = await reading.request(`/api/file?path=${encodeURIComponent(filePath)}`);
+      return ((await res.json()) as { content: string }).content;
+    };
+    try {
+      const before = await readFile(filePath, 'utf8');
+      expect(before).toContain('"expectsReply":true');
+      expect(await read()).toBe(before);
+      expect(await readFile(filePath, 'utf8')).toBe(before);
+
+      // That server stopped saving: it is gone, and its session with it.
+      const saved = JSON.parse(await readFile(savedPath, 'utf8')) as { savedAt: number };
+      saved.savedAt -= RESTORE_WINDOW_MS + 1000;
+      await writeFile(savedPath, JSON.stringify(saved), 'utf8');
+      expect(await read()).not.toContain('"expectsReply":true');
+      expect(await readFile(filePath, 'utf8')).toContain('"text":"still waiting?"');
+    } finally {
+      await rm(savedPath, { force: true });
+    }
   });
 
   it('GET /api/file leaves markers of open sessions untouched', async () => {

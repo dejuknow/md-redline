@@ -51,6 +51,7 @@ import {
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
 import { parseComments, removeComment, transformCommentMarkers } from '../src/lib/comment-parser';
 import { isMarkdownExtension } from '../src/lib/markdown-path';
+import type { MdComment } from '../src/types';
 import { resolveApiPort, resolveHomeDir, resolveStrictApiPort, resolveVitePort } from './env';
 import { createUpdateChecker, isUpdateCheckDisabled } from './update-check';
 import {
@@ -58,6 +59,7 @@ import {
   createSessionSaver,
   holdRequestsUntilOpen,
   loadPersistedState,
+  savedOpenSessionIds,
   sessionsFilePath,
   startPeriodicSave,
 } from './session-persistence';
@@ -896,11 +898,21 @@ export function createAppFull(options: CreateAppOptions = {}) {
    * restore closed because its file was outside the trusted folders then
    * (#273): the server could not write the file at the time, and the agent
    * already has its answer.
+   *
+   * A session this server never had may be open in another server on this
+   * machine, whose agent is still waiting (#333). `ownedElsewhere` holds the
+   * ids those servers saved as open, and their questions are left alone.
    */
-  function isStrandedAskMarker(filePath: string, sessionId: unknown, commentId: unknown): boolean {
+  function isStrandedAskMarker(
+    filePath: string,
+    sessionId: unknown,
+    commentId: unknown,
+    ownedElsewhere: ReadonlySet<string>,
+  ): boolean {
     const session =
       typeof sessionId === 'string' ? reviewSessions.getSession(sessionId) : undefined;
-    if (!session || session.status !== 'open') return true;
+    if (!session) return typeof sessionId !== 'string' || !ownedElsewhere.has(sessionId);
+    if (session.status !== 'open') return true;
     if (typeof commentId !== 'string') return false;
     // A newer question on the same thread is live: its flag is its own, even
     // when a restore closed an older ask there.
@@ -908,24 +920,23 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return reviewSessions.isQuestionClosed(session.id, commentId);
   }
 
-  function sweepStrandedAskMarkers(
+  async function sweepStrandedAskMarkers(
     resolved: string,
     content: string,
   ): Promise<{ content: string; mtime: number; rev: string; seq: number } | null> {
-    let foundStranded = false;
+    let asked: MdComment[];
     try {
-      const { comments } = parseComments(content);
-      for (const cm of comments) {
-        if (cm.expectsReply !== true) continue;
-        if (isStrandedAskMarker(resolved, cm.sessionId, cm.id)) {
-          foundStranded = true;
-          break;
-        }
-      }
+      asked = parseComments(content).comments.filter((cm) => cm.expectsReply === true);
     } catch {
-      return Promise.resolve(null); // unparseable content — leave it alone
+      return null; // unparseable content — leave it alone
     }
-    if (!foundStranded) return Promise.resolve(null);
+    const strandedBy = (elsewhere: ReadonlySet<string>) =>
+      asked.filter((cm) => isStrandedAskMarker(resolved, cm.sessionId, cm.id, elsewhere));
+    // The other servers' files are read only when something looks stranded.
+    if (strandedBy(new Set()).length === 0) return null;
+    const ownedElsewhere = await savedOpenSessionIds(homeDir, new Date());
+    const stranded = strandedBy(ownedElsewhere);
+    if (stranded.length === 0) return null;
     return withFileLock(resolved, async () => {
       // The content and mtime a read answers with must come from one version
       // of the file (one descriptor, as the plain GET does): the page saves
@@ -952,7 +963,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const current = await readVersion();
       const updated = transformCommentMarkers(current.content, (cm) => {
         if (!cm?.expectsReply) return { type: 'keep' };
-        if (!isStrandedAskMarker(resolved, cm.sessionId, cm.id)) return { type: 'keep' };
+        // One that landed since the sessions were read may have an owner they
+        // don't show yet.
+        if (!stranded.some((s) => s.id === cm.id && s.sessionId === cm.sessionId)) {
+          return { type: 'keep' };
+        }
+        if (!isStrandedAskMarker(resolved, cm.sessionId, cm.id, ownedElsewhere)) {
+          return { type: 'keep' };
+        }
         const cleared = { ...cm };
         delete cleared.expectsReply;
         return { type: 'replace', comment: cleared };

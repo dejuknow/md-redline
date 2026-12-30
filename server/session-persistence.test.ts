@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'fs/promises';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -9,6 +9,8 @@ import {
   createSessionSaver,
   holdRequestsUntilOpen,
   loadPersistedState,
+  RESTORE_WINDOW_MS,
+  savedOpenSessionIds,
   sessionsFilePath,
   startPeriodicSave,
 } from './session-persistence';
@@ -593,6 +595,36 @@ describe('what a queued batch was saved with', () => {
     };
     expect(await load(4)).toBeNull();
     expect(await load(['c1'])).not.toBeNull();
+  });
+});
+
+describe('savedOpenSessionIds (#333)', () => {
+  const save = async (port: number, state: Partial<PersistedStoreState>, savedAt = Date.now()) => {
+    const path = sessionsFilePath(testDir, port);
+    await mkdir(join(testDir, '.md-redline'), { recursive: true });
+    await writeRawFile(path, { version: 1, savedAt, ...emptyState(), ...state });
+    return path;
+  };
+
+  it('lists the open sessions of every server that is still saving', async () => {
+    await save(1, { sessions: [makeSession({ id: 'one' }), makeTerminalSession({ id: 'ended' })] });
+    await save(2, { sessions: [makeSession({ id: 'two' })] });
+    await save(3, { sessions: [makeSession({ id: 'old' })] }, Date.now() - RESTORE_WINDOW_MS - 1);
+    await writeFile(sessionsFilePath(testDir, 4), '{"version":1,', 'utf8');
+    await mkdir(sessionsFilePath(testDir, 5));
+    const open = await savedOpenSessionIds(testDir, new Date());
+    expect([...open].sort()).toEqual(['one', 'two']);
+  });
+
+  it('goes by the age of the file before reading it', async () => {
+    const path = await save(1, { sessions: [makeSession({ id: 'one' })] });
+    const old = new Date(Date.now() - RESTORE_WINDOW_MS - 60_000);
+    await utimes(path, old, old);
+    expect((await savedOpenSessionIds(testDir, new Date())).size).toBe(0);
+  });
+
+  it('is empty where nothing was ever saved', async () => {
+    expect((await savedOpenSessionIds(join(testDir, 'none'), new Date())).size).toBe(0);
   });
 });
 

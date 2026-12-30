@@ -995,6 +995,10 @@ queued on the old text gets a 409 rather than undoing the hand-back. Every serve
 (`ensureMtimeMoved` in `server/mtime-step.ts`), so a hand-back landing in the same millisecond as
 the save still reads as a newer version. The read-time stranded-marker sweep skips a thread with a
 live question on it, so an older ask a restore closed there never clears a newer question's flag.
+It also leaves a question whose session another server on this machine has open, told by that
+server's saved sessions file (`savedOpenSessionIds`): a server with an open review saves its file
+at least once a minute and right before it writes a question (`persistBeforeAsking`), so one older
+than the restore window belongs to a server that is gone (#333).
 While a close is held (a deck being sent), a conditional close (silence, heartbeat expiry) is
 re-checked at replay and is replaced by any explicit close that follows, such as End review. The same release runs when the ask is answered through the inline-reply
 sweep, whether from `PUT /api/file` or the restore sweep. A failed registration
@@ -1967,8 +1971,9 @@ the same remark parse as the code spans (#198, #200), so a glob like
 way it renders. The same parse supplies the marker of a list item, blockquote
 or heading that opens inside another list item on the same line (`1. - step`,
 `- > quote`), and the `1)` form, which the line-start branches miss. Hashes
-that close a heading (`# Title ##`) go too, read off its line (#203); an anchor
-quoting them still matches, since `stripAnchorFormatting` also reads it without.
+that close a heading (`# Title ##`) go too, read off its line (#203). An anchor
+quoting the whole line still matches; one that left out the hashes in front
+(`Title ##`) is on the page nowhere, so it is recovered as the page shows it.
 When the anchor occurs more than once, `pickBestOccurrence` picks the
 occurrence whose surroundings best match the selection's `contextBefore` and
 `contextAfter`. The plain text keeps every HTML comment, but the rendered view
