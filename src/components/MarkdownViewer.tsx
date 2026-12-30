@@ -121,7 +121,7 @@ interface Props {
   onLocalLinkOpenInBackground?: (path: string, target: LocalLinkTarget) => void;
   /** A middle click or Cmd/Ctrl-click on a link to a place in this document,
    *  which has no tab to open behind this one. */
-  onSameDocumentLinkInBackground?: () => void;
+  onSameDocumentLinkInBackground?: (fragment: string) => void;
   /** A plain click or Enter on a link to a local path no tab can open. */
   onLocalOtherLink?: (path: string, at: { x: number; y: number }, viaKeyboard: boolean) => void;
   /** A link to a place in this document (`#setup`); returns whether it took

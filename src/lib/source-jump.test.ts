@@ -288,7 +288,7 @@ describe('handleLocalLinkClick', () => {
           expect(handled).toBe(true);
           expect(prevented).toBe(true);
           expect(onFragmentLinkClick).not.toHaveBeenCalled();
-          expect(onSameDocumentLinkInBackground).toHaveBeenCalledOnce();
+          expect(onSameDocumentLinkInBackground).toHaveBeenCalledExactlyOnceWith('setup');
         }
       } finally {
         delete (navigator as unknown as Record<string, unknown>).platform;

@@ -4973,10 +4973,27 @@ export default function App() {
   // A middle click or Cmd/Ctrl-click on a link into the document on screen
   // (`#setup`, or this file by name): there is no tab to open behind this one,
   // and the gesture asks to keep the reader's place, so nothing moves and no
-  // jump is recorded. The toast says why and how to go there.
+  // jump is recorded. The toast says why and how to go there. A link to a
+  // heading that is not there gets none: a click on it goes nowhere either.
   const handleSameDocumentLinkInBackground = useCallback(
-    () => showToast('That link points to this document. Click it to go there.', 'info'),
-    [showToast],
+    (fragment = '') => {
+      const blocks = getViewerBlocks();
+      if (
+        blocks &&
+        !isTopFragment(fragment) &&
+        !findLinkJumpBlock(
+          blocks,
+          { fragment },
+          rawMarkdownRef.current ?? '',
+          cleanMarkdownRef.current,
+        ) &&
+        !findFragmentTarget(blocks, fragment)
+      ) {
+        return;
+      }
+      showToast('That link points to this document. Click it to go there.', 'info');
+    },
+    [getViewerBlocks, showToast],
   );
   // The same link opened in a tab behind this one (a middle click, Cmd/Ctrl-
   // click), as a browser would: the reader stays where they are, so it is no
@@ -4985,14 +5002,20 @@ export default function App() {
   const handleLocalLinkOpenInBackground = useCallback(
     (path: string, target: LocalLinkTarget) => {
       if (path === activeFilePath) {
-        handleSameDocumentLinkInBackground();
+        handleSameDocumentLinkInBackground(target.line === undefined ? target.fragment : undefined);
         return;
       }
       const alreadyOpen = tabs.some((t) => t.filePath === path);
       if (!alreadyOpen && (target.line !== undefined || target.fragment)) {
         backgroundLinkJumpsRef.current.set(path, target);
       }
-      void openTabInBackground(path);
+      void openTabInBackground(path).then((loaded) => {
+        // A link through a symlink to the document on screen: only the load
+        // shows it, and by then no tab came of the click.
+        if (loaded && loaded !== path && loaded === activeFilePathRef.current) {
+          handleSameDocumentLinkInBackground();
+        }
+      });
     },
     [activeFilePath, handleSameDocumentLinkInBackground, openTabInBackground, tabs],
   );

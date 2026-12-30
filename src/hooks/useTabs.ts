@@ -732,11 +732,12 @@ export function useTabs(options?: {
 
   const openTab = useCallback((path: string) => openTabAt(path), [openTabAt]);
 
+  /** Resolves with the path the file loaded under, or null when nothing loaded. */
   const openTabInBackground = useCallback(
-    async (path: string, index?: number) => {
+    async (path: string, index?: number): Promise<string | null> => {
       forgetClosedTab(path);
       // If already open, do nothing (don't switch)
-      if (findTabKey(tabDataRef.current, path)) return;
+      if (findTabKey(tabDataRef.current, path)) return null;
 
       const next = applyPendingTabState(
         tabDataRef.current,
@@ -758,19 +759,20 @@ export function useTabs(options?: {
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
-        if (!isCurrentLoadRequest(path, requestId)) return;
+        if (!isCurrentLoadRequest(path, requestId)) return null;
         const kept = applyLoadedResponse(path, data.path, data.content);
         loadedVersion(data, kept);
         finishLoadRequest(path, requestId);
+        return data.path;
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        if (!isCurrentLoadRequest(path, requestId)) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return null;
+        if (!isCurrentLoadRequest(path, requestId)) return null;
         // The tab filled in meanwhile (a symlink to it answered first): a late
         // failure of this read must not cover it, or a failed save's notice,
         // with a load error.
         if (sync.has(path)) {
           finishLoadRequest(path, requestId);
-          return;
+          return null;
         }
         const errorKind: TabState['errorKind'] = isAccessDeniedError(err)
           ? 'access-denied'
@@ -789,6 +791,7 @@ export function useTabs(options?: {
           return next;
         });
         finishLoadRequest(path, requestId);
+        return null;
       } finally {
         if (abortControllersRef.current.get(path) === controller) {
           abortControllersRef.current.delete(path);

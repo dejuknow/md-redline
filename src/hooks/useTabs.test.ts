@@ -1064,7 +1064,7 @@ describe('useTabs: saves and the file on disk', () => {
       });
       await waitFor(() => expect(puts.map((p) => p.path)).toEqual([A]));
       act(() => result.current.closeTab(A));
-      let opened: Promise<void> = Promise.resolve();
+      let opened: Promise<unknown> = Promise.resolve();
       act(() => {
         opened = result.current[open](A);
       });
@@ -1263,7 +1263,7 @@ describe('useTabs: saves and the file on disk', () => {
     const link = '/tmp/link-to-a.md';
     aliases.set(link, A);
     holdGet(link);
-    let linking: Promise<void> = Promise.resolve();
+    let linking: Promise<unknown> = Promise.resolve();
     act(() => {
       linking = result.current.openTabInBackground(link);
     });

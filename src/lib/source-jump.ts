@@ -36,7 +36,7 @@ export interface LocalLinkHandlers {
    *  place in the document itself: there is no tab to open it in behind this
    *  one, so the reader stays where they are and the view says why. Without
    *  it, the browser's own handling stands (a new browser tab of the app). */
-  onSameDocumentLinkInBackground?: () => void;
+  onSameDocumentLinkInBackground?: (fragment: string) => void;
 }
 
 /**
@@ -84,7 +84,7 @@ export function handleLocalLinkClick(
     isBackgroundOpenClick({ button: e.button ?? 0, metaKey: !!e.metaKey, ctrlKey: !!e.ctrlKey })
   ) {
     e.preventDefault();
-    onSameDocumentLinkInBackground();
+    onSameDocumentLinkInBackground(inPage.getAttribute('href')!.slice(1));
     return true;
   }
   // Otherwise only a plain click: another modified click (Shift, Alt) and an

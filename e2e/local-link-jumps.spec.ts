@@ -1,6 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
+import { mkdirSync, symlinkSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { removeDir } from './helpers/remove-dir';
 import { resetTestAppState } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -155,6 +157,40 @@ test.describe('opening a link into this document in the background', () => {
     expect(await page.locator('[data-doc-strip] button.group').count()).toBe(1);
     // No jump recorded: a plain click would have pushed a Back entry.
     expect(await page.evaluate(() => history.length)).toBe(historyLength);
+  });
+});
+
+// #291: links made for these two, in a folder of their own.
+test.describe('opening odd links into this document in the background', () => {
+  const DIR = resolve(__dirname, 'fixtures/local-links-tmp');
+  const FILE = resolve(DIR, 'doc.md');
+
+  test.beforeEach(async ({ page }) => {
+    mkdirSync(DIR, { recursive: true });
+    writeFileSync(
+      FILE,
+      '# Odd links\n\n[No such heading](#nowhere)\n\n[By another name](./alias.md)\n',
+    );
+    symlinkSync(FILE, resolve(DIR, 'alias.md'));
+    await page.goto(`/?file=${encodeURIComponent(FILE)}`);
+    await expect(page.locator('.prose h1')).toBeVisible({ timeout: 10_000 });
+  });
+  test.afterEach(() => removeDir(DIR));
+
+  const toast = (page: Page) =>
+    page.getByRole('status').filter({ hasText: 'That link points to this document' });
+
+  test('one to a heading that is not there promises nothing', async ({ page, context }) => {
+    const popup = context.waitForEvent('page', { timeout: 1_000 }).catch(() => null);
+    await page.locator('.prose a', { hasText: 'No such heading' }).click({ button: 'middle' });
+    expect(await popup).toBeNull();
+    await expect(toast(page)).toHaveCount(0);
+  });
+
+  test('one through a symlink to this file says so, and opens no tab', async ({ page }) => {
+    await page.locator('.prose a', { hasText: 'By another name' }).click({ button: 'middle' });
+    await expect(toast(page)).toBeVisible();
+    await expect(page.locator('[data-doc-strip] button.group')).toHaveCount(1);
   });
 });
 

@@ -3716,7 +3716,10 @@ no tab to open behind this one, and the gesture asks to keep the reader's
 place: nothing moves, no jump is recorded, and a toast says "That link points
 to this document. Click it to go there." (`onSameDocumentLinkInBackground`,
 which both viewers pass; before it, the browser opened the app's own address
-in a new browser tab, a second copy of md-redline).
+in a new browser tab, a second copy of md-redline). A link through a symlink to
+the document shown says the same once its background load resolves into the tab
+on screen, and one to a heading that is not there says nothing, since a click on
+it goes nowhere either (#291).
 
 ### Link destination bubble
 
