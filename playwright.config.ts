@@ -49,6 +49,8 @@ export default defineConfig({
         'code-copy.spec.ts',
         // Find in a diagram: boxes measured from SVG text.
         'find-in-diagrams.spec.ts',
+        // Jumps and the caret kept in view: WebKit animates a scroll its own way.
+        'edit-scroll.spec.ts',
         // Go to line: WebKit puts the caret before the prefilled `:`.
         'go-to-line.spec.ts',
         // Tab dragging: the desktop app draws its strip in WebKit.

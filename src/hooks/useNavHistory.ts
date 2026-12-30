@@ -295,7 +295,6 @@ export function useNavHistory(options: NavHistoryOptions): NavHistoryApi {
       const el = opts.current.containerRef.current;
       if (!el) return;
       const top = landingTop(target);
-      // `instant` overrides the viewer's `scroll-behavior: smooth`.
       el.scrollTo({ top, behavior });
       gliding.current =
         behavior === 'smooth'

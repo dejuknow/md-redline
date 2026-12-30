@@ -1502,8 +1502,7 @@ file. Showing the last version loaded.").
   a spacer above everything the scroller holds (`data-page-room`, a `::before`
   in index.css sized by `--page-room`, so a `min-height: 100%` sheet keeps its
   height and the room is real scroll range) grows by the covered height, and
-  the scroller moves down by as much in the same frame (`behavior: 'instant'`,
-  since the page scrolls smoothly). The reader can scroll up to see what the
+  the scroller moves down by as much in the same frame. The reader can scroll up to see what the
   bar covered. When the document is shorter than the scroller can move, a
   matching spacer below it (`::after`, `--page-room-tail`, measured with a
   probe then trimmed to what is missing) makes that scroll range exist, so a
@@ -3656,13 +3655,15 @@ column sooner. A restore that finds no scroller is skipped, not kept waiting. Th
 reader at the bottom and is not retried. With the find bar open, a restore
 yields to the viewer's scroll to the active match in the arriving document.
 
-Every restore uses `scrollTo({ behavior: 'instant' })`, overriding the
-`scroll-behavior: smooth` `[data-doc-scroller]` gets from index.css: a restore
-isn't navigation the reader asked for, and animating it reads as the document
-scrolling itself. Only the document's scroller has that rule. Dialogs, menus, side
-panels and the comment list scroll at once: WebKit keeps the glide of a scroller
-removed mid-way running for good, syncing with the page on every frame (#432), and
-ending the glide as it is removed does not help.
+Every restore is instant: it isn't navigation the reader asked for, and animating
+it reads as the document scrolling itself. **No stylesheet sets `scroll-behavior`;
+a jump that glides asks to** (`lib/smooth-scroll.ts`, or `behavior: 'smooth'`).
+The document's scroller used to be smooth by rule, so in edit mode the page also
+trailed after the caret, and CodeMirror read back a scroll that had not arrived;
+the e2e suite never saw it, since React's dev-mode double mount left the scroller
+on `auto` (#398). WebKit also keeps the glide of a scroller removed mid-way
+running for good, syncing with the page on every frame (#432), and ending the
+glide as it is removed does not help.
 
 Reloading a `?review=` URL reopens the session's files instead of the saved tab
 session, so the active document is kept too (`src/lib/active-tab.ts`):
@@ -5606,7 +5607,10 @@ through the same `useDiffLines` recompute. Chunks are numbered as
 scroll strip's change marks come from the editor too (`diffMarkPieces`,
 passed to `useDiffMarks` as its measurer): CodeMirror draws only the lines
 near its viewport, so the rows' tops are read from its line blocks, labelled
-without markers or leading block syntax, and a mark jumps with `diffGoTo`. The
+without markers or leading block syntax, and a mark jumps with `diffGoTo`. A
+mark and prev/next glide to the change and put it 40px down, as the reading view
+does (`jumpToChange`); a changed table cell has no mark of its own here, so the
+table is shown. The
 comments rail stays while editing with the diff on (the editor paints its
 anchors; the reading overlay has none, so it hides there). Switching modes
 with the diff on keeps the reader's place: `RenderedDiffView` shifts each

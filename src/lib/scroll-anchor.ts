@@ -62,15 +62,12 @@ export function pageTopOf(scrollEl: HTMLElement): number | null {
  * than a grid step, enough that rounding error never lands it a step short.
  * `scrollTop` reads at most a pixel past the offset, so one that disagrees
  * by more means the page sits differently in this view; `scrollTop` stands
- * then. Scrolls here are instant whatever the container's own behavior.
+ * then.
  */
 export function restoreScrollTop(scrollEl: HTMLElement, anchor: ScrollAnchor): void {
   const { pageTop } = anchor;
   if (pageTop === undefined) {
-    const prev = scrollEl.style.scrollBehavior;
-    scrollEl.style.scrollBehavior = 'auto';
     scrollEl.scrollTop = anchor.scrollTop;
-    scrollEl.style.scrollBehavior = prev;
   } else {
     scrollToExact(scrollEl, () => pageTopOf(scrollEl), pageTop, anchor.scrollTop, 1);
   }
@@ -83,9 +80,8 @@ export function restoreScrollTop(scrollEl: HTMLElement, anchor: ScrollAnchor): v
  * (always exact) `topOf` gives its place in the content, and `scrollTo` is
  * aimed a hair past that less `want`. `fallback` is the offset written when
  * there is nothing to measure, or when the exact offset is `maxGap` or more
- * away from it (the place sits differently in this view). Scrolls here are
- * instant whatever the container's own behavior. True when it scrolled to the
- * exact offset.
+ * away from it (the place sits differently in this view). True when it
+ * scrolled to the exact offset.
  *
  * An offset between two grid steps cannot be reached, and snapping down can
  * leave the page most of a step short (a device pixel or two). The step is
@@ -100,8 +96,6 @@ export function scrollToExact(
   fallback: number,
   maxGap = Infinity,
 ): boolean {
-  const prev = scrollEl.style.scrollBehavior;
-  scrollEl.style.scrollBehavior = 'auto';
   scrollEl.scrollTop = 0;
   const origin = topOf();
   const exact = origin === null ? NaN : origin - want;
@@ -116,7 +110,6 @@ export function scrollToExact(
       if (Math.abs((topOf() ?? want) - want) > short) scrollEl.scrollTo(0, exact + 0.01);
     }
   } else scrollEl.scrollTop = fallback;
-  scrollEl.style.scrollBehavior = prev;
   return ok;
 }
 

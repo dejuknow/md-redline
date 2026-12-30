@@ -582,14 +582,12 @@ describe('LiveEditor', () => {
           </div>
         );
       }
+      const scrolled = vi.spyOn(Element.prototype, 'scrollTop', 'set');
       const { container } = render(<Host />);
       const scroller = container.querySelector<HTMLElement>('[data-doc-scroller]')!;
       expect(seen).toEqual([null]);
-      // The restore ran on this scroller: it holds instant scrolling while
-      // its settling frames run, and lets go after them.
-      expect(scroller.style.scrollBehavior).toBe('auto');
-      act(() => vi.advanceTimersByTime(2000));
-      expect(scroller.style.scrollBehavior).toBe('');
+      // The restore ran on this scroller.
+      expect(scrolled.mock.contexts).toContain(scroller);
     } finally {
       vi.useRealTimers();
     }

@@ -1939,13 +1939,10 @@ export default function App() {
     rawPlaceRef.current = null;
     const scrollEl = containerRef.current;
     if (viewMode !== 'raw' || !scrollEl || diffDrawnInRawRef.current) return;
-    const behavior = scrollEl.style.scrollBehavior;
-    scrollEl.style.scrollBehavior = 'auto';
     // By line: the editor's own offsets rest on estimated heights for lines
     // it never drew (past its measuring walk, or after a jump), while every
     // RawView row is real. The offset alone is the fallback.
     if (!rawViewRef.current?.showPlace(place)) scrollEl.scrollTop = place.scrollTop;
-    scrollEl.style.scrollBehavior = behavior;
   }, [editMode, viewMode]);
   // The editor mounts once per tab (keyed on its instanceId), so a new file
   // opened straight into edit mode from another tab in edit mode is a mount

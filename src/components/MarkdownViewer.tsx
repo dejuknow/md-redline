@@ -1207,12 +1207,9 @@ export const MarkdownViewer = memo(
       // document under them instead of shifting them under the document. Runs
       // last, after headings/mermaid/highlights/tables have all finished their
       // DOM work, so it measures final layout; still inside this
-      // useLayoutEffect (pre-paint). `behavior: 'instant'` overrides the
-      // `scroll-behavior: smooth` the scroller has (index.css,
-      // `[data-doc-scroller]`): assigning scrollTop would animate the correction,
-      // so the reader would watch the document slide back into place. No
-      // match (the anchored block was deleted or rewritten) leaves the reader
-      // where they are.
+      // useLayoutEffect (pre-paint). At once: a glide would have the reader
+      // watch the document slide back into place. No match (the anchored block
+      // was deleted or rewritten) leaves the reader where they are.
       //
       // One case still cuts a jump short: a pass that lands while it is in
       // flight, such as diagrams finishing or an agent edit. That pass is not

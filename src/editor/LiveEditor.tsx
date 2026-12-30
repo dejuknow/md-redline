@@ -88,7 +88,7 @@ import { externalSync, minimalReplaces } from './sync';
 import { keepMarkersOnUndo, outsideHistory } from './undoMarkers';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, pastFirstHeading, type EditorHeading } from './headings';
-import { jumps, jumpToComment, jumpToHeading, jumpToMatch } from './jumps';
+import { jumps, jumpToChange, jumpToComment, jumpToHeading, jumpToMatch } from './jumps';
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import { keepMarkerLinesInParagraphs, softBreaks } from './softBreaks';
 import { tidyOpenLine } from './blockGaps';
@@ -672,8 +672,6 @@ function restoreAnchor(
   // drawn, the line's top stands in for it.
   const targetTop = (v: EditorView, pos: number) =>
     (caretRow ? v.coordsAtPos(pos)?.top : undefined) ?? lineTextTop(v, pos, inset);
-  const prev = scrollEl.style.scrollBehavior;
-  scrollEl.style.scrollBehavior = 'auto';
   if (host) host.style.minHeight = `${anchor.contentHeight}px`;
   // Each pass renders the lines at the current estimate and replaces their
   // estimates, so a few passes converge before anything is painted.
@@ -756,7 +754,6 @@ function restoreAnchor(
   let lastHeight = -1;
   let expected = scrollEl.scrollTop;
   const finish = () => {
-    scrollEl.style.scrollBehavior = prev;
     if (host) host.style.minHeight = '';
   };
   const step = () => {
@@ -1483,8 +1480,6 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       const last = Math.max(at, edge.from);
       if (first < view.viewport.from || last > view.viewport.to) {
         const edgeTop = view.documentTop + edge.top - top;
-        const prev = scrollEl.style.scrollBehavior;
-        scrollEl.style.scrollBehavior = 'auto';
         scrollEl.scrollTop += view.documentTop + view.lineBlockAt(first).top - top;
         let inset = 0;
         for (let passes = 0; passes < 40; passes += 1) {
@@ -1495,7 +1490,6 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
         }
         anchor.offset =
           edgeTop + view.lineBlockAt(at).top - view.lineBlockAt(edge.from).top + inset;
-        scrollEl.style.scrollBehavior = prev;
         restoreScrollTop(scrollEl, anchor);
       }
       return anchor;
@@ -1648,7 +1642,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       const pos = view ? diffChunkPositions(view.state)[index] : undefined;
       if (!view || pos == null) return;
       diffChunkRef.current = index;
-      view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: 40 }) });
+      jumpToChange(view, index, pos);
     },
   }));
 
@@ -1665,9 +1659,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           : positions.length - 1
         : (diffChunkRef.current + dir + positions.length) % positions.length;
     diffChunkRef.current = n;
-    view.dispatch({
-      effects: EditorView.scrollIntoView(positions[n], { y: 'start', yMargin: 40 }),
-    });
+    jumpToChange(view, n, positions[n]);
   }
 
   return <div ref={hostRef} className="mdr-live-editor" data-live-editor />;
