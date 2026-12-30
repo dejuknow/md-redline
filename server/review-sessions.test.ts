@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, onTestFinished, vi, beforeEach, afterEach } from 'vitest';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -1444,6 +1444,24 @@ describe('ReviewSessionStore', () => {
       store.finish(id, 'final words', ['c2']);
       expect(await poll(id, 'p1')).toEqual(first);
       expect(await poll(id, 'p2')).toMatchObject({ status: 'done', prompt: 'final words' });
+    });
+
+    it('keeps the end of the review as long after the repeat as after the end', async () => {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      const swept = new ReviewSessionStore();
+      swept.startSweep(1_000);
+      onTestFinished(() => swept.dispose());
+      const id = swept.createSession({ filePaths: [FILE], enableResolve: false }).id;
+      swept.beginWaitPark(id, 'p1');
+      const first = swept.waitForSession(id, 'p1');
+      swept.sendBatch(id, 'batch c1', ['c1']);
+      swept.endWaitPark(id, 'p1');
+      swept.finish(id, 'final words', ['c2']);
+      vi.advanceTimersByTime(4 * 60_000);
+      expect(await swept.waitForSession(id, 'p1')).toEqual(await first);
+      vi.advanceTimersByTime(4 * 60_000);
+      expect(await swept.waitForSession(id, 'p2')).toMatchObject({ prompt: 'final words' });
     });
 
     it('stays unsent once the review was cancelled', async () => {

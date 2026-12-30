@@ -89,6 +89,12 @@ const STILL_WAITING = (sessionId: string) =>
   `and wait. Only act on comments delivered to you in a "batch" or "done" ` +
   `tool result.`;
 
+const LOST_WHILE_WAITING = (sessionId: string) =>
+  `mdr_request_review: lost the connection while waiting for the user and could not ` +
+  `reconnect. The review is still there once the server is back: call ` +
+  `mdr_request_review again with sessionId "${sessionId}" (no filePaths) to keep ` +
+  `waiting. Anything the user sent meanwhile comes with that call.`;
+
 const PROGRESS_INTERVAL_MS = 10_000;
 
 /**
@@ -253,6 +259,15 @@ export async function handleRequestReviewToolCall(
     // request already in flight still runs to the server's own timeout;
     // cancellation here is handled by abortSession above instead.
     result = await ctx.client.waitForSession(session.sessionId, POLL_TIMEOUT_SECONDS, ctx.signal);
+  } catch (err) {
+    if (!(err instanceof ServerUnreachableError)) throw err;
+    // The agent has not been told the id yet. Called with filePaths again, it
+    // would get a new review once the reader has ended this one, and miss what
+    // they sent.
+    return {
+      isError: true,
+      content: [{ type: 'text', text: LOST_WHILE_WAITING(session.sessionId) }],
+    };
   } finally {
     if (progressTimer) clearInterval(progressTimer);
     ctx.signal?.removeEventListener('abort', cancelListener);

@@ -1015,6 +1015,8 @@ export class ReviewSessionStore {
     }
     if (poll !== undefined && s.lastBatch?.polls.includes(poll) && s.status !== 'aborted') {
       if (s.status === 'open') this.batchIsOut(s);
+      // The end of the review is still to be heard: keep it from now on.
+      else s.terminalAt = new Date();
       this.onChange?.();
       return Promise.resolve(s.lastBatch.result);
     }

@@ -140,6 +140,20 @@ describe('handleRequestReviewToolCall', () => {
     expect(result.content[0].text).not.toContain('mdr_request_review');
   });
 
+  it('names the review to come back to when the connection is lost on the first call (#506)', async () => {
+    const lost = new ServerUnreachableError('http://localhost:5188', 'ECONNRESET');
+    const client = makeReviewClient({
+      createSession: vi.fn().mockResolvedValue({ sessionId: 'rev_1', url: '/?review=rev_1' }),
+      waitForSession: vi.fn().mockRejectedValue(lost),
+    });
+    const result = await handleRequestReviewToolCall(
+      { mode: 'new', filePaths: ['/abs/a.md'], enableResolve: false },
+      { client, openInBrowser: vi.fn(), baseUrl: 'http://localhost:5188' },
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('with sessionId "rev_1" (no filePaths)');
+  });
+
   it('returns still-waiting message with sessionId when wait times out (pending)', async () => {
     const client = {
       grantAccess: vi.fn().mockResolvedValue(undefined),
