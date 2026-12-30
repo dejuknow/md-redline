@@ -638,6 +638,87 @@ describe('FileOpener favorites', () => {
     });
   });
 
+  describe('selection stays on its file when the lists change from outside', () => {
+    function renderOpener() {
+      const onOpenFile = vi.fn();
+      const element = (rf: RecentFile[], pf: FavoriteFile[] = []) => (
+        <FileOpener
+          open
+          onClose={() => {}}
+          onOpenFile={onOpenFile}
+          onOpenFolder={() => {}}
+          onOpenFolderPath={() => {}}
+          favoriteFiles={pf}
+          recentFiles={rf}
+          activeFilePath={null}
+          onToggleFavorite={() => {}}
+          onRemoveRecent={() => {}}
+          onClearRecent={() => {}}
+        />
+      );
+      const utils = render(element(RECENT));
+      const input = utils.getByPlaceholderText('File path or name...');
+      const selectedText = () =>
+        utils.container.querySelector('[data-selected="true"]')?.textContent ?? '';
+      return {
+        input,
+        onOpenFile,
+        selectedText,
+        down: (times: number) => {
+          for (let i = 0; i < times; i++) fireEvent.keyDown(input, { key: 'ArrowDown' });
+        },
+        enter: () => fireEvent.keyDown(input, { key: 'Enter' }),
+        show: (rf: RecentFile[], pf?: FavoriteFile[]) => utils.rerender(element(rf, pf)),
+      };
+    }
+    const [alpha, beta, review] = RECENT;
+    const other: RecentFile = {
+      path: '/docs/other.md',
+      name: 'other.md',
+      openedAt: '2026-11-25T11:00:00Z',
+    };
+
+    it('opens the file it was on after another one goes to the top', () => {
+      const o = renderOpener();
+      o.down(3);
+      expect(o.selectedText()).toContain('beta-notes.md');
+      o.show([other, alpha, beta, review]);
+      expect(o.selectedText()).toContain('beta-notes.md');
+      o.show([alpha, other, beta, review]);
+      o.show([beta, alpha, other, review]);
+      o.enter();
+      expect(o.onOpenFile).toHaveBeenCalledExactlyOnceWith('/docs/beta-notes.md');
+    });
+
+    it('stays on the best match of a query', () => {
+      const o = renderOpener();
+      fireEvent.change(o.input, { target: { value: 'review' } });
+      o.show([{ ...other, path: '/docs/review-2.md', name: 'review-2.md' }, alpha, beta, review]);
+      expect(o.selectedText()).toContain('alpha-review.md');
+      // A new query picks its own best match again.
+      fireEvent.change(o.input, { target: { value: 'alpha' } });
+      expect(o.selectedText()).toContain('alpha-plan.md');
+    });
+
+    it('takes the next row once its file is gone, and the last one after the end', () => {
+      const o = renderOpener();
+      o.down(3);
+      o.show([alpha, review]);
+      expect(o.selectedText()).toContain('alpha-review.md');
+      o.show([alpha]);
+      expect(o.selectedText()).toContain('alpha-plan.md');
+      o.show([]);
+      expect(o.selectedText()).toContain('Open file');
+    });
+
+    it('leaves the rows above the files alone', () => {
+      const o = renderOpener();
+      o.down(1);
+      o.show([other, alpha, beta, review]);
+      expect(o.selectedText()).toContain('Open folder');
+    });
+  });
+
   it('Cmd+D on an action row does nothing', () => {
     const { input, onToggleFavorite } = setup();
     fireEvent.keyDown(input, { key: 'd', metaKey: true });
