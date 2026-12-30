@@ -797,7 +797,7 @@ describe('useTabs: saves and the file on disk', () => {
     const mtime = disk.get(A)!.mtime + 100;
     disk.set(A, { content, mtime });
     act(() => {
-      r.current.observeDisk(A, { content, mtime, ...stamp(content) });
+      r.current.observeDisk(A, { content, mtime, ...stamp(content) }, r.current.fileSync.mark());
     });
   }
 
@@ -1545,15 +1545,16 @@ describe('useTabs: saves and the file on disk', () => {
     );
     const file = disk.get(A)!;
     const version = { ...file, ...stamp(file.content) };
+    const asked = result.current.fileSync.mark();
     // A watcher frame (no start) and a read begun before the failure.
     act(() => {
-      result.current.observeDisk(A, version);
-      result.current.observeDisk(A, version, failedAt - 1);
+      result.current.observeDisk(A, version, asked);
+      result.current.observeDisk(A, version, asked, failedAt - 1);
     });
     expect(result.current.getTabSnapshot(A)!.error).toBe('Failed to reload file');
     // The server answers again: a background read begun after it.
     act(() => {
-      result.current.observeDisk(A, version, failedAt + 1);
+      result.current.observeDisk(A, version, result.current.fileSync.mark(), failedAt + 1);
     });
     const tab = result.current.getTabSnapshot(A)!;
     expect(tab.error).toBeNull();
@@ -1575,7 +1576,12 @@ describe('useTabs: saves and the file on disk', () => {
     expect(result.current.getTabSnapshot('/no/such/tab.md')).toBeUndefined();
     const file = disk.get(A)!;
     act(() => {
-      result.current.observeDisk(A, { ...file, ...stamp(file.content) }, performance.now() + 1);
+      result.current.observeDisk(
+        A,
+        { ...file, ...stamp(file.content) },
+        result.current.fileSync.mark(),
+        performance.now() + 1,
+      );
     });
     expect(result.current.getTabSnapshot(A)!.error).toBeNull();
   });
@@ -1599,7 +1605,12 @@ describe('useTabs: saves and the file on disk', () => {
     await act(async () => {
       const old = result.current.readVersion(A);
       await new Promise((resolve) => setTimeout(resolve, 5));
-      result.current.observeDisk(A, { ...file, ...stamp(file.content) }, performance.now());
+      result.current.observeDisk(
+        A,
+        { ...file, ...stamp(file.content) },
+        result.current.fileSync.mark(),
+        performance.now(),
+      );
       await new Promise((resolve) => setTimeout(resolve, 5));
       releaseGet();
       await old;
@@ -1614,7 +1625,14 @@ describe('useTabs: saves and the file on disk', () => {
     // The read that heard it began at `asked`; a later one is still on its way.
     const asked = performance.now();
     act(() => result.current.noteUnreadable(A, asked));
-    act(() => result.current.observeDisk(A, { ...file, ...stamp(file.content) }, asked + 0.001));
+    act(() =>
+      result.current.observeDisk(
+        A,
+        { ...file, ...stamp(file.content) },
+        result.current.fileSync.mark(),
+        asked + 0.001,
+      ),
+    );
     expect(result.current.getTabSnapshot(A)!.error).toBeNull();
 
     const refusedAt = performance.now() + 1;
@@ -1643,7 +1661,12 @@ describe('useTabs: saves and the file on disk', () => {
     disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
     const file = disk.get(A)!;
     act(() => {
-      result.current.observeDisk(A, { ...file, ...stamp(file.content) }, failedAt - 1);
+      result.current.observeDisk(
+        A,
+        { ...file, ...stamp(file.content) },
+        result.current.fileSync.mark(),
+        failedAt - 1,
+      );
     });
     const tab = result.current.getTabSnapshot(A)!;
     expect(tab.rawMarkdown).toBe('# A by the agent\n');
@@ -1916,7 +1939,7 @@ describe('useTabs: saves and the file on disk', () => {
     const startedAt = performance.now();
     const version = await result.current.readVersion(A);
     act(() => {
-      result.current.observeDisk(A, version!, startedAt);
+      result.current.observeDisk(A, version!, result.current.fileSync.mark(), startedAt);
     });
 
     const tab = result.current.getTabSnapshot(A)!;

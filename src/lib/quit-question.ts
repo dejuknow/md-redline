@@ -1,7 +1,7 @@
 /**
  * The questions asked before the page goes while a file's text is still not
  * on disk, once the wait for writes is over: the desktop app's quit (Keep
- * editing / Quit anyway), and a reload from the page's own Reload buttons
+ * editing / Quit anyway), and a reload from the page's own Reload button
  * (Keep editing / Reload anyway).
  */
 

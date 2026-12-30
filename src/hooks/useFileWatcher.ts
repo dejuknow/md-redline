@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import type { Mark } from '../lib/fileSync';
 import { usePageVisible } from './usePageVisible';
 
 /** A watcher frame: a version of the file as the server read it. */
@@ -9,6 +10,8 @@ export interface WatchedChange {
   rev?: string;
   seq?: number;
   boot?: string;
+  /** See `Options.mark`. */
+  asked: Mark;
 }
 
 /** The watcher's word that the file is missing, stamped like a change. */
@@ -16,6 +19,8 @@ export interface WatchedGone {
   path: string;
   seq: number;
   boot: string;
+  /** See `Options.mark`. */
+  asked: Mark;
 }
 
 /**
@@ -23,7 +28,7 @@ export interface WatchedGone {
  * connection error (no data), another reason, or a frame without a stamp
  * (the server could not confirm the file is missing).
  */
-export function goneOf(e: Event, fallbackPath?: string): WatchedGone | null {
+export function goneOf(e: Event, fallbackPath?: string): Omit<WatchedGone, 'asked'> | null {
   if (!(e instanceof MessageEvent) || typeof e.data !== 'string') return null;
   try {
     const d = JSON.parse(e.data) as Partial<WatchedGone> & { reason?: string };
@@ -68,6 +73,12 @@ interface Options {
    */
   onChange: (event: WatchedChange) => void;
   /**
+   * FileSync.mark, taken each time the stream connects and sent on as `asked`
+   * with every frame of that connection. A frame can come late, after the
+   * page has heard from a restarted server.
+   */
+  mark: () => Mark;
+  /**
    * Stay connected while the page is hidden. The desktop app sets it while
    * agent notifications are on (#244): one window, so no connection limit
    * to share, and the hidden window is when replies need noticing.
@@ -86,7 +97,8 @@ interface Options {
   onTooLarge?: (path: string) => void;
   /**
    * Bumped to open the stream again for the same files: one the server left
-   * out (refused) may be watchable now.
+   * out (refused) may be watchable now, or a server took over and its answers
+   * have to be told from the old one's (FileSyncHooks.unplaced).
    */
   resubscribe?: number;
 }
@@ -110,6 +122,7 @@ export function watchKey(filePaths: readonly (string | null | undefined)[]): str
 export function useFileWatcher({
   filePaths,
   onChange,
+  mark,
   keepWhileHidden = false,
   onConnected,
   onGone,
@@ -118,6 +131,8 @@ export function useFileWatcher({
 }: Options) {
   const callbackRef = useRef(onChange);
   callbackRef.current = onChange;
+  const markRef = useRef(mark);
+  markRef.current = mark;
   const connectedRef = useRef(onConnected);
   connectedRef.current = onConnected;
   const goneRef = useRef(onGone);
@@ -137,6 +152,7 @@ export function useFileWatcher({
     const only = paths.length === 1 ? paths[0] : undefined;
 
     const params = paths.map((p) => `path=${encodeURIComponent(p)}`).join('&');
+    let asked = markRef.current();
     const es = new EventSource(`/api/watch?${params}`);
 
     es.addEventListener('change', (e) => {
@@ -152,7 +168,7 @@ export function useFileWatcher({
       // swallowed as if the event were malformed, leaving the tab stale with
       // nothing to show why.
       try {
-        callbackRef.current({ ...event, content: event.content, path });
+        callbackRef.current({ ...event, content: event.content, path, asked });
       } catch (err) {
         console.error('[file watcher] applying an external change failed:', err);
       }
@@ -177,8 +193,10 @@ export function useFileWatcher({
     });
 
     es.addEventListener('error', (e) => {
+      // Not a frame: the connection dropped, and the browser asks again.
+      if (!(e instanceof MessageEvent)) asked = markRef.current();
       const gone = goneOf(e, only);
-      if (gone) goneRef.current?.(gone);
+      if (gone) goneRef.current?.({ ...gone, asked });
       const tooLarge = tooLargeOf(e, only);
       if (tooLarge) tooLargeRef.current?.(tooLarge);
     });

@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { goneOf, tooLargeOf, watchKey } from './useFileWatcher';
+// @vitest-environment jsdom
+import { renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Mark } from '../lib/fileSync';
+import { goneOf, tooLargeOf, useFileWatcher, watchKey } from './useFileWatcher';
 
 const frame = (data: unknown) =>
   new MessageEvent('error', { data: typeof data === 'string' ? data : JSON.stringify(data) });
@@ -50,5 +53,52 @@ describe('watchKey', () => {
   it('is empty with nothing to watch', () => {
     expect(watchKey([])).toBe('');
     expect(watchKey([null, undefined])).toBe('');
+  });
+});
+
+describe('useFileWatcher', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('sends each frame on with the mark taken when its connection was asked for', () => {
+    let stream!: EventTarget;
+    vi.stubGlobal(
+      'EventSource',
+      class extends EventTarget {
+        constructor() {
+          super();
+          // eslint-disable-next-line @typescript-eslint/no-this-alias
+          stream = this;
+        }
+        close() {}
+      },
+    );
+    let mark = 1 as Mark;
+    const asked: Array<[string, number]> = [];
+    renderHook(() =>
+      useFileWatcher({
+        filePaths: ['/a.md'],
+        mark: () => mark,
+        onChange: (e) => asked.push([e.content, e.asked]),
+        onGone: (e) => asked.push(['gone', e.asked]),
+      }),
+    );
+    const change = (content: string) =>
+      stream.dispatchEvent(
+        new MessageEvent('change', { data: JSON.stringify({ path: '/a.md', content }) }),
+      );
+    // The page heard from a restarted server; this connection is the old one's.
+    mark = 2 as Mark;
+    change('late');
+    stream.dispatchEvent(frame({ path: '/a.md', reason: 'file_gone', seq: 4, boot: 'b' }));
+    change('late too');
+    // The connection dropped, so the browser asks again.
+    stream.dispatchEvent(new Event('error'));
+    change('new');
+    expect(asked).toEqual([
+      ['late', 1],
+      ['gone', 1],
+      ['late too', 1],
+      ['new', 2],
+    ]);
   });
 });

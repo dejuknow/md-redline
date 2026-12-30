@@ -94,3 +94,23 @@ test.describe('File watcher - catching up on focus', () => {
     await expect(page.getByText(/externally/i)).not.toBeVisible();
   });
 });
+
+test('a page opened during a server restart follows the new server', async ({ page }) => {
+  // The page's first load is answered by the server that is going away, and
+  // its watch stream by the one taking over.
+  let reads = 0;
+  await page.route('**/api/file?**', async (route) => {
+    reads++;
+    const response = await route.fetch();
+    if (reads === 1) {
+      return route.fulfill({ response, json: { ...(await response.json()), boot: 'old' } });
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    return route.fulfill({ response });
+  });
+  await openFixture(page);
+  await expect.poll(() => reads).toBeGreaterThan(1);
+  await page.waitForTimeout(500);
+  writeFileSync(FIXTURE, FIXTURE_ORIGINAL.replace('# Test Document', '# Changed by an agent'));
+  await expect(page.getByRole('heading', { name: 'Changed by an agent' })).toBeVisible();
+});

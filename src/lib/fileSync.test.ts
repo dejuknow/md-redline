@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FileSync,
   heldKey,
-  REFUSED_SAVE_FAILURE,
   SAVE_KEPT_CHANGING,
   type DiskVersion,
   type Observation,
@@ -29,13 +28,24 @@ interface Call {
   land(): Promise<DiskVersion>;
 }
 
+/** A read or a frame is one just asked for, unless the test says when. */
+class Sync extends FileSync {
+  override load(path: string, version: DiskVersion, asked = this.mark()) {
+    super.load(path, version, asked);
+  }
+  override observe(path: string, version: Observation, asked = this.mark()) {
+    return super.observe(path, version, asked);
+  }
+}
+
 function setup() {
   const calls: Call[] = [];
   const installs: DiskVersion[] = [];
   const holds: Observation[] = [];
   const failures: string[] = [];
   const wrote: Array<[string, string | null, string]> = [];
-  const sync = new FileSync({
+  const unplaced = vi.fn();
+  const sync = new Sync({
     put: (path, content, expectedRev) =>
       new Promise<PutResult>((resolve) => {
         calls.push({
@@ -60,9 +70,10 @@ function setup() {
       changed: () => {},
       failed: (_p, message) => failures.push(message),
       wrote: (...write) => wrote.push(write),
+      unplaced,
     },
   });
-  return { sync, calls, installs, holds, failures, wrote };
+  return { sync, calls, installs, holds, failures, wrote, unplaced };
 }
 
 async function flushMicrotasks() {
@@ -382,10 +393,10 @@ describe('FileSync.observe', () => {
 
   it('drops answers from a server process that has been replaced', async () => {
     const { sync } = setup();
-    // Boots sort by when their process started (see createVersionClock).
     sync.load(P, v('A', '1-old'));
+    const beforeRestart = sync.mark();
     expect(sync.observe(P, v('B', '2-new'))).toBe('install');
-    expect(sync.observe(P, { ...v('C', '1-old'), seq: 9999 })).toBe('ignore');
+    expect(sync.observe(P, { ...v('C', '1-old'), seq: 9999 }, beforeRestart)).toBe('ignore');
     expect(sync.textOf(P)).toBe('B');
   });
 
@@ -416,7 +427,7 @@ describe('FileSync.observe', () => {
 
   it('a deletion with nothing unsaved is known at once, without counting as unsaved', () => {
     const changed: string[] = [];
-    const sync = new FileSync({
+    const sync = new Sync({
       put: () => new Promise<PutResult>(() => {}),
       hooks: { install: () => {}, hold: () => {}, changed: (p) => changed.push(p) },
     });
@@ -903,38 +914,11 @@ describe('FileSync ordering against late answers', () => {
   it('drops a late answer from the server a reopened tab loaded before a restart', () => {
     const { sync } = setup();
     sync.load(P, v('A', 'boot1'));
+    const beforeRestart = sync.mark();
     sync.close(P);
     sync.load(P, v('A', 'boot2'));
-    expect(sync.observe(P, { ...v('stale', 'boot1'), seq: 9999 })).toBe('ignore');
+    expect(sync.observe(P, { ...v('stale', 'boot1'), seq: 9999 }, beforeRestart)).toBe('ignore');
     expect(sync.observe(P, v('B', 'boot2'))).toBe('install');
-  });
-
-  it('keeps working across a restart with the clock set back (#400)', async () => {
-    // Boots as the server's createVersionClock writes them: the start time,
-    // zero-padded to 15 digits, then a random suffix.
-    const bootAt = (ms: number, suffix: string) => `${String(ms).padStart(15, '0')}-${suffix}`;
-    const t = Date.UTC(2026, 11, 14, 12, 0, 0);
-    const { sync, calls, installs, failures } = setup();
-    sync.load(P, v('A', bootAt(t, 'aaaa')));
-
-    // The next server starts with the clock a minute behind. By the wall
-    // clock its boot would sort first and the page would drop it...
-    expect(sync.observe(P, v('A2', bootAt(t - 60_000, 'bbbb')))).toBe('ignore');
-    // ...so it starts one past the last recorded start instead.
-    const restarted = bootAt(t + 1, 'bbbb');
-    expect(sync.observe(P, v('A', restarted))).toBe('ignore'); // the catch-up read: same text
-
-    sync.edit(P, 'B', { user: true, delay: 0 });
-    await tick();
-    expect(calls[0]).toMatchObject({ content: 'B', expectedRev: 'rev:A' });
-    await calls[0].answer({ ok: true, rev: 'rev:B', seq: ++seq, boot: restarted });
-    expect(sync.saveState(P)).toBe('saved');
-    expect(failures).toEqual([]);
-
-    // An agent's write after the restart reaches the tab.
-    expect(sync.observe(P, v('C', restarted))).toBe('install');
-    expect(installs.at(-1)?.content).toBe('C');
-    expect(sync.textOf(P)).toBe('C');
   });
 
   it('Reload keeps an edit whose write failed while it waited', async () => {
@@ -1042,15 +1026,16 @@ describe('FileSync: combinations a second review found', () => {
     const Q = '/docs/q.md';
     sync.load(Q, v('q', 'boot1'));
     const stale = v('A', 'boot1');
+    const beforeRestart = sync.mark();
     sync.load('/docs/r.md', v('r', 'boot2')); // the server restarted
     sync.observe(P, v('B', 'boot2'));
-    sync.load(P, stale);
+    sync.load(P, stale, beforeRestart);
     expect(sync.textOf(P)).toBe('B');
   });
 
   it('install hands over the text it replaces', () => {
     const priors: string[] = [];
-    const sync = new FileSync({
+    const sync = new Sync({
       put: async () => ({ ok: false, error: 'unused' }),
       hooks: { install: (_p, _v, prior) => priors.push(prior), hold: () => {}, changed: () => {} },
     });
@@ -1088,13 +1073,14 @@ describe('FileSync: settling the newest version first (third review)', () => {
     expect(installs.at(-1)).toMatchObject({ content: 'C' });
   });
 
-  it('orders server processes by start, not by which answer arrives first', () => {
+  it('orders server processes by when they were asked, not by which answer arrives first', () => {
     const { sync, installs } = setup();
     sync.load(P, v('A', '1-old'));
+    const beforeRestart = sync.mark();
     expect(sync.observe(P, v('B', '2-new'))).toBe('install');
     // A late answer from the old process, the first this store sees of it
     // after the new one: stale, and the new process stays current.
-    expect(sync.observe(P, v('stale', '1-old'))).toBe('ignore');
+    expect(sync.observe(P, v('stale', '1-old'), beforeRestart)).toBe('ignore');
     expect(sync.observe(P, v('C', '2-new'))).toBe('install');
     expect(installs.map((i) => i.content)).toEqual(['B', 'C']);
   });
@@ -1103,15 +1089,17 @@ describe('FileSync: settling the newest version first (third review)', () => {
     const { sync } = setup();
     const Q = '/docs/q.md';
     sync.load(P, v('A', '1-old'));
+    const beforeRestart = sync.mark();
     sync.load(Q, v('q', '2-new')); // another file learned of the restart
-    expect(sync.observe(P, v('stale', '1-old'))).toBe('ignore');
+    expect(sync.observe(P, v('stale', '1-old'), beforeRestart)).toBe('ignore');
     expect(sync.textOf(P)).toBe('A');
   });
 
   it('a first load from an older process takes a newer sighting buffered for it', () => {
     const { sync } = setup();
+    const atFirst = sync.mark();
     sync.observe(P, v('B', '2-new')); // the first evidence of the restart
-    sync.load(P, v('A', '1-old'));
+    sync.load(P, v('A', '1-old'), atFirst);
     expect(sync.textOf(P)).toBe('B');
   });
 });
@@ -1145,22 +1133,6 @@ describe('FileSync: refusals and process order (fourth review)', () => {
     expect(sync.heldOf(P)).toBeNull();
     expect(sync.textOf(P)).toBe('C');
     expect(sync.isDirty(P)).toBe(false);
-  });
-
-  it('stops as a failed save when a refusal places nothing, instead of sending it again', async () => {
-    const { sync, calls, failures } = setup();
-    sync.load(P, v('A'));
-    sync.edit(P, 'B', { user: true, delay: 0 });
-    await tick();
-    // From a process whose boot sorts before the page's (a server that could
-    // not read its record of the last start, #400): dropped, and sending
-    // again would be too.
-    await calls[0].answer({ ok: false, conflict: v('Z', '0-back') });
-    await tick();
-    expect(calls).toHaveLength(1);
-    expect(sync.saveState(P)).toBe('failed');
-    expect(failures).toEqual([REFUSED_SAVE_FAILURE]);
-    expect(sync.textOf(P)).toBe('B');
   });
 
   it('sends again when a refusal is older than a sighting of its base from the same process', async () => {
@@ -1266,18 +1238,179 @@ describe('FileSync: refusals and process order (fourth review)', () => {
     expect(sync.keepMine(P, heldKey(held))).toBe(true);
     await tick();
     expect(calls).toHaveLength(2);
-    await calls[1].answer({ ok: false, conflict: v('Z', '0-back') });
+    // Twice with a version older than the deletion: neither is news.
+    await calls[1].answer({ ok: false, conflict: { ...v('Z'), seq: 0 } });
     await tick();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
+    await calls[2].answer({ ok: false, conflict: { ...v('Z'), seq: 0 } });
+    await tick();
+    expect(calls).toHaveLength(3);
     expect(sync.saveState(P)).toBe('failed');
   });
 
   it('retires an older process once a file with no record yet saw a newer one', () => {
     const { sync } = setup();
     sync.load(P, v('A', '1-old'));
+    const beforeRestart = sync.mark();
     expect(sync.observe('/docs/q.md', v('q', '2-new'))).toBe('ignore');
-    expect(sync.observe(P, v('late', '1-old'))).toBe('ignore');
+    expect(sync.observe(P, v('late', '1-old'), beforeRestart)).toBe('ignore');
     expect(sync.textOf(P)).toBe('A');
+  });
+
+  it('sends again when the refusal is from a process replaced since', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    sync.observe('/docs/q.md', v('q', 'boot2'));
+    await calls[0].answer({ ok: false, conflict: v('Z') });
+    await tick();
+    expect(calls).toHaveLength(2);
+    await calls[1].answer({ ok: false, conflict: v('Y', 'boot2') });
+    await tick();
+    expect(calls).toHaveLength(2);
+    expect(failures).toEqual([]);
+    expect(sync.heldOf(P)).toMatchObject({ content: 'Y' });
+    expect(sync.textOf(P)).toBe('B');
+  });
+});
+
+// Which server process is the current one is told from what was asked when,
+// not from the boots: `boot0` is a restart with the clock set back (#425).
+describe.each(['boot0', 'boot2'])('FileSync: a server restarted as %s', (NEXT) => {
+  it('takes its answers to what was asked since, and drops the old ones', () => {
+    const { sync, installs } = setup();
+    sync.load(P, v('A'));
+    const beforeRestart = sync.mark();
+    expect(sync.observe(P, v('B', NEXT))).toBe('install');
+    expect(sync.observe(P, v('A'), beforeRestart)).toBe('ignore');
+    expect(sync.observe('/docs/other.md', v('A'), beforeRestart)).toBe('ignore');
+    expect(sync.observe(P, v('C', NEXT))).toBe('install');
+    expect(installs.map((i) => i.content)).toEqual(['B', 'C']);
+  });
+
+  it('counts a save it took, and goes on saving', async () => {
+    const { sync, calls, installs, holds } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    const landed = v('B', NEXT);
+    await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: NEXT });
+    await tick();
+    expect(calls).toHaveLength(1);
+    expect(sync.saveState(P)).toBe('saved');
+    sync.edit(P, 'C', { user: true, delay: 0 });
+    await tick();
+    expect(calls[1]).toMatchObject({ content: 'C', expectedRev: 'rev:B' });
+    expect(installs).toEqual([]);
+    expect(holds).toEqual([]);
+  });
+
+  it('holds the version it refused a save over, for the reader to choose', async () => {
+    const { sync, calls, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'B', { user: true, delay: 0 });
+    await tick();
+    const refusal = v('Z', NEXT);
+    await calls[0].answer({ ok: false, conflict: refusal });
+    await tick();
+    expect(calls).toHaveLength(1);
+    expect(failures).toEqual([]);
+    expect(sync.heldOf(P)).toMatchObject({ content: 'Z' });
+    expect(sync.keepMine(P, heldKey(refusal))).toBe(true);
+    await tick();
+    expect(calls[1]).toMatchObject({ content: 'B', expectedRev: 'rev:Z' });
+  });
+
+  it('keeps the edit held when a frame of the old stream comes in late', async () => {
+    const { sync, calls } = setup();
+    sync.load(P, v('A'));
+    const oldStream = sync.mark();
+    sync.edit(P, 'mine', { user: true, delay: 0 });
+    await tick();
+    await calls[0].answer({ ok: false, error: 'Failed to fetch' });
+    // The write had landed, and the new process has another writer's text.
+    expect(sync.observe(P, v('theirs', NEXT))).toBe('hold');
+    expect(sync.observe(P, v('mine'), oldStream)).toBe('ignore');
+    expect(sync.heldOf(P)).toMatchObject({ content: 'theirs' });
+    expect(sync.isDirty(P)).toBe(true);
+    expect(sync.textOf(P)).toBe('mine');
+  });
+
+  it('drops a read asked of a process in between that answers after it, and asks again', () => {
+    const { sync, unplaced } = setup();
+    sync.load(P, v('A'));
+    const beforeRestart = sync.mark();
+    expect(sync.observe(P, v('B', NEXT))).toBe('install');
+    expect(unplaced).not.toHaveBeenCalled();
+    expect(sync.observe(P, v('between', 'boot00'), beforeRestart)).toBe('ignore');
+    expect(sync.observe(P, v('between', 'boot11'), beforeRestart)).toBe('ignore');
+    expect(unplaced).toHaveBeenCalledTimes(2);
+    expect(sync.observe(P, v('C', NEXT))).toBe('install');
+    expect(unplaced).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks again when the page met the old process after asking the new one', () => {
+    const { sync, unplaced } = setup();
+    const atOpen = sync.mark();
+    sync.load(P, v('A'), atOpen); // the old process's answer, handled first
+    expect(sync.observe(P, v('B', NEXT), atOpen)).toBe('ignore');
+    expect(unplaced).toHaveBeenCalledTimes(1);
+    expect(sync.observe(P, v('B', NEXT))).toBe('install');
+  });
+
+  it('does not go back to the old process for a sighting kept from before its first load', () => {
+    const { sync } = setup();
+    sync.load('/docs/q.md', v('q'));
+    const beforeRestart = sync.mark();
+    const loaded = v('A');
+    sync.observe(P, v('A2'), beforeRestart);
+    sync.observe('/docs/q.md', v('q2', NEXT));
+    const stream = sync.mark();
+    sync.load(P, loaded, beforeRestart);
+    expect(sync.observe(P, v('B', NEXT), stream)).toBe('install');
+  });
+
+  // The page asked for the file before it first heard from the process it
+  // trusts, so whether the answer's process came before or after is not known.
+  describe('with a first load that cannot be placed', () => {
+    const load = () => {
+      const all = setup();
+      const beforeRestart = all.sync.mark();
+      all.sync.load('/docs/q.md', v('q'));
+      all.sync.load(P, v('A', NEXT), beforeRestart);
+      return all;
+    };
+
+    it.each([BOOT, NEXT])('saves over it once, with the answer from %s', async (from) => {
+      const { sync, calls, failures } = load();
+      expect(sync.textOf(P)).toBe('A');
+      sync.edit(P, 'B', { user: true, delay: 0 });
+      await tick();
+      const landed = v('B', from);
+      await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: from });
+      await tick();
+      expect(calls).toHaveLength(1);
+      expect(sync.saveState(P)).toBe('saved');
+      expect(failures).toEqual([]);
+      expect(sync.observe(P, v('C', from))).toBe('install');
+    });
+
+    it.each([BOOT, NEXT])('holds the refusal of a save over it from %s', async (from) => {
+      const { sync, calls } = load();
+      sync.edit(P, 'B', { user: true, delay: 0 });
+      await tick();
+      await calls[0].answer({ ok: false, conflict: v('Z', from) });
+      await tick();
+      expect(calls).toHaveLength(1);
+      expect(sync.heldOf(P)).toMatchObject({ content: 'Z' });
+    });
+
+    it.each([BOOT, NEXT])('reloads from %s', async (from) => {
+      const { sync } = load();
+      expect(await sync.takeDisk(P, async () => v('Z', from))).toBe('installed');
+      expect(sync.textOf(P)).toBe('Z');
+    });
   });
 });
 

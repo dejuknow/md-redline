@@ -111,7 +111,7 @@ failure.
 - `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
 - `src/lib/reader-edits.ts`: `textWithoutMarkers`, `textKeyOf` (that text named by hash) and `mergeReaderEdit`, what is remembered of the reader's own edits until an agent is told, by the server for a review and by the page for Hand off. Both name a text the same way, so the page can tell which edits a review passed on
 - `src/lib/handed-off.ts`: what the agent has been given from each file and what the reader changed since (`HandedOffRecord`), and what that leaves Hand off to offer (`handoffState`); `src/hooks/useHandedOff.ts` keeps it in localStorage (see "What it counts" under Handoff button)
-- `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`), `claimBootTime` (a boot that sorts after the last server's, #400) and `VersionConflict`
+- `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
 - `server/document-lock.ts`: `createDocumentLock`, one change to a document at a time across every mdr server of this user (#332)
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/routes/file-actions.ts`: New file, Duplicate, Rename and Move to Trash (`/api/files/create|duplicate|rename|trash`): name rules, the no-overwrite rename, and moving comment drafts and baselines with the file
@@ -1648,13 +1648,8 @@ with each file's name and reason, since one may take Retry and another not.
 It stays until a write lands. **Retry** flushes the editor's debounce and
 calls `retrySave` (`fileSync.retry`) for each failing file, which sends a
 failed write again at once (a no-op while one is out or a newer edit waits
-out its debounce); the next edit retries too. A refusal that moved nothing
-on (`REFUSED_SAVE_FAILURE`) gets no Retry, since sending it again would be
-refused again; only a new page gets past it, so it gets **Reload** instead,
-and the line ends "Your edits are kept here until you reload." Reload goes
-through App's `requestReload` (see Unsent comment drafts, on leaving the page), which asks
-before dropping the edits. A failed file that also changed on disk
-(`getSaveFailure`'s `held`) gets neither button: nothing is sent until the
+out its debounce); the next edit retries too. A failed file that also changed on disk
+(`getSaveFailure`'s `held`) gets no Retry: nothing is sent until the
 reader picks a version on its page, so its reason reads "It also changed
 on disk. Choose which version to keep on its page." (`SAVE_FAILED_HELD`). The live region (`role="status"`,
 `display: contents`) stays mounted, empty, so the notice is announced. The x dismisses it for the files
@@ -2497,8 +2492,7 @@ a double Cmd+Q never exits past the question. In the browser,
 leaving or reloading the page asks first (`beforeunload`) while any file's
 text is not known to be on disk (`FileSync.unsavedPaths`: due, out, held or
 failed); the desktop app shows no browser prompt and asks through the quit's
-question instead. The page's own Reload buttons (the update notice's, and
-the save notice's for a refusal only a reload gets past) go through
+question instead. The page's own Reload button (the update notice's) goes through
 `requestReload` in App, in both: it sends what is waiting out its debounce,
 waits up to 1.5 seconds (`RELOAD_WAIT_MS`) for writes and file actions
 still out, then reloads, or, while any file's text is still not on disk,
@@ -5367,29 +5361,24 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
 - _Versions are named by content and ordered by the server._ A version's
   `rev` is the sha256 of its bytes; every read, watcher frame and save answer
   also carries `seq`, a counter the server stamps inside the file's write
-  lock, and `boot`, which names the server process and sorts by its start
-  time (a restarted server's `seq` starts again, so a later `boot` is taken
-  as newer, and once any file has seen it, every version from an older
-  process is dropped, for every file). The start time is never earlier than
-  one past the last start any server under the same home recorded
-  (`claimBootTime` in `server/file-version.ts`, taken before the request
-  gate opens), so a server restarted with the clock set back still sorts
-  after its predecessor (#400). Each start is an empty file named by its
-  time in `<home>/.md-redline/boots/`, created exclusively (a time another
-  server took is stepped past), so no lock is involved and nothing is
-  rewritten: a server that stalls and resumes late can only add an earlier
-  entry. A time found taken before the deadline is stepped past for good.
-  Pruning keeps the latest 256 entries, so a name a stalled start chose is
-  not freed for it to reuse unless 256 more servers start meanwhile. A folder
-  that is missing or slower than `BOOT_CLAIM_DEADLINE_MS` (5 s) to answer
-  starts from the clock, and one that fails partway starts from the latest
-  time it knew to be free; neither ever stops startup. The request gate waits for the folder to be listed and the
-  entry created, up to that deadline (at the deadline, startup takes the
-  claimed time if the folder was listed by then); a listing that answers
-  after the deadline records the clock's time, unless a later entry is
-  there. Mtimes decide
-  nothing: an agent write that keeps the mtime, or lands in the same
-  millisecond, is still a different version.
+  lock, and `boot`, which names the server process (a restarted server's
+  `seq` starts again). Mtimes decide nothing: an agent write that keeps the
+  mtime, or lands in the same millisecond, is still a different version.
+- _A restarted server is told from what was asked when, never from a clock_
+  (#400, #425). The store trusts one process at a time, for every file.
+  Whoever asks the server for something (a read, a save, the watch stream
+  connecting or reconnecting) takes `FileSync.mark()` first and hands it back
+  with each answer as `asked`. Only one process holds the port at a time, so
+  another process answering something asked after the trusted one was first
+  heard from took over since, and is trusted from then on. An answer to
+  something asked before that proves nothing (it may be the old process's, out
+  late): it is dropped, and the watch stream is opened again
+  (`FileSyncHooks.unplaced`), which reads every file and reports the missing
+  ones, now with a fresh mark. A first load's text is
+  shown all the same, and gives way to anything the trusted process says.
+  `Mark` is a type of its own, so a read's start time can't be passed for one.
+  `boot` still leads with the start time, which nothing here reads: a page
+  opened before an upgrade orders processes by it.
 - _One record per file, one writer._ The record holds the disk version the
   tab's text was built on (`base`), the tab's text, which edits are the
   reader's own (`userGen`) and which of those are on disk (`savedGen`), the
@@ -5417,18 +5406,14 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   version is placed first (held against the reader's edits), then typing
   undone back to the base leaves nothing to save and a hold left behind is
   plain news. A refusal that places nothing (its version is not newer than
-  the record's) and leaves the base standing goes again when it came from
-  the server process the page trusts (`boot` equal to the store's): a newer
-  sighting of the base came in first, so the next answer is newer still.
+  the record's) and leaves the base standing goes again: a newer sighting of
+  the base came in first, or the answer is from a server process since
+  replaced, so the next answer is newer still.
   Once per edit (`resentGen`): refused that way again, the write stops as a
   failed save with Retry (`SAVE_KEPT_CHANGING`, "The file kept changing on
   disk while this was saving."), since the file is changing under every
   attempt. A failure left from an earlier attempt does not keep the one
-  resend from going.
-  From a process whose boot sorts before that one (only possible now when
-  the server could not read its record of the last start), every answer is
-  dropped the same way, so it stops as a failed save (`REFUSED_SAVE_FAILURE`)
-  rather than sending the same write again. Edits that end on text the
+  resend from going. Edits that end on text the
   disk already holds (typing undone, typing that matches the held version or
   a save just landed) leave nothing to save. Then it decides: the text of its own write in flight moves `base` along;
   the version it is already built on changes nothing (and clears a hold
@@ -5612,18 +5597,7 @@ watch stream looks for it to come back about once a second
 (`REWATCH_POLL_MS`), so a file restored and deleted again within that second
 is not seen as deleted again, and a file a tool deletes and writes again (an
 unlink before the write, not an atomic rename) shows "Deleted on disk" for up
-to that second. A server that cannot list
-`<home>/.md-redline/boots/` in time starts from the clock, and one that
-cannot create its entry leaves its successor an older one, so if the clock
-was also set back by more than the time it took to restart, the restarted
-server sorts below its predecessor and an open page drops its versions until
-reloaded (a save shows as failed meanwhile); a page that reached only the
-restarted server could then take a late answer from its predecessor as
-newer. The same goes for the first start after upgrading from a version that
-kept no record, and for a server that dies while an entry that outlasted the
-deadline is still being created. A start whose entry outlasts the deadline
-and turns out taken by another server shares that server's time, so their
-order comes down to the random suffix. A file
+to that second. A file
 replaced by one over the size limit sends a `too_large` frame: the tab keeps
 its text and shows the failed reload's notice (`useTabs.noteUnreadable`; the
 app's own background reads do the same on a 413, for a page that was hidden
