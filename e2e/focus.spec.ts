@@ -682,6 +682,50 @@ test.describe('Focus', () => {
       .toContain('"text":"Keep the current behavior."');
   });
 
+  test('leaving a critique the page was reloaded in brings the side panes back', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('panes');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'agent' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    await request.post(`${baseURL}/api/review-sessions/${sessionId}/focus`, {
+      data: {
+        filePath: file,
+        decisions: [
+          {
+            anchor: 'capped at 3 seats',
+            question: 'Cap at 3?',
+            why: 'w',
+            stakes: 'blocks',
+            options: [{ label: 'Raise' }, { label: 'No cap' }],
+          },
+        ],
+      },
+    });
+    const card = page.getByRole('heading', { name: 'Cap at 3?' });
+    const explorer = page.locator('[data-sidebar-panel]');
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await expect(explorer).toHaveCount(0);
+
+    // The review's link opens its critique again.
+    await page.reload();
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await page.keyboard.press(withMod('.'));
+    await expect(card).toBeHidden();
+    await expect(explorer).toBeVisible();
+    await expect(page.getByRole('button', { name: /Toggle comments rail/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
   test('a review link opens its own deck when another agent already has one waiting', async ({
     page,
     request,

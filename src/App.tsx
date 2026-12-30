@@ -915,6 +915,8 @@ export default function App() {
     setRailDensity,
     diffEnabled,
     setDiffEnabled,
+    hidePanesForFocus,
+    restorePanesAfterFocus,
   } = usePaneLayout();
 
   const [focusMode, setFocusMode] = useState(false);
@@ -942,9 +944,6 @@ export default function App() {
     const timer = window.setTimeout(() => setSidebarOpening(false), 400);
     return () => window.clearTimeout(timer);
   }, [sidebarOpening]);
-  const focusSnapshotRef = useRef<{ explorerVisible: boolean; sidebarVisible: boolean } | null>(
-    null,
-  );
 
   // --- Focus deck (mdr_critique) ---
   // A deck reuses focus mode's pane snapshot: entering hides the explorer and
@@ -991,11 +990,9 @@ export default function App() {
   }, []);
 
   const enterFocusMode = useCallback(() => {
-    focusSnapshotRef.current = { explorerVisible, sidebarVisible };
-    setExplorerVisible(false);
-    setSidebarVisible(false);
+    hidePanesForFocus();
     setFocusMode(true);
-  }, [explorerVisible, sidebarVisible, setExplorerVisible, setSidebarVisible]);
+  }, [hidePanesForFocus]);
 
   // Set by the card Focus shows to the commit of its note field: the same
   // write as leaving the field. Every send runs it first, so a note still
@@ -1011,14 +1008,9 @@ export default function App() {
     setResumedDeck(null);
     setFocusInitialSummary(false);
     setFullDocument(false);
-    const snap = focusSnapshotRef.current;
-    if (snap) {
-      setExplorerVisible(snap.explorerVisible);
-      setSidebarVisible(snap.sidebarVisible);
-    }
-    focusSnapshotRef.current = null;
+    restorePanesAfterFocus();
     setFocusMode(false);
-  }, [setExplorerVisible, setSidebarVisible]);
+  }, [restorePanesAfterFocus]);
 
   const enterFocusDeck = useCallback(() => {
     if (!focusMode) enterFocusMode();

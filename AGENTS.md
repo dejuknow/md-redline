@@ -6535,7 +6535,9 @@ snapshotted first), leaving just the document. An **Exit focus** button
 (`data-focus-chip`, title "Exit focus mode") appears at the right end of the
 tab strip (while a deck is open it reads "Leave critique": the deck's own bar shows
 progress); click it, or press `Cmd+.` again, to exit and restore the
-panes to their snapshotted state. The density
+panes to their snapshotted state. The saved pane layout keeps what was open before
+(`hidePanesForFocus` in `usePaneLayout`), so a reload or a quit, which leaves the mode,
+finds the panes as they were. The density
 strip and section breadcrumb both stay available in focus mode. Toggling the
 explorer or the rail individually while focus mode is active (`Cmd+B`,
 `Cmd+\`, the tab strip's comments toggle, or the command palette) exits focus mode
@@ -6543,12 +6545,6 @@ and restores the snapshot instead of performing their normal toggle, with one
 exception: on a window too narrow for the rail to fit at all, `Cmd+\` opens
 the comments drawer instead of exiting focus mode, since that check only
 looks at width and doesn't know about focus mode (see Comments rail above).
-
-Known edge: focus mode itself is session-only state and isn't persisted, but the
-pane visibility it changes is (via the pane layout `localStorage` key). Quitting
-while focus mode is active leaves both panes hidden the next time the app opens,
-with no Exit focus button present to explain why or restore them. Toggle the explorer
-(`Cmd+B`) and rail (`Cmd+\`) back on individually to recover.
 
 #### The deck
 
