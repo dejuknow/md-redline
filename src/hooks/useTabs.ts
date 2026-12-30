@@ -21,7 +21,8 @@ export interface TabState {
   rawMarkdown: string;
   isLoading: boolean;
   error: string | null;
-  errorKind: 'access-denied' | 'generic' | null;
+  /** 'too-large': a file on screen that grew past the size the server reads. */
+  errorKind: 'access-denied' | 'too-large' | 'generic' | null;
   /**
    * When a load error on a tab that kept its document was raised
    * (`performance.now()`). Only a read that started after it may clear it, so
@@ -96,6 +97,17 @@ let lastInstanceId = 0;
 /** How long a failed reload's Retry waits on its read before giving up. */
 export const RETRY_READ_TIMEOUT_MS = 15_000;
 
+type ReadFailure = Pick<TabState, 'error' | 'errorKind'>;
+
+/** What a loaded tab's notice says of a read that did not get the file. */
+function readFailure({ accessDenied, tooLarge }: Omit<DiskRead, 'version'>): ReadFailure {
+  // A refused folder shows the ask for it (Allow), not a Retry that would be
+  // refused again; a file too large has neither, since nothing here shrinks it.
+  if (accessDenied) return { error: accessDenied, errorKind: 'access-denied' };
+  if (tooLarge) return { error: 'This file is now too large to show', errorKind: 'too-large' };
+  return { error: 'Failed to reload file', errorKind: 'generic' };
+}
+
 /**
  * A read of a file from disk: its version, or null when the read failed, with
  * the server's message when it refused the file's folder.
@@ -166,7 +178,7 @@ export function isAccessDeniedError(err: unknown): boolean {
  * one refused for its folder (access since given back by any route).
  */
 export function isReloadError(tab: Pick<TabState, 'errorKind' | 'lastSaved'>): boolean {
-  return !!tab.lastSaved && (tab.errorKind === 'generic' || tab.errorKind === 'access-denied');
+  return !!tab.lastSaved && tab.errorKind !== null;
 }
 
 export function findAccessDeniedTabs(tabData: Map<string, TabState>): string[] {
@@ -1278,10 +1290,10 @@ export function useTabs(options?: {
 
   /**
    * The file changed on disk but the server could not read it (it grew past the
-   * size limit), so a tab showing its document is behind and says so with the
-   * failed reload's notice. A read begun after `since` that gets the file clears
-   * it, as does Retry. What the tab learned after `since` stands. A tab still
-   * loading, or whose load failed, has its own answer.
+   * size limit), so a tab showing its document is behind and says so. A read
+   * begun after `since` that gets the file clears it. What the tab learned after
+   * `since` stands. A tab still loading, or whose load failed, has its own
+   * answer.
    */
   const noteUnreadable = useCallback(
     (path: string, since = performance.now()) => {
@@ -1291,8 +1303,7 @@ export function useTabs(options?: {
       if ((goodReadRef.current.get(tab.instanceId) ?? -Infinity) > since) return;
       if (tab.error && (tab.errorAt ?? -Infinity) > since) return;
       updateTab(key, {
-        error: 'Failed to reload file',
-        errorKind: 'generic',
+        ...readFailure({ tooLarge: true }),
         errorAt: since,
       });
     },
@@ -1436,16 +1447,16 @@ export function useTabs(options?: {
       const instanceId = tabDataRef.current.get(key)?.instanceId;
       let readAt: number | undefined;
       let startedAt = performance.now();
-      let accessDenied: string | undefined;
+      let failed = readFailure({});
       const result = await sync.takeDisk(
         key,
         () => {
           readAt = startedAt = performance.now();
           return readDisk(key)
             .catch((): DiskRead => ({ version: null }))
-            .then(({ version, accessDenied: denied }) => {
+            .then(({ version, ...failure }) => {
               if (!version) readAt = undefined;
-              accessDenied = denied;
+              failed = readFailure(failure);
               return version;
             });
         },
@@ -1467,14 +1478,7 @@ export function useTabs(options?: {
       // old news.
       const outrun = sameTab && (goodReadRef.current.get(tab.instanceId) ?? -Infinity) > startedAt;
       if (result === 'read-failed' && !outrun) {
-        updateTab(key, {
-          // A refused folder shows the ask for it (Allow), not a Retry that
-          // would be refused again.
-          ...(accessDenied
-            ? { error: accessDenied, errorKind: 'access-denied' as const }
-            : { error: 'Failed to reload file', errorKind: 'generic' as const }),
-          errorAt: performance.now(),
-        });
+        updateTab(key, { ...failed, errorAt: performance.now() });
       }
       return result;
     },
@@ -1527,7 +1531,7 @@ export function useTabs(options?: {
       // A read that hangs would leave Retry spinning: give up like a failure.
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), RETRY_READ_TIMEOUT_MS);
-      const { version, accessDenied } = await readDisk(key, controller.signal)
+      const { version, ...failure } = await readDisk(key, controller.signal)
         .catch((): DiskRead => ({ version: null }))
         .finally(() => clearTimeout(timer));
       // A failed read leaves the error up. A tab closed meanwhile, or closed
@@ -1538,22 +1542,17 @@ export function useTabs(options?: {
       if (!tab || tab.instanceId !== instanceId) return;
       if (genOf() !== gen) return;
       if (!version) {
-        // The notice follows what this read ran into, a refused folder (Allow)
-        // or anything else (Retry), unless a newer failure is up or a read begun
-        // since got the file.
-        const errorKind = accessDenied ? 'access-denied' : 'generic';
+        // The notice follows what this read ran into, unless a newer failure is
+        // up or a read begun since got the file.
+        const failed = readFailure(failure);
         const outrun = (goodReadRef.current.get(tab.instanceId) ?? -Infinity) > startedAt;
         if (
           !outrun &&
-          (isReloadError(tab) || (noteRefusal && accessDenied)) &&
-          tab.errorKind !== errorKind &&
+          (isReloadError(tab) || (noteRefusal && failed.errorKind === 'access-denied')) &&
+          tab.errorKind !== failed.errorKind &&
           (tab.errorAt ?? -Infinity) < startedAt
         ) {
-          updateTab(key, {
-            error: accessDenied ?? 'Failed to reload file',
-            errorKind,
-            errorAt: performance.now(),
-          });
+          updateTab(key, { ...failed, errorAt: performance.now() });
         }
         return;
       }

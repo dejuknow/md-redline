@@ -292,7 +292,7 @@ function fileLabel(path: string): string {
 }
 
 /** How long a notification click waits for its thread to load (#244). */
-const PENDING_THREAD_MS = 10_000;
+const PENDING_JUMP_MS = 10_000;
 
 /** How long a link to a line or heading waits for its file to load. */
 const PENDING_LINK_JUMP_MS = 10_000;
@@ -876,6 +876,7 @@ export default function App() {
     renameRecentFile,
     clearRecentFiles,
     restoreRecentFiles,
+    restoreRecentFile,
     bringRecentToFront,
   } = useRecentFiles({ isFavorite, favoritesLoaded });
   renameRecentFileRef.current = renameRecentFile;
@@ -1073,6 +1074,11 @@ export default function App() {
   // Where the reader left the explorer, which unmounts whenever it is hidden
   // (the Outline tab, a closed panel, focus mode).
   const explorerMemoryRef = useRef<ExplorerMemory | null>(null);
+  // The folder on screen there, while it shows as deleted.
+  const explorerGoneDirRef = useRef<string | null>(null);
+  const noteExplorerGone = useCallback((dir: string | null) => {
+    explorerGoneDirRef.current = dir;
+  }, []);
   const getExplorerMemory = useCallback(() => explorerMemoryRef.current, []);
   const rememberExplorer = useCallback((memory: ExplorerMemory) => {
     explorerMemoryRef.current = memory;
@@ -1298,6 +1304,19 @@ export default function App() {
       onClick: () => restoreRecentFiles(removed),
     });
   }, [clearRecentFiles, restoreRecentFiles, showToast]);
+  // One file, from the empty page or the opener, which stays open for the next:
+  // the toast shows above it. Its Undo is the toast's alone, as Clear's is.
+  const removeRecentWithUndo = useCallback(
+    (path: string) => {
+      const before = removeRecentFile(path);
+      if (!before) return;
+      showToast('Removed from Recent.', 'info', {
+        label: 'Undo',
+        onClick: () => restoreRecentFile(path, before),
+      });
+    },
+    [removeRecentFile, restoreRecentFile, showToast],
+  );
   const onCopyFailed = useCallback(() => showToast('Could not copy', 'error'), [showToast]);
   // One level of undo for whatever a toast last offered to undo (a delete, a
   // diff reset), so Cmd+Z and the palette can still undo it after the toast.
@@ -3169,9 +3188,13 @@ export default function App() {
     if (reviewSessions.length === 0) return pending;
 
     const commentsByFile = new Map<string, typeof comments>();
-    if (activeFilePath) commentsByFile.set(activeFilePath, comments);
     for (const tab of tabs) {
-      if (commentsByFile.has(tab.filePath)) continue;
+      // Still loading: as good as closed.
+      if (commentsByFile.has(tab.filePath) || !tab.lastSaved) continue;
+      if (tab.filePath === activeFilePath) {
+        commentsByFile.set(activeFilePath, comments);
+        continue;
+      }
       try {
         commentsByFile.set(tab.filePath, parseComments(tab.rawMarkdown).comments);
       } catch {
@@ -3187,6 +3210,11 @@ export default function App() {
         for (const ask of selectAgentAsks(fileParsedComments, session.id)) {
           sessionAsks.push({ commentId: ask.id, filePath, author: ask.author ?? 'Agent' });
         }
+      }
+      // In a file with no open tab there is only the server's word for it.
+      for (const { commentId, filePath } of session.openQuestions ?? []) {
+        if (commentsByFile.has(filePath)) continue;
+        sessionAsks.push({ commentId, filePath, author: session.author ?? 'Agent' });
       }
       if (sessionAsks.length > 0) pending.set(session.id, sessionAsks);
     }
@@ -3358,6 +3386,57 @@ export default function App() {
     exitFocusDeck,
   ]);
 
+  // What to go to once its file is the active tab and loaded: a thread to focus
+  // (a desktop notification click opens the file and names it (#244), and so
+  // does Go to question on a file with no open tab (#524)), or that file's
+  // deck. Dropped after PENDING_JUMP_MS (a file that never loads, a comment
+  // since gone), so it can never fire later out of nowhere.
+  const pendingJumpRef = useRef<
+    ({ file: string; until: number } & ({ commentId: string } | { deck: true })) | null
+  >(null);
+  const [pendingJumpToken, setPendingJumpToken] = useState(0);
+  const jumpOnceLoaded = useCallback((file: string, to: { commentId: string } | { deck: true }) => {
+    pendingJumpRef.current = { file, until: Date.now() + PENDING_JUMP_MS, ...to };
+    setPendingJumpToken((n) => n + 1);
+  }, []);
+  const activeTabLoaded = Boolean(activeTab?.lastSaved);
+  useEffect(() => {
+    const pending = pendingJumpRef.current;
+    if (!pending) return;
+    if (Date.now() > pending.until) {
+      pendingJumpRef.current = null;
+      return;
+    }
+    if (activeFilePath !== pending.file || !activeTabLoaded) return;
+    if ('deck' in pending) {
+      pendingJumpRef.current = null;
+      enterFocusDeck();
+      return;
+    }
+    if (!comments.some((c) => c.id === pending.commentId)) return;
+    pendingJumpRef.current = null;
+    requestCommentFocus(pending.commentId);
+  }, [
+    pendingJumpToken,
+    activeFilePath,
+    activeTabLoaded,
+    comments,
+    requestCommentFocus,
+    enterFocusDeck,
+  ]);
+
+  /** Goes to a file that has not loaded, opening it if no tab has it. False for one that has. */
+  const openUnloaded = useCallback(
+    (filePath: string): boolean => {
+      const tab = tabs.find((t) => t.filePath === filePath);
+      if (tab?.lastSaved) return false;
+      if (tab) switchTab(filePath);
+      else openTab(filePath);
+      return true;
+    },
+    [tabs, switchTab, openTab],
+  );
+
   // Open the deck of this session, switching first to the file that holds it
   // (the server's ask names it; a session can review more than one file).
   const requestEnterFocusDeck = useCallback(
@@ -3368,6 +3447,11 @@ export default function App() {
       setFocusSessionId(sessionId);
       setFocusInitialSummary(onSummary);
       const filePath = pendingDecks.get(sessionId)?.filePath;
+      // Not loaded, or with no tab at all: the deck opens once it is.
+      if (filePath && openUnloaded(filePath)) {
+        jumpOnceLoaded(filePath, { deck: true });
+        return;
+      }
       if (!filePath || filePath === activeFilePath) {
         enterFocusDeck();
         return;
@@ -3380,7 +3464,15 @@ export default function App() {
         if (activeFilePathRef.current === filePath) enterFocusDeck();
       }, 150);
     },
-    [pendingDecks, activeFilePath, switchTab, enterFocusDeck, activeFilePathRef],
+    [
+      pendingDecks,
+      activeFilePath,
+      openUnloaded,
+      switchTab,
+      enterFocusDeck,
+      jumpOnceLoaded,
+      activeFilePathRef,
+    ],
   );
 
   // Reopen the active file's ended decisions as a deck, on `startId` (null:
@@ -3869,7 +3961,7 @@ export default function App() {
   ]);
 
   // Jump to a session's first pending agent question, switching tabs first
-  // when the question lives on a non-active file.
+  // (or opening one) when the question lives on a non-active file.
   const handleJumpToAsk = useCallback(
     (sessionId: string) => {
       const asks = pendingAsksBySession.get(sessionId);
@@ -3879,6 +3971,10 @@ export default function App() {
         // Leaving the file is a jump of its own; within it, the scroll to the
         // question is (onCommentJump).
         recordNavJumpRef.current();
+      }
+      if (openUnloaded(target.filePath)) {
+        jumpOnceLoaded(target.filePath, { commentId: target.commentId });
+      } else if (target.filePath !== activeFilePath) {
         switchTab(target.filePath);
         // Let the tab's comments render before requesting card focus.
         setTimeout(() => requestCommentFocus(target.commentId), 150);
@@ -3886,7 +3982,14 @@ export default function App() {
         requestCommentFocus(target.commentId);
       }
     },
-    [pendingAsksBySession, activeFilePath, switchTab, requestCommentFocus],
+    [
+      pendingAsksBySession,
+      activeFilePath,
+      openUnloaded,
+      switchTab,
+      requestCommentFocus,
+      jumpOnceLoaded,
+    ],
   );
 
   // The review row's Go to summary and the palette's Critique: go to summary open
@@ -3911,6 +4014,16 @@ export default function App() {
     for (const [sid, asks] of pendingAsksBySession) map.set(sid, asks.length);
     return map;
   }, [pendingAsksBySession]);
+
+  // The files to name for questions that are none of them in the file on screen.
+  const askFilesBySession = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const [sid, asks] of pendingAsksBySession) {
+      const files = [...new Set(asks.map((a) => a.filePath))];
+      if (!activeFilePath || !files.includes(activeFilePath)) map.set(sid, files);
+    }
+    return map;
+  }, [pendingAsksBySession, activeFilePath]);
 
   // Tab-title badge: surface pending agent questions and decisions to a user
   // who has the tab backgrounded (the in-page toast and banner are invisible
@@ -5995,25 +6108,6 @@ export default function App() {
     [openTab, addRecentFile, recordFileOpen],
   );
 
-  // A thread to focus once its file is the active tab and parsed: a desktop
-  // notification click opens the file and names the thread (#244). Dropped
-  // after PENDING_THREAD_MS (a file that never loads, a comment since gone),
-  // so it can never fire later out of nowhere.
-  const pendingThreadRef = useRef<{ file: string; commentId: string; until: number } | null>(null);
-  const [pendingThreadToken, setPendingThreadToken] = useState(0);
-  useEffect(() => {
-    const pending = pendingThreadRef.current;
-    if (!pending) return;
-    if (Date.now() > pending.until) {
-      pendingThreadRef.current = null;
-      return;
-    }
-    if (activeFilePath !== pending.file) return;
-    if (!comments.some((c) => c.id === pending.commentId)) return;
-    pendingThreadRef.current = null;
-    requestCommentFocus(pending.commentId);
-  }, [pendingThreadToken, activeFilePath, comments, requestCommentFocus]);
-
   // The desktop shell's open entry point: it evals a call to this instead of
   // navigating, so an `mdr foo.md` while the app is open adds a tab in place,
   // with no reload and the open tabs kept. A file open mirrors the ?file boot
@@ -6028,14 +6122,7 @@ export default function App() {
         const parent = getParentDir(target.file);
         if (parent) setExplorerDir(parent);
         // A click on an agent notification names the thread too (#244).
-        if (target.commentId) {
-          pendingThreadRef.current = {
-            file: target.file,
-            commentId: target.commentId,
-            until: Date.now() + PENDING_THREAD_MS,
-          };
-          setPendingThreadToken((n) => n + 1);
-        }
+        if (target.commentId) jumpOnceLoaded(target.file, { commentId: target.commentId });
       } else if ('files' in target) {
         // Files dropped on the desktop app's window, in the order dropped:
         // all open as tabs, the first one active (background opens never
@@ -6070,6 +6157,7 @@ export default function App() {
     revealDirInExplorer,
     openReviewSessionTabs,
     recordFileOpen,
+    jumpOnceLoaded,
   ]);
 
   // What is on top of the document when a desktop shell shortcut arrives.
@@ -7870,12 +7958,14 @@ export default function App() {
         label: 'New file…',
         section: 'File',
         onExecute: () => {
-          // The folder the explorer was left in, else the active file's.
-          const dir =
-            explorerMemoryRef.current?.dir ||
-            (activeFilePath ? getParentDir(activeFilePath) : '') ||
-            explorerDir ||
-            homeDir;
+          // The folder the explorer was left in, else the active file's, but
+          // not one the explorer shows as deleted.
+          const dir = [
+            explorerMemoryRef.current?.dir,
+            activeFilePath ? getParentDir(activeFilePath) : '',
+            explorerDir,
+            homeDir,
+          ].find((d) => d && d !== explorerGoneDirRef.current);
           if (dir) requestNewFile(dir);
         },
       });
@@ -8583,6 +8673,7 @@ export default function App() {
                           listingNonce={explorerListingNonce}
                           renameRequest={explorerRenameRequest}
                           createRequest={explorerCreateRequest}
+                          onFolderGone={noteExplorerGone}
                           flashRequest={explorerFlashRequest}
                         />
                       )}
@@ -9019,7 +9110,7 @@ export default function App() {
                               explorerShown={explorerVisible}
                               onOpenPicker={openFilePicker}
                               onOpenRecent={handleOpenFile}
-                              onRemoveRecent={removeRecentFile}
+                              onRemoveRecent={removeRecentWithUndo}
                               onClearRecent={clearRecentWithUndo}
                               onOpenPalette={() => openCommandPalette()}
                               onOpenShortcuts={() => setActiveModal('shortcuts')}
@@ -9416,6 +9507,7 @@ export default function App() {
                           commentIdsByFile={commentIdsByFile}
                           commentStanding={commentStanding}
                           pendingAskCountsBySession={pendingAskCountsBySession}
+                          askFilesBySession={askFilesBySession}
                           onJumpToAsk={handleJumpToAsk}
                           decisionCountsBySession={decisionCountsBySession}
                           openDeckSessionId={shownLiveDeck?.sessionId ?? null}
@@ -9539,7 +9631,11 @@ export default function App() {
               bottom, and a toast coming and going never moves a notice. */}
           <div
             data-corner-notices
-            className="fixed bottom-[calc(3rem+var(--review-dock-offset,0px))] right-4 z-50 flex flex-col-reverse items-end gap-2 pointer-events-none [&>*]:pointer-events-auto"
+            // Over the opener while it is up, for the Undo of a file removed
+            // from its list. Under every other dialog.
+            className={`fixed bottom-[calc(3rem+var(--review-dock-offset,0px))] right-4 ${
+              activeModal === 'fileOpener' && toast.visible ? 'z-[110]' : 'z-50'
+            } flex flex-col-reverse items-end gap-2 pointer-events-none [&>*]:pointer-events-auto`}
           >
             <SaveFailedNotice
               failures={saveNoticeShown ? saveFailures : []}
@@ -9641,9 +9737,8 @@ export default function App() {
             onToggleFavorite={toggleFavorite}
             activeFilePath={activeFilePath}
             hostPlatform={hostPlatform}
-            onRemoveRecent={removeRecentFile}
-            // Closes first: the Undo toast sits under modals, so the
-            // opener's backdrop would cover it.
+            onRemoveRecent={removeRecentWithUndo}
+            // Closes first: with the list gone there is nothing to go on picking.
             onClearRecent={() => {
               setActiveModal(null);
               clearRecentWithUndo();

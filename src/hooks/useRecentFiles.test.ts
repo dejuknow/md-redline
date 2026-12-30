@@ -10,7 +10,7 @@ vi.mock('../lib/preferences-client', () => ({
   savePreferencesToDisk: (patch: unknown) => save(patch),
 }));
 
-import { useRecentFiles } from './useRecentFiles';
+import { useRecentFiles, type RecentFile } from './useRecentFiles';
 
 describe('useRecentFiles', () => {
   beforeEach(() => {
@@ -61,11 +61,58 @@ describe('useRecentFiles', () => {
     expect(save).toHaveBeenCalledWith({ recentFiles: result.current.recentFiles });
   });
 
+  it('puts a removed file back in its place', async () => {
+    const { result } = await mount();
+    const paths = () => result.current.recentFiles.map((f) => f.path);
+    act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md', '/docs/c.md']));
+    for (const path of ['/docs/a.md', '/docs/b.md', '/docs/c.md']) {
+      let before: RecentFile[] | null = null;
+      act(() => {
+        before = result.current.removeRecentFile(path);
+      });
+      expect(paths()).not.toContain(path);
+      act(() => result.current.restoreRecentFile(path, before!));
+      expect(paths()).toEqual(['/docs/a.md', '/docs/b.md', '/docs/c.md']);
+    }
+    await settle();
+    expect(save).toHaveBeenLastCalledWith({ recentFiles: result.current.recentFiles });
+  });
+
+  it('puts it back under what was opened since, and leaves one opened again on top', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { result } = await mount();
+      const paths = () => result.current.recentFiles.map((f) => f.path);
+      act(() => result.current.addRecentFiles(['/docs/a.md', '/docs/b.md', '/docs/c.md']));
+      let before: RecentFile[] | null = null;
+      act(() => {
+        before = result.current.removeRecentFile('/docs/b.md');
+      });
+      // The file it was under goes to the top, which says nothing of b's place.
+      vi.setSystemTime(Date.now() + 1000);
+      act(() => result.current.addRecentFile('/docs/a.md'));
+      act(() => result.current.addRecentFile('/docs/new.md'));
+      act(() => result.current.restoreRecentFile('/docs/b.md', before!));
+      expect(paths()).toEqual(['/docs/new.md', '/docs/a.md', '/docs/b.md', '/docs/c.md']);
+
+      act(() => {
+        before = result.current.removeRecentFile('/docs/c.md');
+      });
+      act(() => result.current.addRecentFile('/docs/c.md'));
+      act(() => result.current.restoreRecentFile('/docs/c.md', before!));
+      expect(paths()).toEqual(['/docs/c.md', '/docs/new.md', '/docs/a.md', '/docs/b.md']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ignores removing a file that is not in the list', async () => {
     const { result } = await mount();
     act(() => result.current.addRecentFile('/docs/a.md'));
     save.mockClear();
-    act(() => result.current.removeRecentFile('/docs/zzz.md'));
+    act(() => {
+      expect(result.current.removeRecentFile('/docs/zzz.md')).toBeNull();
+    });
     expect(result.current.recentFiles.map((f) => f.path)).toEqual(['/docs/a.md']);
     expect(save).not.toHaveBeenCalled();
   });

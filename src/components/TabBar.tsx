@@ -7,6 +7,7 @@ import {
   useMemo,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import type { TabState } from '../hooks/useTabs';
 import { useDismiss } from '../hooks/useDismiss';
 import { useElementNarrowerThan } from '../hooks/useElementNarrowerThan';
 import { getPathBasename, tabDisambiguators } from '../lib/path-utils';
@@ -14,7 +15,7 @@ import { getPathBasename, tabDisambiguators } from '../lib/path-utils';
 interface Tab {
   filePath: string;
   error: string | null;
-  errorKind?: 'access-denied' | 'generic' | null;
+  errorKind?: TabState['errorKind'];
   editMode?: boolean;
   /** Set once the file has loaded in this tab. */
   lastSaved?: Date | null;
@@ -749,7 +750,7 @@ export function TabBar({
                           <span
                             className={`${badgeTextClass} font-medium min-w-[16px] text-center rounded-full shrink-0 ${
                               isActive
-                                ? 'bg-primary-bg-strong text-primary-text'
+                                ? 'bg-primary-bg-strong text-content'
                                 : 'bg-surface-inset text-content-secondary'
                             }`}
                           >
@@ -907,7 +908,7 @@ export function TabBar({
                           <span
                             className={`${badgeTextClass} font-medium min-w-[16px] text-center rounded-full shrink-0 ${
                               isActive
-                                ? 'bg-primary-bg-strong text-primary-text'
+                                ? 'bg-primary-bg-strong text-content'
                                 : 'bg-surface-inset text-content-secondary'
                             }`}
                           >

@@ -939,6 +939,15 @@ export function CommentForm({
                 <p className="font-semibold">This text was selected in the diff view.</p>
                 <p className="mt-0.5">Select it again here, or show the diff to comment there.</p>
               </>
+            ) : selection.deleted ? (
+              <>
+                <p className="font-semibold">
+                  {selection.deleted === 'all'
+                    ? 'This text was deleted.'
+                    : 'Part of this text was deleted.'}
+                </p>
+                <p className="mt-0.5">It is no longer in the file.</p>
+              </>
             ) : (
               <>
                 <p className="font-semibold">Can&rsquo;t comment on this text.</p>

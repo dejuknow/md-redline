@@ -24,7 +24,8 @@ interface BrowseResult {
   stamp?: string | null;
 }
 
-type BrowseResponse = BrowseResult & ApiErrorPayload;
+/** `missing`: with a 404, the folder is gone, not only unreadable. */
+type BrowseResponse = BrowseResult & ApiErrorPayload & { missing?: boolean };
 
 /**
  * A folder expanded in place: its listing, the root listing generation it was
@@ -459,6 +460,8 @@ interface Props {
   /** Start the new-file field in this folder (browsing to it first). With
    *  `inPlace`, a folder whose row is on screen opens in place instead. */
   createRequest?: { dir: string; nonce: number; inPlace?: boolean } | null;
+  /** The folder on screen while it is deleted, else null: nothing can be made in it. */
+  onFolderGone?: (dir: string | null) => void;
   /** Flash this file's row once (a duplicate). */
   flashRequest?: { path: string; nonce: number } | null;
 }
@@ -494,6 +497,7 @@ export function FileExplorer({
   listingNonce = 0,
   renameRequest = null,
   createRequest = null,
+  onFolderGone,
   flashRequest = null,
 }: Props) {
   const [data, setData] = useState<BrowseResult | null>(null);
@@ -501,6 +505,15 @@ export function FileExplorer({
   const [error, setError] = useState<string | null>(null);
   const [errorKind, setErrorKind] = useState<'access-denied' | 'generic' | null>(null);
   const [accessDeniedDir, setAccessDeniedDir] = useState<string | null>(null);
+  // The folder on screen was deleted (#446): its listing is kept for the path
+  // above it, and for the folder coming back, but not shown.
+  const [goneDir, setGoneDir] = useState<string | null>(null);
+  const isGone = data !== null && data.dir === goneDir;
+  const goneShown = isGone ? goneDir : null;
+  useEffect(() => {
+    onFolderGone?.(goneShown);
+    return () => onFolderGone?.(null);
+  }, [goneShown, onFolderGone]);
   const [flashPath, setFlashPath] = useState<string | null>(null);
   const [otherOpen, setOtherOpen] = useState(readOtherFilesOpen);
   // Set when the reader turns the other files on, so the first of them is
@@ -624,11 +637,13 @@ export function FileExplorer({
     // With no folder asked for, the server browses the folder it started in,
     // and a refusal names that folder so the card below can offer to trust it.
     let refusedDir = dir ?? '';
+    let missing = false;
     try {
       const params = dir ? `?dir=${encodeURIComponent(dir)}` : '';
       const res = await fetch(`/api/browse${params}`, { signal: controller.signal });
       const result = await readJsonResponse<BrowseResponse>(res);
       if (!res.ok || !result) {
+        missing = result?.missing === true;
         if (!dir && typeof result?.dir === 'string') {
           refusedDir = result.dir;
           startFolderRefusedRef.current = true;
@@ -640,6 +655,7 @@ export function FileExplorer({
       rootGenRef.current++;
       LISTING_GEN.set(result, rootGenRef.current);
       setData(result);
+      setGoneDir(null);
       dataRevealNonceRef.current = forRevealNonce ?? null;
       rememberRef.current?.({ dir: result.dir, ...placed });
     } catch (err) {
@@ -656,6 +672,12 @@ export function FileExplorer({
       // (no reveal nonce), keep the old listing as before.
       if (forRevealNonce !== undefined && dir) {
         setData((prev) => (prev && prev.dir !== dir ? null : prev));
+      }
+      // Not a folder gone to that was missing: the one on screen may still be there.
+      if (missing && dir && dataRef.current?.dir === dir) {
+        setGoneDir(dir);
+        // Its row went with the list; left open it would hold up the re-list.
+        setField(null);
       }
       const msg = err instanceof Error ? err.message : 'Failed to browse';
       setError(msg);
@@ -807,8 +829,8 @@ export function FileExplorer({
   // is dropped) and of the name field (no sweep while it is open). A folder
   // whose quiet listing fails is asked again less and less often.
   const pageVisible = usePageVisible();
-  const quietRef = useRef({ field, forEachShownExpanded, childListings, activeFilePath });
-  quietRef.current = { field, forEachShownExpanded, childListings, activeFilePath };
+  const quietRef = useRef({ field, forEachShownExpanded, childListings, activeFilePath, isGone });
+  quietRef.current = { field, forEachShownExpanded, childListings, activeFilePath, isGone };
   const wasHiddenRef = useRef(false);
   // The first fully visible row before a quiet swap, kept where it was after
   // it (WebKit has no CSS scroll anchoring), for the listing that swap set.
@@ -937,7 +959,7 @@ export function FileExplorer({
       const root = dataRef.current;
       if (!root) return [];
       const dirs = [root.dir];
-      quietRef.current.forEachShownExpanded((d) => dirs.push(d));
+      if (!quietRef.current.isGone) quietRef.current.forEachShownExpanded((d) => dirs.push(d));
       return dirs;
     };
     // Each listing on screen as last confirmed: one that came again unchanged
@@ -958,7 +980,8 @@ export function FileExplorer({
           : okListing(quietRef.current.childListings[dir]);
       return confirm(seen, listing?.stamp);
     };
-    // Null for any failure: what is on screen stays.
+    // Null for any failure: what is on screen stays. A 404 gives its body, which
+    // says whether the folder is gone.
     const fetchQuiet = async <T,>(
       url: string,
       wait: number,
@@ -981,7 +1004,7 @@ export function FileExplorer({
           aborted,
         ]);
         const result = await Promise.race([readJsonResponse<T>(res), aborted]);
-        return res.ok ? (result ?? null) : null;
+        return res.ok || res.status === 404 ? (result ?? null) : null;
       } catch {
         return null;
       } finally {
@@ -994,6 +1017,7 @@ export function FileExplorer({
         `/api/browse?dir=${encodeURIComponent(dir)}`,
         QUIET_RELIST_TIMEOUT_MS,
       );
+      if (result?.missing) return 'gone';
       return result?.dir === dir ? result : null;
     };
     /** The stamps of `dirs` now, or null when the server does not say. */
@@ -1074,6 +1098,8 @@ export function FileExplorer({
       if (sweeping) sweepNo++;
       const due = (dir: string) => {
         if (all) return true;
+        // Looked for on each sweep, in case it comes back.
+        if (quietRef.current.isGone) return sweeping;
         const { stamp, at } = listed(dir);
         // Says nothing about a listing that landed since it was asked.
         const now = compared.get(dir) === onScreen(dir) ? stamps?.[dir] : undefined;
@@ -1106,6 +1132,8 @@ export function FileExplorer({
           }
           outcome(dir, result !== null);
           if (!result) continue;
+          setGoneDir(result === 'gone' ? dir : null);
+          if (result === 'gone') continue;
           if (sameListing(now, result)) {
             confirm(now, result.stamp);
             continue;
@@ -1141,8 +1169,12 @@ export function FileExplorer({
         ) {
           continue;
         }
-        outcome(dir, result !== null);
-        if (!result) continue;
+        // An open folder that is gone leaves with its parent's listing.
+        if (result === 'gone' || !result) {
+          outcome(dir, false);
+          continue;
+        }
+        outcome(dir, true);
         if (entry.status === 'ok' && sameListing(entry.data, result)) {
           confirm(entry, result.stamp);
           continue;
@@ -1231,7 +1263,7 @@ export function FileExplorer({
     const active = document.activeElement;
     if (field || (active && active !== document.body)) return;
     rows.find((r) => r.dataset.treeKey === want)?.focus({ preventScroll: true });
-  }, [data, expanded, childListings, childOtherOpen, otherOpen, field, activeFilePath]);
+  }, [data, isGone, expanded, childListings, childOtherOpen, otherOpen, field, activeFilePath]);
 
   /** Remembers `row` as the tree's Tab stop, with the rows it sits under. */
   const rememberRow = useCallback((row: HTMLElement) => {
@@ -1993,7 +2025,7 @@ export function FileExplorer({
             onGo={(path) => browse(path)}
             listFolders={listFolders}
           />
-          {fileActions && (
+          {fileActions && !isGone && (
             <button
               ref={newFileButtonRef}
               type="button"
@@ -2063,8 +2095,17 @@ export function FileExplorer({
         </div>
       )}
 
+      {isGone && (
+        <div
+          role="status"
+          className="flex-1 flex items-center justify-center text-xs text-danger px-3 text-center"
+        >
+          Directory not found
+        </div>
+      )}
+
       {/* File listing */}
-      {data && (
+      {data && !isGone && (
         <div
           ref={listRef}
           role="tree"

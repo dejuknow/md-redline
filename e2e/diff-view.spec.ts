@@ -588,7 +588,8 @@ test.describe('Rendered diff overlay', () => {
       });
     const form = page.locator('[data-comment-form]');
     await select('removed');
-    await expect(form.getByRole('status')).toContainText('Can’t comment on this text.');
+    await expect(form.getByRole('status')).toContainText('This text was deleted.');
+    await expect(form.getByRole('status')).toContainText('It is no longer in the file.');
     await expect(form.getByRole('button', { name: 'Comment' })).toHaveCount(0);
     await select('added');
     await expect(form.getByRole('button', { name: 'Comment' })).toBeVisible();

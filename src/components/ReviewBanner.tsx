@@ -57,6 +57,8 @@ interface ReviewBannerProps {
   commentStanding?: StandingByFile;
   /** Count of agent questions awaiting a reply, per session id. */
   pendingAskCountsBySession?: Map<string, number>;
+  /** The files those questions are in, for a session with none of them in the file on screen. */
+  askFilesBySession?: Map<string, readonly string[]>;
   /** Scroll/focus the session's first pending agent question. */
   onJumpToAsk?: (sessionId: string) => void;
   /** Total and answered decision-marker counts per session, for a pending focus deck. */
@@ -218,6 +220,7 @@ export function ReviewBanner({
   commentIdsByFile,
   commentStanding = NO_STANDING,
   pendingAskCountsBySession,
+  askFilesBySession,
   onJumpToAsk,
   decisionCountsBySession,
   onOpenFocus,
@@ -700,6 +703,7 @@ export function ReviewBanner({
         key={s.id}
         session={s}
         turn={turnOf(s)}
+        askFiles={askFilesBySession?.get(s.id)}
         unsent={s.origin === 'agent' || sessionIsReady(s, loadingFiles) ? unsentIn(s) : null}
         busy={phase !== undefined}
         endBusy={phase === 'posting' || phase === 'ending'}

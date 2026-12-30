@@ -192,7 +192,7 @@ export function HandOffButton({
       >
         <span className="block w-3.5 h-3.5 shrink-0">{handOffIcon}</span>
         <span data-agent-label>Hand off</span>
-        <span className="tabular-nums opacity-70">{activeCount}</span>
+        <span className="tabular-nums">{activeCount}</span>
       </button>
 
       {hasOtherFiles && (

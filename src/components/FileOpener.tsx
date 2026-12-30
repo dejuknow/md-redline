@@ -155,6 +155,12 @@ export function FileOpener({
     [onToggleFavorite],
   );
 
+  const removeRecent = (path: string) => {
+    // The row that takes its place is selected (see pickedRef below).
+    stopFollowing();
+    onRemoveRecent(path);
+  };
+
   useEffect(() => {
     if (open) {
       setQuery('');
@@ -332,6 +338,21 @@ export function FileOpener({
       if (e.repeat) return;
       const row = filtered[selectedIndex - RECENT_OFFSET];
       if (row) toggleFavorite(row.path);
+    } else if (
+      // Remove the selected file from Recent: Shift+Delete, which on a Mac's
+      // own keyboard is the key that types Backspace. With text in the field
+      // both go on deleting it. A held key removes one file.
+      e.shiftKey &&
+      (e.key === 'Delete' || (isApple && e.key === 'Backspace')) &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      query === ''
+    ) {
+      e.preventDefault();
+      if (e.repeat) return;
+      const row = filtered[selectedIndex - RECENT_OFFSET];
+      if (row && !row.favorite) removeRecent(row.path);
     }
   };
 
@@ -461,13 +482,13 @@ export function FileOpener({
             const groupHeader =
               i === 0 && file.favorite ? (
                 <div className="px-4 pt-2 pb-1">
-                  <span className="text-[10px] font-semibold text-content-muted uppercase tracking-wider">
+                  <span className="text-[10px] font-semibold text-content-secondary uppercase tracking-wider">
                     Favorites
                   </span>
                 </div>
               ) : i === favoriteCount ? (
                 <div className="px-4 pt-2 pb-1 flex items-center justify-between">
-                  <span className="text-[10px] font-semibold text-content-muted uppercase tracking-wider">
+                  <span className="text-[10px] font-semibold text-content-secondary uppercase tracking-wider">
                     Recent
                   </span>
                   {/* Clear empties the whole list, so it hides while a query
@@ -478,7 +499,7 @@ export function FileOpener({
                         e.stopPropagation();
                         onClearRecent();
                       }}
-                      className="text-[10px] text-content-muted hover:text-danger transition-colors"
+                      className="text-[10px] text-content-secondary hover:text-danger transition-colors"
                     >
                       Clear
                     </button>
@@ -561,11 +582,10 @@ export function FileOpener({
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={(e) => {
                           e.stopPropagation();
-                          stopFollowing();
-                          onRemoveRecent(file.path);
+                          removeRecent(file.path);
                         }}
                         aria-label={`Remove ${file.name} from Recent`}
-                        title="Remove from Recent"
+                        title={`Remove from Recent (${isApple ? '⇧⌫' : 'Shift+Delete'})`}
                         className={actionClass}
                       >
                         <svg

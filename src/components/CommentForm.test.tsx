@@ -487,6 +487,22 @@ describe('CommentForm on a selection the file cannot place', () => {
     expect(screen.queryByRole('button', { name: 'More templates' })).toBeNull();
   });
 
+  it.each([
+    ['all', 'This text was deleted.'],
+    ['part', 'Part of this text was deleted.'],
+  ] as const)(
+    'says so when %s of the selection is text the diff shows as deleted',
+    async (deleted, headline) => {
+      fetchPreferences.mockResolvedValue({ settings: { templates: TEMPLATES_3 } });
+      renderForm({ placeable: false, selection: { ...selection, deleted } });
+
+      const status = await screen.findByRole('status');
+      await waitFor(() =>
+        expect(status.textContent).toBe(`${headline}It is no longer in the file.`),
+      );
+    },
+  );
+
   it('quickComment does not open the form for an unplaceable selection', async () => {
     fetchPreferences.mockResolvedValue({
       settings: { templates: TEMPLATES_3, quickComment: true },

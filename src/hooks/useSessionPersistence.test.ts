@@ -1,5 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { loadSession } from './useSessionPersistence';
+// @vitest-environment jsdom
+import { renderHook } from '@testing-library/react';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
+import { loadSession, useSessionPersistence } from './useSessionPersistence';
 
 const store: Record<string, string> = {};
 const localStorageMock = {
@@ -55,5 +57,40 @@ describe('loadSession', () => {
     const session = { openTabs: [], activeFilePath: null };
     store['md-redline-session'] = JSON.stringify(session);
     expect(loadSession()).toEqual(session);
+  });
+});
+
+describe('useSessionPersistence', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const session = (...openTabs: string[]) => ({ openTabs, activeFilePath: openTabs[0] ?? null });
+
+  it('saves the newest tabs once they have settled', () => {
+    const { result } = renderHook(() => useSessionPersistence());
+    result.current.persist(session('/a.md'));
+    result.current.persist(session('/a.md', '/b.md'));
+    expect(localStorageMock.setItem).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(500);
+    expect(localStorageMock.setItem).toHaveBeenCalledTimes(1);
+    expect(loadSession()).toEqual(session('/a.md', '/b.md'));
+  });
+
+  it('saves at once when the page goes away, so a closed tab stays closed', () => {
+    const { result } = renderHook(() => useSessionPersistence());
+    result.current.persist(session('/a.md'));
+    vi.advanceTimersByTime(500);
+    result.current.persist(session());
+    window.dispatchEvent(new Event('pagehide'));
+    expect(loadSession()).toEqual(session());
+    // Nothing is left to save a second time.
+    vi.advanceTimersByTime(500);
+    expect(localStorageMock.setItem).toHaveBeenCalledTimes(2);
+  });
+
+  it('saves nothing on the way out when nothing is waiting', () => {
+    renderHook(() => useSessionPersistence());
+    window.dispatchEvent(new Event('pagehide'));
+    expect(localStorageMock.setItem).not.toHaveBeenCalled();
   });
 });

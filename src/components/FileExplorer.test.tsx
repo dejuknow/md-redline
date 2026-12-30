@@ -3378,6 +3378,84 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
     expect(screen.getByText('x.md')).toBeTruthy();
   });
 
+  // #446
+  it('says when the folder on screen is deleted, and shows it again when it is back', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': sub };
+    const gone: Answer = () =>
+      Promise.resolve({
+        ok: false,
+        status: 404,
+        text: () => Promise.resolve(JSON.stringify({ error: 'Nope', missing: true })),
+      });
+    const fetchMock = routeFetch(routes);
+    setup({ initialDir: '/docs/sub', fileActions: {} as never });
+    await advance(0);
+    expect(screen.getByText('x.md')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New file' })).toBeTruthy();
+
+    routes['/docs/sub'] = gone;
+    await advance(2000);
+    expect(screen.getByRole('status').textContent).toBe('Directory not found');
+    expect(screen.queryByRole('tree')).toBeNull();
+    // The path above it stays, for the way out; nothing can be made in it.
+    expect(screen.getAllByText('sub').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'New file' })).toBeNull();
+
+    // Asked about on a sweep, not at every probe.
+    const asked = calls(fetchMock, '/docs/sub');
+    await advance(10_000);
+    expect(calls(fetchMock, '/docs/sub') - asked).toBeLessThanOrEqual(6);
+
+    routes['/docs/sub'] = withFile(sub, 'again.md');
+    await advance(2500);
+    expect(screen.getByText('again.md')).toBeTruthy();
+    expect(screen.queryByText('Directory not found')).toBeNull();
+  });
+
+  it('still says so when the folder above it is gone too, and is reachable by keyboard after', async () => {
+    const gone: Answer = () =>
+      Promise.resolve({
+        ok: false,
+        status: 404,
+        text: () => Promise.resolve(JSON.stringify({ error: 'Nope', missing: true })),
+      });
+    const routes: Record<string, Answer> = { '/docs': docs, '/docs/sub': sub };
+    routeFetch(routes);
+    const onFolderGone = vi.fn();
+    const { update } = setup({ initialDir: '/docs/sub', onFolderGone });
+    await advance(0);
+    routes['/docs/sub'] = gone;
+    routes['/docs'] = gone;
+    await advance(2000);
+    expect(onFolderGone).toHaveBeenLastCalledWith('/docs/sub');
+
+    fireEvent.click(screen.getByRole('button', { name: 'docs' }));
+    await advance(0);
+    expect(screen.getByText('Directory not found')).toBeTruthy();
+    expect(screen.queryByRole('tree')).toBeNull();
+
+    // Another file becomes active meanwhile, then the same folder comes back.
+    update({ activeFilePath: '/elsewhere/z.md' });
+    routes['/docs/sub'] = sub;
+    routes['/docs'] = docs;
+    await advance(2500);
+    expect(onFolderGone).toHaveBeenLastCalledWith(null);
+    expect(screen.getAllByRole('treeitem').filter((r) => r.tabIndex === 0)).toHaveLength(1);
+  });
+
+  it('keeps the rows when the folder can only not be read, or access to it went', async () => {
+    const routes: Record<string, Answer> = { '/docs': docs };
+    routeFetch(routes);
+    setup();
+    await advance(0);
+    for (const status of [404, 403]) {
+      routes['/docs'] = { status };
+      await advance(4500);
+      expect(screen.getByText('a.md')).toBeTruthy();
+      expect(screen.queryByText('Directory not found')).toBeNull();
+    }
+  });
+
   it('keeps the rows when a re-list fails, and a stalled one does not hold up the rest', async () => {
     const routes: Record<string, Answer> = {
       '/docs': docs,

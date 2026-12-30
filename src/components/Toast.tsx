@@ -165,6 +165,8 @@ export function Toast({ message, visible, onDismiss, action, kind = 'info', toas
         {message}
         {action && (
           <button
+            // The focus stays where it was: the opener's keys go on working.
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               action.onClick();
               fadeOut();
@@ -175,6 +177,7 @@ export function Toast({ message, visible, onDismiss, action, kind = 'info', toas
           </button>
         )}
         <button
+          onMouseDown={(e) => e.preventDefault()}
           onClick={fadeOut}
           className="ml-2 opacity-70 hover:opacity-100 transition-opacity"
           aria-label="Dismiss notification"

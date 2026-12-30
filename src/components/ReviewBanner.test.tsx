@@ -260,6 +260,30 @@ describe('ReviewBanner: whose turn it is', () => {
       primary: 'Go to question',
     },
     {
+      name: 'a question in a file that is not on screen',
+      session: { ...agentReview, agentWaiting: false },
+      props: {
+        pendingAskCountsBySession: new Map([['rev_agent', 1]]),
+        askFilesBySession: new Map([['rev_agent', ['/docs/rollout.md']]]),
+        onJumpToAsk: () => {},
+      },
+      says: 'Your turn. Claude asked you a question in rollout.md',
+      offers: ['End review', 'Go to question'],
+      primary: 'Go to question',
+    },
+    {
+      name: 'questions in two files, neither on screen',
+      session: { ...agentReview, agentWaiting: false },
+      props: {
+        pendingAskCountsBySession: new Map([['rev_agent', 3]]),
+        askFilesBySession: new Map([['rev_agent', ['/docs/rollout.md', '/docs/costs.md']]]),
+        onJumpToAsk: () => {},
+      },
+      says: 'Your turn. Claude asked you 3 questions in 2 files',
+      offers: ['End review', 'Go to question'],
+      primary: 'Go to question',
+    },
+    {
       name: 'questions beside comments not sent',
       session: { ...claude, agentWaiting: false },
       props: { pendingAskCountsBySession: new Map([['rev_1', 2]]), onJumpToAsk: () => {} },

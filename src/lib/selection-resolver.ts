@@ -113,18 +113,22 @@ function withoutFootnoteExtras(text: string, range: Range, containerEl: HTMLElem
     .replace(/\n{3,}/g, '\n\n');
 }
 
-/** Whether any of the selected text is what the diff shows as deleted. */
-function takesInDeletedText(range: Range, containerEl: HTMLElement): boolean {
+/** How much of the selected text is what the diff shows as deleted: undefined for none. */
+function deletedPart(range: Range, containerEl: HTMLElement): SelectionInfo['deleted'] {
   // The mark no document can carry itself. The editor's deleted lines have none:
   // they can't be selected, only passed over.
   const removed = containerEl.querySelectorAll('[data-diff-part="removed"]');
-  return Array.from(removed).some((el) => {
-    if (!range.intersectsNode(el)) return false;
+  const letters = (r: Range) => r.toString().replace(/\s+/g, '').length;
+  let gone = 0;
+  for (const el of removed) {
+    if (!range.intersectsNode(el)) continue;
     const part = range.cloneRange();
     if (!el.contains(range.startContainer)) part.setStart(el, 0);
     if (!el.contains(range.endContainer)) part.setEnd(el, el.childNodes.length);
-    return part.toString().trim() !== '';
-  });
+    gone += letters(part);
+  }
+  if (gone === 0) return undefined;
+  return gone >= letters(range) ? 'all' : 'part';
 }
 
 export function resolveSelection(containerEl: HTMLElement): SelectionInfo | null {
@@ -174,7 +178,7 @@ export function resolveSelection(containerEl: HTMLElement): SelectionInfo | null
   const contextAfter = fullText.slice(selEnd, selEnd + SELECTION_CONTEXT_LENGTH);
 
   const rect = range.getBoundingClientRect();
-  const deleted = takesInDeletedText(range, containerEl);
+  const deleted = deletedPart(range, containerEl);
 
   return {
     text,

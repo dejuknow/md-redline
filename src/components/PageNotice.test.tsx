@@ -85,6 +85,17 @@ describe('PageNotice', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
+  it('offers no Retry on a file grown too large, which reading again cannot help', () => {
+    renderNotice({
+      error: 'This file is now too large to show',
+      errorKind: 'too-large',
+      onRetry: vi.fn(),
+    });
+    expect(screen.getByText('This file is now too large to show.')).toBeTruthy();
+    expect(screen.getByText('Showing the last version loaded.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
   it('while a Retry is out, the button says so, keeps the focus and does nothing', () => {
     const onRetry = vi.fn();
     renderNotice({ error: 'Failed to reload file', errorKind: 'generic', onRetry, retrying: true });
