@@ -1218,6 +1218,8 @@ async function runBaselineCommand(args) {
         onlyIfMissing: true,
         ...(agent ? { agentName: agent } : {}),
       }),
+      // The agent's edit waits on this.
+      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
       // json() types as unknown here (no DOM lib in this project's bin
@@ -1641,4 +1643,13 @@ async function main() {
   }
 }
 
-await main();
+// Holds the process open until main() is done. A request to a program that drops
+// the connection at once can leave nothing else that does (seen on Windows; the
+// timer behind AbortSignal.timeout does not count), and `mdr` then ended in the
+// middle of its wait, having done nothing and with no word why.
+const untilDone = setInterval(() => {}, 1_000);
+try {
+  await main();
+} finally {
+  clearInterval(untilDone);
+}
