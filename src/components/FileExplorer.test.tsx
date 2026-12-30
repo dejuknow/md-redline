@@ -3854,6 +3854,237 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
     expect(screen.getByText('x.md')).toBeTruthy();
     expect(scroll).not.toHaveBeenCalled();
   });
+
+  describe('with folder stamps (#445)', () => {
+    /** A server that stamps its folders: `stamps` is each one's now, and
+     *  `failing` makes it refuse to say, and `gate` holds its answer. */
+    function stampedFetch(routes: Record<string, BrowseResult>) {
+      const server = {
+        stamps: {} as Record<string, string | null>,
+        failing: false,
+        gate: null as Promise<void> | null,
+      };
+      for (const dir of Object.keys(routes)) server.stamps[dir] = '1';
+      const asked: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string, init?: RequestInit) => {
+          if (String(url) === '/api/browse/stamps') {
+            const { dirs } = JSON.parse(String(init!.body)) as { dirs: string[] };
+            asked.push(`stamps ${dirs.join(' ')}`);
+            if (server.failing) return respond({ status: 500 });
+            const stamps = Object.fromEntries(
+              dirs.filter((d) => d in server.stamps).map((d) => [d, server.stamps[d]]),
+            );
+            const answer = {
+              ok: true,
+              status: 200,
+              text: () => Promise.resolve(JSON.stringify({ stamps })),
+            };
+            return server.gate ? server.gate.then(() => answer) : Promise.resolve(answer);
+          }
+          const dir = new URL(String(url), 'http://x').searchParams.get('dir') ?? '/docs';
+          asked.push(dir);
+          return respond(
+            routes[dir] && ({ ...routes[dir], stamp: server.stamps[dir] } as BrowseResult),
+          );
+        }),
+      );
+      return Object.assign(server, {
+        /** What was asked since the last look, stamps apart. */
+        listed: () => asked.splice(0).filter((a) => !a.startsWith('stamps')),
+        asked: () => asked.splice(0),
+      });
+    }
+    const open = async (routes: Record<string, BrowseResult>, props: Props = {}) => {
+      const server = stampedFetch(routes);
+      const utils = setup(props);
+      await advance(0);
+      if (routes['/docs/sub']) {
+        click(folder('/docs/sub'));
+        await advance(0);
+      }
+      server.asked();
+      return { server, ...utils };
+    };
+
+    it('lists only the folder that changed, a moment later', async () => {
+      const routes: Record<string, BrowseResult> = { '/docs': docs, '/docs/sub': sub };
+      const { server } = await open(routes);
+      await advance(400);
+      expect(server.asked()).toEqual(['stamps /docs /docs/sub']);
+
+      routes['/docs/sub'] = withFile(sub, 'added.md');
+      server.stamps['/docs/sub'] = '2';
+      await advance(400);
+      expect(server.listed()).toEqual(['/docs/sub']);
+      expect(screen.getByText('added.md')).toBeTruthy();
+      await advance(4000);
+      expect(server.listed()).toEqual([]);
+    });
+
+    it('lists once for a change that leaves the listing as it was', async () => {
+      const { server } = await open({ '/docs': docs });
+      server.stamps['/docs'] = '2';
+      await advance(400);
+      expect(server.listed()).toEqual(['/docs']);
+      await advance(4000);
+      expect(server.listed()).toEqual([]);
+    });
+
+    it('lists again until the folder has come to rest', async () => {
+      const routes: Record<string, BrowseResult> = { '/docs': docs };
+      const { server } = await open(routes);
+      server.stamps['/docs'] = null;
+      await advance(1200);
+      expect(server.listed()).toHaveLength(3);
+      server.stamps['/docs'] = '2';
+      await advance(400);
+      expect(server.listed()).toEqual(['/docs']);
+      await advance(2000);
+      expect(server.listed()).toEqual([]);
+    });
+
+    it('lists every folder now and then, for a disk that keeps no folder times', async () => {
+      const routes: Record<string, BrowseResult> = { '/docs': docs, '/docs/sub': sub };
+      const { server } = await open(routes);
+      routes['/docs'] = withFile(docs, 'untold.md');
+      await advance(9000);
+      expect(server.listed()).toEqual([]);
+      await advance(1500);
+      expect(server.listed()).toEqual(['/docs', '/docs/sub']);
+      expect(screen.getByText('untold.md')).toBeTruthy();
+    });
+
+    it('lists as before while the server does not say', async () => {
+      const routes: Record<string, BrowseResult> = { '/docs': docs };
+      const { server } = await open(routes);
+      server.failing = true;
+      await advance(400);
+      server.listed();
+      await advance(6000);
+      expect(server.listed().length).toBeGreaterThanOrEqual(3);
+      // A folder it leaves out (one slow to answer) too, and only that one.
+      server.failing = false;
+      delete server.stamps['/docs'];
+      await advance(2400);
+      server.listed();
+      await advance(4000);
+      expect(server.listed().length).toBeLessThanOrEqual(2);
+    });
+
+    it('asks nothing while a name field is open or the page is hidden, and catches up after', async () => {
+      const routes: Record<string, BrowseResult> = { '/docs': docs };
+      const { server } = await open(routes, {
+        fileActions: {
+          create: vi.fn(),
+          rename: vi.fn(),
+          failed: vi.fn(),
+          trash: vi.fn(),
+        },
+      });
+      const a = screen.getByRole('treeitem', { name: 'a.md' });
+      a.focus();
+      fireEvent.keyDown(a, { key: 'F2' });
+      await advance(0);
+      server.stamps['/docs'] = '2';
+      await advance(5000);
+      expect(server.asked()).toEqual([]);
+      fireEvent.keyDown(screen.getByLabelText('File name'), { key: 'Escape' });
+      await advance(2000);
+      expect(server.listed()).toEqual(['/docs']);
+
+      await setVisibility('hidden');
+      await advance(5000);
+      expect(server.asked()).toEqual([]);
+      // Whatever the stamps say.
+      await setVisibility('visible');
+      await advance(0);
+      expect(server.asked()).toEqual(['/docs']);
+      await advance(400);
+      expect(server.asked()).toEqual(['stamps /docs']);
+    });
+
+    it('lists about as often as before while the server never answers', async () => {
+      const { server } = await open({ '/docs': docs });
+      server.gate = new Promise(() => {});
+      await advance(3200);
+      expect(server.listed()).toEqual(['/docs']);
+      await advance(6400);
+      expect(server.listed()).toEqual(['/docs', '/docs']);
+    });
+
+    it('does not list a folder that was closed while it asked', async () => {
+      const routes: Record<string, BrowseResult> = { '/docs': docs, '/docs/sub': sub };
+      const { server } = await open(routes);
+      let answer = () => {};
+      server.gate = new Promise((done) => (answer = done));
+      server.stamps['/docs/sub'] = '2';
+      await advance(500);
+      expect(server.asked()).toEqual(['stamps /docs /docs/sub']);
+      click(folder('/docs/sub'));
+      server.gate = null;
+      answer();
+      await advance(0);
+      expect(server.asked()).toEqual([]);
+    });
+
+    it('goes on when the clock is set back', async () => {
+      const routes: Record<string, BrowseResult> = { '/docs': docs };
+      const { server } = await open(routes);
+      vi.setSystemTime(Date.now() - 3_600_000);
+      routes['/docs'] = withFile(docs, 'untold.md');
+      await advance(10_500);
+      expect(server.listed()).toEqual(['/docs']);
+      server.failing = true;
+      vi.setSystemTime(Date.now() - 3_600_000);
+      await advance(5000);
+      expect(server.listed().length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('rests after a listing that took long', async () => {
+      const slow = () =>
+        new Promise((done) =>
+          setTimeout(
+            () =>
+              done({
+                ok: true,
+                status: 200,
+                text: () => Promise.resolve(JSON.stringify({ ...docs, stamp: null })),
+              }),
+            300,
+          ),
+        );
+      const routes: Record<string, BrowseResult> = { '/docs': docs };
+      const { server } = await open(routes);
+      const { fetch: quick } = globalThis;
+      vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+        String(url).startsWith('/api/browse?')
+          ? Promise.all([quick(url, init), slow()]).then(([, answer]) => answer)
+          : quick(url, init),
+      );
+      server.stamps['/docs'] = null;
+      await advance(700);
+      expect(server.listed()).toEqual(['/docs']);
+      // Four times the 300 ms it took, not the 400 ms between two probes.
+      await advance(1100);
+      expect(server.asked()).toEqual([]);
+      await advance(200);
+      expect(server.listed()).toEqual(['/docs']);
+    });
+
+    it('drops the rows of an open folder that was deleted', async () => {
+      const routes: Record<string, BrowseResult> = { '/docs': docs, '/docs/sub': sub };
+      const { server } = await open(routes);
+      expect(screen.getByText('x.md')).toBeTruthy();
+      routes['/docs'] = { ...docs, directories: [] };
+      delete routes['/docs/sub'];
+      server.stamps['/docs'] = '2';
+      server.stamps['/docs/sub'] = null;
+      await advance(400);
+      expect(screen.queryByText('x.md')).toBeNull();
+    });
+  });
 });
 
 describe('FileExplorer: favorite rows', () => {

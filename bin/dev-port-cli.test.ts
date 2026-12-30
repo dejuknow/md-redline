@@ -28,8 +28,8 @@ afterEach(async () => {
   scratch = null;
 });
 
-/** Listens on `port`, or any free one. Null when that port is taken. */
-function hold(port = 0): Promise<number | null> {
+/** Listens on `port`. Null when it is taken. */
+function hold(port: number): Promise<number | null> {
   return new Promise((done) => {
     const server = createServer((socket) => socket.destroy());
     server.once('error', () => done(null));
@@ -40,8 +40,20 @@ function hold(port = 0): Promise<number | null> {
   });
 }
 
-/** What `npm run dev` found in MD_REDLINE_PORT, and what the CLI printed. */
-async function startDev(env: NodeJS.ProcessEnv): Promise<{ given: string | null; out: string }> {
+/**
+ * A port taken here, with the next few most likely free. Below the range each
+ * system hands out for port 0: Windows hands those out in a row, so the ports
+ * after one of them belong to whatever the tests beside this one just opened.
+ */
+async function holdOwn(): Promise<number> {
+  for (;;) {
+    const port = await hold(20_000 + Math.floor(Math.random() * 10_000));
+    if (port !== null) return port;
+  }
+}
+
+/** What `npm run dev` found in MD_REDLINE_PORT, in brackets. */
+async function startDev(env: NodeJS.ProcessEnv): Promise<string> {
   scratch = mkdtempSync(join(tmpdir(), 'mdr-dev-port-'));
   const app = join(scratch, 'app');
   cpSync(join(ROOT, 'bin'), join(app, 'bin'), { recursive: true });
@@ -75,21 +87,21 @@ async function startDev(env: NodeJS.ProcessEnv): Promise<{ given: string | null;
   child.stdout.on('data', (d) => (out += d));
   child.stderr.on('data', (d) => (out += d));
   await new Promise((done) => child.once('close', done));
-  return { given: existsSync(marker) ? readFileSync(marker, 'utf8').trim() : null, out };
+  if (!existsSync(marker)) throw new Error(`mdr never ran npm. It said:\n${out}`);
+  return readFileSync(marker, 'utf8').trim();
 }
 
 describe('mdr in a checkout with no build', () => {
   it('names the next free port for the server and its client when the default is taken', async () => {
-    const taken = (await hold())!;
-    const { given } = await startDev({ PORT: String(taken) });
-    const port = Number(given?.slice(1, -1));
+    const taken = await holdOwn();
+    const port = Number((await startDev({ PORT: String(taken) })).slice(1, -1));
     expect(port).toBeGreaterThan(taken);
     expect(port).toBeLessThan(taken + 10);
   });
 
   it('names none when the default is free', async () => {
-    const free = (await hold())!;
+    const free = await holdOwn();
     await new Promise((done) => servers.pop()!.close(done));
-    expect((await startDev({ PORT: String(free) })).given).toBe('[]');
+    expect(await startDev({ PORT: String(free) })).toBe('[]');
   });
 });

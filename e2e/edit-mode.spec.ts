@@ -38,28 +38,13 @@ import { clearPersistedPreferences, resetTestAppState } from './helpers/test-sta
 import { withMod } from './helpers/shortcuts';
 import { grantClipboard } from './helpers/clipboard';
 import { waitForOverlayToSettle } from './helpers/overlay';
+import { editorSelectionText } from './helpers/pending-selection';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/edit-mode-doc.md');
 // Images of every kind the editor draws, with local files (never the network).
 const IMAGES = resolve(__dirname, 'fixtures/edit-images/images.md');
 const SECOND = resolve(__dirname, 'fixtures/test-doc.md');
-
-// Chromium draws text with LCD (subpixel) anti-aliasing where it can, and
-// turns it off for text it composites on a layer of its own. The editor's
-// lines are positioned (the margin marks hang off them), so the caret's line
-// overlaps Chromium's composited caret and is layered: the same glyphs in the
-// same places, grey-edged instead of colour-fringed. That is not a move, and
-// this file compares the two views pixel by pixel, so it runs with LCD text
-// off, as on macOS.
-test.use({
-  launchOptions: async ({ browserName, launchOptions }, use) =>
-    use(
-      browserName === 'chromium'
-        ? { ...launchOptions, args: [...(launchOptions.args ?? []), '--disable-lcd-text'] }
-        : launchOptions,
-    ),
-});
 
 test.beforeEach(async ({ page }) => {
   writeFileSync(FIXTURE, EDIT_MODE_DOC_BASELINE);
@@ -2032,7 +2017,7 @@ test('a selection across numbered items comments without their numbers', async (
   await page.getByTestId('pending-selection-commit').click();
   // The selection stays drawn while the comment box has the keyboard.
   await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
-  await expect(editor(page).locator('mark.selection-highlight').first()).toBeVisible();
+  await expect.poll(() => editorSelectionText(page)).toContain('Server validates');
   await page.getByPlaceholder('Add your comment...').fill('Across the steps');
   await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
   await expect
@@ -2069,9 +2054,7 @@ test.describe('a selection across the items of a loose list', () => {
       await page.getByTestId('pending-selection-commit').click();
       await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
       // The selection stays drawn while the comment box has the keyboard.
-      await expect(
-        editor(page).locator('mark.selection-highlight', { hasText: 'Bravo question' }),
-      ).toBeVisible();
+      await expect.poll(() => editorSelectionText(page)).toContain('Bravo question');
       await page.getByPlaceholder('Add your comment...').fill('Across the items');
       await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
       await expect
@@ -2136,9 +2119,7 @@ test.describe('a selection across a line break inside one block', () => {
         await page.getByTestId('pending-selection-commit').click();
         await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
         for (const words of [first, second])
-          await expect(
-            editor(page).locator('mark.selection-highlight', { hasText: words }),
-          ).toBeVisible();
+          await expect.poll(() => editorSelectionText(page)).toContain(words);
       });
     }
   }

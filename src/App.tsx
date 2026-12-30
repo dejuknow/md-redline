@@ -11,12 +11,13 @@ import { DestinationTabDirtyError, isReloadError, useTabs, versionOf } from './h
 import {
   heldKey,
   isGone,
-  REFUSED_SAVE_FAILURE,
   type DiskVersion,
   type GoneVersion,
+  type Mark,
   type Observation,
   type ReplacedText,
 } from './lib/fileSync';
+import { useAfterGlide } from './hooks/useAfterGlide';
 import { useEditMode } from './hooks/useEditMode';
 import { useHandoff } from './hooks/useHandoff';
 import { useSelection } from './hooks/useSelection';
@@ -47,7 +48,7 @@ import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
 import { MAX_RECENT, useRecentFiles } from './hooks/useRecentFiles';
 import { useFavoriteFiles, type FavoriteChangeResult } from './hooks/useFavoriteFiles';
-import { useFileWatcher, type WatchedChange, type WatchedGone } from './hooks/useFileWatcher';
+import { useFileWatcher, type WatchedChange, type WatchedNotice } from './hooks/useFileWatcher';
 import { useUnreadReplies } from './hooks/useUnreadReplies';
 import { usePageVisible } from './hooks/usePageVisible';
 import { useResizablePanel } from './hooks/useResizablePanel';
@@ -478,6 +479,9 @@ export default function App() {
     ((path: string, version: DiskVersion, prior: string) => void) | null
   >(null);
   const diskHoldRef = useRef<((path: string, version: Observation) => void) | null>(null);
+  // Bumped to open the watch stream again, which reads every open file and
+  // reports the missing ones.
+  const [rewatchNonce, setRewatchNonce] = useState(0);
   // Sends edit mode's debounced keystrokes to the save queue; the tab-close
   // wrappers below run before edit mode's state exists.
   const flushEditsRef = useRef<(() => void) | null>(null);
@@ -590,7 +594,7 @@ export default function App() {
     getTabSnapshot,
     reloadFile,
     retryReload,
-    noteUnreadable,
+    noteTooLarge,
     takeDisk,
     readVersion,
     observeDisk,
@@ -601,6 +605,7 @@ export default function App() {
     onPathResolved,
     onDiskInstall: (path, version, prior) => diskInstallRef.current?.(path, version, prior),
     onDiskHold: (path, version) => diskHoldRef.current?.(path, version),
+    onUnplaced: () => setRewatchNonce((n) => n + 1),
     onWrote: handedOff.noteWrite,
   });
   // A save of comment work refused over an agent's write is not over: the app
@@ -1700,12 +1705,11 @@ export default function App() {
     () => fileSync.busyPaths().length + pendingFileActionsRef.current.size,
     [fileSync],
   );
-  // The page's own Reload buttons (the update notice's, and the save notice's
-  // for a refusal only a reload gets past) go through here: a reload drops
-  // text not on disk, and the desktop app shows no `beforeunload` prompt. Like
-  // the quit, it sends what is waiting out its debounce, waits a moment for
-  // the writes, then asks (Keep editing / Reload anyway) while any file's text
-  // is still not on disk.
+  // The page's own Reload button (the update notice's) goes through here: a
+  // reload drops text not on disk, and the desktop app shows no `beforeunload`
+  // prompt. Like the quit, it sends what is waiting out its debounce, waits a
+  // moment for the writes, then asks (Keep editing / Reload anyway) while any
+  // file's text is still not on disk.
   const reloadAskingRef = useRef(false);
   // Set by Reload anyway, for that one unload: the browser's own prompt
   // would ask the same thing again. Taken by the unload it was for, or
@@ -1750,7 +1754,7 @@ export default function App() {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       flushDocs();
       // The desktop app shows no prompt for this; its quit waits instead, and
-      // the page's own Reload buttons ask first (requestReload).
+      // the page's own Reload button asks first (requestReload).
       if (reloadChosenRef.current) {
         reloadChosenRef.current = false;
         return;
@@ -1776,23 +1780,15 @@ export default function App() {
   const activeGoneOnDisk = activeFilePath ? fileSync.isGoneOnDisk(activeFilePath) : false;
   // Writes that failed go in the corner notice, not the page notice: a failed
   // save can span several files, and the page notice is about the one on screen.
-  // A refusal that moved nothing on would only be refused again, and a file
-  // that also changed on disk sends nothing until the reader chooses on its
-  // page: neither gets Retry. The first gets Reload (only a new page gets
-  // past it), and the second says where to choose.
+  // A file that also changed on disk sends nothing until the reader chooses
+  // on its page: it gets no Retry, and says where to choose.
   const saveFailures = tabs.flatMap((t): SaveFailure[] => {
     const failure = t.filePath ? getSaveFailure(t.filePath) : null;
     if (!t.filePath || !failure) return [];
     if (failure.held) {
       return [{ path: t.filePath, message: SAVE_FAILED_HELD, action: 'none' }];
     }
-    return [
-      {
-        path: t.filePath,
-        message: failure.message,
-        action: failure.message === REFUSED_SAVE_FAILURE ? 'reload' : 'retry',
-      },
-    ];
+    return [{ path: t.filePath, message: failure.message, action: 'retry' }];
   });
   // Files whose notice the reader dismissed. Typing on into a file that keeps
   // failing leaves it dismissed; the toolbar's failed icon stays (while any
@@ -1873,6 +1869,15 @@ export default function App() {
       setViewMode(mode);
     },
     [editMode, viewMode, flushEditorSave, setViewMode],
+  );
+  const changeViewModeRef = useRef(changeViewMode);
+  changeViewModeRef.current = changeViewMode;
+  // The reader's own switch, which can come while a jump still scrolls the
+  // view it is about to replace.
+  const afterGlide = useAfterGlide(containerRef);
+  const switchView = useCallback(
+    (mode: ViewMode) => afterGlide(() => changeViewModeRef.current(mode)),
+    [afterGlide],
   );
   const setEditMode = useCallback(
     (on: boolean) => {
@@ -5551,12 +5556,33 @@ export default function App() {
   // trash of it was out. An action that ends without moving the file
   // replays it (resyncAfterFileAction): the file may really have gone, by
   // some other hand, while the action was out.
-  const suppressedGoneRef = useRef(new Map<string, GoneVersion>());
+  const suppressedGoneRef = useRef(new Map<string, { gone: GoneVersion; asked: Mark }>());
   // A frame carries no read start, so it cannot clear a failed reload: it may
   // predate the failure. It does say the server reads the file again, so it
-  // starts one read of our own (one at a time per file), which can.
-  const verifyingRef = useRef(new Set<string>());
+  // starts one read of our own, which can. One at a time per file: a frame that
+  // comes meanwhile is noted here, and has the file read once more if the
+  // notice is still up after it.
+  const verifyingRef = useRef(new Map<string, { again: boolean }>());
   const readIntoSyncRef = useRef<(path: string) => Promise<unknown>>(async () => {});
+  const failedToReload = useCallback(
+    (path: string) => {
+      const tab = getTabSnapshot(path);
+      return !!tab && isReloadError(tab) && tab.errorAt !== undefined;
+    },
+    [getTabSnapshot],
+  );
+  const verifyReadable = useCallback(
+    async (path: string) => {
+      const state = { again: true };
+      verifyingRef.current.set(path, state);
+      while (state.again && failedToReload(path)) {
+        state.again = false;
+        await readIntoSyncRef.current(path).catch(() => {});
+      }
+      verifyingRef.current.delete(path);
+    },
+    [failedToReload],
+  );
   // A watcher frame: a version of the file for the store to place.
   const onWatchedChange = useCallback(
     (event: WatchedChange) => {
@@ -5568,22 +5594,13 @@ export default function App() {
       }
       const version = versionOf(event);
       if (!version) return;
-      observeDisk(event.path, version);
-      const tab = getTabSnapshot(event.path);
-      if (
-        tab &&
-        isReloadError(tab) &&
-        tab.errorAt !== undefined &&
-        !verifyingRef.current.has(event.path)
-      ) {
-        verifyingRef.current.add(event.path);
-        readIntoSyncRef
-          .current(event.path)
-          .catch(() => {})
-          .finally(() => verifyingRef.current.delete(event.path));
-      }
+      observeDisk(event.path, version, event.asked);
+      if (!failedToReload(event.path)) return;
+      const verifying = verifyingRef.current.get(event.path);
+      if (verifying) verifying.again = true;
+      else void verifyReadable(event.path);
     },
-    [getTabSnapshot, observeDisk],
+    [failedToReload, observeDisk, verifyReadable],
   );
   // A read of the file for the store to place: after a watcher (re)connects,
   // since a change made before it was listening is never sent, and when the
@@ -5594,26 +5611,27 @@ export default function App() {
       // Its start goes with the answer: a read that began after a load error
       // and got the file clears that error (see useTabs.observeDisk).
       const startedAt = performance.now();
+      const asked = fileSync.mark();
       return readVersion(path, signal).then((version) => {
-        if (version && !signal?.aborted) observeDisk(path, version, startedAt);
+        if (version && !signal?.aborted) observeDisk(path, version, asked, startedAt);
         return version;
       });
     },
-    [observeDisk, readVersion],
+    [fileSync, observeDisk, readVersion],
   );
   readIntoSyncRef.current = readIntoSync;
   // The watcher found the file missing: a sighting of the deletion.
   const onWatchedGone = useCallback(
-    (event: WatchedGone) => {
+    (event: WatchedNotice) => {
       // The old name going away is the rename or the trash itself: the tab
       // must not show the file as deleted while the action is out. A path
       // with no tab goes on to the store, which only notes the sighting.
       const gone: GoneVersion = { gone: true, seq: event.seq, boot: event.boot };
       if (pendingFileActionsRef.current.has(event.path)) {
-        suppressedGoneRef.current.set(event.path, gone);
+        suppressedGoneRef.current.set(event.path, { gone, asked: event.asked });
         return;
       }
-      observeDisk(event.path, gone);
+      observeDisk(event.path, gone, event.asked);
     },
     [observeDisk],
   );
@@ -5682,16 +5700,18 @@ export default function App() {
     () => [...tabs.map((t) => t.filePath), activeFilePath].filter((p): p is string => !!p),
     [tabs, activeFilePath],
   );
+  const markDiskAsk = useCallback(() => fileSync.mark(), [fileSync]);
   useFileWatcher({
     filePaths: watchedPaths,
     onChange: onWatchedChange,
+    mark: markDiskAsk,
     onConnected: onWatcherConnected,
     onGone: onWatchedGone,
-    onTooLarge: noteUnreadable,
+    onTooLarge: noteTooLarge,
     keepWhileHidden: agentNotificationsOn,
     // The server leaves a file it refused out of the stream, and a grant
     // reloads that file under the same path, which leaves the set unchanged.
-    resubscribe: folderPickNonce,
+    resubscribe: folderPickNonce + rewatchNonce,
   });
 
   /**
@@ -6548,13 +6568,13 @@ export default function App() {
    */
   const resyncAfterFileAction = useCallback(
     (path: string) => {
-      const gone = suppressedGoneRef.current.get(path);
+      const dropped = suppressedGoneRef.current.get(path);
       suppressedGoneRef.current.delete(path);
       if (!getTabSnapshot(path)) return;
       void readIntoSync(path)
         .catch(() => null)
         .then(() => {
-          if (gone) observeDisk(path, gone);
+          if (dropped) observeDisk(path, dropped.gone, dropped.asked);
         });
     },
     [getTabSnapshot, readIntoSync, observeDisk],
@@ -7633,7 +7653,7 @@ export default function App() {
         id: 'view-rendered',
         label: 'Switch to rendered view',
         section: 'View',
-        onExecute: () => changeViewMode('rendered'),
+        onExecute: () => switchView('rendered'),
       },
       {
         id: 'doc-width-narrow',
@@ -7692,7 +7712,7 @@ export default function App() {
         id: 'view-raw',
         label: 'Switch to raw markdown',
         section: 'View',
-        onExecute: () => changeViewMode('raw'),
+        onExecute: () => switchView('raw'),
       },
       {
         id: 'toggle-explorer',
@@ -7746,7 +7766,7 @@ export default function App() {
     });
     return cmds;
   }, [
-    changeViewMode,
+    switchView,
     updateDocWidth,
     updateProseSize,
     updateKeepLineBreaks,
@@ -8710,16 +8730,18 @@ export default function App() {
                   onLiveEditToggle={editAvailable ? toggleEditMode : undefined}
                   editSaveState={saveFailures.length > 0 ? 'failed' : saveIndicator}
                   onShowSaveFailure={() => setDismissedSaveFailures(new Set())}
-                  onViewModeChange={(mode) => {
-                    changeViewMode(mode);
-                    // Not while editing: the source editor draws no diff.
-                    if (mode === 'raw' && !editMode) {
-                      if (diffChunkCount > 0) {
-                        setDiffEnabled(true);
-                        setDiffPending(false);
+                  onViewModeChange={(mode) =>
+                    afterGlide(() => {
+                      changeViewModeRef.current(mode);
+                      // Not while editing: the source editor draws no diff.
+                      if (mode === 'raw' && !editMode) {
+                        if (diffChunkCount > 0) {
+                          setDiffEnabled(true);
+                          setDiffPending(false);
+                        }
                       }
-                    }
-                  }}
+                    })
+                  }
                   hasDiffSnapshot={currentSnapshot != null}
                   // What is drawn: raw editing keeps the diff on but draws
                   // none, so the item reads as off there. The pending dot
@@ -9493,7 +9515,6 @@ export default function App() {
                 flushEditorSave();
                 for (const f of saveFailures) if (f.action === 'retry') retrySave(f.path);
               }}
-              onReload={() => void requestReload()}
             />
             <DraftSaveNotice saveError={draftStore.saveError} />
             {/* Update-available notice: persistent sibling of the toast */}

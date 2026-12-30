@@ -9,6 +9,7 @@ import {
   clickPendingSelection,
   expectPendingSelection,
   pendingSelectionText,
+  editorSelectionText,
 } from './helpers/pending-selection';
 import { toggleSetting } from './helpers/settings';
 
@@ -327,9 +328,7 @@ test.describe('Footnotes (#194)', () => {
     const form = page.locator('[data-comment-form]');
     await form.getByRole('button', { name: 'Comment' }).click();
     await form.getByPlaceholder('Add your comment...').fill('which two');
-    await expect(page.locator('.cm-content mark.selection-highlight').first()).toContainText(
-      'Claim one',
-    );
+    await expect.poll(() => editorSelectionText(page)).toContain('Claim one');
     await form.getByRole('button', { name: 'Comment' }).click();
     await expect(form).toHaveCount(0);
     await expect

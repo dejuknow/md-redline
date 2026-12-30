@@ -4,7 +4,7 @@ import { EditorView, ViewPlugin } from '@codemirror/view';
 import { foldedAway } from '../lib/details-state';
 import { pageCoverFor } from '../lib/pageCover';
 import { ACTIVE_MATCH } from '../lib/search-highlight';
-import { smoothScrollTo } from '../lib/smooth-scroll';
+import { revealSideways, smoothScrollTo } from '../lib/smooth-scroll';
 import { blockWidgetsField } from './blockWidgets';
 import { drawnTop, headingElement, type EditorHeading } from './headings';
 import { scrollerFor } from './scroller';
@@ -147,20 +147,6 @@ export function jumpToMatch(view: EditorView, pos: number, onMissing: () => void
   });
 }
 
-/** Brings `el` into view in the table or the HTML's own code it is in, when
- *  that scrolls sideways. (The editor's own code: codeScroll.ts.) */
-function revealSideways(el: Element): void {
-  const box = el.closest('.cm-md-block .table-scroll__viewport, .cm-md-block pre');
-  if (!box || box.scrollWidth <= box.clientWidth) return;
-  const at = el.getBoundingClientRect();
-  const view = box.getBoundingClientRect();
-  const over = at.right - view.left - box.clientLeft - box.clientWidth;
-  const under = at.left - view.left - box.clientLeft;
-  // The nearest edge, as `scrollIntoView` does in the reading view.
-  const left = under < 0 ? under : over > 0 ? Math.min(over, under) : 0;
-  if (left) box.scrollBy({ left, behavior: 'smooth' });
-}
-
 const topOf = (el: Element, scrollEl: HTMLElement) =>
   drawnTop(el) - scrollEl.getBoundingClientRect().top;
 
@@ -185,7 +171,8 @@ export function jumps(scrollContainerRef: RefObject<HTMLElement | null> | undefi
         if (!el && jump?.pos === pos && jump.onMissing)
           this.frame = requestAnimationFrame(jump.onMissing);
         if (!el || !scrollEl) return false;
-        if (jump.sideways) revealSideways(el);
+        // (The editor's own code: codeScroll.ts.)
+        if (jump.sideways) revealSideways(el, scrollEl);
         const top = topOf(el, scrollEl);
         const height = scrollEl.clientHeight;
         const place = jump.place(top, top + el.getBoundingClientRect().height, height, scrollEl);

@@ -34,15 +34,37 @@ export function smoothScrollTo(scroller: HTMLElement, top: number): void {
   scroller.scrollTo({ top: announce(scroller, top), behavior: 'smooth' });
 }
 
+/**
+ * Brings `el` into view sideways, at once, in each box inside `scroller` that
+ * scrolls that way (a wide table, a code block). Such a box is drawn anew with
+ * the document, and WebKit goes on scrolling one that is taken out mid-glide
+ * for good (#533). A glide of the document after this has nothing left to move
+ * in them.
+ */
+export function revealSideways(el: Element, scroller: Element | null): void {
+  for (let box = el.parentElement; box && box !== scroller; box = box.parentElement) {
+    if (box.scrollWidth <= box.clientWidth) continue;
+    if (/visible|clip/.test(getComputedStyle(box).overflowX)) continue;
+    const at = el.getBoundingClientRect();
+    const start = box.getBoundingClientRect().left + box.clientLeft;
+    const under = at.left - start;
+    const over = at.right - start - box.clientWidth;
+    // The nearest edge, as `scrollIntoView` does.
+    const left = under < 0 ? under : over > 0 ? Math.min(over, under) : 0;
+    if (left) box.scrollBy({ left, behavior: 'instant' });
+  }
+}
+
 /** Scrolls `el` smoothly to the top or the middle of `scroller`, its scroll
- *  container, with `scrollIntoView`, which also brings it into view sideways
- *  (a match in a wide table). The place announced can be a few pixels from
- *  where the browser stops (scroll padding). */
+ *  container, and brings it into view sideways (a match in a wide table). The
+ *  place announced can be a few pixels from where the browser stops (scroll
+ *  padding). */
 export function smoothScrollIntoView(
   scroller: HTMLElement,
   el: Element,
   block: 'start' | 'center',
 ): void {
+  revealSideways(el, scroller);
   const r = el.getBoundingClientRect();
   const sc = scroller.getBoundingClientRect();
   // The browser keeps clear of the scroller's scroll padding (the page

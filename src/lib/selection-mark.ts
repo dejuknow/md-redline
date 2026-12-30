@@ -26,12 +26,12 @@ export const SELECTION_HIGHLIGHT_NAME = 'pending-selection';
 export const SELECTED_CHIP_ATTR = 'data-selected-chip';
 
 /** Each viewer container's painted ranges, in document order. */
-const painted = new Map<Element, Range[]>();
+const painted = new Map<Element, { ranges: Range[]; measured: boolean }>();
 
 function publish(): void {
   const registry = highlightRegistry();
   if (!registry) return;
-  const all = [...painted.values()].flat();
+  const all = [...painted.values()].flatMap((p) => p.ranges);
   if (all.length === 0) registry.highlights.delete(SELECTION_HIGHLIGHT_NAME);
   else registry.highlights.set(SELECTION_HIGHLIGHT_NAME, new registry.Highlight(...all));
 }
@@ -41,10 +41,19 @@ export function canHighlightSelection(): boolean {
   return highlightRegistry() !== null;
 }
 
-/** Paint `ranges` as `owner`'s pending selection, replacing what it had. */
-export function setPendingSelection(owner: Element, ranges: readonly Range[]): void {
-  if (ranges.length === 0) painted.delete(owner);
-  else painted.set(owner, [...ranges]);
+/**
+ * Paint `ranges` as `owner`'s pending selection, replacing what it had. The
+ * editor's are not `measured`: the comment box is placed by the selection it was
+ * opened on there, not by what is painted.
+ */
+export function setPendingSelection(
+  owner: Element,
+  ranges: readonly Range[],
+  { measured = true } = {},
+): void {
+  if (ranges.length === 0) {
+    if (!painted.delete(owner)) return;
+  } else painted.set(owner, { ranges: [...ranges], measured });
   publish();
 }
 
@@ -57,8 +66,8 @@ export function clearPendingSelection(owner: Element): void {
 /** The pending selection's ranges painted by viewers inside `scope`. */
 export function pendingSelectionRanges(scope: Element): Range[] {
   const out: Range[] = [];
-  for (const [owner, ranges] of painted) {
-    if (scope.contains(owner)) out.push(...ranges);
+  for (const [owner, { ranges, measured }] of painted) {
+    if (measured && scope.contains(owner)) out.push(...ranges);
   }
   return out;
 }
@@ -87,7 +96,7 @@ export function isOnPendingSelection(e: {
   const target = e.target as Element | null;
   if (target?.closest?.(SELECTION_MARK_SELECTOR)) return true;
   if (!target || typeof (target as Node).nodeType !== 'number') return false;
-  for (const [owner, ranges] of painted) {
+  for (const [owner, { ranges }] of painted) {
     if (!owner.contains(target)) continue;
     // A chip covered whole is filled across its padding, where no range's
     // line box reaches, and that fill is still the selection.

@@ -5,6 +5,7 @@ import {
   EditorView,
   gutter,
   GutterMarker,
+  gutters,
   WidgetType,
 } from '@codemirror/view';
 import { markerSummary, rawRegions } from '../components/RawView';
@@ -240,12 +241,20 @@ class RawLineNumber extends GutterMarker {
  * RawView's line numbers: each row's number is a `span.raw-line-number`, so
  * its width, padding, alignment and rule come from RawView's own CSS (a
  * one-row box, not a border down a wrapped line's whole height).
+ *
+ * Not held in place for a sideways scroll, which the raw view never has: that
+ * stacks the numbers above the caret, which Chromium draws on a layer of its
+ * own, and text above that loses its LCD anti-aliasing (#368). `.cm-gutters` in
+ * index.css drops its z-index for the same reason.
  */
 export function rawLineNumbers(): Extension {
-  return gutter({
-    class: 'raw-source-gutter',
-    lineMarker: (view, line) => new RawLineNumber(view.state.doc.lineAt(line.from).number),
-    lineMarkerChange: (update) => update.docChanged,
-    initialSpacer: (view) => new RawLineNumber(view.state.doc.lines),
-  });
+  return [
+    gutters({ fixed: false }),
+    gutter({
+      class: 'raw-source-gutter',
+      lineMarker: (view, line) => new RawLineNumber(view.state.doc.lineAt(line.from).number),
+      lineMarkerChange: (update) => update.docChanged,
+      initialSpacer: (view) => new RawLineNumber(view.state.doc.lines),
+    }),
+  ];
 }
