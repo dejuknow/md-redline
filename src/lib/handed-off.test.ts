@@ -273,6 +273,9 @@ describe('a comment changed since it was given', () => {
     const wentOut = (key: string) => key === replyKey(r2);
     const record = recordGiven(undefined, { comments: [thread], wentOut }, AT);
     expect(changedSinceGiven(record, thread)).toBe(false);
+    // The one before it went out with it, so a correction to that is news.
+    const corrected = comment('a', { replies: [reply('r1', 'One, no', false), r2] });
+    expect(changedSinceGiven(record, corrected)).toBe(true);
     const more = comment('a', { replies: [r1, r2, reply('r3', 'Three', false)] });
     expect(changedSinceGiven(record, more)).toBe(true);
 
@@ -334,9 +337,26 @@ describe('what stays finished', () => {
     const again = recordSending(sent, file(reworded), file(closed));
     expect(again).toBe(sent);
     expect(recordNotSent(again, sent, again)).toBe(sent);
-    // So does having been opened again once.
-    const opened = recordOpenedAgain(record, [reworded], 5)!;
+    // A window that has not heard of it yet saves something else, with it open still.
+    const [one, two] = [comment('b'), comment('b', { text: 'more' })];
+    const late = recordSending(sent, file(reworded, one), file(reworded, two))!;
+    expect(late.settled).toEqual(sent.settled);
+    // An undo that never landed leaves it finished.
+    const undone = recordSending(sent, file(closed), file(reworded))!;
+    expect(undone.settled).toBeUndefined();
+    expect(recordNotSent(undone, sent, undone)!.settled).toEqual(sent.settled);
+  });
+
+  it('stays opened once, whatever the reader writes there and takes back', () => {
+    const opened = recordOpenedAgain(given(comment('a')), [reworded], 5)!;
     expect(recordSending(opened, file(reworded), file())).toBe(opened);
+    const other = file(comment('a', { text: 'other' }));
+    const back = recordSending(
+      recordSending(opened, file(reworded), other),
+      other,
+      file(reworded),
+    )!;
+    expect(back.settled?.[key]).toBe('opened');
   });
 
   it('is what the reader has written something else for since', () => {

@@ -182,9 +182,11 @@ const rendererParser = unified()
  */
 export function takesMarkerAtEnd(markdown: string): boolean {
   const probe = '<!-- x -->';
+  // The parser drops a leading BOM, and its offsets count without it.
+  const text = markdown.replace(/^\uFEFF/, '');
   let found = false;
-  visit(rendererParser.parse(markdown + probe), 'html', (node) => {
-    if (node.value === probe && node.position?.start.offset === markdown.length) found = true;
+  visit(rendererParser.parse(text + probe), 'html', (node) => {
+    if (node.value === probe && node.position?.start.offset === text.length) found = true;
   });
   return found;
 }

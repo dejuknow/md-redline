@@ -107,7 +107,7 @@ const readerReplies = (c: MdComment): string[] =>
     .map(replyKey);
 
 /** The ids of the reader's replies that an agent was given. */
-export const givenReplyIds = (record: HandedOffRecord): Set<string> =>
+const givenReplyIds = (record: HandedOffRecord): Set<string> =>
   new Set(record.replies.map(subjectOf));
 
 /** The agent's last word on a thread, or null when it is the reader's or there is no reply. */
@@ -303,12 +303,15 @@ export function recordSending(
   const added: Settled = {};
   for (const c of was) {
     const key = wordsKey(c);
-    if (is.has(c.id)) {
-      if (record.comments[c.id] !== undefined && is.get(c.id) !== key) added[key] = 'replaced';
-    } else if (changedSinceGiven(record, c)) added[key] = record.settled?.[key] ?? 'finished';
+    const how = is.has(c.id) ? 'replaced' : 'finished';
+    const news = how === 'replaced' ? is.get(c.id) !== key : changedSinceGiven(record, c);
+    // One opened again stays so noted: put back as it reads now, it was opened once.
+    if (news && record.comments[c.id] !== undefined) added[key] = record.settled?.[key] ?? how;
   }
-  const current = new Set(is.values());
+  // Only what this save brings back: a window that has not heard of a finish yet
+  // sends the comment open as it was.
   const back = open.filter((c) => !was.some((x) => x.id === c.id));
+  const current = new Set([...is.values()].filter((key) => !was.some((c) => wordsKey(c) === key)));
   return withSettled(
     record,
     (key, how) =>
@@ -323,10 +326,13 @@ export function recordNotSent(
   before: HandedOffRecord | undefined,
   after: HandedOffRecord | undefined,
 ): HandedOffRecord | undefined {
-  // Only what that save noted: another one can have finished the same comment.
-  const noted = (key: string) =>
-    after?.settled?.[key] !== undefined && before?.settled?.[key] === undefined;
-  return record && withSettled(record, (key) => !noted(key));
+  // Only what that save changed there: another one can have finished the same comment.
+  const [was, noted] = [before?.settled ?? {}, after?.settled ?? {}];
+  const undone = [...Object.keys(was), ...Object.keys(noted)].filter(
+    (key) => was[key] !== noted[key] && record?.settled?.[key] === noted[key],
+  );
+  const back = undone.filter((key) => key in was).map((key) => [key, was[key]]);
+  return record && withSettled(record, (key) => !undone.includes(key), Object.fromEntries(back));
 }
 
 /** `record` after comments, edits or both went to an agent at `at`. */
@@ -343,7 +349,13 @@ export function recordGiven(
     // An agent's thread is known by the reader's reply on it.
     if (!c.agentInitiated) ids[c.id] = textHash(c);
   }
-  const given = new Set(comments.flatMap(readerReplies).filter((k) => !wentOut || wentOut(k)));
+  const given = new Set(
+    comments.flatMap((c) => {
+      const replies = readerReplies(c);
+      // A send names the newest only, and the ones before it went out with it.
+      return wentOut ? replies.slice(0, replies.findLastIndex(wentOut) + 1) : replies;
+    }),
+  );
   const replies = [...base.replies.filter((k) => !given.has(k)), ...given];
   const sent = new Set(base.sent);
   for (const c of comments) {

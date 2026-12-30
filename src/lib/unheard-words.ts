@@ -13,7 +13,6 @@ import {
 import { computeDiff } from './diff';
 import {
   changedSinceGiven,
-  givenReplyIds,
   isOpen,
   revisitKey,
   wordsKey,
@@ -66,7 +65,8 @@ export function keepUnheardWords(
     const copies = there.get(c.id);
     if (copies?.some(isOpen)) return false;
     if (isSettled(c)) return false;
-    return copies === undefined || !waits(c);
+    // The agent is told to read it again, so it has to read there as it does here.
+    return !copies?.some((x) => wordsKey(x) === wordsKey(c)) || !waits(c);
   });
   if (kept.length === 0) return null;
 
@@ -74,11 +74,15 @@ export function keepUnheardWords(
   const lost: MdComment[] = [];
   let text = disk;
   if (resolved.size > 0) {
-    const known = givenReplyIds(record);
-    for (const r of before.flatMap((c) => c.replies ?? [])) known.add(r.id);
+    const had = new Set(before.flatMap((c) => c.replies ?? []).map((r) => r.id));
     text = transformCommentMarkers(disk, (c) => {
       const own = c && resolved.get(c.id);
-      return own ? { type: 'replace', comment: reopened(c, own, known) } : { type: 'keep' };
+      if (!own) return { type: 'keep' };
+      // Words on record that are not the reader's last: a copy from before those.
+      const isOld = wordsKey(c) !== wordsKey(own) && record.settled?.[wordsKey(c)] !== undefined;
+      const isDeleted = (reply: CommentReply) =>
+        had.has(reply.id) || (isOld && isReaders(reply, own));
+      return { type: 'replace', comment: reopened(c, own, isDeleted) };
     });
   }
   const opened = new Set(resolved.keys());
@@ -119,13 +123,17 @@ export function waitsInReview(
 
 /**
  * `theirs`, resolved, open again as the reader left it (`mine`), with every answer of
- * the agent's in either. A reply that is `known` and not in `mine` they deleted.
+ * the agent's in either. `isDeleted` says whether one that is not in `mine` was.
  */
-function reopened(theirs: MdComment, mine: MdComment, known: ReadonlySet<string>): MdComment {
+function reopened(
+  theirs: MdComment,
+  mine: MdComment,
+  isDeleted: (reply: CommentReply) => boolean,
+): MdComment {
   // Theirs can be written over from a copy read before the last change to it.
   const left = new Map(mine.replies?.map((r) => [r.id, r]));
   const replies = (theirs.replies ?? [])
-    .filter((r) => left.has(r.id) || !known.has(r.id))
+    .filter((r) => left.has(r.id) || !isDeleted(r))
     .map((r) => {
       const here = left.get(r.id);
       left.delete(r.id);

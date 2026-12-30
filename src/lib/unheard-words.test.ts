@@ -123,16 +123,18 @@ describe('a comment changed since an agent was given it', () => {
 
   it('leaves out the replies the reader deleted since', () => {
     const replied = addReply(SENT, 'a', 'Or week two?', READER);
-    const reply = parseComments(replied).comments[0].replies![0];
     const texts = (kept: ReturnType<typeof keep>) =>
       inFile(kept!.text, 'a')?.replies?.map((r) => r.text);
-    // Given to the agent, whose copy has it still, or deleted here and not saved yet.
-    expect(texts(keep(mine, resolveComment(replied, 'a'), given(replied)))).toBeUndefined();
+    // Deleted and saved, but in the agent's copy still, or deleted and not saved yet.
+    const deleted = recordSending(given(replied), replied, mine);
+    expect(texts(keep(mine, resolveComment(replied, 'a'), deleted))).toBeUndefined();
     const old = { base: editComment(replied, 'a', 'week two') };
     expect(texts(keep(mine, resolveComment(old.base, 'a'), given(SENT), old))).toBeUndefined();
-    // One this page never had came from somewhere else.
-    const news = resolveComment(transform(SENT, 'a', { ...reply, id: 'other' }), 'a');
-    expect(texts(keep(mine, news, given(SENT)))).toEqual(['Or week two?']);
+    // One this page never had was written in another window, whether it went out or not.
+    for (const record of [given(SENT), given(replied)]) {
+      const news = keep(mine, resolveComment(replied, 'a'), record, { base: SENT });
+      expect(texts(news)).toEqual(['Or week two?']);
+    }
   });
 
   it('goes above code that runs on to the end of the file', () => {
@@ -141,6 +143,12 @@ describe('a comment changed since an agent was given it', () => {
       ['Text\n\n~~~js\nsample', '~~~js'],
       ['<!-- a note\nleft open', '<!-- a note'],
     ];
+    // A byte order mark is no such thing.
+    const bom = '\uFEFFInvites go out.\n';
+    const sentBom = commented(`${bom}\nThe beta opens in week one.\n`, 'week one', 'a');
+    const end = keep(editComment(sentBom, 'a', 'week two'), bom, given(sentBom))!;
+    expect(end.text.startsWith(bom)).toBe(true);
+
     for (const [tail, opener] of cases) {
       const sent = commented(`The beta opens in week one.\n\n${tail}`, 'week one', 'a');
       const { text } = keep(editComment(sent, 'a', 'week two'), tail, given(sent))!;
@@ -258,6 +266,9 @@ describe('a comment that stays finished', () => {
 
     const waits = () => true;
     expect(keep(mine, resolveComment(mine, 'a'), given(SENT), { waits })).toBeNull();
+    // Resolved from an older copy: the new words would not be there to look at.
+    const stale = keep(mine, resolveComment(SENT, 'a'), given(SENT), { waits })!;
+    expect(inFile(stale.text, 'a')).toMatchObject({ text: 'week two', status: 'open' });
     // The agent would find nothing under that id.
     expect(ids(keep(mine, removeComment(mine, 'a'), given(SENT), { waits }))).toEqual(['a']);
   });
