@@ -5,8 +5,8 @@ import { fileURLToPath } from 'url';
 import { MOD_LABEL } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
 
-// The Explorer lists the folders on screen again every couple of seconds
-// (#440), so files an agent writes show up without a refresh.
+// The Explorer lists the folders on screen again when they change on disk
+// (#440, #445), so files an agent writes show up without a refresh.
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DIR = resolve(__dirname, 'fixtures/relist-440');
@@ -81,6 +81,49 @@ test('files added, renamed and deleted on disk show up in the folder on screen a
   await expect(row(page, resolve(DIR, 'added.md'))).toHaveCount(0, SEEN);
   // Still the same folder on screen, the subfolder still open.
   await expect(sub).toHaveAttribute('aria-expanded', 'true');
+});
+
+test('a file added to an open folder shows up within a second', async ({ page }) => {
+  await openSpecWithExplorer(page);
+  await page.locator(`[data-sidebar-panel] [data-folder-path="${SUB}"]`).click();
+  await expect(row(page, resolve(SUB, 'one.md'))).toBeVisible();
+  const listings: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/api/browse?')) listings.push(r.url());
+  });
+  // Nothing changed: nothing is listed again. Each folder is listed first, so
+  // that the listing every ten seconds is not due.
+  for (const dir of [DIR, SUB]) {
+    writeFileSync(resolve(dir, 'first.md'), '# First\n');
+    await expect(row(page, resolve(dir, 'first.md'))).toBeVisible(SEEN);
+  }
+  await page.waitForTimeout(1_000);
+  listings.length = 0;
+  await page.waitForTimeout(2_000);
+  expect(listings).toEqual([]);
+
+  const took: Record<string, number> = {};
+  for (const [i, dir] of [SUB, DIR, SUB, DIR].entries()) {
+    const file = resolve(dir, `soon-${i}.md`);
+    await page.evaluate((title) => {
+      const seen = new Promise<number>((done) => {
+        const look = () =>
+          document.querySelector(`[role="treeitem"][title="${title}"]`)
+            ? done(Date.now())
+            : requestAnimationFrame(look);
+        look();
+      });
+      (window as unknown as { seen: Promise<number> }).seen = seen;
+    }, file);
+    const at = Date.now();
+    writeFileSync(file, '# Soon\n');
+    const seen = await page.evaluate(() => (window as unknown as { seen: Promise<number> }).seen);
+    // The sooner of two in each, so that one hiccup of the machine is not a
+    // failure.
+    took[dir] = Math.min(took[dir] ?? Infinity, seen - at);
+  }
+  expect(took[SUB]).toBeLessThan(1_000);
+  expect(took[DIR]).toBeLessThan(1_000);
 });
 
 test('with no file open, the Explorer still follows its folder', async ({ page }) => {

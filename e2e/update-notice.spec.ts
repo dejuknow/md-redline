@@ -1,9 +1,10 @@
 // e2e/update-notice.spec.ts
 import { test, expect, type Page } from '@playwright/test';
-import { writeFileSync } from 'fs';
+import { readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
+import { addComment } from './helpers/comments';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/test-doc.md');
@@ -72,5 +73,51 @@ test.describe('Update notice', () => {
       timeout: 10_000,
     });
     await expect(page.locator('[data-update-notice]')).toHaveCount(0);
+  });
+
+  test('its Reload asks before dropping edits that are not on disk', async ({ page }) => {
+    // The server comes back as another version, which is what offers Reload.
+    let polls = 0;
+    await page.route('**/api/version', (route) =>
+      route.fulfill({
+        json: ++polls > 1 ? { version: '0.0.2' } : { version: '0.0.1', updateCheckPending: true },
+      }),
+    );
+    await page.route('**/api/file', (route) =>
+      route.request().method() === 'PUT'
+        ? route.fulfill({ status: 500, json: { error: 'No space left on device' } })
+        : route.continue(),
+    );
+    const dialogs: string[] = [];
+    page.on('dialog', (d) => {
+      dialogs.push(d.type());
+      void d.dismiss();
+    });
+    await openFixture(page);
+    await addComment(page, 'valid credentials', 'Unsaved note');
+    await expect(page.locator('[data-save-failed-notice]')).toBeVisible();
+
+    // Keep editing: nothing is lost.
+    const reload = page.getByRole('button', { name: 'Reload', exact: true });
+    const question = page.getByRole('alertdialog', { name: 'Unsaved edits' });
+    await reload.click();
+    await expect(question).toContainText(
+      "Edits to test-doc.md aren't saved to disk yet. Reload anyway and lose them?",
+    );
+    await question.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(question).toHaveCount(0);
+    await expect(page.getByText('Unsaved note').first()).toBeVisible();
+
+    // Reload anyway: the page reloads without the browser asking a second time.
+    await reload.click();
+    const reloaded = page.waitForEvent('load');
+    await question.getByRole('button', { name: 'Reload anyway' }).click();
+    await reloaded;
+    await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(page.locator('[data-save-failed-notice]')).toHaveCount(0);
+    expect(dialogs).toEqual([]);
+    expect(readFileSync(FIXTURE, 'utf-8')).toBe(TEST_DOC_BASELINE);
   });
 });

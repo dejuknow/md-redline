@@ -387,15 +387,12 @@ export const revealField = StateField.define<RevealState>({
     // view still reports (an EditContext can lose compositionend). Only
     // the flag: what follows is the click's own business.
     else if (tr.isUserEvent('select.pointer')) compose = false;
-    // A selection the keyboard moved, or an edit, means the mouse selection
-    // is over even if its release never arrived (see revealGuard).
-    if (
-      drag &&
-      ((tr.isUserEvent('select') && !tr.isUserEvent('select.pointer')) ||
-        tr.isUserEvent('input') ||
-        tr.isUserEvent('delete'))
-    )
-      drag = false;
+    // An edit means the mouse selection is over even if its release never
+    // arrived (see revealGuard, which any key ends it in before it acts). A
+    // selection move that is not the pointer's says nothing: WebKit drags its
+    // own selection along with CodeMirror's when the press also brought the
+    // focus back to the editor, and CodeMirror reports that as a plain move.
+    if (drag && (tr.isUserEvent('input') || tr.isUserEvent('delete'))) drag = false;
     // Quiet entry lasts until the reader moves the selection or edits.
     const byUser = tr.annotation(Transaction.userEvent) !== undefined;
     if (quiet && byUser && (tr.selection || tr.docChanged)) quiet = false;
@@ -605,9 +602,9 @@ function hidesInline(state: EditorState, range: Span): boolean {
  * the reader saw. Some presses never get one (a drag of the selected text,
  * a Ctrl+click that opens the context menu), so a drag, a drop, a cancelled
  * pointer, the context menu, any key, a move with no button held or the
- * window losing focus ends it too, and so does a selection the keyboard
- * moves (revealField). One set of window listeners per view, installed by
- * the first press and removed on every ending and when the view goes.
+ * window losing focus ends it too, and so does an edit (revealField). One
+ * set of window listeners per view, installed by the first press and removed
+ * on every ending and when the view goes.
  *
  * A composition's freeze starts with CodeMirror's compose edits
  * (revealField). Its end is read from CodeMirror too, not from
@@ -739,8 +736,7 @@ class RevealGuard {
   update(u: ViewUpdate) {
     const v = u.state.field(revealField);
     if (u.transactions.some((tr) => tr.annotation(stoppedAtFence))) this.atFence = true;
-    // However the drag ended (a keyboard selection, an edit), its window
-    // listeners go with it.
+    // However the drag ended (an edit), its window listeners go with it.
     if (!v.drag && this.cleanup) {
       this.cleanup();
       this.cleanup = null;

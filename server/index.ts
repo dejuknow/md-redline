@@ -18,8 +18,9 @@ import {
   writePreferences,
 } from './preferences';
 import { atomicWriteFile } from './fs-retry';
-import { claimBootTime, createVersionClock, revOf, VersionConflict } from './file-version';
+import { createVersionClock, revOf, VersionConflict } from './file-version';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
+import { createStampReader, folderStamp, listingStamp } from './folder-stamp';
 import { injectSvgDimensions } from './svg-dimensions';
 import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from './review-sessions';
 import {
@@ -331,6 +332,10 @@ const UNSETTLED_REREAD_MS = 150;
 // How often a watch stream looks for a file it lost (deleted, or its folder
 // removed) to come back.
 const REWATCH_POLL_MS = 1000;
+// The most folders one request asks the stamps of, and how long it waits for
+// them (see /api/browse/stamps).
+const MAX_STAMPED_DIRS = 500;
+const STAMP_WAIT_MS = 300;
 
 export function createAppFull(options: CreateAppOptions = {}) {
   const cwd = options.cwd ? resolve(options.cwd) : process.cwd();
@@ -1623,10 +1628,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
     try {
       const resolved = await resolveAndValidate(dir);
       target = resolved;
-      const stats = await stat(resolved);
+      // Before the entries: a change while they are read moves it on.
+      const stats = await stat(resolved, { bigint: true });
       if (!stats.isDirectory()) {
         return c.json({ error: 'Not a directory' }, 400);
       }
+      const stamp = listingStamp(stats, allowedRoots.length);
 
       const entries = await readdir(resolved, { withFileTypes: true });
 
@@ -1675,6 +1682,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         directories,
         files,
         otherFiles,
+        stamp,
       });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
@@ -1698,6 +1706,29 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (!missing) console.error('GET /api/browse failed:', err);
       return c.json({ error: 'Directory not found or not accessible' }, 404);
     }
+  });
+
+  /**
+   * The stamps of the folders the explorer shows, for it to list again only the
+   * ones that changed (#445). Null for a folder that is gone, refused or
+   * another one by now.
+   */
+  const readStamps = createStampReader(async (dir) => {
+    if ((await resolveAndValidate(dir)) !== dir) return null;
+    const stats = await stat(dir, { bigint: true });
+    return stats.isDirectory() ? folderStamp(stats, allowedRoots.length) : null;
+  }, STAMP_WAIT_MS);
+  app.post('/api/browse/stamps', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { dirs?: unknown } | null;
+    const dirs = body?.dirs;
+    if (
+      !Array.isArray(dirs) ||
+      dirs.length > MAX_STAMPED_DIRS ||
+      !dirs.every((d): d is string => typeof d === 'string')
+    ) {
+      return c.json({ error: 'dirs must be a list of paths' }, 400);
+    }
+    return c.json({ stamps: await readStamps(dirs) });
   });
 
   app.post('/api/pick-file', async (c) => {
@@ -1943,7 +1974,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
           // The next version that fits is news to that tab even when it is
           // the text sent last: it is what takes the notice down.
           servedSince = true;
-          const frame = sseFrame('error', JSON.stringify({ path: resolved, reason: 'too_large' }));
+          const frame = sseFrame(
+            'error',
+            JSON.stringify({ path: resolved, reason: 'too_large', seq, boot: versionClock.boot }),
+          );
           for (const client of clients) {
             client.write(frame).catch(() => {
               clients.delete(client);
@@ -2559,7 +2593,6 @@ export function createAppFull(options: CreateAppOptions = {}) {
     baselines,
     sweepRestoredFollowUps,
     restoreReviewSessions,
-    versionClock,
   };
 }
 
@@ -2620,21 +2653,15 @@ const updateChecker = createUpdateChecker({
 // createApp/createAppFull directly (never through this module-scope call, and
 // never through the isMainModule block that follows), so persistence stays
 // opt-in to a real server process.
-const {
-  app,
-  reviewSessions,
-  baselines,
-  sweepRestoredFollowUps,
-  restoreReviewSessions,
-  versionClock,
-} = createAppFull({
-  staticDir: detectStaticDir(),
-  defaultTrustHome: true,
-  trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
-  testTrashDir: process.env.MD_REDLINE_INTERNAL_TEST_TRASH_DIR || undefined,
-  getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
-  isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
-});
+const { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSessions } =
+  createAppFull({
+    staticDir: detectStaticDir(),
+    defaultTrustHome: true,
+    trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
+    testTrashDir: process.env.MD_REDLINE_INTERNAL_TEST_TRASH_DIR || undefined,
+    getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
+    isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
+  });
 export { app };
 
 const DEFAULT_PORT = resolveApiPort();
@@ -2729,11 +2756,6 @@ if (isMainModule) {
   const gate = holdRequestsUntilOpen(app.fetch);
   findAvailablePort(gate.fetch)
     .then(async (port) => {
-      // Before the gate opens, so every version this process hands out
-      // carries a boot that sorts after any earlier server's, even when the
-      // clock went back since (#400). Not tied to persistSessions: it keeps
-      // open pages working across a restart, and remembers no review.
-      versionClock.startAt(await claimBootTime(resolveHomeDir(), versionClock.startedAt));
       // Only set once persistence is actually wired up below, so cleanup()
       // (which runs on every exit, including a plain process.exit(0) from
       // /api/shutdown; see the 'exit' listener below) has nothing to flush

@@ -94,3 +94,42 @@ test.describe('File watcher - catching up on focus', () => {
     await expect(page.getByText(/externally/i)).not.toBeVisible();
   });
 });
+
+test('a page opened during a server restart follows the new server', async ({ page }) => {
+  // Two reads go out before the page has heard from any server. The one that is
+  // going away answers the first, and the one taking over the second, too late
+  // for the page to tell which of the two came later.
+  let reads = 0;
+  let watches = 0;
+  let secondAsked = () => {};
+  const second = new Promise<void>((r) => (secondAsked = r));
+  // The third answer takes the title away: not before the test has seen it.
+  let titleSeen = () => {};
+  const seen = new Promise<void>((r) => (titleSeen = r));
+  const title = page.getByRole('heading', { name: 'Test Document' });
+  page.on('request', (r) => {
+    if (r.url().includes('/api/watch')) watches++;
+  });
+  await page.route('**/api/file?**', async (route) => {
+    const read = ++reads;
+    if (read === 2) secondAsked();
+    const response = await route.fetch();
+    if (read === 1) {
+      await second;
+      return route.fulfill({ response, json: { ...(await response.json()), boot: 'old' } });
+    }
+    if (read === 2) await title.waitFor();
+    if (read !== 3) return route.fulfill({ response });
+    await seen;
+    const file = await response.json();
+    const content = file.content.replace('# Test Document', '# Read again');
+    await route.fulfill({ response, json: { ...file, content, rev: 'read again' } });
+  });
+  await openFixture(page);
+  titleSeen();
+  // It asked again: the stream opened once more, and read the file.
+  await expect.poll(() => watches).toBe(2);
+  await expect(page.getByRole('heading', { name: 'Read again' })).toBeVisible();
+  writeFileSync(FIXTURE, FIXTURE_ORIGINAL.replace('# Test Document', '# Changed by an agent'));
+  await expect(page.getByRole('heading', { name: 'Changed by an agent' })).toBeVisible();
+});

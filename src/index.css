@@ -1256,6 +1256,11 @@ mark.search-highlight::highlight(pending-selection),
 mark.search-highlight *::highlight(pending-selection) {
   background-color: transparent;
 }
+/* In the editor, a chip taken in whole has the selection's mark around it. */
+mark.selection-highlight::highlight(pending-selection),
+mark.selection-highlight *::highlight(pending-selection) {
+  background-color: transparent;
+}
 /* A chip the selection covers whole gets the fill across its padding too, as
    `.prose mark code` gives a chip inside a mark, and the glyphs no second
    coat on top of it. */
@@ -1842,6 +1847,7 @@ body {
   color: var(--theme-text);
 }
 .raw-source-editor .cm-gutters {
+  z-index: auto;
   background: transparent;
   border: none;
   color: inherit;
@@ -2537,6 +2543,11 @@ body {
 [data-composing] .mdr-live-editor mark.selection-highlight {
   --mark-fill: color-mix(in srgb, var(--theme-comment-underline) 22%, transparent);
   background-color: var(--mark-fill);
+}
+/* (No more specific than the rule that paints it, so a match in it keeps its own
+   fill here too.) */
+:where([data-composing] .mdr-live-editor) ::highlight(pending-selection) {
+  background-color: color-mix(in srgb, var(--theme-comment-underline) 22%, transparent);
 }
 /* The typography plugin gives every img a 2em margin; CodeMirror's zero-width
    widget buffers are imgs, so they inflated each decorated line. In the flow

@@ -35,6 +35,16 @@ export async function pendingSelectionText(page: Page): Promise<string> {
   return (await pendingSelectionTexts(page)).join('');
 }
 
+/**
+ * The text the editor marks while a comment is written on it. It paints a
+ * highlight too, except in WebKit, which gets marks there; a code chip taken in
+ * whole has a mark in either (src/editor/paintedSelection.ts).
+ */
+export async function editorSelectionText(page: Page): Promise<string> {
+  const marks = await page.locator('.cm-content mark.selection-highlight').allTextContents();
+  return [...(await pendingSelectionTexts(page)), ...marks].join('\n');
+}
+
 /** Wait until a selection is painted. */
 export async function expectPendingSelection(page: Page, timeout = 5000): Promise<void> {
   await expect.poll(() => pendingSelectionText(page), { timeout }).not.toBe('');

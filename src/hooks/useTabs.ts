@@ -1,8 +1,10 @@
 import { useState, useCallback, useMemo, useRef } from 'react';
+import type { WatchedNotice } from './useFileWatcher';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import {
   FileSync,
   type DiskVersion,
+  type Mark,
   type Observation,
   type PutResult,
   type ReplacedText,
@@ -399,6 +401,8 @@ export function useTabs(options?: {
   onDiskInstall?: (path: string, version: DiskVersion, prior: string) => void;
   /** The file changed on disk while the reader's edits were off it. */
   onDiskHold?: (path: string, version: Observation) => void;
+  /** Every open file has to be asked for again (see FileSyncHooks.unplaced). */
+  onUnplaced?: () => void;
   /** The reader's text replaced `before` on disk (see FileSyncHooks.wrote). */
   onWrote?: (path: string, before: string | null, after: string) => void;
   /**
@@ -416,6 +420,8 @@ export function useTabs(options?: {
   onDiskInstallRef.current = options?.onDiskInstall;
   const onDiskHoldRef = useRef(options?.onDiskHold);
   onDiskHoldRef.current = options?.onDiskHold;
+  const onUnplacedRef = useRef(options?.onUnplaced);
+  onUnplacedRef.current = options?.onUnplaced;
   const onWroteRef = useRef(options?.onWrote);
   onWroteRef.current = options?.onWrote;
   const onPathResolvedRef = useRef(options?.onPathResolved);
@@ -469,6 +475,7 @@ export function useTabs(options?: {
       saved: (path) => syncHooksRef.current?.saved(path),
       wrote: (path, before, after) => onWroteRef.current?.(path, before, after),
       failed: (path, message) => syncHooksRef.current?.failed(path, message),
+      unplaced: () => onUnplacedRef.current?.(),
     },
   });
   const sync = syncRef.current;
@@ -498,8 +505,9 @@ export function useTabs(options?: {
     async (path: string, signal: AbortSignal) => {
       const read = async () => {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        const asked = sync.mark();
         const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
-        return { res, data: await readJsonResponse<FileResponse>(res) };
+        return { res, data: await readJsonResponse<FileResponse>(res), asked };
       };
       // Only when a write is out, so an ordinary open sends its read at once.
       if (sync.isBusy(path)) await waitForOwnWrites(path);
@@ -630,17 +638,17 @@ export function useTabs(options?: {
   /**
    * A first load's answer starts the file's sync record. One that turned out
    * to be a tab already open (a symlink to it) is only a sighting of the
-   * file for that tab's record.
+   * file for that tab's record. `asked`: see FileSync.mark.
    */
   const loadedVersion = useCallback(
-    (data: FileResponse, kept: boolean) => {
+    (data: FileResponse, kept: boolean, asked: Mark) => {
       const version = versionOf(data);
       if (kept) {
-        if (version) sync.observe(data.path, version);
+        if (version) sync.observe(data.path, version, asked);
         return;
       }
       if (data.mtime != null) updateTab(data.path, { mtime: data.mtime });
-      if (version) sync.load(data.path, version);
+      if (version) sync.load(data.path, version, asked);
     },
     [sync, updateTab],
   );
@@ -673,13 +681,13 @@ export function useTabs(options?: {
 
       // Fetch file content
       try {
-        const { res, data } = await readForLoad(path, controller.signal);
+        const { res, data, asked } = await readForLoad(path, controller.signal);
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
         const kept = applyLoadedResponse(path, data.path, data.content);
-        loadedVersion(data, kept);
+        loadedVersion(data, kept, asked);
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -757,13 +765,13 @@ export function useTabs(options?: {
       abortControllersRef.current.set(path, controller);
 
       try {
-        const { res, data } = await readForLoad(path, controller.signal);
+        const { res, data, asked } = await readForLoad(path, controller.signal);
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
         if (!isCurrentLoadRequest(path, requestId)) return null;
         const kept = applyLoadedResponse(path, data.path, data.content);
-        loadedVersion(data, kept);
+        loadedVersion(data, kept, asked);
         finishLoadRequest(path, requestId);
         return data.path;
       } catch (err) {
@@ -1292,26 +1300,41 @@ export function useTabs(options?: {
   );
 
   /**
+   * The watcher's word that `path` grew too large to read. One passed on the way
+   * by a version that fits is old news.
+   */
+  const noteTooLarge = useCallback(
+    ({ path, asked, ...stamp }: WatchedNotice) => {
+      const key = findTabKey(tabDataRef.current, path);
+      if (key && sync.isNews(key, stamp, asked)) noteUnreadable(path);
+    },
+    [sync, noteUnreadable],
+  );
+
+  /**
    * Reads `path` from disk as a version of the file, or null when the read
    * failed. What to do with it is the store's call (`observeDisk`). A file too
    * large to read is noted on its tab here: a page that was hidden when it grew
-   * got no word of it from the watcher.
+   * got no word of it from the watcher. Not when a version came in meanwhile:
+   * the watcher is on, and would say so if the file had grown after that.
    */
   const readVersion = useCallback(
     async (path: string, signal?: AbortSignal): Promise<DiskVersion | null> => {
       const startedAt = performance.now();
+      const newest = () => sync.headOf(findTabKey(tabDataRef.current, path) ?? path);
+      const atStart = newest();
       const { version, tooLarge } = await readDisk(path, signal);
-      if (tooLarge && !signal?.aborted) noteUnreadable(path, startedAt);
+      if (tooLarge && !signal?.aborted && newest() === atStart) noteUnreadable(path, startedAt);
       return version;
     },
-    [readDisk, noteUnreadable],
+    [sync, readDisk, noteUnreadable],
   );
 
   /** Hands a sighting of the file on disk to the store; see FileSync.observe. */
   const observeDisk = useCallback(
-    (path: string, version: Observation, readStartedAt?: number) => {
+    (path: string, version: Observation, asked: Mark, readStartedAt?: number) => {
       const key = findTabKey(tabDataRef.current, path) ?? path;
-      const result = sync.observe(key, version);
+      const result = sync.observe(key, version, asked);
       // A read that started after a load error, and got the file, means the
       // server reads it again: the error on a tab still showing its document
       // is stale, and its notice has no dismiss. Only such a read: an older
@@ -1357,13 +1380,13 @@ export function useTabs(options?: {
         keepError ? { isLoading: true } : { isLoading: true, error: null, errorKind: null },
       );
       try {
-        const { res, data } = await readForLoad(path, controller.signal);
+        const { res, data, asked } = await readForLoad(path, controller.signal);
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
         if (!isCurrentLoadRequest(path, requestId)) return;
         const kept = applyLoadedResponse(path, data.path, data.content);
-        loadedVersion(data, kept);
+        loadedVersion(data, kept, asked);
         finishLoadRequest(path, requestId);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -1499,6 +1522,7 @@ export function useTabs(options?: {
         instanceId === undefined ? 0 : (reloadGenRef.current.get(instanceId) ?? 0);
       const gen = genOf();
       const startedAt = performance.now();
+      const asked = sync.mark();
       // A read that hangs would leave Retry spinning: give up like a failure.
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), RETRY_READ_TIMEOUT_MS);
@@ -1532,9 +1556,9 @@ export function useTabs(options?: {
         }
         return;
       }
-      observeDisk(key, version, startedAt);
+      observeDisk(key, version, asked, startedAt);
     },
-    [readDisk, observeDisk, updateTab],
+    [sync, readDisk, observeDisk, updateTab],
   );
 
   /** Retry from a failed reload's page notice. */
@@ -1605,7 +1629,7 @@ export function useTabs(options?: {
     getTabSnapshot,
     reloadFile,
     retryReload,
-    noteUnreadable,
+    noteTooLarge,
     takeDisk,
     readVersion,
     observeDisk,

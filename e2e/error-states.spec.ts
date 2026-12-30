@@ -298,16 +298,14 @@ test('a failed comment save with editing off can be dismissed and brought back f
   await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('Unsaved note');
 });
 
-test('a refused save that only a reload gets past offers Reload, which asks before dropping the edits', async ({
+test('a comment refused by a restarted server whose clock went back comes back as a draft that posts', async ({
   page,
 }) => {
   await page.goto(`/?file=${FIXTURE}`);
   await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
     timeout: 10_000,
   });
-  // A refusal from a server process whose boot sorts before the page's (a
-  // restart with the clock set back): the page drops it, and sending again
-  // would be refused the same way.
+  // A refusal from a server process whose start sorts before the page's.
   await page.route('**/api/file', (route) =>
     route.request().method() === 'PUT'
       ? route.fulfill({
@@ -324,38 +322,16 @@ test('a refused save that only a reload gets past offers Reload, which asks befo
         })
       : route.continue(),
   );
-  const dialogs: string[] = [];
-  page.on('dialog', (d) => {
-    dialogs.push(d.type());
-    void d.dismiss();
-  });
   await addComment(page, 'valid credentials', 'Unsaved note');
-  const notice = page.locator('[data-save-failed-notice]');
-  await expect(notice).toContainText(
-    'The file changed on disk and this save was refused. Your edits are kept here until you reload.',
-  );
-  await expect(notice.getByRole('button', { name: 'Retry' })).toHaveCount(0);
-
-  // Keep editing: nothing is lost.
-  const question = page.getByRole('alertdialog', { name: 'Unsaved edits' });
-  await notice.getByRole('button', { name: 'Reload' }).click();
-  await expect(question).toContainText(
-    "Edits to test-doc.md aren't saved to disk yet. Reload anyway and lose them?",
-  );
-  await question.getByRole('button', { name: 'Keep editing' }).click();
-  await expect(question).toHaveCount(0);
-  await expect(notice).toBeVisible();
+  // The page follows that server: it takes its version and the file as read
+  // from it, and offers no choice, since only a comment was unsaved.
+  const post = page.getByRole('button', { name: 'Post draft' });
+  await expect(post).toBeVisible();
   await expect(page.getByText('Unsaved note').first()).toBeVisible();
-
-  // Reload anyway: the page reloads without the browser asking a second time.
-  await notice.getByRole('button', { name: 'Reload' }).click();
-  const reloaded = page.waitForEvent('load');
-  await question.getByRole('button', { name: 'Reload anyway' }).click();
-  await reloaded;
-  await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
-    timeout: 10_000,
-  });
-  await expect(notice).toHaveCount(0);
-  expect(dialogs).toEqual([]);
-  expect(readFileSync(FIXTURE, 'utf-8')).toBe(FIXTURE_ORIGINAL);
+  await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Use the file on disk' })).toHaveCount(0);
+  await expect(page.locator('[data-save-failed-notice]')).toHaveCount(0);
+  await page.unroute('**/api/file');
+  await post.click();
+  await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('Unsaved note');
 });

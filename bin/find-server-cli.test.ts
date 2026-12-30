@@ -4,6 +4,7 @@ import { createServer, type Server } from 'http';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { pathToFileURL } from 'url';
 
 import { createBrowserStub } from './cli-browser-stub.js';
 
@@ -138,6 +139,19 @@ afterEach(async () => {
 });
 
 describe('choosing which running server to act on', () => {
+  it('waits out a lookup that nothing else keeps the process open for', async () => {
+    // What a request to a port that drops the connection at once came to on
+    // Windows: no answer, no error, and only its time limit left to end it.
+    const stub = join(scratchDir(), 'silent-fetch.mjs');
+    writeFileSync(
+      stub,
+      `globalThis.fetch = (_url, { signal }) =>
+        new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));`,
+    );
+    const env = { MD_REDLINE_PORT: '6999', NODE_OPTIONS: `--import "${pathToFileURL(stub).href}"` };
+    expect(await findServer(env)).toBe('none');
+  });
+
   it('picks the port the user named over the one in the port file', async () => {
     // The report: two servers up, the port file naming whichever started last.
     // `MD_REDLINE_PORT=7441 mdr --stop` printed "mdr stopped." while 7441 kept

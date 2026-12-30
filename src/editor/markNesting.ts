@@ -56,7 +56,7 @@ interface Split {
   inner: DecorationSet;
 }
 
-function split(state: EditorState, source: DecorationSet): Split {
+function split(state: EditorState, source: DecorationSet, chipsOnly: boolean): Split {
   const outer: Range<Decoration>[] = [];
   const inner: Range<Decoration>[] = [];
   if (source.size > 0) {
@@ -81,11 +81,11 @@ function split(state: EditorState, source: DecorationSet): Split {
       });
       let at = from;
       for (const block of blocks) {
-        if (block.from > at) outer.push(value.range(at, block.from));
-        nest(state, tree, { unseen, elements }, value, block, outer, inner);
+        if (block.from > at && !chipsOnly) outer.push(value.range(at, block.from));
+        nest(state, tree, { unseen, elements }, value, block, outer, inner, chipsOnly);
         at = block.to;
       }
-      if (to > at) outer.push(value.range(at, to));
+      if (to > at && !chipsOnly) outer.push(value.range(at, to));
     }
   }
   return {
@@ -105,6 +105,7 @@ function nest(
   { from, to }: Span,
   outer: Range<Decoration>[],
   inner: Range<Decoration>[],
+  chipsOnly: boolean,
 ) {
   const touches = (s: Span) => s.from < to && s.to > from;
   const chips: Chip[] = [];
@@ -181,14 +182,16 @@ function nest(
     const b = Math.min(to, chip.text.to);
     const whole = !shownIn(chip.text.from, a) && !shownIn(b, chip.text.to);
     if (whole && !alone(chip)) {
+      if (chipsOnly) outer.push(mark.range(chip.from, chip.to));
       // Around all of the chip, its hidden backticks too, or it splits there.
       start = Math.min(start, chip.from);
       end = Math.max(end, chip.to);
       continue;
     }
     cuts.push(chip);
-    if (b > a) inner.push(mark.range(a, b));
+    if (b > a && !chipsOnly) inner.push(mark.range(a, b));
   }
+  if (chipsOnly) return;
   const around = links.some(alone)
     ? Decoration.mark({ ...mark.spec, class: `${mark.spec.class} ${ON_LINK}` })
     : mark;
@@ -201,10 +204,17 @@ function nest(
   }
 }
 
-/** Draws the marks `source` reads from the state, nested as above. */
-export function nestedMarks(source: (state: EditorState) => DecorationSet): Extension {
+/**
+ * Draws the marks `source` reads from the state, nested as above. With
+ * `chipsOnly`, only those around a whole chip: the rest is painted by a
+ * highlight, which can't reach the chip's padding.
+ */
+export function nestedMarks(
+  source: (state: EditorState) => DecorationSet,
+  { chipsOnly = false } = {},
+): Extension {
   return StateField.define<Split>({
-    create: (state) => split(state, source(state)),
+    create: (state) => split(state, source(state), chipsOnly),
     update(value, tr) {
       const marks = source(tr.state);
       const same =
@@ -213,7 +223,7 @@ export function nestedMarks(source: (state: EditorState) => DecorationSet): Exte
           (!tr.docChanged &&
             syntaxTree(tr.state) === value.stored &&
             tr.state.facet(commentVisibility) === tr.startState.facet(commentVisibility)));
-      return same ? value : split(tr.state, marks);
+      return same ? value : split(tr.state, marks, chipsOnly);
     },
     provide: (f) => [
       EditorView.decorations.from(f, (v) => v.outer),
