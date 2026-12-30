@@ -1004,11 +1004,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
     resolveAndValidate,
     isTrustedPath: isAllowed,
   });
-  registerCommentDraftRoutes(app, { homeDir, resolveAndValidate });
+  registerCommentDraftRoutes(app, { homeDir, resolveAndValidate, isAllowed });
   registerFavoriteFileRoutes(app, { homeDir, resolveAndValidate });
 
   registerFileActionRoutes(app, {
     resolveAndValidate,
+    assertAllowed,
     rawPath: (p) => resolve(cwd, expandHomePath(p, homeDir)),
     withFileLock: withWriteLock,
     lockKey,
@@ -1480,9 +1481,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // at their natural pixel size instead of stretching to fill the
         // container.
         const content = injectSvgDimensions(await readFile(resolved));
+        assertAllowed(resolved);
         return new Response(content, { headers });
       }
       const content = await readFile(resolved);
+      assertAllowed(resolved);
       return new Response(content, { headers });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
@@ -1501,6 +1504,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     try {
       const resolved = await resolveAndValidate(dir);
       const entries = await readdir(resolved, { withFileTypes: true });
+      assertAllowed(resolved);
       const files = entries
         .filter((entry) => entry.isFile() && isMdFile(entry.name))
         .map((entry) => join(resolved, entry.name));
@@ -1573,6 +1577,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         up = dirname(up);
       }
 
+      assertAllowed(resolved);
       return c.json({
         dir: resolved,
         parent: ancestors.at(-1) ?? null,
@@ -2092,45 +2097,46 @@ export function createAppFull(options: CreateAppOptions = {}) {
     // "connected", which has the tab read it. Ends with the stream.
     const waiting = new Set<string>();
     const refusedOnce = new Set<string>();
-    const rewatch = (resolved: string) => {
+    // `named`: the page's own name for a file it was refused, which may be a link's.
+    const rewatch = (resolved: string, named = false) => {
       if (closed || waiting.has(resolved)) return;
       waiting.add(resolved);
+      const later = () => void setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
+      // Neither this file, nor allowed, for now: it may still come back as itself,
+      // so the looking goes on (logged once).
+      const elsewhere = () => {
+        if (!refusedOnce.has(resolved)) noteWatch(resolved, 'rewatch-refused');
+        refusedOnce.add(resolved);
+        later();
+      };
+      let refusedUnder = named ? trustedFolders.accessKey() : null;
       const look = async () => {
         if (closed) return;
-        try {
-          // Not a look at the disk while its folder is not allowed.
-          if (!isAllowed(resolved)) throw new Error(OUTSIDE_TRUSTED);
-          await stat(resolved);
-        } catch {
-          setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
-          return;
-        }
+        const access = trustedFolders.accessKey();
+        // Not a look at the disk while its folder is not allowed. Where a link leads
+        // only the disk can say, so that is asked once for each change to the folders.
+        if (named ? refusedUnder === access : !isAllowed(resolved)) return later();
         // Checked again as a read would be: the path may now lead outside the
         // allowed roots (a folder put back as a symlink), or to another file.
-        let again: string | null = null;
+        let again: string;
         try {
+          await stat(resolved);
           again = await resolveAndValidate(resolved);
-        } catch {
-          again = null;
+        } catch (err) {
+          if (!(err instanceof Error && err.message.startsWith('Access denied'))) return later();
+          refusedUnder = access;
+          return elsewhere();
         }
         if (closed) return;
-        if (again !== resolved) {
-          // Not this file, or not allowed, for now: it may still come back as
-          // itself, so the looking goes on (logged once).
-          if (!refusedOnce.has(resolved)) noteWatch(resolved, 'rewatch-refused');
-          refusedOnce.add(resolved);
-          setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
-          return;
-        }
-        if (!subscribe(resolved)) {
-          setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
-          return;
-        }
+        // Known to the page by a link's name, it is watched once the page has read it:
+        // the tab goes by the file's own name from then on.
+        if (again !== resolved && !named) return elsewhere();
+        if (again === resolved && !subscribe(resolved)) return later();
         waiting.delete(resolved);
         noteWatch(resolved, 'rewatch');
         writer.write(sseFrame('connected', JSON.stringify({ path: resolved }))).catch(() => {});
       };
-      setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
+      later();
     };
     rewatchers.set(writer, rewatch);
 
@@ -2144,7 +2150,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
     for (const path of refusedPaths) {
       writer.write(refusedFrame(path)).catch(() => {});
-      rewatch(path);
+      rewatch(path, true);
     }
 
     const watched = resolvedPaths.filter((p) => !unwatchable.includes(p) && !waiting.has(p));

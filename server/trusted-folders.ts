@@ -1,13 +1,8 @@
 import { createHash } from 'crypto';
-import { realpathSync, unwatchFile, watchFile } from 'fs';
+import { realpathSync } from 'fs';
 import { realpath } from 'fs/promises';
 import { dirname } from 'path';
-import {
-  prefsPath,
-  readPreferencesResult,
-  readPreferencesSyncResult,
-  writePreferences,
-} from './preferences';
+import { readPreferencesResult, readPreferencesSyncResult, writePreferences } from './preferences';
 
 /**
  * The folders md-redline may open files in (#412): the ones it was started with,
@@ -318,13 +313,21 @@ export function createTrustedFolders({
       if (!unreadable && prefs.trustedRoots) settle({ saved: prefs.trustedRoots });
     });
 
-  /** Does so whenever the file changes, a moment later. Looks at it on a timer, which
-   *  works on every system and through the rename that saves it. */
+  /**
+   * Does so every so often. The list itself, not whether the file changed: a change
+   * between the read at the start and the first look would go unseen for good.
+   */
   function follow(everyMs = FOLLOW_MS): () => void {
-    const file = prefsPath(homeDir);
-    const changed = () => void reread();
-    watchFile(file, { interval: everyMs, persistent: false }, changed);
-    return () => unwatchFile(file, changed);
+    let reading = false;
+    const timer = setInterval(() => {
+      if (reading) return;
+      reading = true;
+      void reread()
+        .catch(() => {})
+        .finally(() => (reading = false));
+    }, everyMs);
+    timer.unref();
+    return () => clearInterval(timer);
   }
 
   /** The folders the reader allowed. */

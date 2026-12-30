@@ -680,17 +680,23 @@ describe('/api/comment-drafts', () => {
     const url = '/api/comment-drafts/draft:route-3';
     const draft = storedDraft(externalFile, { id: 'draft:route-3', basedOn: [] });
     const put = await requestJson(app, url, putInit(draft));
-    expect(put.body).toMatchObject({ applied: true, draft: { text: 'hello' } });
+    expect(put.body).toEqual({ applied: true, draft: null, other: false });
     const get = await requestJson(app, q(externalFile));
     expect(get.response.status).toBe(200);
     expect(get.body).toEqual({ drafts: [], skipped: [externalFile] });
-    // Nor by way of a write that comes too late.
+    // Nor by way of a write under the same text's id, or one that comes too late.
+    const same = { ...draft, text: 'a guess', rev: 0 };
+    expect((await requestJson(app, url, putInit(same))).body.draft).toBeNull();
     const newer = { ...draft, commentId: 'c-2', text: 'newer', basedOn: ['c-1'] };
     await requestJson(app, url, putInit(newer));
     const late = await requestJson(app, url, putInit(draft));
     expect(late.body).toEqual({ applied: false, draft: null, other: false });
 
     const stored = () => readFile(join(fakeHome, '.md-redline', 'drafts.json'), 'utf8');
+    expect(await stored()).toContain('newer');
+    // A page that does not say which text it means might delete one it never saw.
+    const blind = await requestJson(app, `${url}/delete`, postInit({ file: externalFile, rev: 9 }));
+    expect(blind.response.status).toBe(403);
     expect(await stored()).toContain('newer');
     const del = await requestJson(
       app,

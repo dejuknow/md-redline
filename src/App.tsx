@@ -601,6 +601,7 @@ export default function App() {
     fileSync,
     retryAccessDenied,
     recheckAccess,
+    noteRefused,
     retryLoad,
   } = useTabs({
     onPathResolved,
@@ -5844,7 +5845,7 @@ export default function App() {
     onConnected: onWatcherConnected,
     onGone: onWatchedGone,
     onTooLarge: noteTooLarge,
-    onRefused: recheckAccess,
+    onRefused: noteRefused,
     keepWhileHidden: agentNotificationsOn,
     // The server leaves a file it refused out of the stream, and a grant
     // reloads that file under the same path, which leaves the set unchanged.

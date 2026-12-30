@@ -1599,18 +1599,30 @@ export function useTabs(options?: {
   );
 
   /**
-   * After a trusted folder was removed (#412): every tab showing a document, or
-   * just the one of `only`, reads its file again, so one in that folder says it lost
-   * access. Texts and edits stay.
+   * After a trusted folder was removed (#412): every tab showing a document reads its
+   * file again, so one in that folder says it lost access. Texts and edits stay.
    */
-  const recheckAccess = useCallback(
-    async (only?: string) => {
-      const loaded = [...tabDataRef.current].filter(
-        ([path, tab]) => tab.lastSaved && (only === undefined || path === only),
-      );
-      await Promise.all(loaded.map(([path]) => rereadTab(path, { noteRefusal: true })));
+  const recheckAccess = useCallback(async () => {
+    const loaded = [...tabDataRef.current].filter(([, tab]) => tab.lastSaved);
+    await Promise.all(loaded.map(([path]) => rereadTab(path, { noteRefusal: true })));
+  }, [rereadTab]);
+
+  /**
+   * The server says the folder of `path` is not a trusted one any more. Taken at its
+   * word: a read could wait on a drive that is asleep. Once it is allowed again the
+   * watch stream says so, and the tab reads the file (`retryAccessDenied`).
+   */
+  const noteRefused = useCallback(
+    (path: string) => {
+      const key = findTabKey(tabDataRef.current, path) ?? path;
+      const tab = tabDataRef.current.get(key);
+      if (!tab?.lastSaved || tab.errorKind === 'access-denied') return;
+      const refusal = readFailure({
+        accessDenied: 'Access denied: path outside allowed directories',
+      });
+      updateTab(key, { ...refusal, errorAt: performance.now() });
     },
-    [rereadTab],
+    [updateTab],
   );
 
   /** Try a tab whose first load failed again, keeping its error up meanwhile. */
@@ -1662,6 +1674,7 @@ export function useTabs(options?: {
     fileSync: sync,
     retryAccessDenied,
     recheckAccess,
+    noteRefused,
     retryLoad,
   };
 }

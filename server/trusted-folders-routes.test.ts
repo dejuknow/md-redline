@@ -2,6 +2,7 @@ import type { execFile } from 'child_process';
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -19,11 +20,32 @@ import type { TrustedFolder } from './trusted-folders';
 
 /** Runs once, when the server next closes a file it read: past its checks, before it acts. */
 const afterRead = vi.hoisted(() => ({ run: null as null | (() => Promise<unknown>) }));
+/** The same, once it next looks at this file or reads it whole. */
+const afterLook = vi.hoisted(() => ({
+  path: '',
+  run: null as null | (() => Promise<unknown>),
+}));
 
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
+  const looked = async (path: unknown) => {
+    const { run } = afterLook;
+    if (!run || path !== afterLook.path) return;
+    afterLook.run = null;
+    await run();
+  };
   return {
     ...actual,
+    lstat: async (...args: Parameters<typeof actual.lstat>) => {
+      const stats = await actual.lstat(...args);
+      await looked(args[0]);
+      return stats;
+    },
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      const text = await actual.readFile(...args);
+      await looked(args[0]);
+      return text;
+    },
     open: async (...args: Parameters<typeof actual.open>) => {
       const fd = await actual.open(...args);
       if (args[1] !== 'r' || !String(args[0]).endsWith('spec.md')) return fd;
@@ -229,6 +251,38 @@ describe('trusted folders in Settings', () => {
     });
   });
 
+  it('gives out no picture and changes no file once the folder is removed meanwhile', async () => {
+    const trash = vi.fn(async () => {});
+    const server = start([docs], { fileActionSeams: { trash } });
+    const picture = join(docs, 'map.png');
+    writeFileSync(picture, 'secret');
+    const names = () => readdirSync(docs).sort();
+    const before = names();
+    /** Asks, with the folder removed after the last look at `path` before the act. */
+    const removedAt = async (path: string, ask: () => Promise<{ status: number }>) => {
+      afterLook.path = path;
+      afterLook.run = () => server.remove(docs);
+      expect((await ask()).status).toBe(403);
+      expect(afterLook.run).toBeNull();
+      await server.post('/api/pick-folder');
+    };
+    const act = (action: string, body = {}) => server.post(`/api/files/${action}`, body);
+    const asset = `/api/asset?path=${encodeURIComponent(picture)}`;
+    await removedAt(picture, async () => server.app.request(`http://localhost${asset}`));
+    // The first look is at the file as named, the next one under the lock.
+    const underLock = (ask: () => Promise<{ status: number }>) =>
+      removedAt(file, () => {
+        const { run } = afterLook;
+        afterLook.run = async () => void (afterLook.run = run);
+        return ask();
+      });
+    await underLock(() => act('trash', { path: file }));
+    await underLock(() => act('duplicate', { path: file }));
+    await underLock(() => act('rename', { path: file, name: 'plan' }));
+    expect(trash).not.toHaveBeenCalled();
+    expect(names()).toEqual(before);
+  });
+
   it('keeps the words typed on a file whose folder was removed until it is allowed', async () => {
     const server = start([docs]);
     await server.remove(docs);
@@ -254,6 +308,10 @@ describe('trusted folders in Settings', () => {
     expect(await drafts()).toEqual({ drafts: [], skipped: [file] });
     await server.post('/api/pick-folder');
     expect(await drafts()).toEqual({ drafts: [draft], skipped: [] });
+    // Nor when it is removed while they are read.
+    afterLook.path = join(home, '.md-redline', 'drafts.json');
+    afterLook.run = () => server.remove(docs);
+    expect(await drafts()).toEqual({ drafts: [], skipped: [file] });
   });
 
   it('tells a page that opens its stream meanwhile, and follows the file once allowed', async () => {
@@ -267,6 +325,28 @@ describe('trusted folders in Settings', () => {
     await server.post('/api/pick-folder');
     await waitFor(() => frames.length === 2);
     expect(frames[1]).toEqual({ event: 'connected', path: file });
+  }, 20_000);
+
+  it('tells a page that has the file by the name of a link once its real folder is allowed', async () => {
+    const link = join(base, 'link');
+    symlinkSync(docs, link);
+    const named = join(link, 'spec.md');
+    const server = start([]);
+    const res = await server.app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(named)}`,
+    );
+    const { frames, waitFor } = follow(res);
+    await waitFor(() => frames.length === 1);
+    expect(frames).toEqual([{ event: 'error', path: named, reason: 'access_denied' }]);
+    // Another folder does not help, and is no reason to say so.
+    picked = cwd;
+    await server.post('/api/pick-folder');
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(frames).toHaveLength(1);
+    picked = docs;
+    await server.post('/api/pick-folder');
+    await waitFor(() => frames.length === 2);
+    expect(frames[1]).toEqual({ event: 'connected', path: named });
   }, 20_000);
 
   it('stops following a file in a removed folder, and follows it again once allowed', async () => {

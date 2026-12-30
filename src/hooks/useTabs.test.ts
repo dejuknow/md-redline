@@ -1919,14 +1919,22 @@ describe('useTabs: saves and the file on disk', () => {
     expect(other.rawMarkdown).toBe('# B by the agent\n');
   });
 
-  it('recheckAccess asks about one file when it is told which', async () => {
-    const { refused } = stubDisk('');
+  it('noteRefused marks one file without reading it, until it is allowed again', async () => {
+    const { disk } = stubDisk('');
     const { result } = await openBoth();
-    refused.add(A);
-    refused.add(B);
-    await act(() => result.current.recheckAccess(B));
+    const asked = vi.mocked(fetch).mock.calls.length;
+    act(() => result.current.noteRefused(B));
     expect(result.current.getTabSnapshot(A)!.errorKind).toBeNull();
-    expect(result.current.getTabSnapshot(B)!.errorKind).toBe('access-denied');
+    const lost = result.current.getTabSnapshot(B)!;
+    expect(lost).toMatchObject({ errorKind: 'access-denied', rawMarkdown: '# B\n' });
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(asked);
+
+    disk.set(B, { content: '# B by the agent\n', mtime: 2100 });
+    await act(() => result.current.retryAccessDenied(B));
+    expect(result.current.getTabSnapshot(B)!).toMatchObject({
+      errorKind: null,
+      rawMarkdown: '# B by the agent\n',
+    });
   });
 
   it('recheckAccess says nothing about a file it could not read for another reason', async () => {

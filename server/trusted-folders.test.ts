@@ -261,6 +261,19 @@ describe('the trusted folders', () => {
     }
   });
 
+  it('follows a change made before it first looked', async () => {
+    const docs = folder('docs');
+    save([docs]);
+    const folders = open();
+    save([]);
+    const stop = folders.follow(20);
+    try {
+      await vi.waitFor(() => expect(folders.isAllowed(docs)).toBe(false), { timeout: 5000 });
+    } finally {
+      stop();
+    }
+  });
+
   it('changes nothing when a removal can not be saved', async () => {
     const docs = folder('docs');
     save([docs]);
