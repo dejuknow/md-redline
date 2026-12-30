@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { realpath, rename, symlink } from 'fs/promises';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createTrustedFolders,
@@ -122,10 +122,11 @@ describe('the trusted folders', () => {
   });
 
   it('looks up no saved folder to start or to allow', () => {
-    save([folder('docs'), '/Volumes/gone']);
+    const gone = resolve('/Volumes/gone');
+    save([folder('docs'), gone]);
     const realpathImpl = vi.fn(() => new Promise<string>(() => {}));
     const folders = open({ realpathImpl });
-    expect(folders.isAllowed('/Volumes/gone/a.md')).toBe(true);
+    expect(folders.isAllowed(join(gone, 'a.md'))).toBe(true);
     expect(realpathImpl).not.toHaveBeenCalled();
   });
 
@@ -145,7 +146,7 @@ describe('the trusted folders', () => {
 
   it('answers in time when a drive does not, and asks it once', async () => {
     const docs = folder('docs');
-    const hung = ['/net/a', '/net/b', '/net/c'];
+    const hung = ['/net/a', '/net/b', '/net/c'].map((path) => resolve(path));
     save([...hung, docs]);
     const asked: string[] = [];
     const folders = open({
@@ -166,7 +167,7 @@ describe('the trusted folders', () => {
         'unknown',
       ]);
     }
-    expect(asked.filter((path) => hung.includes(path))).toEqual(['/net/a', '/net/b']);
+    expect(asked.filter((path) => hung.includes(path))).toEqual(hung.slice(0, 2));
   });
 
   it('looks at all of many folders', async () => {
