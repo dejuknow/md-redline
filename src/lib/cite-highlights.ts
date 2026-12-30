@@ -1,5 +1,6 @@
 import { stripInlineFormatting } from './comment-parser';
 import { highlightRegistry as registry } from './highlight-registry';
+import { revealSideways } from './smooth-scroll';
 
 const HIGHLIGHT_NAME = 'focus-cite';
 
@@ -57,7 +58,9 @@ export function paintCites(root: HTMLElement, needles: readonly string[]) {
       if (!r) return;
       const start = r.startContainer;
       const el = start instanceof Element ? start : start.parentElement;
-      el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (!el) return;
+      revealSideways(el, root.closest('.overflow-y-auto'));
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     },
     clear() {
       reg?.highlights.delete(HIGHLIGHT_NAME);

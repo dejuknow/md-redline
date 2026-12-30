@@ -17,6 +17,7 @@ import {
   type Observation,
   type ReplacedText,
 } from './lib/fileSync';
+import { useAfterGlide } from './hooks/useAfterGlide';
 import { useEditMode } from './hooks/useEditMode';
 import { useHandoff } from './hooks/useHandoff';
 import { useSelection } from './hooks/useSelection';
@@ -1873,6 +1874,15 @@ export default function App() {
       setViewMode(mode);
     },
     [editMode, viewMode, flushEditorSave, setViewMode],
+  );
+  const changeViewModeRef = useRef(changeViewMode);
+  changeViewModeRef.current = changeViewMode;
+  // The reader's own switch, which can come while a jump still scrolls the
+  // view it is about to replace.
+  const afterGlide = useAfterGlide(containerRef);
+  const switchView = useCallback(
+    (mode: ViewMode) => afterGlide(() => changeViewModeRef.current(mode)),
+    [afterGlide],
   );
   const setEditMode = useCallback(
     (on: boolean) => {
@@ -7633,7 +7643,7 @@ export default function App() {
         id: 'view-rendered',
         label: 'Switch to rendered view',
         section: 'View',
-        onExecute: () => changeViewMode('rendered'),
+        onExecute: () => switchView('rendered'),
       },
       {
         id: 'doc-width-narrow',
@@ -7692,7 +7702,7 @@ export default function App() {
         id: 'view-raw',
         label: 'Switch to raw markdown',
         section: 'View',
-        onExecute: () => changeViewMode('raw'),
+        onExecute: () => switchView('raw'),
       },
       {
         id: 'toggle-explorer',
@@ -7746,7 +7756,7 @@ export default function App() {
     });
     return cmds;
   }, [
-    changeViewMode,
+    switchView,
     updateDocWidth,
     updateProseSize,
     updateKeepLineBreaks,
@@ -8710,16 +8720,18 @@ export default function App() {
                   onLiveEditToggle={editAvailable ? toggleEditMode : undefined}
                   editSaveState={saveFailures.length > 0 ? 'failed' : saveIndicator}
                   onShowSaveFailure={() => setDismissedSaveFailures(new Set())}
-                  onViewModeChange={(mode) => {
-                    changeViewMode(mode);
-                    // Not while editing: the source editor draws no diff.
-                    if (mode === 'raw' && !editMode) {
-                      if (diffChunkCount > 0) {
-                        setDiffEnabled(true);
-                        setDiffPending(false);
+                  onViewModeChange={(mode) =>
+                    afterGlide(() => {
+                      changeViewModeRef.current(mode);
+                      // Not while editing: the source editor draws no diff.
+                      if (mode === 'raw' && !editMode) {
+                        if (diffChunkCount > 0) {
+                          setDiffEnabled(true);
+                          setDiffPending(false);
+                        }
                       }
-                    }
-                  }}
+                    })
+                  }
                   hasDiffSnapshot={currentSnapshot != null}
                   // What is drawn: raw editing keeps the diff on but draws
                   // none, so the item reads as off there. The pending dot

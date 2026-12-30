@@ -3699,8 +3699,14 @@ The document's scroller used to be smooth by rule, so in edit mode the page also
 trailed after the caret, and CodeMirror read back a scroll that had not arrived;
 the e2e suite never saw it, since React's dev-mode double mount left the scroller
 on `auto` (#398). WebKit also keeps the glide of a scroller removed mid-way
-running for good, syncing with the page on every frame (#432), and ending the
-glide as it is removed does not help.
+running for good, syncing with the page on every frame (#432). Ending the glide
+as it is removed, or one frame before, does not help; two frames before does. So
+nothing inside the document glides sideways (`revealSideways`: a wide table or a
+code block is drawn anew with the document), and a view switch in WebKit while
+the document is still moving stops it and waits two frames (`useAfterGlide`).
+To see one: `/usr/bin/sample <pid of WebKit's UI process> 1` on an idle page
+shows `displayLinkFired` or `didRefreshDisplay` frames. A blinking caret shows a
+few as well.
 
 Reloading a `?review=` URL reopens the session's files instead of the saved tab
 session, so the active document is kept too (`src/lib/active-tab.ts`):
