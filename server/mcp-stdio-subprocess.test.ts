@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { execFileSync, spawn } from 'child_process';
-import { createServer, type AddressInfo } from 'net';
+import { connect, createServer, type AddressInfo } from 'net';
 import {
   chmodSync,
   existsSync,
@@ -29,7 +29,7 @@ const DIST_MCP = join(__dirname, '..', 'dist', 'mcp-stdio.js');
 // server, and the one it starts can be found and stopped afterwards (#499).
 // The no-op browser stub keeps a review from opening a real browser or the mdr
 // desktop app (which the CLI skips whenever a browser override is set).
-let sandbox: { dir: string; env: NodeJS.ProcessEnv } | null = null;
+let sandbox: { dir: string; port: number; env: NodeJS.ProcessEnv } | null = null;
 
 async function openSandbox(): Promise<void> {
   const port = await new Promise<number>((resolve, reject) => {
@@ -43,6 +43,7 @@ async function openSandbox(): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'mdr-mcp-'));
   sandbox = {
     dir,
+    port,
     env: {
       ...process.env,
       NODE_ENV: 'test',
@@ -59,13 +60,25 @@ async function openSandbox(): Promise<void> {
   };
 }
 
-function closeSandbox(): void {
+async function closeSandbox(): Promise<void> {
   if (!sandbox) return;
-  const { dir, env } = sandbox;
+  const { dir, env, port } = sandbox;
   sandbox = null;
-  // The port is named, so this stops the server on it or none.
-  execFileSync('node', [BIN, '--stop'], { env, stdio: 'ignore' });
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  const answers = () =>
+    new Promise<boolean>((resolve) => {
+      const socket = connect(port, '127.0.0.1');
+      socket.once('connect', () => (socket.destroy(), resolve(true)));
+      socket.once('error', () => resolve(false));
+    });
+  try {
+    // The port is named, so this stops the server on it or none. `--stop` says
+    // nothing about a server it could not stop, so ask the port.
+    execFileSync('node', [BIN, '--stop'], { env, stdio: 'ignore' });
+    const stopped = await until(async () => ((await answers()) ? null : true), 10_000);
+    expect(stopped, `an mdr server is still running on port ${port}`).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 }
 
 function mcpEnv(): NodeJS.ProcessEnv {

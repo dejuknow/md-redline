@@ -214,6 +214,19 @@ export interface ExplorerFileActions {
   trash?: (path: string) => void;
 }
 
+type FileActionFailure = Extract<FileActionResult, { ok: false }>;
+
+/**
+ * What the reader is told when the name field that asked is no longer there to
+ * show its error (#454). A lost answer leaves open whether the file was made.
+ */
+function unseenFailure(kind: NameField['kind'], name: string, failure: FileActionFailure): string {
+  const what = failure.uncertain
+    ? `${name} may not have been ${kind}d.`
+    : `Couldn't ${kind} ${name}.`;
+  return `${what} ${failure.error}`;
+}
+
 type NameField = { kind: 'create'; dir: string; name: string } | { kind: 'rename'; path: string };
 
 const FILE_ICON_PATH =
@@ -226,6 +239,7 @@ function NameFieldRow({
   currentName,
   pad = 12,
   onCommit,
+  onUnseenFailure,
   onCancel,
 }: {
   initial: string;
@@ -234,6 +248,8 @@ function NameFieldRow({
   mode: 'create' | 'rename';
   currentName?: string;
   onCommit: (name: string) => Promise<FileActionResult>;
+  /** The request failed once this row had gone, with nowhere left to say so. */
+  onUnseenFailure: (failure: FileActionFailure, name: string) => void;
   onCancel: () => void;
 }) {
   const [value, setValue] = useState(initial);
@@ -270,9 +286,14 @@ function NameFieldRow({
       settledRef.current = true;
       return;
     }
+    const input = inputRef.current;
+    if (!input) {
+      onUnseenFailure(result, normalizeNewName(name) ?? name);
+      return;
+    }
     setPending(false);
     setError(result.error);
-    inputRef.current?.focus();
+    input.focus();
   };
 
   return (
@@ -488,8 +509,6 @@ export function FileExplorer({
   }, [loading]);
 
   const [field, setField] = useState<NameField | null>(null);
-  const fieldRef = useRef(field);
-  fieldRef.current = field;
   const [dupFlashPath, setDupFlashPath] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   // The tree is one Tab stop: the row last focused or clicked, else the
@@ -2023,7 +2042,8 @@ export function FileExplorer({
               mode="create"
               initial={field.name}
               pad={rowPad(0, data.directories.length > 0)}
-              onCommit={(name) => commitField(fileActions.create(field.dir, name), 'create', name)}
+              onCommit={(name) => commitField(fileActions.create(field.dir, name))}
+              onUnseenFailure={(f, name) => fileActions.failed(unseenFailure('create', name, f))}
               onCancel={() => {
                 setField(null);
                 newFileButtonRef.current?.focus();
@@ -2164,25 +2184,17 @@ export function FileExplorer({
     pendingFocusRef.current = null;
   }
 
-  /**
-   * Runs an action; on success closes the field and re-lists the folder on
-   * screen. A failure shows in the field, or in a message when the field went
-   * meanwhile: its folder was closed, or the panel hidden (#454).
-   */
+  /** Runs an action; on success closes the field and re-lists the folder on screen. */
   async function commitField(
     request: Promise<FileActionResult>,
-    kind: NameField['kind'],
-    name: string,
+    focusResult = false,
   ): Promise<FileActionResult> {
     const openedWith = field;
     const result = await request;
-    if (!result.ok && (!mountedRef.current || fieldRef.current !== openedWith)) {
-      fileActions?.failed(`Couldn't ${kind} ${normalizeNewName(name) ?? name}. ${result.error}`);
-    }
     if (result.ok) {
       // Only the field this commit came from; a newer one stays open.
       setField((f) => (f === openedWith ? null : f));
-      if (kind === 'rename') {
+      if (focusResult) {
         pendingFocusRef.current = {
           path: result.path,
           afterGen: genOf(dataRef.current),
@@ -2334,7 +2346,8 @@ export function FileExplorer({
             mode="create"
             initial={field.name}
             pad={rowPad(depth, true)}
-            onCommit={(name) => commitField(fileActions.create(dir, name), 'create', name)}
+            onCommit={(name) => commitField(fileActions.create(dir, name))}
+            onUnseenFailure={(f, name) => fileActions.failed(unseenFailure('create', name, f))}
             onCancel={() => {
               setField(null);
               folderRow(dir)?.focus();
@@ -2407,7 +2420,8 @@ export function FileExplorer({
           initial={file.name}
           currentName={file.name}
           pad={rowPad(depth, gutter)}
-          onCommit={(name) => commitField(fileActions.rename(file.path, name), 'rename', file.name)}
+          onCommit={(name) => commitField(fileActions.rename(file.path, name), true)}
+          onUnseenFailure={(f) => fileActions.failed(unseenFailure('rename', file.name, f))}
           onCancel={() => {
             setField(null);
             pendingFocusRef.current = {

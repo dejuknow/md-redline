@@ -969,6 +969,23 @@ describe('FileExplorer: file actions', () => {
     expect((screen.getByLabelText('File name') as HTMLInputElement).readOnly).toBe(false);
   });
 
+  it('leaves the error to the field when New file is pressed again meanwhile', async () => {
+    let resolve!: (v: unknown) => void;
+    const fa = actions({ create: vi.fn().mockReturnValue(new Promise((r) => (resolve = r))) });
+    setup({ fileActions: fa as never });
+    await screen.findByText('a.md');
+    fireEvent.click(screen.getByLabelText('New file'));
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'x.md' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.click(screen.getByLabelText('New file'));
+    resolve({ ok: false, error: 'A file named x.md already exists.' });
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'A file named x.md already exists.',
+    );
+    expect(fa.failed).not.toHaveBeenCalled();
+  });
+
   it('says a rename failed when the panel was hidden meanwhile (#454)', async () => {
     let resolve!: (v: unknown) => void;
     const fa = actions({ rename: vi.fn().mockReturnValue(new Promise((r) => (resolve = r))) });
@@ -2587,6 +2604,27 @@ describe('FileExplorer: folders expanded in place', () => {
         ),
       );
       expect(actions.failed).toHaveBeenCalledTimes(1);
+    });
+
+    it('says so when the listing itself went meanwhile, and leaves a lost answer open (#454)', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const request = deferred();
+      const actions = { ...fileActions(), create: vi.fn().mockReturnValue(request.promise) };
+      const { update } = setup({ fileActions: actions });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      const input = await field();
+      fireEvent.change(input, { target: { value: 'x' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      // The app points the panel at a folder that can't be listed.
+      update({ initialDir: '/gone', placement: 9 });
+      await waitFor(() => expect(screen.queryByLabelText('File name')).toBeNull());
+      request.resolve({ ok: false, uncertain: true, error: 'Could not reach md-redline.' });
+      await waitFor(() =>
+        expect(actions.failed).toHaveBeenCalledWith(
+          'x.md may not have been created. Could not reach md-redline.',
+        ),
+      );
     });
 
     it('closing the folder backs out of the field without creating a file', async () => {
