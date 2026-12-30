@@ -410,13 +410,13 @@ export function useTabs(options?: {
    * had nothing of the reader's off disk. Runs synchronously. Without it the
    * text goes into the tab as is.
    */
-  onDiskInstall?: (path: string, version: DiskVersion, prior: string, base: string) => void;
+  onDiskInstall?: (path: string, version: DiskVersion, prior: string, base?: string) => void;
   /** The file changed on disk while the reader's edits were off it. */
   onDiskHold?: (path: string, version: Observation) => void;
   /** Every open file has to be asked for again (see FileSyncHooks.unplaced). */
   onUnplaced?: () => void;
   /** The reader's text is about to be sent (see FileSyncHooks.sending). */
-  onSending?: (path: string, before: string, after: string) => void;
+  onSending?: (path: string, before: string, after: string) => (() => void) | undefined;
   /** The reader's text replaced `before` on disk (see FileSyncHooks.wrote). */
   onWrote?: (path: string, before: string | null, after: string) => void;
   /**

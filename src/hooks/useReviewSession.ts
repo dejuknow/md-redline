@@ -62,6 +62,8 @@ export interface ReviewSession {
   lastDeck?: { sentAt: string; decided: number; skipped: number };
   /** Comments are listed as sent that wait for the agent to come back for them. */
   hasQueuedBatch?: boolean;
+  /** Those of them it is to look at again although it finished them. */
+  queuedRevisitIds?: string[];
   /** What the agent was last told of the reader's edits, by file. */
   toldEdits?: Record<string, ToldEdit>;
 }
@@ -87,6 +89,7 @@ function sessionsEqual(a: ReviewSession[], b: ReviewSession[]): boolean {
       x.agentPosted?.replies !== y.agentPosted?.replies ||
       x.agentPosted?.at !== y.agentPosted?.at ||
       x.hasQueuedBatch !== y.hasQueuedBatch ||
+      JSON.stringify(x.queuedRevisitIds) !== JSON.stringify(y.queuedRevisitIds) ||
       x.agentRounds !== y.agentRounds ||
       x.lastAgentActivityAt !== y.lastAgentActivityAt ||
       x.author !== y.author ||

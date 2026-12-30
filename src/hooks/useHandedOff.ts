@@ -12,6 +12,7 @@ import {
   parseRecord,
   recordEditTold,
   recordGiven,
+  recordNotSent,
   recordOpenedAgain,
   recordReopened,
   recordReworded,
@@ -62,12 +63,14 @@ export interface HandedOff {
   records: Records;
   /** The same for one file as of now, for callers outside a render. */
   read: (path: string) => HandedOffRecord | undefined;
+  /** Straight from storage: another window's change can be there before word of it is here. */
+  readStored: (path: string) => HandedOffRecord | undefined;
   /** Comments, and any edits on record, reached an agent. */
   give: (given: readonly Given[]) => void;
   /** Reviews told their agents of the reader's edits, newest first. */
   tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) => void;
-  /** A save of the reader's is about to go out, over `before`. */
-  noteSending: (path: string, before: string, after: string) => void;
+  /** A save of the reader's is about to go out, over `before`. Call the answer if it did not land. */
+  noteSending: (path: string, before: string, after: string) => () => void;
   /** A save of the reader's landed: `before` is the text it replaced, null for a file that was gone. */
   noteWrite: (path: string, before: string | null, after: string) => void;
   /** The reader reopened a resolved comment. */
@@ -131,6 +134,8 @@ export function useHandedOff(): HandedOff {
     };
     return {
       read: (path: string) => latestRef.current.get(path),
+      readStored: (path: string) =>
+        ((unstoredRef.current ? null : load()) ?? latestRef.current).get(path),
       give: (given: readonly Given[]) => {
         const at = Date.now();
         update((map) => {
@@ -142,10 +147,25 @@ export function useHandedOff(): HandedOff {
         update((map) =>
           told.reduce((any, t) => change(map, t.path, (r) => recordEditTold(r, t)) || any, false),
         ),
-      noteSending: (path: string, before: string, after: string) =>
-        update((map) => change(map, path, (r) => recordSending(r, before, after))),
+      noteSending: (path: string, before: string, after: string) => {
+        let was: HandedOffRecord | undefined;
+        let noted: HandedOffRecord | undefined;
+        update((map) =>
+          change(map, path, (r) => {
+            was = r;
+            return (noted = recordSending(r, before, after));
+          }),
+        );
+        return () => update((map) => change(map, path, (r) => recordNotSent(r, was, noted)));
+      },
       noteWrite: (path: string, before: string | null, after: string) =>
-        update((map) => change(map, path, (r) => recordWrite(r, before, after))),
+        update((map) =>
+          change(map, path, (r) => {
+            // Again, for one taken back whose text turned out to be on disk.
+            const sent = before === null ? r : recordSending(r, before, after);
+            return recordWrite(sent, before, after);
+          }),
+        ),
       noteReopened: (path: string, comment: MdComment) =>
         update((map) => change(map, path, (r) => recordReopened(r, comment, Date.now()))),
       noteReworded: (path: string, comment: MdComment) =>

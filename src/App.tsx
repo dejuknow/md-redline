@@ -176,6 +176,7 @@ import { canHandOff, givenMarks } from './lib/handed-off';
 import {
   keepUnheardWords,
   keptWordsMessage,
+  readersWords,
   waitsInReview,
   type KeptWords,
 } from './lib/unheard-words';
@@ -482,7 +483,7 @@ export default function App() {
   // reader's edits (see FileSync). Set further down, once the state they use
   // exists; useTabs calls them only after a load.
   const diskInstallRef = useRef<
-    ((path: string, version: DiskVersion, prior: string, base: string) => void) | null
+    ((path: string, version: DiskVersion, prior: string, base?: string) => void) | null
   >(null);
   const diskHoldRef = useRef<((path: string, version: Observation) => void) | null>(null);
   // Bumped to open the watch stream again, which reads every open file and
@@ -5361,7 +5362,7 @@ export default function App() {
    * The comments a newer version of `path` finished before the reader sent what
    * they changed on them, open again on it (#531).
    */
-  const readHandedOff = handedOff.read;
+  const readHandedOff = handedOff.readStored;
   const reviewSessionsRef = useRef(reviewSessions);
   reviewSessionsRef.current = reviewSessions;
   const keepUnheard = useCallback(
@@ -5384,7 +5385,7 @@ export default function App() {
    * takes the text at once.
    */
   const installFromDisk = useCallback(
-    (path: string, version: DiskVersion, prior: string, base: string) => {
+    (path: string, version: DiskVersion, prior: string, base?: string) => {
       const { content, mtime } = version;
       const snapshot = getTabSnapshot(path);
       if (!snapshot) return;
@@ -5417,9 +5418,10 @@ export default function App() {
       /** What the toast says of the rest. */
       let counted = '';
       try {
-        // Putting unsaved comment work back sees to these itself.
-        if (!yieldBaseRef.current.has(path)) {
-          kept = keepUnheard(path, { base, mine: prior, disk: content });
+        // What was saved: unsaved words go with the rest the reader chose to drop.
+        // Without it, what puts their comment work back sees to these.
+        if (base !== undefined) {
+          kept = keepUnheard(path, { base, mine: base, disk: content });
         }
         const { comments: oldComments, cleanMarkdown: oldClean } = parseComments(priorContent);
         const { comments: newComments, cleanMarkdown: newClean } = parseComments(content);
@@ -5474,7 +5476,9 @@ export default function App() {
         priorLoaded,
         arrivingReplyIds,
       });
-      kept &&= keepUnheard(path, { base, mine: prior, disk: arrived });
+      if (kept && base !== undefined) {
+        kept = keepUnheard(path, { base, mine: base, disk: arrived });
+      }
       const nextContent = kept?.text ?? arrived;
       const opened = kept?.opened.length ?? 0;
       const name = isActiveTab ? '' : `${path.split(/[\\/]/).pop()}: `;
@@ -5573,7 +5577,8 @@ export default function App() {
     if (kept.lost.length === 0) return;
     const { comments: there } = parseComments(kept.text);
     for (const c of kept.lost) {
-      keepUnsavedCardText(path, { mode: 'comment-edit', commentId: c.id }, c.text, '', there);
+      const target = { mode: 'comment-edit', commentId: c.id } as const;
+      keepUnsavedCardText(path, target, readersWords(c), '', there);
     }
   }
   const putCommentWorkBackRef = useRef<
@@ -5680,7 +5685,8 @@ export default function App() {
         liveEditorRef.current?.syncText(carried.text);
       }
       updateTab(path, { rawMarkdown: carried.text });
-      saveFileAt(path, carried.text);
+      // As for those a plain install opened again: not between two writes of the agent's.
+      saveFileAt(path, carried.text, opened > 0 ? { delay: BACKFILL_WRITE_DELAY_MS } : undefined);
     }
     if (carried.stranded.length > 0) {
       const { comments: there } = parseComments(carried.text);

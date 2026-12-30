@@ -105,6 +105,77 @@ describe('a comment changed since an agent was given it', () => {
     }
   });
 
+  it('adds no line break to a text that ends without one, where it can', () => {
+    /** The text without comments, once the commented paragraph above `tail` was cut. */
+    const cut = (tail: string) => {
+      const sent = commented(`The beta opens in week one.\n\n${tail}`, 'week one', 'a');
+      const reworded = editComment(sent, 'a', 'week two');
+      const { text } = keep(reworded, tail, given(sent))!;
+      expect(text.startsWith(tail), tail).toBe(true);
+      return parseComments(text).cleanMarkdown;
+    };
+    expect(cut('Invites go out.')).toBe('Invites go out.');
+    // A marker on these lines would change what they are.
+    for (const tail of ['```\nx\n```', '| 1 |', '[a]: https://example.com', '***', '    x']) {
+      expect(cut(tail), tail).toBe(`${tail}\n`);
+    }
+  });
+
+  it('leaves out the replies the reader deleted since', () => {
+    const replied = addReply(SENT, 'a', 'Or week two?', READER);
+    const reply = parseComments(replied).comments[0].replies![0];
+    const texts = (kept: ReturnType<typeof keep>) =>
+      inFile(kept!.text, 'a')?.replies?.map((r) => r.text);
+    // Given to the agent, whose copy has it still, or deleted here and not saved yet.
+    expect(texts(keep(mine, resolveComment(replied, 'a'), given(replied)))).toBeUndefined();
+    const old = { base: editComment(replied, 'a', 'week two') };
+    expect(texts(keep(mine, resolveComment(old.base, 'a'), given(SENT), old))).toBeUndefined();
+    // One this page never had came from somewhere else.
+    const news = resolveComment(transform(SENT, 'a', { ...reply, id: 'other' }), 'a');
+    expect(texts(keep(mine, news, given(SENT)))).toEqual(['Or week two?']);
+  });
+
+  it('goes above code that runs on to the end of the file', () => {
+    const cases: [string, string][] = [
+      ['```\nsample\n', '```'],
+      ['Text\n\n~~~js\nsample', '~~~js'],
+      ['<!-- a note\nleft open', '<!-- a note'],
+    ];
+    for (const [tail, opener] of cases) {
+      const sent = commented(`The beta opens in week one.\n\n${tail}`, 'week one', 'a');
+      const { text } = keep(editComment(sent, 'a', 'week two'), tail, given(sent))!;
+      expect(parseComments(text).cleanMarkdown, tail).toBe(tail);
+      expect(text.indexOf('@comment'), tail).toBeLessThan(text.indexOf(opener));
+      expect(inFile(text, 'a')?.text, tail).toBe('week two');
+    }
+  });
+
+  it('is told apart from one another window has reworded since', () => {
+    // This window missed `later`, which the agent finished: nothing old over it.
+    const later = editComment(mine, 'a', 'week three');
+    const record = recordSending(given(SENT), mine, later);
+    for (const disk of [resolveComment(later, 'a'), removeComment(later, 'a')]) {
+      expect(keep(mine, disk, record)).toBeNull();
+      expect(ids(keep(later, disk, record))).toEqual(['a']);
+    }
+  });
+
+  it('opens again when the agent answered first and finished it after', () => {
+    const replied = addReply(SENT, 'a', 'Or week two?', READER);
+    const [own] = parseComments(replied).comments[0].replies!;
+    const answered = replied.replace(/"replies":\[(.*?)\]/, (_, r: string) => {
+      const time = { timestamp: '2026-01-02T00:00:00.000Z' };
+      return `"replies":[${r},${JSON.stringify({ ...REPLY, ...time })}]`;
+    });
+    for (const disk of [resolveComment(answered, 'a'), removeComment(answered, 'a')]) {
+      const kept = keep(answered, disk, given(SENT))!;
+      expect(inFile(kept.text, 'a')?.replies?.map((r) => r.id)).toEqual([own.id, REPLY.id]);
+    }
+    // From a copy without the answer: what the agent said is kept too.
+    const kept = keep(answered, resolveComment(SENT, 'a'), given(SENT))!;
+    expect(inFile(kept.text, 'a')?.replies?.map((r) => r.id)).toEqual([own.id, REPLY.id]);
+  });
+
   it('keeps the line ends of the file', () => {
     const windows = removeComment(mine, 'a').replaceAll('\n', '\r\n');
     const kept = keep(mine.replaceAll('\n', '\r\n'), windows, given(SENT))!;
@@ -173,12 +244,14 @@ describe('a comment that stays finished', () => {
       filePaths: [path],
       sentCommentIds: ['a'],
       sentReplyIds: standingKeys([c], path).get('a'),
-      hasQueuedBatch: true,
+      queuedRevisitIds: ['a'],
     };
     const waiting = (s: Partial<typeof session>) =>
       waitsInReview(c, path, [{ ...session, ...s }], given(SENT));
     expect(waiting({})).toBe(true);
-    expect(waiting({ hasQueuedBatch: false })).toBe(false);
+    // The batch says to leave what is finished alone.
+    expect(waiting({ queuedRevisitIds: ['b'] })).toBe(false);
+    expect(waiting({ queuedRevisitIds: undefined })).toBe(false);
     expect(waiting({ filePaths: ['/w/other.md'] })).toBe(false);
     const old = standingKeys(parseComments(SENT).comments, path).get('a');
     expect(waiting({ sentReplyIds: old })).toBe(false);

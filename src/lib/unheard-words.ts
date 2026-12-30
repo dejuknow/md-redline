@@ -1,9 +1,10 @@
 import type { CommentReply, MdComment } from '../types';
 import { isAgentReply, isCommentSent, sentInSession, standingKeys } from './answered-comments';
-import { carriedOffset, placeAt } from './comment-yield';
+import { carriedOffset, placeAt, wordsOf } from './comment-yield';
 import {
   insertComment,
   LEADING_SCAFFOLDING,
+  takesMarkerAtEnd,
   parseComments,
   serializeComment,
   stripInlineFormatting,
@@ -12,6 +13,7 @@ import {
 import { computeDiff } from './diff';
 import {
   changedSinceGiven,
+  givenReplyIds,
   isOpen,
   revisitKey,
   wordsKey,
@@ -52,16 +54,18 @@ export function keepUnheardWords(
 
   const there = new Map<string, MdComment[]>();
   for (const c of parseComments(disk).comments) there.set(c.id, [...(there.get(c.id) ?? []), c]);
-  // Settled counts only for one that was open on disk: until then nobody but this
-  // page can have finished it, or seen it open again.
-  const wasOpen = new Set(
-    (base === mine ? comments : parseComments(base).comments).filter(isOpen).map(wordsKey),
-  );
+  // Finished or opened once, it counts only if it was open on disk: until then nobody
+  // but this page can have finished it, or seen it open again.
+  const before = base === mine ? comments : parseComments(base).comments;
+  const wasOpen = new Set(before.filter(isOpen).map(wordsKey));
+  const isSettled = (c: MdComment) => {
+    const how = record.settled?.[wordsKey(c)];
+    return how === 'replaced' || (how !== undefined && wasOpen.has(wordsKey(c)));
+  };
   const kept = changed.filter((c) => {
     const copies = there.get(c.id);
     if (copies?.some(isOpen)) return false;
-    const key = wordsKey(c);
-    if (record.settled?.[key] && wasOpen.has(key)) return false;
+    if (isSettled(c)) return false;
     return copies === undefined || !waits(c);
   });
   if (kept.length === 0) return null;
@@ -70,9 +74,11 @@ export function keepUnheardWords(
   const lost: MdComment[] = [];
   let text = disk;
   if (resolved.size > 0) {
+    const known = givenReplyIds(record);
+    for (const r of before.flatMap((c) => c.replies ?? [])) known.add(r.id);
     text = transformCommentMarkers(disk, (c) => {
       const own = c && resolved.get(c.id);
-      return own ? { type: 'replace', comment: reopened(c, own) } : { type: 'keep' };
+      return own ? { type: 'replace', comment: reopened(c, own, known) } : { type: 'keep' };
     });
   }
   const opened = new Set(resolved.keys());
@@ -89,9 +95,9 @@ export function keepUnheardWords(
 }
 
 /**
- * Whether `c`, as it stands, is in a batch that still waits for its agent to come
- * back. It is told then to look at the comment again although it resolved it
- * (`toRevisit`), so there is no need to open it.
+ * Whether `c`, as it stands, is in a batch that waits for its agent to come back,
+ * and that tells it to look at the comment again although it finished it: then there
+ * is no need to open it.
  */
 export function waitsInReview(
   c: MdComment,
@@ -100,35 +106,46 @@ export function waitsInReview(
     filePaths: readonly string[];
     sentCommentIds: readonly string[];
     sentReplyIds?: readonly string[];
-    hasQueuedBatch?: boolean;
+    queuedRevisitIds?: readonly string[];
   }>,
   record: HandedOffRecord | undefined,
 ): boolean {
-  const queued = sessions.filter((s) => s.hasQueuedBatch && s.filePaths.includes(path));
+  const queued = sessions.filter(
+    (s) => s.queuedRevisitIds?.includes(c.id) && s.filePaths.includes(path),
+  );
   const standing = standingKeys([c], path, (x) => revisitKey(record, x));
   return isCommentSent(c.id, queued.map(sentInSession), standing);
 }
 
-/** `theirs`, resolved, open again as the reader left it (`mine`), with what the agent answered. */
-function reopened(theirs: MdComment, mine: MdComment): MdComment {
-  // Theirs can be written over from a copy read before the reader's last change.
-  const own = new Map((mine.replies ?? []).filter((r) => isReaders(r, mine)).map((r) => [r.id, r]));
-  const replies = (theirs.replies ?? []).map((r) => {
-    const here = own.get(r.id);
-    own.delete(r.id);
-    return here ?? r;
-  });
-  replies.push(...own.values());
+/**
+ * `theirs`, resolved, open again as the reader left it (`mine`), with every answer of
+ * the agent's in either. A reply that is `known` and not in `mine` they deleted.
+ */
+function reopened(theirs: MdComment, mine: MdComment, known: ReadonlySet<string>): MdComment {
+  // Theirs can be written over from a copy read before the last change to it.
+  const left = new Map(mine.replies?.map((r) => [r.id, r]));
+  const replies = (theirs.replies ?? [])
+    .filter((r) => left.has(r.id) || !known.has(r.id))
+    .map((r) => {
+      const here = left.get(r.id);
+      left.delete(r.id);
+      return here && isReaders(here, mine) ? here : r;
+    });
+  replies.push(...left.values());
   return {
     ...theirs,
     text: mine.text,
-    ...(replies.length > 0 ? { replies } : {}),
+    replies: replies.length > 0 ? replies : undefined,
     resolved: false,
     status: 'open',
   };
 }
 
 const isReaders = (r: CommentReply, c: MdComment) => !isAgentReply(r, c.author);
+
+/** What the reader wrote on `c`, their replies included. */
+export const readersWords = (c: MdComment): string =>
+  wordsOf({ ...c, replies: c.replies?.filter((r) => isReaders(r, c)) });
 
 /**
  * `raw` with comment `c` of `page` (a text without comments) put back: where it
@@ -156,9 +173,22 @@ function putBack(raw: string, page: string, c: MdComment): string | null {
     );
     if (next !== null) return next;
   }
-  const newline = raw.includes('\r\n') ? '\r\n' : '\n';
-  const end = raw === '' || raw.endsWith('\n') ? raw : raw + newline;
-  return holding(end + serializeComment(c), c);
+  // On the last line, which adds no line break of its own to the text, unless a
+  // marker there could change what the line is: a table's row, HTML, a definition.
+  const newline = newPage.includes('\r\n') ? '\r\n' : '\n';
+  const last = newPage.slice(newPage.lastIndexOf('\n') + 1);
+  const fits = last === '' || (/[\p{L}\p{N}]/u.test(last) && !/^\s*[|<[]/.test(last));
+  for (const join of fits ? ['', newline] : [newline]) {
+    if (takesMarkerAtEnd(newPage + join)) return holding(raw + join + serializeComment(c), c);
+  }
+  // The last block runs on to the end of the file: above it.
+  const words = plain.split('\n').findLast((line) => /[\p{L}\p{N}]/u.test(line));
+  if (words === undefined) return null;
+  const hint = plain.lastIndexOf(words);
+  return holding(
+    insertComment(raw, words.trim(), c.text, c.author, undefined, undefined, hint, c.id),
+    c,
+  );
 }
 
 /** `raw` with its marker for `c` written as `c`, or null when it has none. */

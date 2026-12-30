@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import {
+  addReply,
   editComment,
   parseComments,
   removeComment,
@@ -159,6 +160,100 @@ test('an answer on a comment opened again leaves it to be handed off', async ({ 
     .poll(() => comments()[0])
     .toMatchObject({ status: 'open', replies: [{ text: 'Week one.' }, { text: 'Or week two?' }] });
   await expect(page.getByTestId('handoff-button')).toHaveText(/Hand off\s*1$/);
+});
+
+test('an agent that finishes them one by one does not get a save between two', async ({ page }) => {
+  await handOff(page);
+  await addComment(page, 'Monday', 'Why Monday?');
+  await expect.poll(() => comments().length).toBe(2);
+  await page.getByTestId('handoff-button').click();
+  await reword(page);
+  await expect.poll(() => comments()[0].text).toBe('Make it week two.');
+  const [first, second] = comments();
+
+  const puts: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'PUT' && r.url().endsWith('/api/file')) puts.push(r.postData() ?? '');
+  });
+  agent((text) => resolveComment(text, first.id));
+  await expect(openAgain(page)).toBeVisible();
+  agent((text) => resolveComment(text, second.id));
+  await expect(getCard(page, 'Why Monday?')).toHaveCount(0);
+  await page.waitForTimeout(500);
+  expect(puts).toEqual([]);
+  await expect.poll(comments).toMatchObject([
+    { id: first.id, text: 'Make it week two.', status: 'open' },
+    { id: second.id, status: 'resolved' },
+  ]);
+});
+
+test('one the reader’s refused delete left in place still counts', async ({ page }) => {
+  await handOff(page);
+  const id = comments()[0].id;
+  await reword(page);
+  await expect.poll(() => comments()[0].text).toBe('Make it week two.');
+  await page.route('**/api/file', (route) =>
+    route.request().method() === 'PUT'
+      ? route.fulfill({ status: 500, json: { error: 'disk trouble' } })
+      : route.continue(),
+  );
+  await clickCardAction(page, 'Make it week two.', 'Delete');
+  await expect(getCard(page, 'Make it week two.')).toHaveCount(0);
+  await expect(page.getByText("Couldn't save").first()).toBeVisible();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(getCard(page, 'Make it week two.')).toBeVisible();
+  await page.unroute('**/api/file');
+
+  agent((text) => resolveComment(text, id));
+  await expect(openAgain(page)).toBeVisible();
+  await expect.poll(() => comments()[0].status).toBe('open');
+});
+
+test('one the agent answered before it finished it opens again too', async ({ page }) => {
+  await handOff(page);
+  const id = comments()[0].id;
+  const card = getCard(page, 'Which week is that?');
+  await card.getByText('Which week is that?').click();
+  await card.getByRole('button', { name: 'Write a reply...' }).click();
+  await card.getByPlaceholder('Write a reply...').fill('Or week two?');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect.poll(() => comments()[0].replies?.length).toBe(1);
+
+  // It says what it did about the comment it was given, and takes it out after.
+  agent((text) => addReply(text, id, 'Week one it is.', 'Claude'));
+  await expect(getCard(page, 'Week one it is.')).toBeVisible();
+  agent((text) => removeComment(text, id));
+  await expect(openAgain(page)).toBeVisible();
+  await expect
+    .poll(comments)
+    .toMatchObject([{ id, replies: [{ text: 'Or week two?' }, { text: 'Week one it is.' }] }]);
+});
+
+test('a window that missed the newest words does not put its own over them', async ({
+  page,
+  context,
+}) => {
+  await handOff(page);
+  const id = comments()[0].id;
+  await reword(page);
+  await expect.poll(() => comments()[0].text).toBe('Make it week two.');
+  // It hears of no change, as one the system put to sleep.
+  const other = await context.newPage();
+  await other.route('**/api/watch**', (route) => route.abort());
+  await open(other);
+  await expect(getCard(other, 'Make it week two.')).toBeVisible();
+
+  await clickCardAction(page, 'Make it week two.', 'Edit');
+  await page.locator('.group.rounded-lg textarea').first().fill('No, week three.');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => comments()[0].text).toBe('No, week three.');
+  await page.goto('about:blank');
+  agent((text) => resolveComment(text, id));
+  await other.unroute('**/api/watch**');
+  await expect(getCard(other, 'Make it week two.')).toHaveCount(0, { timeout: 15_000 });
+  await pastTheNextSave(other);
+  expect(comments()).toMatchObject([{ id, text: 'No, week three.', status: 'resolved' }]);
+  await other.close();
 });
 
 test('two windows with the file open bring it back once, and the reader’s Resolve holds', async ({

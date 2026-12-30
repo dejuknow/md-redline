@@ -51,17 +51,21 @@ export interface FileSyncHooks {
    * render may not have caught up with it yet). Runs synchronously inside the decision, so nothing can type into
    * the old text in between. The caller may derive text from it (reply
    * timestamps) and hand that back with `edit(..., { user: false })`. `base`
-   * is the last version that was on disk, as far as the page knew.
+   * is the last version that was on disk, as far as the page knew; left out
+   * when work of the reader's goes back on this one right after (`takeDisk`).
    */
-  install(path: string, version: DiskVersion, prior: string, base: string): void;
+  install(path: string, version: DiskVersion, prior: string, base?: string): void;
   /** Both sides changed: the tab keeps its text, `version` waits for the reader. */
   hold(path: string, version: Observation): void;
   /** Anything about the record changed (save state, hold, failure). */
   changed(path: string): void;
   /** A write landed. */
   saved?(path: string): void;
-  /** The reader's text is about to be sent, to take the place of `before`. */
-  sending?(path: string, before: string, after: string): void;
+  /**
+   * The reader's text is about to be sent, to take the place of `before`. What
+   * this answers is called if it does not get there.
+   */
+  sending?(path: string, before: string, after: string): (() => void) | undefined;
   /**
    * The reader's text took the place of `before` on disk (null: the file was
    * gone). Told for a tab closed or reloaded since too: the file changed
@@ -555,7 +559,9 @@ export class FileSync {
     const asked = this.mark();
     r.inFlight = flight;
     this.notify(path);
-    if (!sentOver.recreate) this.hooks.sending?.(path, sentOver.content, flight.text);
+    const didNotLand = sentOver.recreate
+      ? undefined
+      : this.hooks.sending?.(path, sentOver.content, flight.text);
     let result: PutResult;
     try {
       result = await this.put(path, flight.text, r.base.recreate ? null : r.base.rev);
@@ -622,6 +628,8 @@ export class FileSync {
         }
       }
     } else if ('conflict' in result) {
+      // Unless the disk has it after all: an earlier try whose answer was lost.
+      if (isGone(result.conflict) || result.conflict.content !== flight.text) didNotLand?.();
       // The newest version settles first here too: the refusal's version is
       // placed (held against the reader's edits, or taken), and only then is
       // the reader's text compared with what the disk holds. Typing undone
@@ -655,6 +663,7 @@ export class FileSync {
         }
       }
     } else if (r.savedGen < flight.gen) {
+      didNotLand?.();
       r.failed = result.error;
       r.failures++;
       if (r.unheard.over !== r.base) r.unheard = { over: r.base, texts: [] };
@@ -838,7 +847,7 @@ export class FileSync {
     r.held = null;
     r.failed = null;
     try {
-      this.hooks.install(path, v, prior, base);
+      this.hooks.install(path, v, prior, putBack ? undefined : base);
       putBack?.();
     } finally {
       finish('installed');

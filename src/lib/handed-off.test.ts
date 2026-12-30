@@ -15,6 +15,7 @@ import {
   parseRecord,
   recordEditTold,
   recordGiven,
+  recordNotSent,
   recordOpenedAgain,
   recordReopened,
   recordReworded,
@@ -255,11 +256,30 @@ describe('a comment changed since it was given', () => {
     expect(changedSinceGiven(record, reworded)).toBe(true);
     const back = comment('a', { replies: [reply('r', 'And this?', false)] });
     expect(changedSinceGiven(record, back)).toBe(true);
+    // An answer after it can still be to what the agent was given before.
+    const answered = { ...back, replies: [...back.replies!, reply('r2', 'Done', true)] };
+    expect(changedSinceGiven(record, answered)).toBe(true);
     expect(changedSinceGiven(recordReopened(record, comment('a'), 5)!, comment('a'))).toBe(true);
     // Never given, or the agent's own question.
     expect(changedSinceGiven(record, comment('b'))).toBe(false);
     const asked = comment('q', { agentInitiated: true, replies: [reply('r', 'Yes', false)] });
     expect(changedSinceGiven(record, asked)).toBe(false);
+  });
+
+  it('is not one whose newest reply went out, unless an earlier one was edited since', () => {
+    // A send notes the newest reply only.
+    const [r1, r2] = [reply('r1', 'One', false), reply('r2', 'Two', false)];
+    const thread = comment('a', { replies: [r1, r2] });
+    const wentOut = (key: string) => key === replyKey(r2);
+    const record = recordGiven(undefined, { comments: [thread], wentOut }, AT);
+    expect(changedSinceGiven(record, thread)).toBe(false);
+    const more = comment('a', { replies: [r1, r2, reply('r3', 'Three', false)] });
+    expect(changedSinceGiven(record, more)).toBe(true);
+
+    const all = given(thread);
+    const edited = comment('a', { replies: [reply('r1', 'One, that is', false), r2] });
+    expect(changedSinceGiven(all, thread)).toBe(false);
+    expect(changedSinceGiven(all, edited)).toBe(true);
   });
 
   it('has a key of its own for each wording, whatever the agent says or does', () => {
@@ -270,9 +290,11 @@ describe('a comment changed since it was given', () => {
       { ...a, text: 'new' },
       { ...a, id: 'b' },
       { ...a, replies: [reply('r1', 'Or July?', false)] },
+      { ...a, replies: [reply('r1', 'Or July?', false), reply('r3', 'Or May?', false)] },
+      { ...a, replies: [...a.replies!, reply('r3', 'Or May?', false)] },
       { ...a, replies: undefined },
     ];
-    expect(new Set([a, ...others].map(wordsKey)).size).toBe(5);
+    expect(new Set([a, ...others].map(wordsKey)).size).toBe(7);
   });
 });
 
@@ -302,6 +324,34 @@ describe('what stays finished', () => {
     expect(recordReopened(done, closed, 5)!.settled).toBeUndefined();
     expect(recordGiven(done, { comments: [reworded] }, 6).settled).toBeUndefined();
     expect(recordGiven(done, { comments: [comment('b')] }, 6).settled).toEqual(done.settled);
+  });
+
+  it('is not what a save that never landed was to finish', () => {
+    const record = given(comment('a'));
+    const sent = recordSending(record, file(reworded), file())!;
+    expect(recordNotSent(sent, record, sent)!.settled).toBeUndefined();
+    // Another window had finished it before: that stands, whatever becomes of this save.
+    const again = recordSending(sent, file(reworded), file(closed));
+    expect(again).toBe(sent);
+    expect(recordNotSent(again, sent, again)).toBe(sent);
+    // So does having been opened again once.
+    const opened = recordOpenedAgain(record, [reworded], 5)!;
+    expect(recordSending(opened, file(reworded), file())).toBe(opened);
+  });
+
+  it('is what the reader has written something else for since', () => {
+    // For a window that missed the new words: it holds the old ones, given or not.
+    const [first, last] = [comment('a'), comment('a', { text: 'newest' })];
+    let record = recordSending(given(first), file(first), file(reworded))!;
+    record = recordSending(record, file(reworded), file(last))!;
+    const replaced = { [wordsKey(first)]: 'replaced', [key]: 'replaced' };
+    expect(record.settled).toEqual(replaced);
+    // Also once the new ones went out, or were opened again.
+    expect(recordGiven(record, { comments: [last] }, 6).settled).toEqual(replaced);
+    expect(recordReopened(record, last, 6)!.settled).toEqual(replaced);
+    // Until it reads as it did.
+    const back = recordSending(record, file(last), file(reworded))!;
+    expect(back.settled).toEqual({ [wordsKey(first)]: 'replaced', [wordsKey(last)]: 'replaced' });
   });
 
   it('is what was opened again once, which still has to go out', () => {

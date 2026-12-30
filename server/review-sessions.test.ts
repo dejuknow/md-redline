@@ -871,6 +871,23 @@ describe('ReviewSessionStore', () => {
       expect(store.getSession(session.id)?.hasQueuedBatch).toBe(false);
     });
 
+    it('names the queued comments its agent is told to look at again', async () => {
+      const path = '/tmp/a.md';
+      const session = store.createSession({ filePaths: [path], enableResolve: true });
+      const queue = (text: string, id = 'c1') => {
+        const comment = { id, text, anchor: 'x', author: 'Sam', timestamp: '2026-01-01T00:00:00Z' };
+        const keys = standingKeys([comment], path).get(id);
+        store.queueBatch(session.id, [id], new Map([[path, 1]]), keys);
+        return store.getSession(session.id)?.queuedRevisitIds;
+      };
+      // Its first send in this review: the prompt leaves it alone once it is resolved.
+      expect(queue('First wording')).toBeUndefined();
+      store.beginWaitPark(session.id);
+      await store.waitForSession(session.id);
+      expect(queue('Another', 'c2')).toBeUndefined();
+      expect(queue('Second wording')).toEqual(['c1']);
+    });
+
     it('deliverQueuedBatchIfAny returns false when no batch is queued', () => {
       const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
       expect(store.deliverQueuedBatchIfAny(session.id)).toBe(false);

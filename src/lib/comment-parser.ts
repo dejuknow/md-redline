@@ -176,6 +176,19 @@ const rendererParser = unified()
   .use(remarkFrontmatter, ['yaml', 'toml'])
   .use(remarkGfm);
 
+/**
+ * Whether a comment marker put at the end of `markdown` would be markup there, and
+ * not text of a container that runs on to the end (code, an HTML comment).
+ */
+export function takesMarkerAtEnd(markdown: string): boolean {
+  const probe = '<!-- x -->';
+  let found = false;
+  visit(rendererParser.parse(markdown + probe), 'html', (node) => {
+    if (node.value === probe && node.position?.start.offset === markdown.length) found = true;
+  });
+  return found;
+}
+
 /** A code block as the renderer parses it, and where a marker for it goes. */
 interface ParsedCodeBlock extends CodeBlockRange {
   /**

@@ -1034,7 +1034,7 @@ describe('FileSync: combinations a second review found', () => {
   });
 
   it('install hands over the text it replaces, and the last version that was on disk', async () => {
-    const replaced: string[][] = [];
+    const replaced: (string | undefined)[][] = [];
     const sync = new Sync({
       put: async () => ({ ok: false, error: 'unused' }),
       hooks: {
@@ -1050,10 +1050,20 @@ describe('FileSync: combinations a second review found', () => {
     sync.edit(P, 'B, mine', { user: true, delay: 300 });
     sync.observe(P, v('C'));
     await sync.takeDisk(P, async () => v('C'), 'rev:C');
-    expect(replaced).toEqual([
+    expect(replaced.splice(0)).toEqual([
       ['A, tidied', 'A'],
       ['B, mine', 'B'],
     ]);
+    // What puts work back on it sees to the rest.
+    sync.edit(P, 'C, mine', { user: true, delay: 300 });
+    sync.observe(P, v('D'));
+    await sync.takeDisk(
+      P,
+      async () => v('D'),
+      'rev:D',
+      () => () => {},
+    );
+    expect(replaced).toEqual([['C, mine', undefined]]);
   });
 });
 
@@ -1832,7 +1842,10 @@ describe('FileSync: a text on its way to disk (sending)', () => {
         install: () => {},
         hold: () => {},
         changed: () => {},
-        sending: (_p, before, after) => order.push(`${before} > ${after}`),
+        sending: (_p, before, after) => {
+          order.push(`${before} > ${after}`);
+          return undefined;
+        },
       },
     });
     sync.load(P, v('one'));
@@ -1844,6 +1857,31 @@ describe('FileSync: a text on its way to disk (sending)', () => {
     sync.keepMine(P, 'gone');
     await tick();
     expect(order.slice(2)).toEqual(['put two']);
+  });
+
+  it('is taken back when it did not land', async () => {
+    const back: string[] = [];
+    let answer: PutResult;
+    const sync = new Sync({
+      put: async () => answer,
+      hooks: {
+        install: () => {},
+        hold: () => {},
+        changed: () => {},
+        sending: (_p, before, after) => () => back.push(`${before} > ${after}`),
+      },
+    });
+    const send = async (text: string, result: PutResult) => {
+      answer = result;
+      sync.edit(P, text, { user: true });
+      await tick();
+      return back.splice(0);
+    };
+    sync.load(P, v('one'));
+    expect(await send('two', { ok: false, error: 'EIO' })).toEqual(['one > two']);
+    // The disk has it after all: that try landed, and only its answer was lost.
+    expect(await send('two!', { ok: false, conflict: v('two!') })).toEqual([]);
+    expect(await send('three', { ok: false, conflict: v('agent') })).toEqual(['two! > three']);
   });
 });
 
