@@ -75,7 +75,7 @@ while it lacks a type or an audience and clears the mark once both are set.
 be up to date.
 Admins are exempt, so the release script can push its version commit.
 `checks` only reports whether `static` (format, lint, build, eval fixtures)
-and both halves of the Chromium suite (`e2e`, split with `--shard`) passed, and
+and all four parts of the Chromium suite (`e2e`, split with `--shard`) passed, and
 `webkit` the same for the two `webkit-e2e` halves, so look in those jobs for a
 failure.
 

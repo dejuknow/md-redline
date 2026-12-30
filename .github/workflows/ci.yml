@@ -38,15 +38,17 @@ jobs:
       - name: Validate eval fixtures
         run: npm run eval:dry
 
-  # The Chromium end-to-end suite, half on each of two machines: on one it
-  # took 40 to 50 minutes. Split across machines, not Playwright workers,
+  # The Chromium end-to-end suite, a quarter on each of four machines: in
+  # halves, a slow machine took 41 of the 45 minutes it had. Not in thirds:
+  # Playwright keeps a file whole, and with edit-mode.spec.ts one third would
+  # hold as much as a half did. Split across machines, not Playwright workers,
   # because the tests share one app server and its preferences.
   e2e:
     strategy:
-      # One half failing must not hide what the other half would have found.
+      # One part failing must not hide what the others would have found.
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     # Pinned because ubuntu-latest became Ubuntu 26.04 in October 2026, and
     # Playwright 1.58 can't install Chromium there. Unpin once Playwright is
     # on a release that supports 26.04.
@@ -82,7 +84,7 @@ jobs:
 
   # The check branch protection requires for the two jobs above, under the
   # name they had as one job. `always()` because GitHub counts a skipped
-  # required check as passed: without it, a failed or cancelled half would
+  # required check as passed: without it, a failed or cancelled part would
   # skip this job and let the PR merge.
   checks:
     if: always()
@@ -104,8 +106,8 @@ jobs:
   # right-click selects, the mouseup a context menu swallows) are WebKit's
   # macOS editing behaviour, and Linux WebKit would pass without the fixes.
   #
-  # In two halves like `e2e`: on one machine it took 32 to 38 minutes. Not
-  # more, because GitHub is often short of macOS machines.
+  # In two halves, as `e2e` is in four: on one machine it took 32 to 38
+  # minutes. Not more, because GitHub is often short of macOS machines.
   webkit-e2e:
     strategy:
       fail-fast: false
