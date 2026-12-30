@@ -659,6 +659,22 @@ describe('ReviewSessionStore', () => {
       expect(batch.prompt).toContain('does not settle `c1`, though');
     });
 
+    it('a cancel forgets what waited, not what the agent was given before', () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      const first = at('/tmp/a.md', 'Cut this');
+      store.beginWaitPark(session.id);
+      store.waitForSession(session.id);
+      store.sendBatch(session.id, 'batch1', ['c1'], first);
+      const keys = [...at('/tmp/a.md', 'Shorten this'), 'text~x~c2'];
+      store.queueBatch(session.id, ['c1', 'c2'], new Map(), keys);
+      store.abort(session.id, 'user_cancelled');
+      const { sentCommentIds, sentReplyIds } = store.getSession(session.id)!;
+      expect({ sentCommentIds, sentReplyIds }).toEqual({
+        sentCommentIds: ['c1'],
+        sentReplyIds: first,
+      });
+    });
+
     it('knows which file of the review a waiting comment is from', async () => {
       const filePaths = ['/tmp/a.md', '/tmp/copy.md'];
       const session = store.createSession({ filePaths, enableResolve: false });

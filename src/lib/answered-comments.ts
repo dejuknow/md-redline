@@ -216,9 +216,9 @@ export function toRevisit(ids: readonly string[], keys: readonly string[], befor
   return [...revisit];
 }
 
-/** Whether a review sent `key` from `file`. An answer to a question names no file. */
+/** Whether `key` is the last thing a review sent about its subject from `file`. */
 export const wentOut = (sent: Sent, file: string, key: string): boolean =>
-  sent.keys.has(key) || sent.keys.has(fileTag(file) + key);
+  !isNewKey(sent.keys, fileTag(file) + key);
 
 /** Whether a review recorded a wording for the comment that stands so (`standingKeys`). */
 export const isWordingKnown = (sent: Sent, standing: readonly string[] = []): boolean =>

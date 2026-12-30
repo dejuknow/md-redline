@@ -13,17 +13,19 @@ import {
 
 /**
  * The sent lists once `queue` is dropped undelivered. They list a batch from the
- * moment it is queued, so the browser stops offering it.
+ * moment it is queued, so the browser stops offering it. A comment the agent was
+ * given before, in another wording or from another file, stays listed.
  */
 function sentWithoutQueue(
   sent: { sentCommentIds: string[]; sentReplyIds?: string[] },
   queue: { commentIds: string[]; replyIds?: string[] } | null,
 ): { sentCommentIds: string[]; sentReplyIds: string[] } {
   const comments = new Set(queue?.commentIds);
-  const replies = new Set(queue?.replyIds);
+  const dropped = new Set(queue?.replyIds);
+  const keys = (sent.sentReplyIds ?? []).filter((key) => !dropped.has(key));
   return {
-    sentCommentIds: sent.sentCommentIds.filter((id) => !comments.has(id)),
-    sentReplyIds: (sent.sentReplyIds ?? []).filter((id) => !replies.has(id)),
+    sentCommentIds: sent.sentCommentIds.filter((id) => !comments.has(id) || nameWording(keys, id)),
+    sentReplyIds: keys,
   };
 }
 

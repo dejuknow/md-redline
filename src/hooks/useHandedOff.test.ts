@@ -374,6 +374,17 @@ describe('useSentToHandedOff', () => {
     expect(isGiven(result.current.read('/a.md'), thread(edited))).toBe(false);
   });
 
+  it('nor one put back to words that went out before the last ones', () => {
+    const says = (text: string) => comment('c1', { replies: [{ ...answer, text }] });
+    const keys = ['Two weeks', 'Three weeks'].flatMap(
+      (text) => standingKeys([says(text)], '/a.md').get('c1')!,
+    );
+    // Resolved without a send, so only its wording is asked about.
+    const over = { ...says('Two weeks'), status: 'resolved' as const };
+    const { result } = setup([over], [session({ sentCommentIds: ['c1'], sentReplyIds: keys })]);
+    expect(isGiven(result.current.read('/a.md'), over)).toBe(false);
+  });
+
   it('leaves storage alone while a review lists nothing new', () => {
     const told = session({ toldEdits: { '/a.md': toldB } });
     const { rerender } = setup([question], [told]);
