@@ -1430,7 +1430,7 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       const again = againKey('c_at', 'a wish');
       expect((await send({ askId, expected, again: [again] })).status).toBe(200);
       const result = (await waiter) as Extract<AskResult, { status: 'decided' }>;
-      expect(result.comments?.map((c) => c.commentId)).toEqual(['c_at']);
+      expect(result.comments).toMatchObject([{ commentId: 'c_at', revisit: true }]);
       const sent = [sentInSession(reviewSessions.getSession(sessionId)!)];
       const asked = standingKeys(comments, filePath, (c) => againKey(c.id, 'a wish'));
       expect(isCommentSent('c_at', sent, asked)).toBe(true);

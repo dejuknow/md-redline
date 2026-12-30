@@ -647,6 +647,18 @@ describe('ReviewSessionStore', () => {
       expect(await send()).toBe('built by the page');
     });
 
+    it('does not take a delivered comment for one on its way when it is sent again', async () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      store.beginWaitPark(session.id);
+      store.waitForSession(session.id);
+      store.sendBatch(session.id, 'batch1', ['c1'], at('/tmp/a.md', 'Cut this'));
+      // Another window sends it just so, and then it is reworded.
+      store.queueBatch(session.id, ['c1'], new Map(), at('/tmp/a.md', 'Cut this'));
+      store.queueBatch(session.id, ['c1'], new Map(), at('/tmp/a.md', 'Shorten this'));
+      const batch = (await store.waitForSession(session.id)) as { prompt: string };
+      expect(batch.prompt).toContain('does not settle `c1`, though');
+    });
+
     it('knows which file of the review a waiting comment is from', async () => {
       const filePaths = ['/tmp/a.md', '/tmp/copy.md'];
       const session = store.createSession({ filePaths, enableResolve: false });

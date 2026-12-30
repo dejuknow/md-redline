@@ -338,6 +338,17 @@ describe('toRevisit', () => {
     expect(toRevisit(['c1'], keys('/a.md'), sent)).toEqual(['c1']);
   });
 
+  it('takes a reply for news on its own comment only, and once', () => {
+    const of = (...comments: MdComment[]) => [...standingKeys(comments, '/a.md').values()].flat();
+    const [one, two] = [comment(), comment({ id: 'c2' })];
+    const replied = { ...two, replies: [reply('Dennis')] };
+    const sent = before(['c1', 'c2'], ...of(one, two));
+    expect(toRevisit(['c1', 'c2'], of(one, replied), sent)).toEqual(['c2']);
+    // It answered a question of the agent's, which goes on record with no file.
+    const answered = before(['c1', 'c2'], ...of(one, two), replyKey(reply('Dennis')));
+    expect(toRevisit(['c1', 'c2'], of(one, replied), answered)).toEqual([]);
+  });
+
   // The prompt names a comment by its id, which the file the agent answered in
   // has too: it would answer there again.
   it('leaves out one that was only sent from a copy of its file', () => {

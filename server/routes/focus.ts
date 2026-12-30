@@ -26,6 +26,7 @@ import {
   replyKey,
   sentInSession,
   standingKeys,
+  toRevisit,
 } from '../../src/lib/answered-comments';
 import {
   decisionVerdict,
@@ -658,7 +659,7 @@ function carriedComments(
     .some((s) => s.id !== sessionId && deckFile !== undefined && s.filePaths.includes(deckFile));
   if (otherOpen) return { comments: [], commentIds: [], keys: [] };
   const since = Date.parse(ask.createdAt);
-  const sent = session ? [sentInSession(session)] : [];
+  const sent = sentInSession(session ?? { sentCommentIds: [] });
   const standing = standingKeys(comments, deckFile ?? '', (c) => again.get(c.id) ?? null);
   const out: CarriedComment[] = [];
   const keys: string[] = [];
@@ -667,7 +668,7 @@ function carriedComments(
     if (getEffectiveStatus(c) !== 'open') continue;
     const at = Date.parse(c.timestamp);
     if (!Number.isFinite(at) || !Number.isFinite(since) || at < since) continue;
-    if (isCommentSent(c.id, sent, standing)) continue;
+    if (isCommentSent(c.id, [sent], standing)) continue;
     out.push({
       commentId: c.id,
       anchor: c.anchor,
@@ -678,7 +679,13 @@ function carriedComments(
     });
     keys.push(...(standing.get(c.id) ?? []));
   }
-  return { comments: out, commentIds: out.map((c) => c.commentId), keys };
+  const commentIds = out.map((c) => c.commentId);
+  const revisit = new Set(toRevisit(commentIds, keys, sent));
+  return {
+    comments: out.map((c) => (revisit.has(c.commentId) ? { ...c, revisit: true } : c)),
+    commentIds,
+    keys,
+  };
 }
 
 /**

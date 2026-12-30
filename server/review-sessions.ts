@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
-import { nameWording, sentInSession, toRevisit } from '../src/lib/answered-comments';
+import { isNewKey, nameWording, sentInSession, toRevisit } from '../src/lib/answered-comments';
 import type { CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
 import {
@@ -205,6 +205,8 @@ export interface CarriedComment {
   text: string;
   /** The reader's own reply texts on it, oldest first. */
   replies: string[];
+  /** No earlier answer of the agent's settles it (`toRevisit`). */
+  revisit?: true;
 }
 
 export type DecidedResult = {
@@ -1277,6 +1279,9 @@ export class ReviewSessionStore {
     const s = this.sessions.get(id);
     if (!s || s.status !== 'open') return false;
     const revisitIds = this.revisitIn(s, commentIds, replyIds);
+    // One that went out already does not wait here, and a cancel leaves it on record.
+    const recorded = new Set(s.sentReplyIds);
+    const newKeys = replyIds.filter((key) => isNewKey(recorded, key));
     // Update the sent ids so the UI correctly disables the button after queuing.
     this.recordSent(s, commentIds, replyIds);
     this.noteGiven(s, 'comments', commentIds.length);
@@ -1291,14 +1296,14 @@ export class ReviewSessionStore {
       }
       s.queuedBatch = {
         commentIds: mergedIds,
-        replyIds: Array.from(new Set([...s.queuedBatch.replyIds, ...replyIds])),
+        replyIds: Array.from(new Set([...s.queuedBatch.replyIds, ...newKeys])),
         revisitIds: Array.from(new Set([...s.queuedBatch.revisitIds, ...revisitIds])),
         commentCountsByPath: mergedCounts,
       };
     } else {
       s.queuedBatch = {
         commentIds: [...commentIds],
-        replyIds: [...replyIds],
+        replyIds: newKeys,
         revisitIds,
         commentCountsByPath: new Map(commentCountsByPath),
       };
