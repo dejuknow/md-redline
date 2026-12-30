@@ -2948,7 +2948,10 @@ test('a table in Edit breaks its lines as the reading view does', async ({ page 
 // a line could break there: the ")" after a bold word wrapped alone, where the
 // reading view keeps it. The filler grows a few pixels at a time, so for each
 // kind of mark the bracket meets the end of a line in some paragraph.
-test('lines beside hidden marks break where the reading view breaks them', async ({ page }) => {
+test('lines beside hidden marks break where the reading view breaks them', async ({
+  page,
+  browserName,
+}) => {
   await resetTestAppState(page, { enableEditMode: true });
   const marker = (n: number) =>
     `<!-- @comment{"id":"brk-${n}","text":"Check","author":"Reviewer","timestamp":"2026-12-07T10:00:00.000Z","anchor":"noted"} -->`;
@@ -2972,10 +2975,13 @@ test('lines beside hidden marks break where the reading view breaks them', async
   writeFileSync(FIXTURE, `# Product Specification\n\n${paragraphs.join('\n\n')}\n`);
   await page.setViewportSize({ width: 1200, height: 900 });
   await openFixture(page);
-  // The reading view kerns a bracket with the word past a mark's edge, which
-  // the hidden mark keeps the editor from doing. That is a fifth of a pixel,
-  // and enough to move a word that only just fits.
-  await page.addStyleTag({ content: '* { font-kerning: none !important; }' });
+  // Chromium kerns a bracket with the word past a mark's edge in the reading
+  // view, which the hidden mark keeps the editor from doing. That is a fifth of
+  // a pixel, and enough to move a word that only just fits. WebKit breaks the
+  // lines alike as they are, and not with this.
+  if (browserName === 'chromium') {
+    await page.addStyleTag({ content: '* { font-kerning: none !important; }' });
+  }
   // The text of every row of every paragraph, in order.
   const rows = (root: string) =>
     page.locator(root).evaluate((el) => {
