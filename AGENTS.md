@@ -3402,7 +3402,13 @@ visible text nodes, in order:
    each reading `stripAnchorFormatting` gives: the anchor as the renderer would
    show it, then with every `*`, `_` and `~~` that looks like formatting dropped, for
    a quote that stops inside emphasis (`**Status: draft`).
-4. Mermaid node syntax (`E[label]` → `label`), with its own inner fallbacks.
+4. Quoted blocks as the page draws them (`renderedAnchorTexts`): an anchor that
+   holds a table row, a rule or an image is rendered on its own (rows cut off
+   from their table get a blank head first) and its text matched with the
+   whitespace loosened, nearest the hint. Edit mode stores a selection across a
+   table as the source it covers, pipes and divider row included, and the page
+   has only the cells' text (#471).
+5. Mermaid node syntax (`E[label]` → `label`), with its own inner fallbacks.
 
 The whole-text tiers must stay ahead of the stripped one. `stripInlineFormatting`
 reads markdown source syntax, and an anchor captured from rendered text can carry

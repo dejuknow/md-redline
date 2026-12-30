@@ -13,6 +13,7 @@ import type { MdComment } from '../types';
 import type { DraftSelection } from '../lib/comment-drafts';
 import { getEffectiveStatus } from '../types';
 import { stripAnchorFormatting, stripInlineFormatting } from '../lib/comment-parser';
+import { renderedAnchorTexts } from '../lib/anchor-rendered-text';
 import { assignHeadingIds } from '../lib/heading-slugs';
 import { handleLocalLinkClick, type LocalLinkTarget } from '../lib/source-jump';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
@@ -2005,7 +2006,9 @@ const MERMAID_NODE_MAX_LEN = 1024;
  *      cross-block anchor carries newlines the concatenated text nodes do not,
  *      so this is really tier 1 with the whitespace loosened.
  *   3. Stripped-formatting fallback (e.g. **bold** → bold).
- *   4. Mermaid node syntax fallback (e.g. "E[label]" → "label"), with its
+ *   4. Quoted blocks (a table's source, a rule, an image) as the renderer
+ *      draws them, for a selection made across one in edit mode.
+ *   5. Mermaid node syntax fallback (e.g. "E[label]" → "label"), with its
  *      own stripped-formatting and flexible-search inner fallbacks.
  *
  * Returns null when no tier finds a match.
@@ -2017,7 +2020,7 @@ const MERMAID_NODE_MAX_LEN = 1024;
  * stripped variant first would quietly anchor to "Current Strategy" and drop
  * the number from the highlight, or fail outright and report a lost anchor.
  *
- * Tier 3 also falls through to tier 4 on failure, where it used to stop. An
+ * Tier 3 also falls through to the later tiers on failure, where it used to stop. An
  * anchor can be both markdown-formatted and Mermaid node syntax
  * ("E[**bold** label]"), and stopping at tier 3 meant such an anchor never
  * reached the label extraction that was written for it. Falling through only
@@ -2061,7 +2064,17 @@ function findMatchRange(
     if (flexible) return flexible;
   }
 
-  // Tier 4: Mermaid node syntax
+  // Tier 4: quoted blocks, as the page draws them
+  for (const rendered of renderedAnchorTexts(text)) {
+    // Rendered apart from the document, a reference link has no definition
+    // and keeps its brackets, which the stripped reading drops.
+    for (const drawnText of new Set([rendered, ...stripAnchorFormatting(rendered)])) {
+      const drawn = findFlexibleMatch(fullText, drawnText, hintOffset);
+      if (drawn) return drawn;
+    }
+  }
+
+  // Tier 5: Mermaid node syntax
   const mermaidMatch =
     text.length <= MERMAID_NODE_MAX_LEN ? text.match(MERMAID_NODE_PATTERN) : null;
   if (mermaidMatch) {

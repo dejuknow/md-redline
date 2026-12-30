@@ -491,6 +491,118 @@ describe('MarkdownViewer comment highlights — markdown-formatted anchor fallba
   });
 });
 
+describe('MarkdownViewer comment highlights: an anchor quoting blocks as source (#471)', () => {
+  function painted(markdown: string, anchor: string, cleanOffset = markdown.indexOf(anchor)) {
+    const { container } = render(
+      <MarkdownViewer
+        html={renderMarkdown(markdown)}
+        cleanMarkdown={markdown}
+        comments={[
+          {
+            id: 'c1',
+            anchor,
+            text: 't',
+            author: 'A',
+            timestamp: '2026-01-01T00:00:00Z',
+            cleanOffset,
+          },
+        ]}
+        activeCommentId={null}
+        selectionText={null}
+        selectionOffset={null}
+        onHighlightClick={vi.fn()}
+      />,
+    );
+    return [...container.querySelectorAll('mark.comment-highlight')].map((m) => m.textContent);
+  }
+  const table = '| Col | Two **b** |\n| :-- | --: |\n| a1 | `x \\| y` |\n| | [li](http://e.x) |';
+
+  it('marks the text around a table and in its cells', () => {
+    const doc = `# Top\n\nBefore words.\n\n${table}\n\nAfter words.\n`;
+    expect(painted(doc, `Before words.\n\n${table}\n\nAfter words`)).toEqual([
+      'Before words.',
+      'Col',
+      'Two b',
+      'a1',
+      'x | y',
+      'li',
+      'After words',
+    ]);
+  });
+
+  it('marks the copy nearest the comment when the page repeats it', () => {
+    const part = `Before words.\n\n${table}\n\nAfter words.`;
+    const doc = `${part}\n\nMiddle.\n\n${part}\n\n${part}\n`;
+    const { container } = render(
+      <MarkdownViewer
+        html={renderMarkdown(doc)}
+        cleanMarkdown={doc}
+        comments={[
+          {
+            id: 'c1',
+            anchor: part,
+            text: 't',
+            author: 'A',
+            timestamp: '2026-01-01T00:00:00Z',
+            cleanOffset: doc.indexOf(part, 5),
+          },
+        ]}
+        activeCommentId={null}
+        selectionText={null}
+        selectionOffset={null}
+        onHighlightClick={vi.fn()}
+      />,
+    );
+    const tables = [...container.querySelectorAll('table')];
+    expect(tables.map((t) => t.querySelectorAll('mark').length > 0)).toEqual([false, true, false]);
+  });
+
+  it('marks the text around a rule and an image', () => {
+    const quote = 'Before words.\n\n---\n\n![alt](x.png)\n\nAfter words';
+    expect(painted(`${quote}.\n`, quote)).toEqual(['Before words.', 'After words']);
+  });
+
+  it('reads a table in a quote, and a link whose definition is elsewhere', () => {
+    const quote =
+      'Before words.\n\n> | Col | Two |\n> | - | - |\n> | a1 | [spec][1] |\n\nAfter words';
+    expect(painted(`${quote}.\n\n[1]: http://e.x\n`, quote)).toEqual([
+      'Before words.',
+      'Col',
+      'Two',
+      'a1',
+      'spec',
+      'After words',
+    ]);
+  });
+
+  it("reads rows without the table's head, as a selection inside its source has them", () => {
+    const doc = '| H1 | H2 |\n| - | - |\n| Alpha | Beta \\| b |\n| Gamma | Delta |\n\nAfter.\n';
+    expect(painted(doc, 'Alpha | Beta \\| b |\n| Gamma | Delta')).toEqual([
+      'Alpha',
+      'Beta | b',
+      'Gamma',
+      'Delta',
+    ]);
+    expect(painted(doc, 'lpha | Beta')).toEqual(['lpha', 'Beta']);
+    expect(painted(doc, '| - | - |\n| Alpha | Beta \\| b |')).toEqual(['Alpha', 'Beta | b']);
+    expect(painted(doc, '| Gamma | Delta |\n\nAfter')).toEqual(['Gamma', 'Delta', 'After']);
+    // A piece of the head no longer has as many cells as its divider.
+    expect(painted(doc, 'H2 |\n| - | - |\n| Alpha | Beta')).toEqual(['H2', 'Alpha', 'Beta']);
+    expect(painted(doc, 'H1 | H2 |\n| - ')).toEqual(['H1', 'H2']);
+  });
+
+  it('reads rows out of a table in a quote', () => {
+    const doc = '> | H1 | H2 |\n> | - | - |\n> | a1 | b1 |\n> | c1 | d1 |\n>\n> After.\n';
+    expect(painted(doc, 'a1 | b1 |\n> | c1 | d1')).toEqual(['a1', 'b1', 'c1', 'd1']);
+    expect(painted(doc, 'd1 |\n>\n> After')).toEqual(['d1', 'After']);
+  });
+
+  it('marks nothing for a table the page no longer has', () => {
+    const doc = 'Before words.\n\n| Col | Two |\n| - | - |\n| new | cell |\n\nAfter words.\n';
+    expect(painted(doc, `Before words.\n\n${table}\n\nAfter words`, 0)).toEqual([]);
+  });
+});
+
 describe('MarkdownViewer comment highlights — frontmatter fields', () => {
   it('paints a highlight on a frontmatter value, from a marker parsed out of the file', async () => {
     // End to end for the frontmatter feature: insertComment relocates the
