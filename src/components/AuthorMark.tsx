@@ -1,4 +1,4 @@
-import { getAuthorColor } from '../hooks/useAuthor';
+import { useAuthorColor } from '../contexts/AuthorColorsContext';
 
 interface Props {
   author: string;
@@ -19,11 +19,11 @@ interface Props {
 
 /**
  * The mark beside an author's name: a dot for a person, a robot for an agent.
- * Shape carries the role because color can't. The color comes from the name,
- * so a person and an agent can land on the same one.
+ * Shape carries the role and color only tells authors apart, since past eight
+ * authors a person and an agent can share one.
  */
 export function AuthorMark({ author, agent, size, bare = false }: Props) {
-  const color = getAuthorColor(author).text;
+  const color = useAuthorColor(author);
   const mark = agent ? (
     // The robot on the Hand off button, solid and without its mouth and ears,
     // which blur at this size.

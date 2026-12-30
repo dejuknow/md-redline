@@ -271,3 +271,42 @@ describe('theme surfaces and secondary text', () => {
     },
   );
 });
+
+describe('author colors', () => {
+  const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const section = CSS.slice(
+    CSS.indexOf('Author colors ====='),
+    CSS.indexOf('Scrollbar Styles ====='),
+  );
+  const [light, dark] = [...section.matchAll(/\n((?::root|\[data-theme)[^{]*)\{([^}]*)\}/g)].map(
+    ([, selector, body]) => ({
+      selector,
+      colors: [...body.matchAll(/--author-\d: (#[0-9a-f]{6});/g)].map((m) => m[1]),
+    }),
+  );
+
+  it('reads both sets of eight out of the css', () => {
+    expect(light.colors).toHaveLength(8);
+    expect(dark.colors).toHaveLength(8);
+  });
+
+  // 3:1 is the floor for a mark that has to be seen. Violet on Nord was 2.2:1
+  // when one set served every theme. A selected card tints its background with
+  // 9% of the comment color (--color-comment-tint).
+  it.each(themeBlocks().map((t) => [t.name, t] as const))(
+    'stand out on a card, selected or not, on %s',
+    (name, t) => {
+      const set = dark.selector.includes(`"${name}"`) ? dark : light;
+      expect(set === dark).toBe(t.body.includes('color-scheme: dark'));
+      const line = channels(t.vars['comment-underline']);
+      const selected = `#${channels(t.vars.bg)
+        .map((c, i) => Math.round(c * 0.91 + line[i] * 0.09))
+        .map((c) => c.toString(16).padStart(2, '0'))
+        .join('')}`;
+      for (const color of set.colors) {
+        expect(contrast(color, t.vars.bg)).toBeGreaterThanOrEqual(3);
+        expect(contrast(color, selected)).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
+});
