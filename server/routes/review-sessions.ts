@@ -1965,6 +1965,10 @@ export function registerReviewSessionRoutes(
       timeoutMs = parsedSec * 1000;
     }
 
+    // ?poll=<id> names the request until the client has its answer, so one
+    // whose connection dropped can be told apart from one asking for more (#506).
+    const poll = c.req.query('poll') || undefined;
+
     // Bracket the await with parked-waiter accounting so sendBatch can tell
     // whether a live poll is listening (deliver directly) or not (queue for
     // the next poll). release() is once-only so the finally can't
@@ -1973,10 +1977,10 @@ export function registerReviewSessionRoutes(
     const release = () => {
       if (!released) {
         released = true;
-        reviewSessions.endWaitPark(id);
+        reviewSessions.endWaitPark(id, poll);
       }
     };
-    reviewSessions.beginWaitPark(id);
+    reviewSessions.beginWaitPark(id, poll);
     try {
       // waitForSession's resolution handles queued-batch delivery internally
       // (it inspects s.queuedBatch and resolves the waiter with that batch
@@ -1986,7 +1990,7 @@ export function registerReviewSessionRoutes(
       // session is already resolved, the promise is already settled and
       // resolves immediately. If still open, this awaits until
       // batch/finish/abort/sweep.
-      const waiterPromise = reviewSessions.waitForSession(id);
+      const waiterPromise = reviewSessions.waitForSession(id, poll);
 
       // A poll whose client vanished must not count as parked — sendBatch
       // would deliver into the dead connection and the batch would be lost.

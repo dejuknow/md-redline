@@ -1380,6 +1380,125 @@ describe('ReviewSessionStore', () => {
     });
   });
 
+  describe('a batch whose answer never reached the agent (#506)', () => {
+    const FILE = '/tmp/a.md';
+    const open = () => store.createSession({ filePaths: [FILE], enableResolve: false }).id;
+    /** One request, start to finish, as the route brackets it. */
+    async function poll(id: string, name?: string, whileParked?: () => void) {
+      store.beginWaitPark(id, name);
+      const waiter = store.waitForSession(id, name);
+      whileParked?.();
+      const result = await Promise.race([waiter, Promise.resolve({ status: 'pending' as const })]);
+      store.endWaitPark(id, name);
+      return result;
+    }
+    const send = (id: string, commentId: string) => () => {
+      expect(store.sendBatch(id, `batch ${commentId}`, [commentId])).toBe(true);
+    };
+
+    it('goes out again to the poll it answered, and to no other', async () => {
+      const id = open();
+      const first = await poll(id, 'p1', send(id, 'c1'));
+      expect(first).toMatchObject({ status: 'batch', prompt: 'batch c1', commentIds: ['c1'] });
+      expect(await poll(id, 'p1')).toEqual(first);
+      expect(store.getSession(id)?.waitingForAgent).toBe(true);
+      expect(await poll(id, 'p2')).toEqual({ status: 'pending' });
+    });
+
+    it('does not count the repeat as a round the agent finished', async () => {
+      const id = open();
+      await poll(id, 'p1', send(id, 'c1'));
+      await poll(id, 'p1');
+      expect(store.getSession(id)?.agentRounds).toBe(0);
+      await poll(id, 'p2');
+      expect(store.getSession(id)?.agentRounds).toBe(1);
+    });
+
+    it('keeps what was queued meanwhile for the poll after', async () => {
+      const id = open();
+      const first = await poll(id, 'p1', send(id, 'c1'));
+      store.queueBatch(id, ['c2'], new Map([[FILE, 2]]));
+      expect(await poll(id, 'p1')).toEqual(first);
+      expect(await poll(id, 'p2')).toMatchObject({ status: 'batch', commentIds: ['c2'] });
+    });
+
+    it('covers a queued batch too', async () => {
+      const id = open();
+      store.queueBatch(id, ['c1'], new Map([[FILE, 1]]));
+      const first = await poll(id, 'p1');
+      expect(first).toMatchObject({ status: 'batch', commentIds: ['c1'] });
+      expect(await poll(id, 'p1')).toEqual(first);
+    });
+
+    it('names the edits again that the lost answer told of', async () => {
+      const id = open();
+      store.recordReaderEdit(FILE, 'old', 'new');
+      const first = await poll(id, 'p1', send(id, 'c1'));
+      expect(first).toMatchObject({ editedFiles: [FILE] });
+      expect(await poll(id, 'p1')).toEqual(first);
+    });
+
+    it('comes before the end of the review, which the next poll hears of', async () => {
+      const id = open();
+      const first = await poll(id, 'p1', send(id, 'c1'));
+      store.finish(id, 'final words', ['c2']);
+      expect(await poll(id, 'p1')).toEqual(first);
+      expect(await poll(id, 'p2')).toMatchObject({ status: 'done', prompt: 'final words' });
+    });
+
+    it('stays unsent once the review was cancelled', async () => {
+      const id = open();
+      await poll(id, 'p1', send(id, 'c1'));
+      store.abort(id, 'user_cancelled');
+      expect(await poll(id, 'p1')).toMatchObject({ status: 'aborted' });
+    });
+
+    it('a request that timed out before the batch has no claim on it', async () => {
+      const id = open();
+      expect(await poll(id, 'p1')).toEqual({ status: 'pending' });
+      await poll(id, 'p2', send(id, 'c1'));
+      expect(await poll(id, 'p1')).toEqual({ status: 'pending' });
+    });
+
+    it('a retry that parks before the dead request let go keeps its name', async () => {
+      const id = open();
+      store.beginWaitPark(id, 'p1');
+      store.waitForSession(id, 'p1');
+      store.beginWaitPark(id, 'p1');
+      const retry = store.waitForSession(id, 'p1');
+      store.endWaitPark(id, 'p1');
+      send(id, 'c1')();
+      const first = await retry;
+      store.endWaitPark(id, 'p1');
+      expect(await poll(id, 'p1')).toEqual(first);
+    });
+
+    it('a client that names no poll gets each batch once, as before', async () => {
+      const id = open();
+      await poll(id, 'p1', send(id, 'c1'));
+      expect(await poll(id, undefined, send(id, 'c2'))).toMatchObject({ commentIds: ['c2'] });
+      expect(await poll(id)).toEqual({ status: 'pending' });
+      // The batch before that one is settled: the agent came back since.
+      expect(await poll(id, 'p1')).toEqual({ status: 'pending' });
+    });
+
+    it('goes out again after a restart, unless a file is no longer allowed', async () => {
+      const other = '/elsewhere/b.md';
+      const id = store.createSession({ filePaths: [FILE, other], enableResolve: false }).id;
+      const first = await poll(id, 'p1', send(id, 'c1'));
+      const state = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+      const restored = (isPathAllowed?: (p: string) => boolean) => {
+        const after = new ReviewSessionStore();
+        after.restoreState(state, { now: new Date(), savedAt: Date.now(), isPathAllowed });
+        after.beginWaitPark(id, 'p1');
+        const answer = Promise.race([after.waitForSession(id, 'p1'), Promise.resolve('pending')]);
+        return answer.finally(() => after.dispose());
+      };
+      expect(await restored()).toEqual(first);
+      expect(await restored((p) => p === FILE)).toBe('pending');
+    });
+  });
+
   describe('focus asks', () => {
     function agentSession() {
       const s = store.createSession({

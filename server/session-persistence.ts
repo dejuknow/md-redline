@@ -205,6 +205,7 @@ function isPersistedSession(value: unknown): boolean {
     isNullableString(value.terminalAt) &&
     isReviewResult(value.terminalResult) &&
     isQueuedBatch(value.queuedBatch) &&
+    (value.lastBatch === undefined || isLastBatch(value.lastBatch)) &&
     (value.lastDeck === undefined || isLastDeck(value.lastDeck)) &&
     (value.lastGiven === undefined || isLastGiven(value.lastGiven)) &&
     (value.agentPosted === undefined || isAgentPosted(value.agentPosted))
@@ -222,6 +223,15 @@ function isLastGiven(value: unknown): boolean {
     GIVEN_KINDS.has(value.what) &&
     typeof value.count === 'number' &&
     typeof value.at === 'string'
+  );
+}
+
+function isLastBatch(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isStringArray(value.polls) &&
+    isRecord(value.result) &&
+    isReviewResult(value.result)
   );
 }
 

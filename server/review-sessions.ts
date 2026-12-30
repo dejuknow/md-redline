@@ -497,6 +497,13 @@ interface InternalSession extends Omit<
    * an unparked window opens every 90 seconds in normal operation.
    */
   parkedWaitCount: number;
+  /** The ids of those requests that came with one (`beginWaitPark`). */
+  parkedPolls: string[];
+  /**
+   * The last batch that went out, and the polls it answered. A poll that asks
+   * again never got that answer: the connection dropped on the way (#506).
+   */
+  lastBatch: { polls: string[]; result: ReviewResult } | null;
   /** Set when the session transitions to a terminal state. Used for retention cleanup. */
   terminalAt: Date | null;
   /** When waitingForAgent was last set to true. Used for auto-clear timeout. */
@@ -648,6 +655,8 @@ export interface PersistedSession {
   closedQuestions?: ClosedQuestion[];
   /** Optional: only written while the agent has not heard of the reader's edits. */
   readerEdits?: [string, ReaderEdit][];
+  /** Optional: only written once a batch answered a poll that has an id. */
+  lastBatch?: { polls: string[]; result: ReviewResult };
 }
 
 /**
@@ -773,6 +782,8 @@ export class ReviewSessionStore {
       resolver,
       waiter,
       parkedWaitCount: 0,
+      parkedPolls: [],
+      lastBatch: null,
       terminalAt: null,
       waitingForAgentSince: null,
       queuedBatch: null,
@@ -987,8 +998,12 @@ export class ReviewSessionStore {
    * path (only via the legacy resolver, which finish/abort/setSessionDone
    * also settle for symmetry — but that's defensive). Throw to catch
    * mis-wiring at the source rather than silently hanging.
+   *
+   * `poll` names the request, the same way each time until it gets an answer.
+   * One that a batch already answered gets that batch again, whatever has been
+   * queued since or if the reader ended the review; a cancelled one stays so.
    */
-  waitForSession(id: string): Promise<ReviewResult> {
+  waitForSession(id: string, poll?: string): Promise<ReviewResult> {
     const s = this.sessions.get(id);
     if (!s) {
       throw new Error(`Session not found: ${id}`);
@@ -997,6 +1012,11 @@ export class ReviewSessionStore {
       throw new Error(
         `waitForSession is only valid for user-origin sessions (got origin=${s.origin}); use waitForSessionDone for agent-origin`,
       );
+    }
+    if (poll !== undefined && s.lastBatch?.polls.includes(poll) && s.status !== 'aborted') {
+      if (s.status === 'open') this.batchIsOut(s);
+      this.onChange?.();
+      return Promise.resolve(s.lastBatch.result);
     }
     s.waitingForAgent = false;
     s.waitingForAgentSince = null;
@@ -1020,24 +1040,7 @@ export class ReviewSessionStore {
         true,
       );
       const resolvedWaiter = s.waiter;
-      s.resolver({
-        status: 'batch',
-        prompt,
-        commentIds: queued.commentIds,
-        ...this.editedFilesField(s),
-      });
-      this.noteEditsTold(s);
-      s.readerEdits.clear();
-      // Create a fresh waiter for the next poll cycle.
-      let resolver!: (result: ReviewResult) => void;
-      s.waiter = new Promise<ReviewResult>((resolve) => {
-        resolver = resolve;
-      });
-      s.resolver = resolver;
-      s.waitingForAgent = true;
-      s.waitingForAgentSince = new Date();
-      s.awaitingAgentReturn = true;
-      this.onChange?.();
+      this.deliver(s, prompt, queued.commentIds);
       return resolvedWaiter;
     }
 
@@ -1046,22 +1049,57 @@ export class ReviewSessionStore {
     return s.waiter;
   }
 
+  /** Answer the waiting polls with a batch, and give the next ones a new waiter. */
+  private deliver(s: InternalSession, prompt: string, commentIds: string[]): void {
+    const result: ReviewResult = {
+      status: 'batch',
+      prompt,
+      commentIds,
+      ...this.editedFilesField(s),
+    };
+    s.resolver(result);
+    s.lastBatch = s.parkedPolls.length > 0 ? { polls: [...s.parkedPolls], result } : null;
+    // Told once: the next batch names only what the reader edits after this.
+    this.noteEditsTold(s);
+    s.readerEdits.clear();
+
+    let resolver!: (result: ReviewResult) => void;
+    s.waiter = new Promise<ReviewResult>((resolve) => {
+      resolver = resolve;
+    });
+    s.resolver = resolver;
+    this.batchIsOut(s);
+    this.onChange?.();
+  }
+
+  private batchIsOut(s: InternalSession): void {
+    s.waitingForAgent = true;
+    s.waitingForAgentSince = new Date();
+    s.awaitingAgentReturn = true;
+  }
+
   /**
    * Bracket around awaiting the /wait waiter, maintained by the HTTP layer.
    * The store cannot observe whether anyone is awaiting a promise, so the
    * route reports it: beginWaitPark just before awaiting, endWaitPark when
    * the request stops listening (response sent, ?timeout elapsed, or the
    * connection aborted). sendBatch consults the count to decide between
-   * direct delivery and queueing.
+   * direct delivery and queueing. `poll` is the request's id, if it has one.
    */
-  beginWaitPark(id: string): void {
+  beginWaitPark(id: string, poll?: string): void {
     const s = this.sessions.get(id);
-    if (s) s.parkedWaitCount++;
+    if (!s) return;
+    s.parkedWaitCount++;
+    if (poll !== undefined) s.parkedPolls.push(poll);
   }
 
-  endWaitPark(id: string): void {
+  endWaitPark(id: string, poll?: string): void {
     const s = this.sessions.get(id);
-    if (s && s.parkedWaitCount > 0) s.parkedWaitCount--;
+    if (!s) return;
+    if (s.parkedWaitCount > 0) s.parkedWaitCount--;
+    // One of them only: a retry can park before the dead request has let go.
+    const at = poll === undefined ? -1 : s.parkedPolls.indexOf(poll);
+    if (at !== -1) s.parkedPolls.splice(at, 1);
   }
 
   hasParkedWaiter(id: string): boolean {
@@ -1244,23 +1282,7 @@ export class ReviewSessionStore {
     this.recordSent(s, commentIds, replyIds);
     this.noteGiven(s, 'comments', commentIds.length);
 
-    // Resolve the current waiter
-    s.resolver({ status: 'batch', prompt: told, commentIds, ...this.editedFilesField(s) });
-    // Told once: the next batch names only what the reader edits after this.
-    this.noteEditsTold(s);
-    s.readerEdits.clear();
-
-    // Create a NEW waiter for the next batch/finish
-    let resolver!: (result: ReviewResult) => void;
-    s.waiter = new Promise<ReviewResult>((resolve) => {
-      resolver = resolve;
-    });
-    s.resolver = resolver;
-    s.waitingForAgent = true;
-    s.waitingForAgentSince = new Date();
-    s.awaitingAgentReturn = true;
-
-    this.onChange?.();
+    this.deliver(s, told, commentIds);
     return true;
   }
 
@@ -2364,6 +2386,7 @@ export class ReviewSessionStore {
               ]),
             }
           : {}),
+        ...(s.lastBatch ? { lastBatch: { ...s.lastBatch, polls: [...s.lastBatch.polls] } } : {}),
         sessionDoneAt: s.sessionDoneAt ? s.sessionDoneAt.toISOString() : null,
         terminalReason: s.terminalReason,
         terminalAt: s.terminalAt ? s.terminalAt.toISOString() : null,
@@ -2544,6 +2567,12 @@ export class ReviewSessionStore {
         waiter,
         // Nobody can be parked on a promise that was just recreated.
         parkedWaitCount: 0,
+        parkedPolls: [],
+        // Its prompt names every file, so it goes with the first one no longer allowed.
+        lastBatch:
+          persisted.lastBatch && filePaths.length === persisted.filePaths.length
+            ? { ...persisted.lastBatch, polls: [...persisted.lastBatch.polls] }
+            : null,
         terminalAt: persisted.terminalAt ? new Date(persisted.terminalAt) : null,
         queuedBatch,
         agentCommentCount: persisted.agentCommentCount,
