@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SELECTED_CHIP_ATTR,
   SELECTION_HIGHLIGHT_NAME,
+  TEXT_BOX_ATTR,
+  boxListText,
   highlightMayNotPaint,
   isWebKitEngine,
   canHighlightSelection,
@@ -208,6 +210,44 @@ describe('highlightMayNotPaint (WebKit bugs 290307 / 320445)', () => {
     range.setStart(document.querySelector('p')!.firstChild!, 0);
     range.setEnd(document.querySelector('ul ul li')!.firstChild!, 5);
     expect(highlightMayNotPaint(range)).toBe(true);
+  });
+
+  it('is false for a list item whose text was given a box, which holds that text alone', () => {
+    document.body.innerHTML =
+      '<ul><li>Parent <em>item</em>\n<ul><li>Child item</li></ul>\n and after</li><li><p>Loose</p>\n<ul><li>Low</li></ul></li></ul>';
+    boxListText(document.body);
+    for (const words of ['Parent', 'item', 'and after', 'Child', 'Loose']) {
+      expect(highlightMayNotPaint(textRange(document.body, words)), words).toBe(false);
+    }
+    const boxes = [...document.querySelectorAll(`[${TEXT_BOX_ATTR}]`)];
+    expect(boxes.map((b) => b.textContent!.trim())).toEqual(['Parent item', 'and after']);
+  });
+
+  it('gives no text a box beside a paragraph, heading or rule, whose margins would change', () => {
+    const html =
+      '<ul><li>Raw <b>HTML</b><p>with a paragraph</p>after</li>' +
+      '<li><h3>Title</h3>text<ul><li>child</li></ul></li>' +
+      '<li><hr>text<ul><li>child</li></ul></li></ul>';
+    document.body.innerHTML = html;
+    boxListText(document.body);
+    expect(document.body.innerHTML).toBe(html);
+  });
+
+  it('boxes the text beside an image drawn as a block, and not the image', () => {
+    document.body.innerHTML =
+      '<ul><li>Some words <img style="display: block"> and more</li><li>One <i>line</i></li></ul>';
+    boxListText(document.body);
+    expect(highlightMayNotPaint(textRange(document.body, 'Some'))).toBe(false);
+    expect(document.querySelectorAll(`[${TEXT_BOX_ATTR}]`)).toHaveLength(2);
+    expect(document.querySelector('img')!.parentElement!.tagName).toBe('LI');
+  });
+
+  it('gives no text a box outside WebKit', () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(CHROME_UA);
+    const html = '<ul><li>Parent item<ul><li>Child item</li></ul></li></ul>';
+    document.body.innerHTML = html;
+    boxListText(document.body);
+    expect(document.body.innerHTML).toBe(html);
   });
 
   it('leaves ordinary paragraphs and loose list items alone', () => {

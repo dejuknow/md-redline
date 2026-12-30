@@ -7,7 +7,7 @@
  */
 
 import { clearSearchMatches } from './search-highlight';
-import { SELECTED_CHIP_ATTR } from './selection-mark';
+import { SELECTED_CHIP_ATTR, TEXT_BOX_ATTR } from './selection-mark';
 
 /** Highlight wrappers the app paints. None of them are document content. */
 const APP_MARK_SELECTOR =
@@ -45,7 +45,7 @@ const VIEWER_CHROME_SELECTOR = '[data-drag-handle], [data-comment-form], .mermai
 // the table scroll wrappers: a selection running from a frontmatter field into
 // the prose below reconstructs it via cloneContents and would otherwise paste
 // an app class into someone else's document.
-const LAYOUT_WRAPPER_SELECTOR = '.table-scroll, .table-scroll__viewport, .doc-frontmatter';
+const LAYOUT_WRAPPER_SELECTOR = `.table-scroll, .table-scroll__viewport, .doc-frontmatter, [${TEXT_BOX_ATTR}]`;
 
 /** Drop UI the viewer overlays on the prose so it never lands on the clipboard. */
 function stripViewerChrome(root: DocumentFragment | HTMLElement): void {

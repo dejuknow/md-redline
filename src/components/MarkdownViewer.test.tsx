@@ -2641,39 +2641,39 @@ describe('MarkdownViewer pending selection with the Custom Highlight API', () =>
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
     );
-    const md = 'Intro line here.\n\n- Parent item\n  - Child item\n';
+    const md = 'Intro line here.\n\n<div>Bare words<p>A block</p></div>\n';
     const { container } = render(
       <MarkdownViewer
         {...props}
         html={renderMarkdown(md)}
         cleanMarkdown={md}
-        selectionText={'line here.\nParent item'}
+        selectionText={'line here.\nBare words'}
         selectionOffset={null}
       />,
     );
     await waitFor(() => {
       const marks = Array.from(container.querySelectorAll('mark.selection-highlight'));
-      expect(marks.map((m) => m.textContent)).toEqual(['line here.', 'Parent item']);
+      expect(marks.map((m) => m.textContent)).toEqual(['line here.', 'Bare words']);
     });
     expect(painted()).toEqual([]);
   });
 
-  it('keeps ranges for the same list in engines that paint it', async () => {
+  it('keeps ranges for text beside a block in engines that paint it', async () => {
     const painted = stubHighlights();
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36',
     );
-    const md = 'Intro line here.\n\n- Parent item\n  - Child item\n';
+    const md = 'Intro line here.\n\n<div>Bare words<p>A block</p></div>\n';
     const { container } = render(
       <MarkdownViewer
         {...props}
         html={renderMarkdown(md)}
         cleanMarkdown={md}
-        selectionText="Parent item"
+        selectionText="Bare words"
         selectionOffset={null}
       />,
     );
-    await waitFor(() => expect(painted()).toEqual(['Parent item']));
+    await waitFor(() => expect(painted()).toEqual(['Bare words']));
     expect(container.querySelector('mark')).toBeNull();
   });
 
@@ -2889,18 +2889,31 @@ describe('MarkdownViewer: a highlight leaves the page as it is (#86, #550)', () 
 
   it('a selection goes into the page as marks where WebKit cannot paint it, and out again', () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 AppleWebKit/605.1.15 Safari/605.1.15' });
-    const { prose, select } = show();
+    const { prose, select } = show(`${md}\n<div>bare words<p>beside a block</p></div>\n`);
     const marks = () => [...prose.querySelectorAll('mark')].map((m) => m.textContent);
-    select('parent words');
-    expect(marks()).toEqual(['parent words']);
+    select('bare words');
+    expect(marks()).toEqual(['bare words']);
     expect(texts()).toEqual([]);
     select('quick brown');
     expect(marks()).toEqual([]);
     expect(texts()).toEqual(['quick brown']);
-    select('parent words');
+    select('bare words');
     select(null);
     expect(marks()).toEqual([]);
-    expect(prose.querySelector('li')!.firstChild!.textContent).toContain('parent words');
+    expect(prose.querySelector(':scope > div > p')!.previousSibling!.textContent).toBe(
+      'bare words',
+    );
+  });
+
+  it('a selection above a nested list is painted over the page in WebKit too (#551)', () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 AppleWebKit/605.1.15 Safari/605.1.15' });
+    const { prose, select } = show();
+    const before = prose.firstElementChild;
+    select('parent words');
+    expect(texts()).toEqual(['parent words']);
+    expect(prose.querySelectorAll('mark')).toHaveLength(0);
+    select(null);
+    expect(prose.firstElementChild).toBe(before);
   });
 
   it('a selection is gone with the viewer, and shown by one mounted twice', () => {

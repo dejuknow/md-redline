@@ -47,6 +47,7 @@ import {
   SELECTED_CHIP_ATTR,
   SELECTION_MARK_CLASS,
   SELECTION_MARK_SELECTOR,
+  boxListText,
   canHighlightSelection,
   clearPendingSelection,
   highlightMayNotPaint,
@@ -791,6 +792,8 @@ export const MarkdownViewer = memo(
 
       // --- Heading IDs ---
       assignHeadingIds(container);
+
+      boxListText(container);
 
       // --- Mermaid blocks ---
       // Tracks whether any diagram in this pass has no SVG yet, which makes

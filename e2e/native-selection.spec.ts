@@ -312,29 +312,45 @@ test.describe('the line after a selection', () => {
   });
 });
 
-test('a tight list item, which WebKit may not highlight, is painted with marks there', async ({
+test('text above a nested list is painted like any other, and leaves the page as it is (#551)', async ({
   page,
-  browserName,
 }) => {
   // WebKit painted no ::highlight() on text beside a block sibling until a fix
-  // in October 2026 (WebKit bugs 290307 and 320445): a tight list item's text
-  // above its nested list is the common case. Playwright's WebKit still has it.
-  // Chromium paints it, so it keeps the highlight and its stable line.
-  writeFileSync(FIXTURE, '# Lists\n\nIntro line.\n\n- Parent item\n  - Child item\n');
+  // in October 2026 (WebKit bugs 290307 and 320445), so the viewer gives an
+  // item's text a block of its own there. Playwright's WebKit has the bug.
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Lists',
+      'Intro line.',
+      '- Parent item with **bold** and more words\n  - Child item',
+      ...Array.from({ length: 6 }, (_, i) => `Between ${i}.`),
+      'Then [the jump](#far-below).',
+      ...Array.from({ length: 40 }, (_, i) => `Filler ${i}.`),
+      '## Far below',
+    ].join('\n\n'),
+  );
   await page.goto(`/?file=${FIXTURE}`);
   await page.locator('.prose li').first().waitFor({ timeout: 10_000 });
-  const start = await textRect(page, 'Parent');
-  const end = await textRect(page, 'item');
-  await page.mouse.move(start.left + 1, start.top + start.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(end.right - 1, end.top + end.height / 2, { steps: 6 });
-  await page.mouse.up();
-
-  if (browserName === 'webkit') {
-    await expect(page.locator('mark.selection-highlight')).toHaveText('Parent item');
-    expect(await pendingSelectionText(page)).toBe('');
-  } else {
-    await expect.poll(() => pendingSelectionText(page)).toBe('Parent item');
-    await expect(page.locator('mark.selection-highlight')).toHaveCount(0);
-  }
+  // What is behind the words, above their letters, and what is behind the line
+  // where it has none: one plain colour each.
+  const behind = async () => {
+    const { x, y, right } = await textRect(page, 'Parent item with');
+    const end = (await textRect(page, 'and more words')).right;
+    const at = (left: number) =>
+      page.screenshot({ clip: { x: Math.ceil(left), y: Math.ceil(y), width: 3, height: 1 } });
+    return { words: await at(x + 1), last: await at(right - 6), line: await at(end + 8) };
+  };
+  await dragOver(page, 'Parent item with ');
+  await expect.poll(() => pendingSelectionText(page)).toBe('Parent item with');
+  await expect(page.locator('mark.selection-highlight')).toHaveCount(0);
+  const painted = await behind();
+  expect(painted.words).not.toEqual(painted.line);
+  expect(painted.last).toEqual(painted.words);
+  await page.getByRole('link', { name: 'the jump' }).click();
+  await expect(page.getByRole('heading', { name: 'Far below' })).toBeInViewport();
+  await expectNoPendingSelection(page);
+  await page.locator('.prose li').first().scrollIntoViewIfNeeded();
+  const dropped = await behind();
+  expect(dropped.words).toEqual(dropped.line);
 });

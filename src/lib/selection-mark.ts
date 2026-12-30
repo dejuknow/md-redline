@@ -142,6 +142,44 @@ export function highlightMayNotPaint(range: Range): boolean {
   return false;
 }
 
+/** On a box made by boxListText. Not document content: copies leave it out. */
+export const TEXT_BOX_ATTR = 'data-text-box';
+
+/** Whose margins, or the next element's, go by the elements beside them. */
+const PLACED_BY_SIBLINGS = 'p, h1, h2, h3, h4, h5, h6, hr';
+/** What the page draws as a block in a list item, an image too. By name, not by
+ *  style: asking for one lays the styles out twice, 0.4 s on a long list. */
+const BLOCKS_IN_AN_ITEM =
+  'ul, ol, dl, pre, blockquote, table, div, details, figure, img, .doc-html-comment--block';
+
+/**
+ * Gives the text of a tight list item above (or below) its nested list, or
+ * beside an image, a block of its own, so that WebKit paints a selection there
+ * (see highlightMayNotPaint). It takes the room the anonymous one did, to the
+ * pixel, so an item with a paragraph, a heading or a rule of its own is left
+ * as it is. So is bare text elsewhere, which only raw HTML makes.
+ */
+export function boxListText(root: ParentNode): void {
+  if (!isWebKitEngine()) return;
+  for (const item of root.querySelectorAll('li')) {
+    const elements = [...item.children];
+    if (!elements.some((el) => el.matches(BLOCKS_IN_AN_ITEM))) continue;
+    if (elements.some((el) => el.matches(PLACED_BY_SIBLINGS))) continue;
+    let box: HTMLElement | null = null;
+    for (const node of [...item.childNodes]) {
+      if (node instanceof Element && node.matches(BLOCKS_IN_AN_ITEM)) box = null;
+      else if (box) box.append(node);
+      else if (node.nodeType !== Node.TEXT_NODE || (node as Text).data.trim() !== '') {
+        box = document.createElement('span');
+        box.setAttribute(TEXT_BOX_ATTR, '');
+        box.style.display = 'block';
+        node.replaceWith(box);
+        box.append(node);
+      }
+    }
+  }
+}
+
 /**
  * Safari and every WKWebView, the macOS desktop app's included: WebKit's user
  * agent without Chromium's tokens. Chromium-based browsers also say

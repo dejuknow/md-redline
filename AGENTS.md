@@ -2858,9 +2858,14 @@ or dropped.
   320445, still in Safari 26 and Playwright's WebKit), WebKit painted no
   `::highlight()` on text in an anonymous block box: a tight list item's text
   above its nested list, bare text beside a block sibling, bare text in a flex
-  or grid container. In WebKit only (`isWebKitEngine`), a selection that
-  touches such text (`highlightMayNotPaint`) is painted entirely as marks, so
-  every reader still finds one form. That case keeps the old line shift.
+  or grid container. In WebKit only (`isWebKitEngine`), the build puts a list
+  item's text in a block of its own (`boxListText`, #551): a
+  `span[data-text-box]` that takes the room the anonymous box did and is
+  unwrapped from copies. Not in an item with a paragraph, heading or rule beside
+  the text, whose margins go by their place among the elements. A selection that
+  touches text left without one (`highlightMayNotPaint`) is painted entirely as
+  marks, so every reader still finds one form. That case keeps the old line
+  shift, and builds the page again.
 - **Copy as Markdown** unwraps whitespace-only emphasis in the copied fragment
   (`foo <em> </em>bar` copies as `foo bar`); the mark used to prune it from the
   viewer as a side effect of wrapping.
