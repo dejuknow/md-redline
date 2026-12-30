@@ -571,11 +571,16 @@ export function joinAcrossGap(forward: boolean): Command {
     if (state.selection.ranges.length > 1 || !r.empty) return false;
     const doc = state.doc;
     const line = doc.lineAt(r.head);
-    if (isBlank(line.text)) return false;
+    if (line.text === '') return false;
     if (forward ? r.head !== line.to : r.head !== line.from || line.number === 1) return false;
     // Frontmatter is not markdown: inside it the keys are a code editor's,
-    // but nothing joins onto or across one of its delimiter lines.
+    // but nothing joins onto or across one of its delimiter lines: not the
+    // spaces of a blank line next to one either, which would indent it (#366).
     const fm = frontmatterLines(doc);
+    if (isBlank(line.text)) {
+      const next = forward ? line.number + 1 : line.number - 1;
+      return !!fm && (next === fm.from || next === fm.to);
+    }
     let upperNo = forward ? line.number : line.number - 1;
     while (!forward && upperNo > 1 && isBlank(doc.line(upperNo).text)) upperNo--;
     if (fm && upperNo >= fm.from && upperNo <= fm.to) {

@@ -202,7 +202,7 @@ interface ParsedCode {
   inline: ParsedInlineCode[];
   blocks: ParsedCodeBlock[];
   /** Every top-level block, from the start of its first line to its end. */
-  topLevel: CodeBlockRange[];
+  topLevel: (CodeBlockRange & { heading: boolean })[];
 }
 
 const NO_CODE: ParsedCode = { inline: [], blocks: [], topLevel: [] };
@@ -214,8 +214,9 @@ interface ParsedText {
   /**
    * Offsets of syntax the renderer does not show: the delimiters of emphasis,
    * strong emphasis and strikethrough, the characters of a thematic break,
-   * and the marker that opens a list item (with its padding and task
-   * checkbox), a blockquote or a heading. Every other `*`, `_` and `~` is text.
+   * the marker that opens a list item (with its padding and task checkbox), a
+   * blockquote or a heading, and the hashes that close a heading. Every other
+   * `*`, `_` and `~` is text.
    */
   formattingMarks: ReadonlySet<number>;
 }
@@ -261,6 +262,29 @@ function getParsedCode(markdown: string): ParsedCode {
 }
 
 /**
+ * The run of hashes that closes the heading starting at `at`, with the spaces
+ * around it (#203), or null when it has none or is the underlined kind. Read
+ * off the line: a bare address in a heading has no position in the parse, so
+ * where the text ends can't be told from the heading's children.
+ */
+function closingHashes(md: string, at: number): CodeBlockRange | null {
+  let open = at;
+  while (md[open] === '#') open++;
+  const level = open - at;
+  if (level === 0 || level > 6 || !/[ \t]/.test(md[open] ?? '')) return null;
+  const isSpace = (c: string) => c === ' ' || c === '\t';
+  let end = open;
+  while (end < md.length && md[end] !== '\n' && md[end] !== '\r') end++;
+  let start = end;
+  while (isSpace(md[start - 1])) start--;
+  const last = start;
+  while (md[start - 1] === '#') start--;
+  if (start === last || start <= open || !isSpace(md[start - 1])) return null;
+  while (start > open && isSpace(md[start - 1])) start--;
+  return { start, end };
+}
+
+/**
  * The syntax characters the renderer does not show (#198, #200). Emphasis and
  * strikethrough pair delimiter runs across a whole paragraph, by flanking, the
  * rule of three, and around code spans and link labels, so a character on its
@@ -277,8 +301,18 @@ function getParsedCode(markdown: string): ParsedCode {
 const LIST_SYNTAX_SCANNER_MISSES =
   /^\uFEFF?[ \t>]*(?:(?:[-+]|\d{1,9}[.)])(?:\t|[ \t]*$|[ \t]+(?:[-*+>#]|\d{1,9}[.)]))|\d{1,9}\))/m;
 
+// A line that may be a heading closed with hashes (`# Title ##`), which the
+// scanner's heading branch does not strip either.
+const MAYBE_CLOSED_HEADING = /[ \t]#+[ \t]*$/m;
+
 function getFormattingMarks(markdown: string): ReadonlySet<number> {
-  if (!/[*_~]/.test(markdown) && !LIST_SYNTAX_SCANNER_MISSES.test(markdown)) return NO_MARKS;
+  if (
+    !/[*_~]/.test(markdown) &&
+    !LIST_SYNTAX_SCANNER_MISSES.test(markdown) &&
+    !MAYBE_CLOSED_HEADING.test(markdown)
+  ) {
+    return NO_MARKS;
+  }
   return getParsedText(markdown).formattingMarks;
 }
 
@@ -305,7 +339,7 @@ function getParsedText(markdown: string): ParsedText {
     const topEnd = top.position?.end.offset;
     if (topStart === undefined || topEnd === undefined) continue;
     const lineStart = Math.max(bom, markdown.lastIndexOf('\n', topStart + bom - 1) + 1);
-    code.topLevel.push({ start: lineStart, end: topEnd + bom });
+    code.topLevel.push({ start: lineStart, end: topEnd + bom, heading: top.type === 'heading' });
     // Tables do not nest and the walk is pre-order, so a table is seen before
     // every span inside it.
     let tableEnd = -1;
@@ -329,6 +363,10 @@ function getParsedText(markdown: string): ParsedText {
         // the first child. A line break there stays: the text is on the next line.
         const first = node.children[0].position?.start.offset;
         if (first !== undefined) markRun(start, first, (c) => c !== '\n');
+      }
+      if (node.type === 'heading') {
+        const closing = closingHashes(markdown, start + bom);
+        if (closing) markRun(closing.start - bom, closing.end - bom, () => true);
       }
       if (
         (node.type === 'emphasis' || node.type === 'strong' || node.type === 'delete') &&
@@ -675,13 +713,14 @@ export function parseComments(rawMarkdown: string): ParseResult {
   // The marker's own position, kept separately because the fuzzy re-match below
   // moves cleanOffset to a GUESS at where the anchor region went. Recovery
   // needs the position the marker actually occupies, which is exact.
-  const markerOffsets = new Map<string, { offset: number; newlineBudget: number }>();
+  // By comment, not by id: text copied with its marker has the same id twice.
+  const markerOffsets = new Map<MdComment, { offset: number; newlineBudget: number }>();
   for (let i = 0; i < strippedRegions.length; i++) {
     const region = strippedRegions[i];
     const cleanPos = region.rawStart - cumShift;
     if (region.parsed && comments[commentIdx]) {
       comments[commentIdx].cleanOffset = cleanPos;
-      markerOffsets.set(comments[commentIdx].id, {
+      markerOffsets.set(comments[commentIdx], {
         offset: cleanPos,
         newlineBudget: region.consumedNewline ? 0 : 1,
       });
@@ -735,33 +774,132 @@ export function parseComments(rawMarkdown: string): ParseResult {
   // NON_PROSE_LINE, which the fence and HTML-comment layouts both trip.
   const frontmatterEnd = getFrontmatterRange(cleanMarkdown)?.end;
 
-  let plainDoc: string | null = null;
+  let plainDoc: StrippedText | null = null;
   let mermaidDoc: string | null = null;
-  let liveAnchors: Set<string> | null = null;
+  const copiesOf = new Map<string, CodeBlockRange[]>();
+  const resolves = (anchor: string) =>
+    anchorResolves(
+      anchor,
+      (plainDoc ??= stripInlineFormatting(cleanMarkdown)).plain,
+      (mermaidDoc ??= extractMermaidText(cleanMarkdown)),
+    );
   for (const comment of comments) {
-    const marker = markerOffsets.get(comment.id);
+    const marker = markerOffsets.get(comment);
     if (marker === undefined) continue;
-    if (cleanMarkdown.includes(comment.anchor)) continue;
-    if (plainDoc === null) {
-      plainDoc = stripInlineFormatting(cleanMarkdown).plain;
-      mermaidDoc = extractMermaidText(cleanMarkdown);
-      // Anchors that still resolve belong to the comments holding them. A
-      // stale marker sitting just before one of them must not recover onto it:
-      // that text has an owner. Comments clustered on the SAME rewritten block
-      // are unaffected, since none of their anchors resolves any more.
-      liveAnchors = new Set(
-        comments
-          .filter((c) => anchorResolves(c.anchor, plainDoc!, mermaidDoc ?? ''))
-          .map((c) => c.anchor),
-      );
+    // Where nearly every anchor is, told without parsing the document. In the
+    // source here is not on the page here for a quote of `Title ##` (#203), nor
+    // for one in a link's address or title.
+    const sourceIsPage = !MAYBE_CLOSED_HEADING.test(comment.anchor);
+    const ownLine = marker.newlineBudget === 0;
+    // One on words in the frontmatter is behind it, and what it stands in front
+    // of can open with the same words.
+    const parked =
+      ownLine &&
+      marker.offset === frontmatterEnd &&
+      cleanMarkdown.slice(0, frontmatterEnd).includes(comment.anchor);
+    // In front of a list or a quote with code in it, one is on words of the code (#136).
+    const onCode = () => ownLine && !parked && sitsBeforeMovedCode(cleanMarkdown, marker.offset);
+    if (
+      !parked &&
+      sourceIsPage &&
+      cleanMarkdown.startsWith(comment.anchor, marker.offset) &&
+      !(ownLine && copiedInCode(cleanMarkdown, comment.anchor, marker.offset))
+    ) {
+      comment.wordsAt = marker.offset;
+      continue;
     }
-    if (anchorResolves(comment.anchor, plainDoc, mermaidDoc ?? '')) continue;
-    comment.anchorStale = true;
+    let lines = linesAtMarker(cleanMarkdown, marker.offset);
+    // Placement puts a marker in front of its words, and saves what is around
+    // them. Only one written by hand can be behind them.
+    const byHand = !comment.contextBefore && !comment.contextAfter;
+    const findWords = (reach: CodeBlockRange & { ahead: number }) => {
+      plainDoc ??= stripInlineFormatting(cleanMarkdown);
+      let copies = copiesOf.get(comment.anchor);
+      if (!copies) {
+        copies = findAnchorCopies(plainDoc.plain, comment.anchor);
+        copiesOf.set(comment.anchor, copies);
+      }
+      const found = whereWordsAre(
+        cleanMarkdown,
+        comment,
+        { offset: marker.offset, ownLine, parked },
+        reach,
+        plainDoc,
+        copies,
+      );
+      return { ...found, at: found.copy && plainDoc.toCleanOffset(found.copy.start) };
+    };
+    const from = byHand ? lines.start : marker.offset;
+    const at = sourceIsPage && !parked ? cleanMarkdown.indexOf(comment.anchor, from) : -1;
+    if (
+      at !== -1 &&
+      at <= lines.end &&
+      !IN_LINK_TARGET.test(cleanMarkdown.slice(lines.start, at))
+    ) {
+      const code = onCode();
+      if (!code && at >= marker.offset && !lettersOf(cleanMarkdown.slice(marker.offset, at))) {
+        comment.wordsAt = at;
+      } else {
+        const block = code && blocksAtMarker(cleanMarkdown, marker.offset, false);
+        const found = findWords({ ...(block || lines), ahead: from });
+        if (found.here && found.at !== undefined) comment.wordsAt = found.at;
+      }
+      continue;
+    }
+    if (!resolves(comment.anchor)) {
+      comment.anchorStale = true;
+      continue;
+    }
+    // It may be under its words.
+    if (ownLine && marker.offset > 0) {
+      lines = { start: linesAtMarker(cleanMarkdown, marker.offset - 1).start, end: lines.end };
+    }
+    // On its own line, or before the bullet, hashes or pipe that open one.
+    const inFront =
+      ownLine ||
+      (marker.offset === lines.start &&
+        OPENS_BLOCK.test(cleanMarkdown.slice(lines.start, lines.end)));
+    const reach =
+      (inFront && blocksAtMarker(cleanMarkdown, marker.offset, marker.offset === frontmatterEnd)) ||
+      lines;
+    // Placement does put the one of frontmatter behind it.
+    const ahead = byHand || marker.offset === frontmatterEnd ? reach.start : marker.offset;
+    const found = findWords({ ...reach, ahead });
+    // Told once, here, so every view shows the comment on the same copy (#543).
+    if (found.at !== undefined) {
+      comment.wordsAt = found.at;
+      // Not where the re-match above guessed: it only knows words found in the
+      // source as they are, not those over bold text or a link.
+      comment.cleanOffset = marker.offset;
+    } else if (!found.here) {
+      comment.anchorStale = true;
+      comment.anchorElsewhere = true;
+      // Not where the re-match above may have guessed it to be.
+      comment.cleanOffset = marker.offset;
+    }
+  }
+
+  // Anchors that still resolve belong to the comments holding them. A stale
+  // marker sitting just before one of them must not recover onto it: that text
+  // has an owner. Comments clustered on the SAME rewritten block are
+  // unaffected, since none of their anchors resolves any more.
+  const liveAnchors = new Set(comments.filter((c) => !c.anchorStale).map((c) => c.anchor));
+  for (const comment of comments) {
+    const marker = markerOffsets.get(comment);
+    if (marker === undefined || !comment.anchorStale) continue;
+    // A quote of `Title ##` out of `# Title ##` is in the source and nowhere on
+    // the page (#203): it is read as the page shows it.
+    const quotedAt = cleanMarkdown.indexOf(comment.anchor, marker.offset);
+    const quoted =
+      quotedAt !== -1 &&
+      !comment.anchorElsewhere &&
+      stripRangeInDocument(cleanMarkdown, quotedAt, quotedAt + comment.anchor.length).trim();
     const recovered =
-      marker.offset === frontmatterEnd ||
+      quoted ||
+      (marker.offset === frontmatterEnd ||
       (marker.newlineBudget === 0 && sitsBeforeMovedCode(cleanMarkdown, marker.offset))
         ? null
-        : recoverAnchorAtOffset(cleanMarkdown, marker.offset, marker.newlineBudget);
+        : recoverAnchorAtOffset(cleanMarkdown, marker.offset, marker.newlineBudget));
     // A candidate that cannot be located is worse than none: it would suppress
     // the orphan badge (recoveredAnchor short-circuits detectMissingAnchors)
     // while the viewer highlights nothing, leaving the comment both unmarked
@@ -769,8 +907,8 @@ export function parseComments(rawMarkdown: string): ParseResult {
     if (
       recovered !== null &&
       recovered !== comment.anchor &&
-      !liveAnchors?.has(recovered) &&
-      anchorResolves(recovered, plainDoc, mermaidDoc ?? '')
+      (quoted || !liveAnchors.has(recovered)) &&
+      resolves(recovered)
     ) {
       comment.recoveredAnchor = recovered;
       // Point the offset back at the marker. The fuzzy re-match above aimed it
@@ -796,6 +934,195 @@ export function parseComments(rawMarkdown: string): ParseResult {
   }
 
   return { cleanMarkdown, comments, cleanToRawOffset };
+}
+
+/** Whether the list or quote that opens with `words` at `offset`, its own bullet or
+ *  arrow included, has them in its code as well. */
+function copiedInCode(cleanMarkdown: string, words: string, offset: number): boolean {
+  // Before anything that takes a parse: hardly any anchor has a bullet.
+  if (!/^[ \t]*(?:[-*+>]|\d{1,9}[.)])/.test(words)) return false;
+  const { topLevel, blocks } = getParsedCode(cleanMarkdown);
+  const block = topLevel.find((b) => offset >= b.start && offset < b.end);
+  return blocks.some(
+    (c) =>
+      !!block &&
+      c.start > offset &&
+      c.start < block.end &&
+      cleanMarkdown.slice(c.start, c.end).includes(words),
+  );
+}
+
+/** A line that opens a block of its own: a list item, a heading, a table row or a
+ *  fence. */
+const OPENS_BLOCK = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])(?:\s|$)|#{1,6}(?:\s|$)|\||```|~~~)/;
+/** A heading is one line, whatever is right above or below it. */
+const HEADING_LINE = /^[ \t>]*#{1,6}(?:\s|$)/;
+/** Nothing on the line but quote arrows. */
+const BLANK_LINE = /^[\s>]*$/;
+/** The rule under a heading written on the line above it, or between two blocks. */
+const RULE_LINE = /^[\s>]*(?:=+|-{2,})\s*$/;
+/** A table's row, or the line under its head. Other rows may have no pipe in front. */
+const isTableLine = (line: string) =>
+  /^[ \t>]*\|/.test(line) || (/^[\s>|:-]+$/.test(line) && line.includes('|') && line.includes('-'));
+const IN_LINK_TARGET = /\]\([^)]*$/;
+
+/**
+ * The paragraph, heading, list item or table row around a marker, read off the
+ * lines: this runs for every comment on every parse.
+ */
+function linesAtMarker(md: string, offset: number): CodeBlockRange {
+  const startOf = (at: number) => (at === 0 ? 0 : md.lastIndexOf('\n', at - 1) + 1);
+  const endOf = (at: number) => {
+    const next = md.indexOf('\n', at);
+    return next === -1 ? md.length : next;
+  };
+  let start = startOf(offset);
+  let end = endOf(offset);
+  const line = { start, end };
+  if (HEADING_LINE.test(md.slice(start, end))) return line;
+  while (start > 0 && !OPENS_BLOCK.test(md.slice(start, endOf(start)))) {
+    const from = startOf(start - 1);
+    const above = md.slice(from, start - 1);
+    if (isTableLine(above)) return line;
+    if (BLANK_LINE.test(above) || HEADING_LINE.test(above) || RULE_LINE.test(above)) break;
+    start = from;
+  }
+  // At the end of its line, a marker stands for the next one.
+  let next = BLANK_LINE.test(md.slice(offset, end));
+  while (end < md.length) {
+    const below = md.slice(end + 1, endOf(end + 1));
+    if (isTableLine(below) && !OPENS_BLOCK.test(below)) return line;
+    if (BLANK_LINE.test(below) || RULE_LINE.test(below) || (OPENS_BLOCK.test(below) && !next))
+      break;
+    end = endOf(end + 1);
+    if (HEADING_LINE.test(below)) break;
+    next = false;
+  }
+  return { start, end };
+}
+
+/**
+ * The part of the document a marker in front of a block stands for: that
+ * top-level block, with the text right under it if it is a heading, and the
+ * block before, since one written by hand may be under its text. Placement never
+ * does that (sitsBeforeMovedCode). One that trails the frontmatter stands for
+ * that as well. Null for a marker further on in a block, such as one before a
+ * list's second item.
+ */
+function blocksAtMarker(
+  cleanMarkdown: string,
+  offset: number,
+  trailsFrontmatter: boolean,
+): CodeBlockRange | null {
+  // Not getParsedCode, which has no blocks for a document without code.
+  const { topLevel } = getParsedText(cleanMarkdown).code;
+  const found = topLevel.findIndex((b) => b.end > offset);
+  const next = found === -1 ? topLevel.length : found;
+  const opens = topLevel[next]?.start ?? cleanMarkdown.length;
+  if (opens < offset) return null;
+  const byHand = !sitsBeforeMovedCode(cleanMarkdown, offset);
+  return {
+    start: trailsFrontmatter ? 0 : (topLevel[byHand ? next - 1 : next]?.start ?? 0),
+    end: topLevel[topLevel[next]?.heading ? next + 1 : next]?.end ?? cleanMarkdown.length,
+  };
+}
+
+/** How many letters and digits a copy far from the marker has to share with the
+ *  comment's own text and surroundings to be that text, moved. */
+const SAME_TEXT = 30;
+/** Enough of the surroundings to say they are still there. */
+const SAME_CONTEXT = 8;
+/** Only what the page and the source agree on: they space and mark up the same
+ *  words differently. */
+const lettersOf = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '');
+
+/**
+ * Which copy of a comment's words is the comment's: one in the marker's `reach`
+ * (`here`), or else one the words moved to. No copy and not `here` when the
+ * document only has another copy of them (#350): a comment on text that was
+ * rewritten stays with its marker rather than jump to such a copy. Text that was
+ * moved without its marker is still followed: a copy that shares enough with
+ * what the comment was on, unless the text around the marker says at least as
+ * much that something else now stands where the words did.
+ */
+function whereWordsAre(
+  cleanMarkdown: string,
+  { anchor, contextBefore = '', contextAfter = '' }: MdComment,
+  /** `parked`: behind the frontmatter, where the words may be. */
+  { offset, ownLine, parked }: { offset: number; ownLine: boolean; parked: boolean },
+  /** A copy before `ahead` is the comment's only with the text around it to say so. */
+  reach: CodeBlockRange & { ahead: number },
+  { plain, toPlainOffset }: StrippedText,
+  /** Everywhere the anchor is in `plain`. */
+  copies: CodeBlockRange[],
+): { here: boolean; copy?: CodeBlockRange } {
+  // On a diagram's labels, which the text of the page can't place.
+  if (copies.length === 0) return { here: true };
+  const before = [...lettersOf(contextBefore)].reverse().join('');
+  const after = lettersOf(contextAfter);
+  const lettersBefore = (at: number) =>
+    [...lettersOf(plain.slice(Math.max(0, at - 4 * SAME_TEXT), at))].reverse().join('');
+  const shared = (a: string, b: string) => {
+    let n = 0;
+    while (n < a.length && n < b.length && a[n] === b[n]) n++;
+    return n;
+  };
+
+  const lettersAfter = (from: number) => lettersOf(plain.slice(from, from + 4 * SAME_TEXT));
+  /** How much around a copy is what was around the comment. */
+  const sharedAround = (c: CodeBlockRange) =>
+    before || after
+      ? shared(before, lettersBefore(c.start)) + shared(after, lettersAfter(c.end))
+      : 0;
+
+  const [start, end, ahead] = [reach.start, reach.end, reach.ahead].map(toPlainOffset);
+  const same = Math.min(SAME_CONTEXT, before.length + after.length);
+  const isHere = (c: CodeBlockRange) =>
+    c.end > start && c.start < end && (c.end > ahead || sharedAround(c) >= same);
+  const marker = toPlainOffset(offset);
+  /** The one with most of what was around the comment, and of those the nearest. */
+  const likeliest = (some: CodeBlockRange[]) => {
+    let copy = some[0];
+    let around = -1;
+    for (const c of some) {
+      const n = sharedAround(c);
+      const nearer = Math.abs(c.start - marker) < Math.abs(copy.start - marker);
+      if (n > around || (n === around && nearer)) [copy, around] = [c, n];
+    }
+    return { copy, around };
+  };
+  const near = copies.filter(isHere);
+  if (near.length > 0) {
+    // In front of a block that holds code, it is on words of the code (#136).
+    const code = ownLine && !parked && sitsBeforeMovedCode(cleanMarkdown, offset);
+    if (code) {
+      const blocks = getParsedCode(cleanMarkdown).blocks.map((b) => ({
+        start: toPlainOffset(b.start),
+        end: toPlainOffset(b.end),
+      }));
+      const inCode = near.filter((c) => blocks.some((b) => c.start >= b.start && c.start < b.end));
+      if (inCode.length > 0) return { here: true, copy: likeliest(inCode).copy };
+    }
+    const atMarker = parked || code ? undefined : near.find((c) => c.start === marker);
+    return { here: true, copy: atMarker ?? likeliest(near).copy };
+  }
+  const labels = extractMermaidText(cleanMarkdown.slice(reach.start, reach.end));
+  if (anchorResolves(anchor, '', labels)) return { here: true };
+
+  const { copy, around } = likeliest(copies);
+  if (before || after) {
+    const lead = shared(before, lettersBefore(marker));
+    const inReach = lettersOf(plain.slice(marker, end));
+    const rest = inReach + lettersAfter(end);
+    const until = after ? rest.indexOf(after.slice(0, SAME_CONTEXT)) : inReach.length;
+    const replaced =
+      until > 0 && until <= inReach.length && lead >= Math.min(SAME_CONTEXT, before.length);
+    // One side alone can look the same by chance.
+    const bothSides = Math.min(before.length, after.length) >= SAME_CONTEXT;
+    if (replaced && (bothSides || lead + shared(after, rest.slice(until)) >= around))
+      return { here: false };
+  }
+  return { here: false, copy: lettersOf(anchor).length + around < SAME_TEXT ? undefined : copy };
 }
 
 /**
@@ -872,10 +1199,6 @@ const LEADING_SCAFFOLDING = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+|\|\s*)+/;
  */
 const NON_PROSE_LINE =
   /^(?:```|~~~|<!--|\[\^[^\]]*\]:|\|?\s*:?-{3,}:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$)/;
-/** Inline code spans, removed before looking for table cell separators: a pipe
- * inside backticks is a union type or a CLI flag the reader really does see,
- * not a cell boundary. */
-const INLINE_CODE_SPAN = /`[^`]*`/g;
 /**
  * An HTML entity in the source. Recovery is the only producer of anchors read
  * out of source text — every other anchor comes from DOM textContent — so it
@@ -920,13 +1243,18 @@ export function recoverAnchorAtOffset(
   const line = cleanMarkdown.slice(start, lineEnd === -1 ? cleanMarkdown.length : lineEnd);
   const trimmed = line.trim();
   if (NON_PROSE_LINE.test(trimmed) || HTML_ENTITY.test(line)) return null;
-  if (trimmed.replace(INLINE_CODE_SPAN, '').includes('|')) return null;
+  // A pipe separates table cells, except in inline code: there it is a union
+  // type or a CLI flag the reader really does see.
+  for (let at = line.indexOf('|'); at !== -1; at = line.indexOf('|', at + 1)) {
+    if (!isInsideCodeBlock(start + at, getInlineCodeRanges(cleanMarkdown))) return null;
+  }
   const afterScaffolding = line.replace(LEADING_SCAFFOLDING, '');
   const body = afterScaffolding.trim();
   if (!body) return null;
 
-  // Emphasis pairs across lines (#198), so the line alone cannot tell a `**`
-  // that closes further down from text: take the pairing from the document.
+  // Emphasis (#198) and code spans (#201) pair across lines, so the line alone
+  // cannot tell a `**` or a backtick that pairs further up or down from text:
+  // take the pairing from the document.
   const bodyStart = start + line.length - afterScaffolding.length + afterScaffolding.search(/\S/);
   let candidate = stripRangeInDocument(cleanMarkdown, bodyStart, bodyStart + body.length).trim();
   if (candidate.length > MAX_RECOVERED_ANCHOR) {
@@ -957,7 +1285,7 @@ export function serializeComment(comment: MdComment): string {
   // Strip the parse-time fields: they're derived from the current document
   // state on every parse, never persisted into the marker
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { cleanOffset, recoveredAnchor, anchorStale, ...data } = comment;
+  const { cleanOffset, wordsAt, recoveredAnchor, anchorStale, anchorElsewhere, ...data } = comment;
   return `<!-- @comment${escapeMarkerJson(JSON.stringify(data))} -->`;
 }
 
@@ -2288,40 +2616,81 @@ function looksLikeEmphasisMark(md: string, i: number): boolean {
  * first is how the renderer shows the anchor; the second drops every `*`, `_`
  * and `~~` that looks like formatting, for a quote that starts or stops inside
  * emphasis or strikethrough (`**Status: draft`), which no parse of the quote
- * alone can pair.
- * Either may equal the anchor itself.
+ * alone can pair. A quote of table rows is read once more as their cells: on
+ * the page there are no pipes and no delimiter row.
+ * Any of them may equal the anchor itself.
  */
 export function stripAnchorFormatting(anchor: string): string[] {
-  const rendered = stripInlineFormatting(anchor).plain;
-  if (!/[*_~]/.test(anchor)) return [rendered];
-  const guessed = computeStrippedText(anchor, 'guess').plain;
-  return guessed === rendered ? [rendered] : [rendered, guessed];
+  const strips = [(md: string) => stripInlineFormatting(md).plain];
+  if (/[*_~]/.test(anchor)) strips.push((md) => computeStrippedText(md, 'guess').plain);
+  const readings = strips.map((strip) => strip(anchor));
+  if (anchor.includes('|')) readings.push(...strips.map((strip) => readRows(anchor, strip)));
+  return [...new Set(readings)];
+}
+
+const DELIMITER_ROW = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+
+/** The plain text of a quote that may hold table rows: each row as its cells,
+ *  the pipes between them gone and one escaped inside a cell plain. */
+function readRows(quote: string, strip: (md: string) => string): string {
+  const out: string[] = [];
+  let prose: string[] = [];
+  const endProse = () => {
+    if (prose.length > 0) out.push(strip(prose.join('\n')));
+    prose = [];
+  };
+  for (const line of quote.split('\n')) {
+    if (!line.includes('|')) {
+      prose.push(line);
+      continue;
+    }
+    endProse();
+    if (DELIMITER_ROW.test(line)) continue;
+    const cells = line.replace(/\\.|\|/g, (m) => (m === '|' ? ' ' : m === '\\|' ? '|' : m));
+    // Not the start of a line, where a cell's `1. ` would be a list's.
+    out.push(strip(`. ${cells.trim()}`).slice(2));
+  }
+  endProse();
+  return out.join('\n');
 }
 
 /**
  * Plain text of the source range [from, to) of a document, stripped on its own
- * but with the emphasis pairing the renderer found in the whole document: a
- * `**` that closes on a later line is still a delimiter.
+ * but with the pairing the renderer found in the whole document: a `**` that
+ * closes on a later line is still a delimiter, and a code span the range cuts
+ * is read whole.
  */
 function stripRangeInDocument(cleanMarkdown: string, from: number, to: number): string {
+  const spans = getInlineCodeRanges(cleanMarkdown).filter((s) => s.start < to && s.end > from);
+  // In document order, and none inside another.
+  const start = Math.min(from, spans[0]?.start ?? from);
+  const end = Math.max(to, spans[spans.length - 1]?.end ?? to);
   const marks = new Set<number>();
   for (const m of getFormattingMarks(cleanMarkdown)) {
-    if (m >= from && m < to) marks.add(m - from);
+    if (m >= start && m < end) marks.add(m - start);
   }
-  return computeStrippedText(cleanMarkdown.slice(from, to), marks).plain;
+  const { plain, toPlainOffset } = computeStrippedText(cleanMarkdown.slice(start, end), {
+    marks,
+    codeSpans: spans.map((s) => ({ ...s, start: s.start - start, end: s.end - start })),
+  });
+  return plain.slice(toPlainOffset(from - start), toPlainOffset(to - start));
 }
 
 /**
  * Which syntax characters the renderer hides: `'parse'` reads them off the
  * renderer's parse (see ParsedText.formattingMarks), `'guess'` judges each
- * `*`, `_` and `~~` on its own (looksLikeEmphasisMark), and a set gives the
- * hidden offsets outright, in the same terms as the parse.
+ * `*`, `_` and `~~` on its own (looksLikeEmphasisMark). A piece of a document
+ * can't be parsed on its own, so it brings the hidden offsets and the code
+ * spans the document's parse has there.
  */
-type EmphasisMarks = 'parse' | 'guess' | ReadonlySet<number>;
+type EmphasisMarks =
+  | 'parse'
+  | 'guess'
+  | { marks: ReadonlySet<number>; codeSpans: readonly ParsedInlineCode[] };
 
 function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): StrippedText {
   const formattingMarks =
-    emphasis === 'parse' ? getFormattingMarks(md) : emphasis === 'guess' ? null : emphasis;
+    emphasis === 'parse' ? getFormattingMarks(md) : emphasis === 'guess' ? null : emphasis.marks;
   const map: number[] = [];
   let plain = '';
   let i = 0;
@@ -2347,7 +2716,8 @@ function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): Str
   }
 
   const codeSpans = new Map<number, ParsedInlineCode>();
-  for (const r of getInlineCodeRanges(md)) codeSpans.set(r.start, r);
+  const parsedSpans = typeof emphasis === 'string' ? getInlineCodeRanges(md) : emphasis.codeSpans;
+  for (const r of parsedSpans) codeSpans.set(r.start, r);
 
   // Character references decode in prose only. Frontmatter and HTML comment
   // bodies are shown literally, so references there stay as written. The
@@ -2921,10 +3291,15 @@ function advancePastPart(text: string, from: number, part: string): number | nul
  * exact string match fails.
  */
 function partsAppearContiguously(text: string, parts: string[]): boolean {
-  let searchFrom = 0;
+  return findParts(text, parts, 0) !== null;
+}
+
+/** The first place at or after `from` where partsAppearContiguously finds them. */
+function findParts(text: string, parts: string[], from: number): CodeBlockRange | null {
+  let searchFrom = from;
   while (searchFrom < text.length) {
     const firstIdx = text.indexOf(parts[0], searchFrom);
-    if (firstIdx === -1) return false;
+    if (firstIdx === -1) return null;
     let pos = firstIdx + parts[0].length;
     let matched = true;
     for (let i = 1; i < parts.length; i++) {
@@ -2935,10 +3310,34 @@ function partsAppearContiguously(text: string, parts: string[]): boolean {
       }
       pos = next;
     }
-    if (matched) return true;
+    if (matched) return { start: firstIdx, end: pos };
     searchFrom = firstIdx + 1;
   }
-  return false;
+  return null;
+}
+
+/** Every place in the plain text where anchorResolves finds the anchor. */
+export function findAnchorCopies(plain: string, anchor: string): CodeBlockRange[] {
+  const copies = new Map<number, CodeBlockRange>();
+  for (const reading of new Set([anchor, ...stripAnchorFormatting(anchor)])) {
+    // `1. Goals` without its number is no second copy of it.
+    const others = [...copies.values()].sort((a, b) => a.start - b.start);
+    let next = 0;
+    let reaches = 0;
+    const inOther = (c: CodeBlockRange) => {
+      for (; next < others.length && others[next].start <= c.start; next++)
+        reaches = Math.max(reaches, others[next].end);
+      return c.end <= reaches;
+    };
+    const parts = reading.split(/\s+/).filter(Boolean);
+    if (parts.length === 0) continue;
+    let copy = findParts(plain, parts, 0);
+    while (copy) {
+      if (!inOther(copy)) copies.set(copy.start, copy);
+      copy = findParts(plain, parts, copy.start + 1);
+    }
+  }
+  return [...copies.values()];
 }
 
 /**
@@ -3034,6 +3433,7 @@ export function orderCommentsByAnchor(cleanMarkdown: string, comments: MdComment
   // anchor, so this is its own offset or very near it.
   const { topLevel } = getParsedCode(cleanMarkdown);
   const sortKey = (comment: MdComment): number => {
+    if (comment.wordsAt !== undefined) return comment.wordsAt;
     const offset = comment.cleanOffset ?? 0;
     const block = topLevel.find((b) => offset >= b.start && offset < b.end);
     if (!block) return offset;
@@ -3106,15 +3506,20 @@ export function detectMissingAnchors(
   options: DetectMissingAnchorsOptions = {},
 ): Set<string> {
   const missing = new Set<string>();
+  const found = new Set<string>();
   const { plain } = stripInlineFormatting(cleanMarkdown);
   const mermaidText = extractMermaidText(cleanMarkdown);
   for (const c of comments) {
     if (!options.includeResolved && getEffectiveStatus(c) === 'resolved') continue;
     // Position recovery already found replacement text for this marker. The
     // comment is re-anchored, not orphaned, and carries its own badge.
-    if (c.recoveredAnchor) continue;
-    if (anchorResolves(c.anchor, plain, mermaidText)) continue;
-    missing.add(c.id);
+    const placed =
+      c.recoveredAnchor ||
+      // With this, its words are in the document where it never was (#350).
+      (!c.anchorElsewhere && anchorResolves(c.anchor, plain, mermaidText));
+    (placed ? found : missing).add(c.id);
   }
+  // Words copied with their marker have the comment twice. One of them is enough.
+  for (const id of found) missing.delete(id);
   return missing;
 }

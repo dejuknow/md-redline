@@ -15,6 +15,7 @@ import {
   removeReply,
   serializeComment,
   detectMissingAnchors,
+  stripAnchorFormatting,
   stripInlineFormatting,
   pickBestOccurrence,
   resolveComment,
@@ -910,6 +911,280 @@ describe('orderCommentsByAnchor', () => {
       'second',
       'third',
     ]);
+  });
+  it('goes by the words of a comment that moved without its marker', () => {
+    const at = 'Default timeout for interactive sessions is 15 minutes in production and staging.';
+    let raw = insertComment(
+      `${at}\n\nThe middle one.\n`,
+      '15 minutes',
+      'moved',
+      'User',
+      'interactive sessions is ',
+      ' in production',
+    );
+    raw = insertComment(raw, 'middle', 'stayed', 'User');
+    const marker = /<!-- @comment.*?-->/.exec(raw)![0];
+    const moved = `${marker}See the handbook.\n\n${raw.split('\n\n')[1]}\n${at}\n`;
+    const { comments, cleanMarkdown } = parseComments(moved);
+    expect(comments.map((c) => c.text)).toEqual(['moved', 'stayed']);
+    expect(orderCommentsByAnchor(cleanMarkdown, comments).map((c) => c.text)).toEqual([
+      'stayed',
+      'moved',
+    ]);
+  });
+});
+
+describe('a comment whose words are gone stays with its marker (#350)', () => {
+  /**
+   * The comment on copy `nth` of `anchor` in `before`, read back from `after`,
+   * where `@@` is what became of its marker: what it is on (null for nothing),
+   * and whether it is flagged as missing. An agent seldom says what is around
+   * the words it comments on.
+   */
+  const read = (
+    before: string,
+    [anchor, nth]: [string, number],
+    after: string,
+    by: 'reader' | 'agent' = 'reader',
+  ) => {
+    const { plain } = stripInlineFormatting(before);
+    let at = -1;
+    for (let i = 0; i <= nth; i++) at = plain.indexOf(anchor, at + 1);
+    expect(at).toBeGreaterThan(-1);
+    const around =
+      by === 'reader'
+        ? {
+            contextBefore: plain.slice(Math.max(0, at - 40), at),
+            contextAfter: plain.slice(at + anchor.length).slice(0, 40),
+          }
+        : {};
+    const raw = after.replace('@@', () => marker({ anchor, ...around }));
+    const { comments, cleanMarkdown } = parseComments(raw);
+    expect(cleanMarkdown).toBe(after.replace(/@@\n(?<=(?:^|\n)@@\n)|@@/, ''));
+    const [c] = comments;
+    const on = c.recoveredAnchor ?? (c.anchorStale ? null : c.anchor);
+    expect(detectMissingAnchors(cleanMarkdown, comments).size).toBe(on === null ? 1 : 0);
+    expect(serializeComment(c)).not.toContain('anchorElsewhere');
+    return on;
+  };
+  const both = ['reader', 'agent'] as const;
+  const twice = 'The token expires after 15 minutes.\n\nSessions last 15 minutes.\n';
+
+  it.each(both)('on what replaced them, from a %s', (by) => {
+    const start = 'The token expires after 15 minutes.\n\n';
+    const on: [string, number] = ['15 minutes', 1];
+    expect(read(twice, on, `${start}Sessions last @@an hour.\n`, by)).toBe('an hour.');
+    expect(read(twice, on, `${start}@@Sessions last an hour.\n`, by)).toBe(
+      'Sessions last an hour.',
+    );
+    expect(read(twice, on, `${start}Sessions last @@15 minutes.\n`, by)).toBe('15 minutes');
+    expect(read(twice, on, `${start}@@Sessions now last\nonly 15 minutes.\n`, by)).toBe(
+      '15 minutes',
+    );
+  });
+
+  it.each(both)('flagged when nothing usable took their place, from a %s', (by) => {
+    const after = 'The token expires after 15 minutes.\n\nSessions last @@1 h.\n\nMore.\n';
+    expect(read(twice, ['15 minutes', 1], after, by)).toBeNull();
+  });
+
+  it.each(both)('with the copy right under or over them, from a %s', (by) => {
+    const next = 'It ends after 15 minutes.\n';
+    const on: [string, number] = ['15 minutes', 0];
+    // Deleted from the end of the paragraph.
+    expect(
+      read(`Sessions last 15 minutes\n\n${next}`, on, `Sessions last @@\n\n${next}`, by),
+    ).toBeNull();
+    // A heading is a block of its own without a blank line around it.
+    const heading = `## Take it\nWhy "Take it" is strange.\n`;
+    expect(
+      read(heading, ['Take it', 0], '## @@The new label\nWhy "Take it" is strange.\n', by),
+    ).toBe('The new label');
+    const under = '## Lasts 15 minutes\nSessions last 15 minutes.\n';
+    expect(
+      read(under, ['15 minutes', 1], '## Lasts 15 minutes\nSessions last @@one full hour.\n', by),
+    ).toBe('one full hour.');
+  });
+
+  it('though the paragraph over it, or its own, says them before it', () => {
+    const on: [string, number] = ['15 minutes', 1];
+    const start = 'The token expires after 15 minutes.\n\n';
+    // The sentence was deleted, and its marker left on a line of its own.
+    expect(read(twice, on, `${start}@@\n\nMore.\n`)).toBeNull();
+    expect(read(twice, on, `${start}@@\nSomething else.\n`)).toBe('Something else.');
+    const row = 'A token lasts 15 minutes and a session lasts 15 minutes.\n';
+    expect(read(row, on, 'A token lasts 15 minutes and a session lasts @@one hour.\n')).toBe(
+      'one hour.',
+    );
+  });
+
+  it('though a copy kept more of what was around them', () => {
+    const says = (time: string, of: string) =>
+      `The scheduler waits for ${time} before starting the ${of} cleanup.\n`;
+    const same = says('15 minutes', 'scheduled');
+    expect(
+      read(`${same}\n${same}`, ['15 minutes', 0], `${says('@@one hour', 'nightly')}\n${same}`),
+    ).toBe('one hour before starting the nightly cleanup.');
+  });
+
+  it('for each of two copies made with the marker', () => {
+    const m = marker({ anchor: '15 minutes' });
+    const raw = `Sessions last ${m}15 minutes.\n\nMore.\n\nSessions last ${m}one full hour.\n`;
+    const { comments } = parseComments(raw);
+    expect(comments.map((c) => c.recoveredAnchor)).toEqual([undefined, 'one full hour.']);
+    expect(comments[0].anchorStale).toBeUndefined();
+    // It is not missing while one of the two has its words.
+    const short = parseComments(raw.replace('one full hour.', '1 h.'));
+    expect(short.comments.map((c) => !!c.anchorElsewhere)).toEqual([false, true]);
+    expect(detectMissingAnchors(short.cleanMarkdown, short.comments).size).toBe(0);
+  });
+
+  it('though every section says the same around them', () => {
+    const section = (name: string, owner = 'to be decided') =>
+      `## ${name}\n\n- Owner: ${owner}\n- Due date: Friday afternoon\n- Status: still open\n`;
+    const before = [section('Import'), section('Export'), section('Search')].join('\n');
+    const after = [
+      section('Import'),
+      section('Export', '@@Alice of the data team'),
+      section('Search'),
+    ].join('\n');
+    for (const by of both) {
+      expect(read(before, ['to be decided', 1], after, by)).toBe('Alice of the data team');
+    }
+  });
+
+  it.each([
+    ['list', '- Import: to be decided\n- Export: to be decided\n', 'Alice Smith'],
+    ['numbered list', '1. Import: to be decided\n2. Export: to be decided\n', 'Alice Smith'],
+    ['quoted list', '> - Import: to be decided\n> - Export: to be decided\n', 'Alice Smith'],
+    // Cells run together on the page, so a row is never recovered from.
+    [
+      'table',
+      '| Part | Owner |\n| --- | --- |\n| Import | to be decided |\n| Export | to be decided |\n',
+      null,
+    ],
+    [
+      'table with pipes in front of some rows',
+      '| Part | Owner |\n| --- | --- |\n| Import | to be decided |\nExport | to be decided\n',
+      'Alice Smith',
+    ],
+    [
+      'table without outer pipes',
+      'Part | Owner\n--- | ---\nImport | to be decided\nExport | to be decided\n',
+      'Alice Smith',
+    ],
+  ])('in a %s that says them more than once', (_, before, on) => {
+    const at = before.lastIndexOf('to be decided');
+    const after = `${before.slice(0, at)}@@Alice Smith${before.slice(at + 13)}`;
+    for (const by of both) {
+      expect(read(before, ['to be decided', 1], after, by)).toBe(on);
+      // Right before the bullet or the pipe, as an agent quoting the source has it.
+      const line = after.lastIndexOf('\n', after.length - 2) + 1;
+      const glued = `${after.slice(0, line)}@@${after.slice(line).replace('@@', '')}`;
+      expect(read(before, ['to be decided', 1], glued, by)).not.toBe('to be decided');
+    }
+  });
+
+  it.each(both)('and not for the address or the title of a link there, from a %s', (by) => {
+    const manual = 'See [the manual](./help.md "15 minutes").\n\nIt ends after 15 minutes.\n';
+    const after = manual.replace('See ', 'See @@');
+    expect(read(`15 minutes.\n\n${manual}`, ['15 minutes', 0], after, by)).not.toBe('15 minutes');
+  });
+
+  it('in frontmatter and code, whose marker stands outside', () => {
+    const yaml = '---\nttl: 15 minutes\n---\n# Limits\n\nIt ends after 15 minutes.\n';
+    const ttl = '---\nttl: an hour\n---\n@@\n# Limits\n\nThen more.\n\nIt ends after 15 minutes.\n';
+    expect(read(yaml, ['15 minutes', 0], ttl)).toBeNull();
+    for (const lead of ['It ends after 15 minutes.\n\n', 'It ends after 15 minutes.\n']) {
+      for (const [open, pad] of [
+        ['', ''],
+        ['- A list\n\n', '  '],
+      ]) {
+        const code = (ttl: string) => `${open}${pad}\`\`\`yaml\n${pad}ttl: ${ttl}\n${pad}\`\`\`\n`;
+        const on: [string, number] = ['15 minutes', 1];
+        const before = lead + code('15 minutes');
+        expect(read(before, on, `${lead}@@\n${code('1h')}`)).toBeNull();
+        expect(read(before, on, `${lead}@@\n${code('15 minutes')}`)).toBe('15 minutes');
+      }
+    }
+  });
+
+  describe('but follows text that was moved without it', () => {
+    const intro = 'An introduction to the whole thing.\n\n';
+    const moved = 'Every session lasts 15 minutes before it ends and asks again.\n';
+    const rest = 'The rest of the text comes after it.\n';
+
+    it('when what is around it says it is the same', () => {
+      const before = `${intro}${moved}\n${rest}`;
+      expect(read(before, ['15 minutes', 0], `${intro}@@${rest}\n${moved}`)).toBe('15 minutes');
+      // Nothing says so from an agent, and the words are few.
+      expect(read(before, ['15 minutes', 0], `${intro}@@${rest}\n${moved}`, 'agent')).toBe(
+        rest.trim(),
+      );
+    });
+
+    it.each(both)('or when it is long enough to know, from a %s', (by) => {
+      const before = `${intro}${moved}\n${rest}`;
+      const words = 'Every session lasts 15 minutes before it ends';
+      expect(read(before, [words, 0], `${intro}@@${rest}\n${moved}`, by)).toBe(words);
+    });
+
+    it('though something much like it stands where it was', () => {
+      const before = `15 minutes is all we need for the dry run and for cleanup.\n\n${rest}`;
+      const after = `@@The estimate is all we need for planning tomorrow.\n\n${before}`;
+      expect(read(before, ['15 minutes', 0], after)).toBe('15 minutes');
+    });
+
+    it('though no letters were saved from around it', () => {
+      const m = marker({ anchor: 'Inspect every gasket before startup', contextAfter: '.' });
+      const [c] = parseComments(
+        `${m}Open the control panel.\n\nInspect every gasket before startup.\n`,
+      ).comments;
+      expect([c.anchorStale, c.recoveredAnchor]).toEqual([undefined, undefined]);
+    });
+
+    it('when a section moves with its heading', () => {
+      const before = `# Plan\n\n## Limits\n\n${moved}\n## After\n\n${rest}`;
+      const after = `# Plan\n\n@@## After\n\n${rest}\n## Limits\n\n${moved}`;
+      expect(read(before, ['Limits', 0], after)).toBe('Limits');
+    });
+  });
+
+  it.each(both)('and keeps the words above a marker written under them, from a %s', (by) => {
+    const before = 'Sessions last 15 minutes.\n\nThe next part.\n';
+    for (const after of [
+      'Sessions last 15 minutes.\n@@\n\nThe next part.\n',
+      'Sessions last 15 minutes.\n\n@@\nThe next part.\n',
+      'Sessions last 15 minutes.\n\n@@\n\nThe next part.\n',
+      'Sessions last 15 minutes.\n\nThe next part.\n\n@@\n'.replace('The next part.\n\n', ''),
+      'Sessions last 15 minutes. @@\n\nThe next part.\n',
+    ]) {
+      expect(read(before, ['15 minutes', 0], after, by)).toBe('15 minutes');
+    }
+  });
+
+  it.each(both)('and lets one in front of a block speak for all of it, from a %s', (by) => {
+    const table = '| Path | Auth |\n| --- | --- |\n| /users | not at all |\n';
+    expect(read(table, ['not at all', 0], `@@${table}`, by)).toBe('not at all');
+    const section = '## The label\n\nWhy "Take it" is strange.\n';
+    expect(read(section, ['Take it', 0], `@@\n${section}`, by)).toBe('Take it');
+    const underlined = 'The label\n=========\n\nWhy "Take it" is strange.\n';
+    expect(read(underlined, ['Take it', 0], `@@\n${underlined}`, by)).toBe('Take it');
+    // In a heading, a marker is on the heading.
+    const renamed = '## @@The new label\n\nWhy "Take it" is strange.\n';
+    expect(read(`## Take it\n\nWhy "Take it" is strange.\n`, ['Take it', 0], renamed, by)).toBe(
+      'The new label',
+    );
+  });
+
+  it('leaves the text another comment is on to that comment', () => {
+    const before = 'It ends after 15 minutes.\n\nIt starts again after 15 minutes.\n';
+    const other = marker({ id: 'other', anchor: 'Never at all' });
+    const raw = `It ends after 15 minutes.\n\n${marker({ anchor: '15 minutes' })}${other}Never at all.\n`;
+    expect(before).toContain('15 minutes');
+    const { comments, cleanMarkdown } = parseComments(raw);
+    expect(comments[0].recoveredAnchor).toBe('Never at all.');
+    expect(detectMissingAnchors(cleanMarkdown, comments).size).toBe(0);
   });
 });
 
@@ -4630,6 +4905,26 @@ describe('emphasis delimiters pair the way the renderer pairs them (#198)', () =
     );
   });
 
+  it('recovers a line that a code span runs into or out of (#201)', () => {
+    const md =
+      'first `code starts\nhere` and **bold words** then `tail` end `runs *on\nto*` here.\n';
+    expect(recoverAnchorAtOffset(md, md.indexOf('here'), 0)).toBe(
+      'here and bold words then tail end runs *on',
+    );
+    expect(recoverAnchorAtOffset(md, md.indexOf('to*'), 0)).toBe('to* here.');
+    const quoted = '> first ``code ` starts\n> right V<T> *x`` and *more* words\n';
+    expect(recoverAnchorAtOffset(quoted, quoted.indexOf('> right'), 0)).toBe(
+      'right V<T> *x and more words',
+    );
+    const piped = 'first `code starts\nleft | right` and more words\n';
+    expect(recoverAnchorAtOffset(piped, piped.indexOf('left'), 0)).toBe(
+      'left | right and more words',
+    );
+    // Opened by as many backticks as a fence.
+    const fenced = 'see ```foo\nbar baz``` more words\n';
+    expect(recoverAnchorAtOffset(fenced, fenced.indexOf('bar'), 0)).toBe('bar baz more words');
+  });
+
   it('matches an agent anchor quoting markdown that holds a glob', () => {
     const md = 'Use **hosts/*/bin/** now.';
     const comments = [{ id: 'a', anchor: 'Use **hosts/*/bin/** now.' }] as MdComment[];
@@ -4640,6 +4935,25 @@ describe('emphasis delimiters pair the way the renderer pairs them (#198)', () =
     const md = '**Status: draft and pending review**';
     const comments = [{ id: 'a', anchor: '**Status: draft' }] as MdComment[];
     expect(detectMissingAnchors(md, comments).has('a')).toBe(false);
+  });
+});
+
+describe('an anchor that quotes table rows reads as their cells (#536)', () => {
+  it.each([
+    ['| a1  | b1  |', ['a1', 'b1']],
+    ['Col | Two |\n| --- | :-: |\n| a1', ['Col', 'Two', 'a1']],
+    ['b1 |\n\nAfter **words**', ['b1', 'After', 'words']],
+    ['`x \\| y` | z', ['x', '|', 'y', 'z']],
+    ['bold** cell | b1 |\n\nAfter', ['bold', 'cell', 'b1', 'After']],
+    ['Text\n\n| 1. One | # Two |', ['Text', '1.', 'One', '#', 'Two']],
+  ])('%j', (anchor, words) => {
+    expect(stripAnchorFormatting(anchor).map((t) => t.split(/\s+/).filter(Boolean))).toContainEqual(
+      words,
+    );
+  });
+  it('leaves an anchor with no cells alone', () => {
+    expect(stripAnchorFormatting('a - b')).toEqual(['a - b']);
+    expect(stripAnchorFormatting('one\n---\ntwo').join()).not.toContain('|');
   });
 });
 
@@ -4675,6 +4989,66 @@ describe('strikethrough and list markers match the renderer (#200)', () => {
     ['- >\n  > two', '\ntwo'],
   ])('drops every list marker in %j', (md, expected) => {
     expect(stripInlineFormatting(md).plain).toBe(expected);
+  });
+
+  it.each([
+    ['# Title ##', 'Title'],
+    ['# Title #  \n\nNext', 'Title\n\nNext'],
+    ['> ## Two ##', 'Two'],
+    ['- # Title #', 'Title'],
+    ['# **All bold** #', 'All bold'],
+    ['# ###', ''],
+    ['# a \\# b #\r\n\r\nNext', 'a # b\r\n\r\nNext'],
+    // Text the parse gives no position for.
+    ['# The [www.example.com] site ##', 'The [www.example.com] site'],
+    ['# a\\_b@example.com', 'a_b@example.com'],
+    ['#12 *fix*\n===', '#12 fix\n==='],
+    // Not a closing run: no space before it, escaped, too many in front, or no
+    // heading at all.
+    ['####### Release ##\n===', '####### Release ##\n==='],
+    ['# C#', 'C#'],
+    ['# Title \\##', 'Title ##'],
+    ['# Title #b', 'Title #b'],
+    ['Press #', 'Press #'],
+    ['```\n# Title ##\n```', '# Title ##\n'],
+  ])('drops the hashes that close a heading in %j (#203)', (md, expected) => {
+    expect(stripInlineFormatting(md).plain).toBe(expected);
+  });
+
+  it('keeps the anchor of a selection from a closed heading into the next block (#203)', () => {
+    const md = '# Release plan ##\n\nBody text here.\n';
+    const parsed = parseComments(
+      insertComment(md, 'Release plan\n\nBody', 'why?', 'User', undefined, undefined, 0),
+    );
+    expect(parsed.cleanMarkdown).toBe(md);
+    expect(parsed.comments[0].recoveredAnchor).toBeUndefined();
+    expect(detectMissingAnchors(md, parsed.comments).size).toBe(0);
+  });
+
+  it.each([
+    ['Release plan ##', 'Release plan'],
+    ['Release plan ##\n\nBody', 'Release plan\n\nBody'],
+    ['## Release plan ##', undefined],
+    ['## Release plan ##\n\nBody', undefined],
+  ])('keeps a quote of the source of a closed heading, %j, on it (#203)', (anchor, recovered) => {
+    const md = '## Release plan ##\n\nBody text here.\n';
+    const { comments } = parseComments(insertComment(md, anchor, 'why?', 'Agent'));
+    expect(comments[0].recoveredAnchor).toBe(recovered);
+    expect(detectMissingAnchors(md, comments).size).toBe(0);
+  });
+
+  it('keeps a quote of a short closed heading another comment is on too (#203)', () => {
+    const md = '# Goals ##\n\nBody text here.\n';
+    const one = insertComment(md, 'Goals', 'why?', 'User');
+    const { comments } = parseComments(insertComment(one, 'Goals ##', 'and?', 'Agent'));
+    expect(comments.map((c) => c.recoveredAnchor).sort()).toEqual(['Goals', undefined]);
+    expect(detectMissingAnchors(md, comments).size).toBe(0);
+  });
+
+  it('does not take the words of a quote ending in hashes for the quote (#203)', () => {
+    const md = 'Release plan is postponed.\n';
+    const comments = [{ id: 'a', anchor: 'Release plan ##' }] as MdComment[];
+    expect(detectMissingAnchors(md, comments)).toEqual(new Set(['a']));
   });
 
   it('accepts a selection across single-tilde strikethrough', () => {

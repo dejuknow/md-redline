@@ -1012,6 +1012,10 @@ queued on the old text gets a 409 rather than undoing the hand-back. Every serve
 (`ensureMtimeMoved` in `server/mtime-step.ts`), so a hand-back landing in the same millisecond as
 the save still reads as a newer version. The read-time stranded-marker sweep skips a thread with a
 live question on it, so an older ask a restore closed there never clears a newer question's flag.
+It also leaves a question whose session another server on this machine has open, told by that
+server's saved sessions file (`savedOpenSessionIds`): a server with an open review saves its file
+at least once a minute and right before it writes a question (`persistBeforeAsking`), so one older
+than the restore window belongs to a server that is gone (#333).
 While a close is held (a deck being sent), a conditional close (silence, heartbeat expiry) is
 re-checked at replay and is replaced by any explicit close that follows, such as End review. The same release runs when the ask is answered through the inline-reply
 sweep, whether from `PUT /api/file` or the restore sweep. A failed registration
@@ -1985,7 +1989,10 @@ the same remark parse as the code spans (#198, #200), so a glob like
 `hosts/*/bin/`, a stray `modify_` or a lone `~~` stays in the plain text the
 way it renders. The same parse supplies the marker of a list item, blockquote
 or heading that opens inside another list item on the same line (`1. - step`,
-`- > quote`), and the `1)` form, which the line-start branches miss.
+`- > quote`), and the `1)` form, which the line-start branches miss. Hashes
+that close a heading (`# Title ##`) go too, read off its line (#203). An anchor
+quoting the whole line still matches; one that left out the hashes in front
+(`Title ##`) is on the page nowhere, so it is recovered as the page shows it.
 When the anchor occurs more than once, `pickBestOccurrence` picks the
 occurrence whose surroundings best match the selection's `contextBefore` and
 `contextAfter`. The plain text keeps every HTML comment, but the rendered view
@@ -2007,6 +2014,10 @@ Callers with no rendered selection (the server, agents, re-anchoring, the
 fullscreen diagram, whose hint is a plain-text offset) omit `hiddenRanges` and
 search the full plain text as before. The parser itself knows nothing about
 HTML comment settings.
+Text the rendered diff shows as deleted can't take a comment at all, though the
+file may have the same words elsewhere (#211): `resolveSelection` sets `deleted`
+on a selection that takes any of it in, and `canPlaceRenderedSelection` refuses
+that before it searches.
 `stripInlineFormatting` memoizes its result for
 document-sized texts (a few entries, least recently used out), so the check,
 detection, the viewer and the diagram view share one per document; short
@@ -3340,9 +3351,47 @@ still points at whatever replaced it. `parseComments` uses that: for any comment
 whose `anchor` no longer resolves, it sets `anchorStale: true` and calls
 `recoverAnchorAtOffset`, which takes the first line following the marker,
 strips leading scaffolding (heading hashes, bullets, blockquote arrows,
-ordered-list numbering, table pipes) and inline formatting, and returns it as
+ordered-list numbering, table pipes) and inline formatting (with the emphasis
+and code spans the whole document pairs, #198, #201), and returns it as
 `recoveredAnchor` (8 to 120 chars, truncated back to a word boundary). Both
 fields are parse-time only and stripped by `serializeComment`.
+
+The old words may still be somewhere else in the document, and a comment on text
+that was rewritten must not jump there (#350). `parseComments` looks for the
+anchor where the marker is first: in its own lines (`linesAtMarker`: the
+paragraph, heading, list item or table row), or, for a marker in front of a
+top-level block, in that block and the one before (`blocksAtMarker`; an agent may
+write one under its text, or above a heading whose section holds the words). Only when it
+is not there does `whereWordsAre` judge the copies elsewhere. One is followed
+as the same text, moved, when it shares 30 letters and digits with the comment's
+own words and stored context (`SAME_TEXT`), unless the context still stands
+around the marker with other words in the middle: those replaced the comment's
+own, however alike the sections are (with context on one side only, at least as
+much of it as around any copy). Otherwise the comment is `anchorStale` with
+`anchorElsewhere: true`, also parse-time only: it recovers from its marker as
+below, and with nothing to recover it is missing (`detectMissingAnchors`) and
+neither view paints it (`hasNoPlace` in `src/types.ts`). Its `cleanOffset` is the
+marker's own place, so `carryCommentWork` can still tell whether someone moved
+it. Words copied with their marker have the same id twice; the id is missing only
+when neither copy has its words. Placement puts a marker in front of its words
+and stores what is around them, so a copy before the marker counts as there only
+with that context around it, or when the comment has none. Not told apart: a copy
+further on in the marker's own lines, and, for a comment with no stored context,
+one before the marker there or in the block before, or one of 30 letters or more
+anywhere.
+
+Which copy the comment is on is settled here too, as `wordsAt` (parse-time only):
+where its words start in the clean markdown. Both views go by it, so they show a
+comment on the same copy (#543). It is the copy right behind the marker, whatever
+became of the text around it; else, of those where the marker is, or else of those
+the words may have moved to, the one with most of the stored context, then the
+nearest. A marker in front of a block that holds code stands for words in the code
+(#136), and one on its own line behind the frontmatter may be for a value in it.
+`cleanOffset` stays the marker's place, and only that says whether the editor may
+write a commented word's edit back to the stored anchor (`anchorSync`): where the
+words are can be the parser's best guess. `orderCommentsByAnchor` goes by `wordsAt`.
+It is missing when the parser can't tell: a diagram's labels, words that are gone,
+and recovered text.
 
 Five guards keep recovery from attaching a comment to text that is not its own,
 each of which produced a wrong anchor before it existed:
@@ -3419,7 +3468,16 @@ it was saved, even though the viewer highlighted it correctly.
 #### Anchor matching tiers
 
 `findMatchRange` (`MarkdownViewer.tsx`) locates an anchor in the concatenated
-visible text nodes, in order:
+visible text nodes. For a comment with `wordsAt` it looks in one block of the page
+first: the one written from there, by the `data-src-*` span it carries
+(`placeOnPage`, `src/lib/page-place.ts`), wherever the page puts it (a footnote
+goes to the end). In that block it takes the copy as far into the page's text as the
+words are into the markdown's (`copyAtPlace`, by a diff of the letters and digits of
+the two), not the one the stored context points at, which an edit may have left
+behind, and not by a count, since the page can have fewer words (a hidden HTML
+comment) or more (a footnote's number, cells run together). A diagram draws its
+labels in an order of its own, so there the stored context decides. Without
+`wordsAt`, a block, or the words in it, these tiers search the whole page, in order:
 
 1. Literal match (hint and context aware).
 2. Flexible-whitespace match on the original text, hint aware via
@@ -3432,7 +3490,8 @@ visible text nodes, in order:
 3. Stripped-formatting match (`**bold**` → `bold`), literal then flexible, for
    each reading `stripAnchorFormatting` gives: the anchor as the renderer would
    show it, then with every `*`, `_` and `~~` that looks like formatting dropped, for
-   a quote that stops inside emphasis (`**Status: draft`).
+   a quote that stops inside emphasis (`**Status: draft`), then, for a quote of
+   table rows, as their cells with no pipes and no delimiter row, nearest the hint.
 4. Quoted blocks as the page draws them (`renderedAnchorTexts`): an anchor that
    holds a table row, a rule or an image is rendered on its own (rows cut off
    from their table get a blank head first) and its text matched with the
@@ -4765,7 +4824,14 @@ Commenting works in a table's grid as in the text around it. A drag across
 cells that are not open selects their text (the press is held off from the
 browser so the editor's caret stays put, and the range is set by hand from
 the pointer), while a plain click opens the cell; a selection inside an open
-cell works too. The grid paints each comment's anchor itself
+cell works too. A drag that leaves the grid goes on as the editor's own
+selection, from the pressed place in the cell's source to the pointer
+(`sourceOf` in `tableCells.ts`), since Chromium cuts the browser's selection at
+the widget's edge; the table shows its source from there on, as it does for a
+drag that comes in from the text, and keeps it when the drag comes back into
+one cell (`showTableSource`), which would otherwise open that cell and lose
+the selection (#536). The comment's words then hold the rows' pipes, which
+`stripAnchorFormatting` reads as cells. The grid paints each comment's anchor itself
 (`mark[data-grid-comment]` with the editor's highlight classes, from
 `commentAnchorsIn`), since the editor's decorations cannot reach into a
 widget: an open cell by offset, a rendered cell by the anchored words
@@ -5114,7 +5180,13 @@ edit lands inside an anchored range, a transaction filter (`anchorSync`)
 appends a rewrite of that comment's marker to the same transaction, with the
 anchor's new visible text and fresh forty-character contexts, so the parser
 finds the anchor exactly and the highlight stays put rather than the comment
-detaching or being recovered. The rewrite carries the `anchorRewrite`
+detaching or being recovered. Text typed at an anchor's end is outside it,
+with one exception (`typedOver`): typing that replaces the anchor's words, or
+its last ones, goes on being the anchor until the caret moves, a line starts,
+or an undo, so "15 minutes" typed over as "an hour" keeps the whole phrase
+and not its first letter. A first letter taken back does not end it: until the
+next one the marker says "15 minutes" again, as when the words are deleted.
+The rewrite carries the `anchorRewrite`
 annotation, which the change filter lets through; it is otherwise a normal
 change, saved and undone together with the edit. Undo and Redo put markers
 back as they were when the edit was made, with every filter off, so a reply
@@ -7511,7 +7583,7 @@ Key exports from `src/lib/comment-parser.ts`:
 - `displayAnchor(comment)` / `anchorSearchText(comment)` (`types.ts`) — the anchor as the reviewer sees it (recovered when stale) and the lowercased search haystack covering both. Anything read, copied, searched, or navigated by should go through these
 - `moveComment(rawMarkdown, id, newAnchor, hintOffset?)` — re-anchor an existing comment to `newAnchor`; preserves id, author, timestamp, replies, and status; refreshes context
 - `stripInlineFormatting(md)` — plain text with offset mapping. Decodes HTML character references like the renderer; code spans are copied verbatim, and an escaped character maps to its backslash so a marker lands before the whole escape; only the `*`, `_` and `~` the renderer pairs into emphasis or strikethrough are dropped, so an unpaired one (a glob, a trailing `*`, a lone `~~`) stays, and nested list markers are dropped as the renderer drops them
-- `stripAnchorFormatting(anchor)` — the plain readings of an anchor that may quote markdown: as rendered, then (when different) with every `*`, `_` and `~~` that looks like formatting dropped, for a quote that starts or stops inside emphasis or strikethrough. `detectMissingAnchors` and the viewer's stripped tier try each
+- `stripAnchorFormatting(anchor)` — the plain readings of an anchor that may quote markdown: as rendered, then (when different) with every `*`, `_` and `~~` that looks like formatting dropped, for a quote that starts or stops inside emphasis or strikethrough, then (for a quote of table rows) as the rows' cells, with no pipes and no delimiter row. `detectMissingAnchors` and the viewer's stripped tier try each
 - `findRenderedAnchor(cleanMarkdown, anchor, hint)`: where edit mode paints a comment whose anchor the source writes another way (over bold text, a link, code, a character reference or a wrapped line): the anchor found in the stripped text of the blocks at `hint`, as source offsets, never inside an HTML comment. `locateAnchors` (`src/editor/comments.ts`) takes it when it stands right at the marker, or when the source has the anchor's own words nowhere. An edit there writes back the page's text (`renderedText`), not the source's, but only where the place is not in doubt and that text is the anchor; otherwise the marker is left alone, as for an anchor across list items.
 - `resolveAnchorOffset(cleanMarkdown, anchor, opts?)`: the anchor search half of `insertComment`: the clean-markdown offset where the marker goes, or `null`. `opts` takes `contextBefore`, `contextAfter`, `hintOffset`, and `hiddenRanges` (source ranges of the HTML comments the rendered view hides, see above). The last fallback needs every segment of a multi-line anchor
 - `canPlaceAnchor(cleanMarkdown, sel, hiddenRanges?)`: whether `resolveAnchorOffset` finds a place for a selection (`{ text, contextBefore?, contextAfter?, offset? }`); the UI's up-front check

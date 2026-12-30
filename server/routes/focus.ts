@@ -266,6 +266,7 @@ export function registerFocusRoutes(
     if (!session.filePaths.includes(filePath))
       return c.json({ error: 'filePath not part of this session' }, 400);
 
+    await reviewSessions.persistBeforeAsking();
     // Take the ask slot before writing, so a 409 never leaves markers behind
     // and a racing ask cannot slip in between the write and the registration.
     const reservation = reviewSessions.reserveAsk(id);

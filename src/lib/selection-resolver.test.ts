@@ -257,4 +257,29 @@ describe('resolveSelection', () => {
     expect(result.offset).toBe(5);
     expect(result.contextBefore).toBe('Step ');
   });
+
+  it('says when it takes in text the diff shows as deleted (#211)', () => {
+    document.body.innerHTML =
+      '<div id="root"><p>First words</p><div class="rendered-diff-removed" data-diff-part="removed"><p>old words</p></div><p>last words</p></div>';
+    const container = document.getElementById('root')!;
+    const [first, old, last] = [...container.querySelectorAll('p')].map((p) => p.firstChild!);
+    const deleted = (from: Node, a: number, to: Node, b: number) => {
+      const range = document.createRange();
+      range.setStart(from, a);
+      range.setEnd(to, b);
+      mockSelection({ text: range.toString(), range });
+      return resolveSelection(container)!.deleted;
+    };
+    expect(deleted(old, 4, old, 9)).toBe(true);
+    expect(deleted(first, 6, last, 4)).toBe(true);
+    expect(deleted(first, 0, first, 5)).toBeUndefined();
+    expect(deleted(last, 0, last, 4)).toBeUndefined();
+    // A triple-click ends at the start of the block below, taking none of it.
+    expect(deleted(first, 0, old, 0)).toBeUndefined();
+    // Not on the class alone: a document can have it, and the editor's own
+    // deleted lines are passed over, not selected.
+    container.querySelector('div')!.removeAttribute('data-diff-part');
+    expect(deleted(old, 4, old, 9)).toBeUndefined();
+    expect(deleted(first, 6, last, 4)).toBeUndefined();
+  });
 });

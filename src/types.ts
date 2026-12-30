@@ -31,11 +31,24 @@ export interface MdComment {
   /** Character offset of the anchor's start position in the clean markdown. Computed at parse time, not stored in the file. */
   cleanOffset?: number;
   /**
+   * Where the comment's words start in the clean markdown, whichever copy of
+   * them that is and however far from the marker. Computed at parse time, not
+   * stored in the file. Missing when the parser can't tell, as for words that
+   * are gone.
+   */
+  wordsAt?: number;
+  /**
    * True when `anchor` no longer resolves against the document. Computed at
    * parse time, not stored in the file. Set regardless of status, so a
    * resolved comment detached by a later rewrite is still visible as such.
    */
   anchorStale?: boolean;
+  /**
+   * True with `anchorStale` when the document still has the anchor's words, but
+   * only in a copy the comment was never on (#350). Computed at parse time, not
+   * stored in the file.
+   */
+  anchorElsewhere?: boolean;
   /**
    * Replacement anchor derived from the marker's own position when `anchor`
    * went stale — a marker sits immediately before the text it anchors to, so
@@ -108,6 +121,14 @@ export function displayAnchor(comment: MdComment): string {
 }
 
 /**
+ * Whether the only text a view could paint for this comment is a copy it was
+ * never on (#350): it gets no mark, like one whose words are gone.
+ */
+export function hasNoPlace(comment: MdComment): boolean {
+  return !!comment.anchorElsewhere && !comment.recoveredAnchor;
+}
+
+/**
  * Lowercased haystack for comment search. Both anchors are included on
  * purpose: the recovered text is what is on screen to search for, and the
  * original is what the reviewer remembers writing the comment against.
@@ -143,6 +164,8 @@ export interface SelectionInfo {
   contextAfter: string;
   /** Character offset of the selection start within the container's text content. */
   offset: number;
+  /** Has text in it that the diff shows as deleted, which the file no longer has. */
+  deleted?: boolean;
 }
 
 /** A comment the reader has started writing and not posted. */

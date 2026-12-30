@@ -764,6 +764,17 @@ export class ReviewSessionStore {
   }
 
   /**
+   * Save before a question goes into a file, so another server that opens the
+   * file finds this session in the saved ones and leaves the question alone
+   * (#333). A failed save is no reason not to ask.
+   */
+  async persistBeforeAsking(): Promise<void> {
+    await this.persistNow().catch((err) =>
+      console.warn('[review-session] could not save before asking:', err),
+    );
+  }
+
+  /**
    * Fired by setSessionDone when there were pending asks at the moment the
    * user clicked Done. Unlike onSessionAborted, the consumer is expected to
    * PRESERVE the markers on disk and only clear the `expectsReply` flag so

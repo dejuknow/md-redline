@@ -1177,6 +1177,7 @@ export function registerReviewSessionRoutes(
           400,
         );
       }
+      await reviewSessions.persistBeforeAsking();
       // A deck being written holds the slot before it has an ask to show.
       if (reviewSessions.getPendingAsks(id).length > 0 || reviewSessions.hasAskReservation(id)) {
         return c.json(

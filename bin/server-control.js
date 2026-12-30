@@ -11,9 +11,8 @@ import { isValidPort } from './ports.js';
  */
 export function buildKillCommand(port, platform = process.platform) {
   if (!isValidPort(port)) return null;
-  if (platform === 'win32') {
-    return `netstat -ano | findstr 127.0.0.1:${port} | findstr LISTENING`;
-  }
+  // Every IPv4 TCP socket: killPort picks the listener out of them.
+  if (platform === 'win32') return 'netstat -ano -p TCP';
   // -sTCP:LISTEN restricts matches to listeners. Without it, lsof also
   // returns PIDs with outbound connections to the port — including this
   // CLI itself after it probes /api/version or /api/shutdown — and the
@@ -22,6 +21,27 @@ export function buildKillCommand(port, platform = process.platform) {
   // Another app can hold the same port number on IPv6 (e.g. a Nest server
   // on *:PORT); without the scoping, `kill` would SIGTERM that app too.
   return `lsof -iTCP@127.0.0.1:${port} -sTCP:LISTEN -t | xargs kill 2>/dev/null`;
+}
+
+/**
+ * The processes listening on 127.0.0.1:`port`, from what `netstat -ano` prints.
+ * The address is compared whole: port 6373 is also the start of 63730. A
+ * listener is told by its empty foreign address, since Windows translates the
+ * word LISTENING.
+ *
+ * @param {string} output
+ * @param {number} port
+ * @returns {Set<string>}
+ */
+function listenerPids(output, port) {
+  const pids = new Set();
+  for (const line of output.split('\n')) {
+    const [protocol, local, foreign, ...rest] = line.trim().split(/\s+/);
+    const pid = rest.at(-1);
+    if (protocol !== 'TCP' || local !== `127.0.0.1:${port}` || foreign !== '0.0.0.0:0') continue;
+    if (pid && /^[1-9]\d*$/.test(pid)) pids.add(pid);
+  }
+  return pids;
 }
 
 /**
@@ -43,21 +63,15 @@ export function killPort(
   if (!command) return false;
   try {
     if (platform === 'win32') {
-      const output = exec(command, { encoding: 'utf8' }) ?? '';
-      const pids = new Set(
-        String(output)
-          .trim()
-          .split('\n')
-          .map((line) => line.trim().split(/\s+/).pop())
-          .filter(Boolean),
-      );
+      // A busy machine lists thousands of sockets.
+      const output = exec(command, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }) ?? '';
+      const pids = listenerPids(String(output), port);
+      if (pids.size === 0) return false;
       for (const pid of pids) {
-        if (pid && pid !== '0') {
-          try {
-            exec(`taskkill /PID ${pid} /F`, { stdio: 'ignore' });
-          } catch {
-            /* already exited */
-          }
+        try {
+          exec(`taskkill /PID ${pid} /F`, { stdio: 'ignore' });
+        } catch {
+          /* already exited */
         }
       }
     } else {

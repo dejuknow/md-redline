@@ -916,6 +916,16 @@ describe('Backspace and Delete across blocks', () => {
     expect(join(fm, fm.indexOf('b: 2') - 1, true).ran).toBe(false);
     expect(join(fm, fm.indexOf('b: 2') + 4, true)).toEqual({ ran: true, doc: fm });
     expect(join(fm, fm.indexOf('---', 3), false)).toEqual({ ran: true, doc: fm });
+    // Nor the spaces on a blank line beside one (#366).
+    const spaces = '---\n  \na: 1\n  \n---\n\nBody\n';
+    expect(join(spaces, spaces.indexOf('\n---', 4), true)).toEqual({ ran: true, doc: spaces });
+    expect(join(spaces, 4, false)).toEqual({ ran: true, doc: spaces });
+    expect(join(spaces, spaces.indexOf('\n---', 4) - 2, false).ran).toBe(false);
+    const below = '---\na: 1\n---\n\n  \nBody\n';
+    expect(join(below, below.indexOf('  \n'), false).ran).toBe(false);
+    // An empty one goes, and leaves the delimiter where it was.
+    const empty = '---\na: 1\n\n---\n\nBody\n';
+    expect(join(empty, empty.indexOf('\n---', 4), true).ran).toBe(false);
   });
 
   it('keeps the rest of a list a list', () => {

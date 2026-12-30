@@ -253,6 +253,34 @@ test('a rewritten anchor re-anchors by position instead of orphaning', async ({ 
   expect(readFileSync(fixturePath, 'utf8')).not.toContain('recoveredAnchor');
 });
 
+test('a comment does not jump to another copy of its words when they go (#350)', async ({
+  page,
+}) => {
+  const lead = '# Orphan Test\n\nThe token expires after 15 minutes.\n\n';
+  writeFileSync(fixturePath, `${lead}Sessions last 15 minutes.\n\nThe end.\n`);
+  await openFixture(page);
+  await selectText(page, '15 minutes', 1);
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await page.getByPlaceholder('Add your comment...').fill('Too short?');
+  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await switchToListDensity(page);
+  const marks = page.locator('.prose mark[data-comment-ids]');
+  await expect(marks).toHaveText(['15 minutes']);
+  await expect.poll(() => readFileSync(fixturePath, 'utf8')).toContain('@comment');
+  const saved = readFileSync(fixturePath, 'utf8');
+
+  // An agent rewrote them: the comment is on what stands there now.
+  writeFileSync(fixturePath, saved.replace('15 minutes.\n\nThe end', 'an hour.\n\nThe end'));
+  await expect(page.locator('[data-anchor-quote]').first()).toContainText('an hour.');
+  await expect(marks).toHaveText(['an hour.']);
+
+  // Too little stands there to tell: the comment has lost its place, and the
+  // copy in the first sentence is not marked as if it had not.
+  writeFileSync(fixturePath, saved.replace('15 minutes.\n\nThe end', '1 h.\n\nThe end'));
+  await expect(page.getByText('Needs re-anchoring (1)')).toBeVisible();
+  await expect(marks).toHaveCount(0);
+});
+
 test('Keep this anchor writes the recovered anchor into the file', async ({ page }) => {
   // Without this, a recovered comment is the one detached state with no way
   // out: excluded from "Needs re-anchoring", so it never gets the re-anchor

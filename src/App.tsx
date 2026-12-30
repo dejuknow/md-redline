@@ -918,6 +918,9 @@ export default function App() {
   );
   const canPlaceRenderedSelection = useCallback(
     (markdown: string, sel: SelectionInfo) =>
+      // Text the diff shows as deleted is not in the file. The search would only
+      // find another copy of it (#211).
+      !sel.deleted &&
       canPlaceAnchor(markdown, sel, findHiddenHtmlComments(markdown, commentVisibility)),
     [commentVisibility],
   );

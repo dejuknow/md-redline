@@ -11,8 +11,16 @@ import { resolveSelection } from '../lib/selection-resolver';
 import { smoothScrollTo } from '../lib/smooth-scroll';
 import type { MdComment } from '../types';
 import type { DraftSelection } from '../lib/comment-drafts';
-import { getEffectiveStatus } from '../types';
+import { getEffectiveStatus, hasNoPlace } from '../types';
 import { stripAnchorFormatting, stripInlineFormatting } from '../lib/comment-parser';
+import {
+  copiesIn,
+  copyAtPlace,
+  pageBlocks,
+  placeOnPage,
+  type PageBlock,
+  type PagePlace,
+} from '../lib/page-place';
 import { renderedAnchorTexts } from '../lib/anchor-rendered-text';
 import { assignHeadingIds } from '../lib/heading-slugs';
 import { handleLocalLinkClick, type LocalLinkTarget } from '../lib/source-jump';
@@ -402,10 +410,7 @@ export const MarkdownViewer = memo(
     // Build a mapping from clean markdown offsets to rendered/plain text offsets.
     // cleanOffset lives in clean-markdown space (with ** ## etc), but DOM text is
     // in rendered space (formatting stripped). We need to convert before matching.
-    const toPlainOffset = useMemo(
-      () => stripInlineFormatting(cleanMarkdown).toPlainOffset,
-      [cleanMarkdown],
-    );
+    const strippedDoc = useMemo(() => stripInlineFormatting(cleanMarkdown), [cleanMarkdown]);
 
     useImperativeHandle(ref, () => ({
       getContainer: () => containerRef.current,
@@ -742,8 +747,9 @@ export const MarkdownViewer = memo(
       }
 
       // --- Comment highlights ---
-      // Group comments that share the same anchor AND cleanOffset (exact same highlight).
-      // Convert cleanOffset (clean markdown space) → plainOffset (rendered text space)
+      // Group comments that share the same anchor AND offset (exact same highlight):
+      // where their words are, or where their marker is when the parser can't tell.
+      // Convert it (clean markdown space) → plainOffset (rendered text space)
       // so wrapText can correctly match against DOM text node positions.
       //
       // Context is part of the key, not just the payload. insertComment
@@ -770,6 +776,7 @@ export const MarkdownViewer = memo(
           openIds: string[];
           resolvedIds: string[];
           anchor: string;
+          wordsAt?: number;
           plainOffset?: number;
           contextBefore?: string;
           contextAfter?: string;
@@ -781,9 +788,12 @@ export const MarkdownViewer = memo(
         // underline instead (see comment-highlight-resolved) and still get no
         // margin card, since marginComments filters them out in App. Either
         // mode: a resolved marker is finished with the workflow off too (#159).
+        if (hasNoPlace(comment)) continue;
         const isResolved = getEffectiveStatus(comment) === 'resolved';
+        const wordsAt = comment.recoveredAnchor ? undefined : comment.wordsAt;
+        const cleanOffset = wordsAt ?? comment.cleanOffset;
         const plainOffset =
-          comment.cleanOffset != null ? toPlainOffset(comment.cleanOffset) : undefined;
+          cleanOffset != null ? strippedDoc.toPlainOffset(cleanOffset) : undefined;
         // Joined on an explicit NUL escape, never a raw NUL byte in the
         // source (that made the whole file read as binary to grep and other
         // tooling) and never a space, since a space separator lets
@@ -802,16 +812,14 @@ export const MarkdownViewer = memo(
         const anchorText = comment.recoveredAnchor ?? comment.anchor;
         const contextBefore = comment.recoveredAnchor ? undefined : comment.contextBefore;
         const contextAfter = comment.recoveredAnchor ? undefined : comment.contextAfter;
-        const key = [
-          comment.cleanOffset ?? '',
-          anchorText,
-          contextBefore ?? '',
-          contextAfter ?? '',
-        ].join('\u0000');
+        const key = [cleanOffset ?? '', anchorText, contextBefore ?? '', contextAfter ?? ''].join(
+          '\u0000',
+        );
         const group = highlightGroups.get(key) || {
           openIds: [],
           resolvedIds: [],
           anchor: anchorText,
+          wordsAt,
           plainOffset,
           contextBefore,
           contextAfter,
@@ -827,15 +835,24 @@ export const MarkdownViewer = memo(
       // with any open member is keyed by its open ids only (see below), so a
       // resolved-only group's trace going unpainted is not reported here,
       // since it has no margin card to withhold in the first place.
-      const unpaintedOpenIds = new Set<string>();
+      const unpaintedOpenIds = new Set(
+        comments
+          .filter((c) => hasNoPlace(c) && getEffectiveStatus(c) !== 'resolved')
+          .map((c) => c.id),
+      );
+      // Words copied with their marker: the copy that has a place decides.
+      for (const c of comments) if (!hasNoPlace(c)) unpaintedOpenIds.delete(c.id);
       // Shared by every group's wrapText below, so the pass walks the whole
       // document about once rather than once per comment.
       const textIndex = createWrapTextIndex(container);
+      // The page's text is the same after a highlight, so once is enough.
+      let blocks: PageBlock[] | undefined;
 
       for (const {
         anchor,
         openIds,
         resolvedIds,
+        wordsAt,
         plainOffset,
         contextBefore,
         contextAfter,
@@ -907,6 +924,10 @@ export const MarkdownViewer = memo(
           },
           false,
           textIndex,
+          false,
+          wordsAt === undefined
+            ? undefined
+            : () => placeOnPage((blocks ??= pageBlocks(container)), strippedDoc, wordsAt),
         );
         if (!painted && !allResolved) {
           for (const id of ids) unpaintedOpenIds.add(id);
@@ -1217,9 +1238,9 @@ export const MarkdownViewer = memo(
       activeCommentId,
       selectionText,
       selectionOffset,
+      strippedDoc,
       selectionContextBefore,
       selectionContextAfter,
-      toPlainOffset,
       sentCommentIds,
       searchQuery,
       searchActiveIndex,
@@ -1435,6 +1456,8 @@ export function wrapText(
    * report a miss than mark another copy of the same words.
    */
   strictAtHint = false,
+  /** Where the words are, when the caller can tell. */
+  place?: () => PagePlace | null,
 ): boolean {
   const index = textIndex && textIndex.container === container ? textIndex : undefined;
   const indexed = index?.segments != null;
@@ -1479,6 +1502,7 @@ export function wrapText(
     contextAfter,
     exactHint,
     strictAtHint,
+    place,
   );
   if (!matchRange) return false;
   const matchStart = matchRange.start;
@@ -1531,6 +1555,7 @@ function matchTextAt(
   contextAfter: string | undefined,
   exactHint: boolean,
   strictAtHint: boolean,
+  place?: () => PagePlace | null,
 ): { start: number; end: number } | null {
   if (strictAtHint) {
     return hintOffset !== undefined && fullText.startsWith(text, hintOffset)
@@ -1539,7 +1564,33 @@ function matchTextAt(
   }
   return exactHint && hintOffset !== undefined && fullText.startsWith(text, hintOffset)
     ? { start: hintOffset, end: hintOffset + text.length }
-    : findMatchRange(fullText, text, hintOffset, contextBefore, contextAfter);
+    : findMatchRange(fullText, text, hintOffset, contextBefore, contextAfter, place);
+}
+
+/** The words in the block of the page that `place` says they are in. */
+function matchInPlace(
+  fullText: string,
+  text: string,
+  place: PagePlace,
+  contextBefore: string | undefined,
+  contextAfter: string | undefined,
+): { start: number; end: number } | null {
+  const { page, diagram } = place.block;
+  const copies = copiesIn(fullText, text, page);
+  if (copies.length === 0) return null;
+  if (!diagram) return copyAtPlace(fullText, copies, place);
+  // A diagram draws its labels in an order of its own: only what was around the
+  // words on the page tells which it is.
+  const starts = copies.map((c) => c.start);
+  const start = pickLiteralOccurrence(
+    starts,
+    fullText,
+    text,
+    page.start,
+    contextBefore,
+    contextAfter,
+  );
+  return copies[starts.indexOf(start)] ?? copies[0];
 }
 
 /**
@@ -2055,7 +2106,14 @@ function findMatchRange(
   hintOffset?: number,
   contextBefore?: string,
   contextAfter?: string,
+  place?: () => PagePlace | null,
 ): { start: number; end: number } | null {
+  // The parser knows which words are a comment's, whatever became of the text
+  // around them, which is what tells copies apart otherwise.
+  const known = place?.();
+  const there = known && matchInPlace(fullText, text, known, contextBefore, contextAfter);
+  if (there) return there;
+
   // Tier 1: literal
   const literalOccs = findAllOccurrences(fullText, text);
   if (literalOccs.length > 0) {
@@ -2082,7 +2140,7 @@ function findMatchRange(
       const start = pickClosestOccurrence(occs, hintOffset);
       return { start, end: start + strippedText.length };
     }
-    const flexible = flexibleSearch(fullText, strippedText);
+    const flexible = findFlexibleMatch(fullText, strippedText, hintOffset);
     if (flexible) return flexible;
   }
 
