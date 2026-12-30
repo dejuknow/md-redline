@@ -5069,7 +5069,11 @@ edit lands inside an anchored range, a transaction filter (`anchorSync`)
 appends a rewrite of that comment's marker to the same transaction, with the
 anchor's new visible text and fresh forty-character contexts, so the parser
 finds the anchor exactly and the highlight stays put rather than the comment
-detaching or being recovered. The rewrite carries the `anchorRewrite`
+detaching or being recovered. Text typed at an anchor's end is outside it,
+with one exception (`typedOver`): typing that replaces the anchor's words, or
+its last ones, goes on being the anchor until the caret moves, a line starts,
+or an undo, so "15 minutes" typed over as "an hour" keeps the whole phrase
+and not its first letter. The rewrite carries the `anchorRewrite`
 annotation, which the change filter lets through; it is otherwise a normal
 change, saved and undone together with the edit. Undo and Redo put markers
 back as they were when the edit was made, with every filter off, so a reply

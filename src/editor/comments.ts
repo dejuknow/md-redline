@@ -150,9 +150,10 @@ function locateAnchors(text: string): {
       }
     }
     if (!span) continue;
+    if (span.end <= span.start) continue;
+    // Up to its last letter: a marker right behind it is not part of it (#396).
     const from = cleanToRawOffset(span.start);
-    const to = cleanToRawOffset(span.end);
-    if (to > from) out.set(c.id, { from, to });
+    out.set(c.id, { from, to: cleanToRawOffset(span.end - 1) + 1 });
   }
   return { anchors: out, frozen, rendered, resolved };
 }
@@ -429,19 +430,65 @@ export function markerText(data: Record<string, unknown>): string {
 }
 
 /**
+ * The comments whose text, or the last part of it, the reader is typing over,
+ * and where that typing stands. The first key replaces it and leaves one letter;
+ * the ones that go on from there belong to the comment as well (#542), until
+ * the caret goes elsewhere or a new line starts.
+ */
+const typedOver = StateField.define<{ ids: ReadonlySet<string>; at: number } | null>({
+  create: () => null,
+  update(value, tr) {
+    const { main, ranges } = tr.newSelection;
+    if (!tr.docChanged) return value && main.empty && main.head === value.at ? value : null;
+    if (ranges.length > 1 || !main.empty || tr.isUserEvent('undo') || tr.isUserEvent('redo'))
+      return null;
+    if (value && continuesTyping(tr)) return { ids: value.ids, at: main.head };
+    if (!tr.isUserEvent('input.type')) return null;
+    const ids = new Set<string>();
+    for (const [id, span] of tr.startState.field(layerField, false)?.anchors ?? []) {
+      tr.changes.iterChanges((fromA, toA, fromB, toB) => {
+        const all = fromA <= span.from && toA >= span.to;
+        const last = fromA < span.to && toA === span.to;
+        if ((all || last) && toB > fromB) ids.add(id);
+      });
+    }
+    return ids.size > 0 ? { ids, at: main.head } : null;
+  },
+});
+
+/** Whether a change goes on with that typing: more letters where it stands, or
+ *  the last ones taken back. */
+function continuesTyping(tr: Transaction): boolean {
+  const at = tr.startState.field(typedOver, false)?.at;
+  if (at === undefined) return false;
+  const typing = tr.isUserEvent('input.type');
+  if (!typing && !tr.isUserEvent('delete.backward')) return false;
+  const markers = tr.startState.field(layerField).markers;
+  let ok = true;
+  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    // What anchorSync writes into the comment's marker along with a key.
+    if (markers.some((m) => m.from <= fromA && toA <= m.to)) return;
+    if (toA !== at || inserted.lines > 1) ok = false;
+  });
+  return ok;
+}
+
+/**
  * A comment follows the text it is on. When a user edit lands inside an
  * anchored range, the anchor's new visible text (and the forty characters of
  * context on each side, as at creation) are written back into the comment's
  * marker in the same transaction, so the parser finds the anchor exactly and
  * the highlight stays put instead of the comment detaching or recovering.
  * Insertions exactly at either edge stay outside the anchor: continuing a
- * sentence after a commented phrase does not grow the comment. An anchor
- * deleted entirely is left alone for the parser's recovery to handle.
+ * sentence after a commented phrase does not grow the comment. Typing over
+ * the end of the phrase is the exception (`typedOver`). An anchor deleted entirely
+ * is left alone for the parser's recovery to handle.
  */
 const anchorSync = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || tr.annotation(externalSync) || tr.annotation(anchorRewrite)) return tr;
   const layer = tr.startState.field(layerField, false);
   if (!layer || layer.anchors.size === 0) return tr;
+  const goesOn = continuesTyping(tr) ? tr.startState.field(typedOver, false)?.ids : undefined;
   const touched: Array<[string, Span]> = [];
   for (const [id, span] of layer.anchors) {
     // An edit to recovered text leaves the stored anchor alone, so the card
@@ -469,7 +516,7 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
   const changes: { from: number; to: number; insert: string }[] = [];
   for (const [id, span] of touched) {
     const from = tr.changes.mapPos(span.from, 1);
-    const to = tr.changes.mapPos(span.to, -1);
+    const to = tr.changes.mapPos(span.to, goesOn?.has(id) ? 1 : -1);
     if (to <= from) continue;
     // The live marker, never a copy of it in a code block's example.
     const marker = markers.find((m) => markerData(newText, m)?.id === id);
@@ -859,7 +906,7 @@ const disarmOnCopy = EditorView.domEventHandlers({
 
 /** Marker protections without any decorations, for a plain-source editor. */
 export function commentGuards(): Extension {
-  return [layerField, markerFilter, anchorSync, cutIdsField, keepComments, disarmOnCopy];
+  return [layerField, typedOver, markerFilter, anchorSync, cutIdsField, keepComments, disarmOnCopy];
 }
 
 export function commentLayer(): Extension {

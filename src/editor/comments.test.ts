@@ -272,6 +272,65 @@ describe('a comment on text the source writes another way', () => {
     const r = anchorRange(after, 'c1');
     return { anchor: parseComments(after).comments[0].anchor, on: r && after.slice(r.from, r.to) };
   };
+  describe('typed over (#542)', () => {
+    /** Presses keys as the editor does; `<` is Backspace. */
+    const press = (s: EditorState, keys: string) => {
+      for (const key of keys) {
+        const { from, to } = s.selection.main;
+        const back = key === '<';
+        s = s.update({
+          changes:
+            back && from === to ? { from: from - 1, to } : { from, to, insert: back ? '' : key },
+          selection: { anchor: back ? Math.max(0, from === to ? from - 1 : from) : from + 1 },
+          userEvent: back ? 'delete.backward' : 'input.type',
+        }).state;
+      }
+      return s;
+    };
+    const over = (doc: string, words: string, keys: string) => {
+      const from = doc.lastIndexOf(words);
+      const s = state(doc).update({ selection: { anchor: from, head: from + words.length } }).state;
+      return press(s, keys);
+    };
+    const on = (s: EditorState) => {
+      const text = s.doc.toString();
+      const r = anchorRange(text, 'c1');
+      return [parseComments(text).comments[0].anchor, r && text.slice(r.from, r.to)];
+    };
+    const doc = `Sessions last ${mark('15 minutes')}15 minutes.`;
+
+    it('takes in all that is typed in place of the words', () => {
+      const s = over(doc, '15 minutes', 'an hour');
+      expect(on(s)).toEqual(['an hour', 'an hour']);
+      expect(parseComments(s.doc.toString()).cleanMarkdown).toBe('Sessions last an hour.');
+      expect(on(over(doc, '15 minutes', 'ax<n hour'))).toEqual(['an hour', 'an hour']);
+    });
+    it('stops where the caret goes elsewhere or a new line starts', () => {
+      let s = over(doc, '15 minutes', 'an hour');
+      const at = s.selection.main.head;
+      s = s.update({ selection: { anchor: 0 } }).state;
+      s = press(s.update({ selection: { anchor: at } }).state, ' or so');
+      expect(on(s)[0]).toBe('an hour');
+      expect(on(over(doc, '15 minutes', 'an hour\nMore'))[0]).toBe('an hour');
+    });
+    it('takes in what is typed in place of the last of them', () => {
+      expect(on(over(doc, 'minutes', 'hours'))).toEqual(['15 hours', '15 hours']);
+      expect(on(over(doc, '15', 'fifty'))).toEqual(['fifty minutes', 'fifty minutes']);
+    });
+    it('is not what typing next to the words does', () => {
+      const end = doc.lastIndexOf('.');
+      const after = press(state(doc).update({ selection: { anchor: end } }).state, ' or so');
+      expect(on(after)[0]).toBe('15 minutes');
+    });
+  });
+  it('does not take in what is typed between its words and a marker behind them (#396)', () => {
+    const next = mark('more').replace('"c1"', '"c2"');
+    const doc = `Some ${mark('text')}text${next}more words.`;
+    const at = doc.indexOf(next);
+    expect(typed(doc, at).anchor).toBe('text');
+    expect(typed(`Some text${mark('text')} more.`, 9).anchor).toBe('text');
+    expect(typed(doc, at - 1).anchor).toBe('texXt');
+  });
   it('leaves a comment on its own words, further off, to them', () => {
     const doc = `A some **bold** words.\n${mark('some bold words')}\n\`\`\`txt\npadding padding\nsome bold words\n\`\`\`\n`;
     const r = anchorRange(doc, 'c1')!;
