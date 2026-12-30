@@ -294,6 +294,7 @@ function unrevealedComments(
  * text under the pointer, and the selection would end at the wrong
  * offset). `drag` and `compose` freeze the set: while a mouse selection is
  * in progress or an input method is composing, only `pinned` shows.
+ * `placed` is whether the press that began `drag` has put its selection yet.
  * `quiet` reveals no inline span at all: the caret edit mode opens with
  * (LiveEditor) sets it, so entering never draws syntax, and the reader's
  * first selection move or edit ends it.
@@ -301,6 +302,7 @@ function unrevealedComments(
 interface RevealState {
   pinned: readonly RevealSpan[] | null;
   drag: boolean;
+  placed: boolean;
   compose: boolean;
   quiet: boolean;
 }
@@ -364,14 +366,14 @@ function mapPins(spans: readonly RevealSpan[], tr: Transaction, composing: boole
 }
 
 export const revealField = StateField.define<RevealState>({
-  create: () => ({ pinned: null, drag: false, compose: false, quiet: false }),
+  create: () => ({ pinned: null, drag: false, placed: false, compose: false, quiet: false }),
   update(value, tr) {
-    let { drag, compose, quiet } = value;
+    let { drag, placed, compose, quiet } = value;
     let focusChanged = false;
     let reset = false;
     for (const e of tr.effects) {
       if (e.is(setRevealFreeze)) {
-        if (e.value.drag !== undefined) drag = e.value.drag;
+        if (e.value.drag !== undefined) [drag, placed] = [e.value.drag, false];
         if (e.value.compose !== undefined) compose = e.value.compose;
         if (e.value.quiet !== undefined) quiet = e.value.quiet;
         if (e.value.reset) reset = true;
@@ -388,12 +390,14 @@ export const revealField = StateField.define<RevealState>({
     // the flag: what follows is the click's own business.
     else if (tr.isUserEvent('select.pointer')) compose = false;
     // A selection the keyboard moved, or an edit, means the mouse selection
-    // is over even if its release never arrived (see revealGuard).
-    if (
+    // is over even if its release never arrived (see revealGuard). Not before
+    // the press has put its own selection: where it also brings the focus back
+    // to the editor, WebKit moves the caret there first, and CodeMirror reports
+    // that as any other move.
+    if (tr.isUserEvent('select.pointer')) placed = true;
+    else if (
       drag &&
-      ((tr.isUserEvent('select') && !tr.isUserEvent('select.pointer')) ||
-        tr.isUserEvent('input') ||
-        tr.isUserEvent('delete'))
+      ((tr.isUserEvent('select') && placed) || tr.isUserEvent('input') || tr.isUserEvent('delete'))
     )
       drag = false;
     // Quiet entry lasts until the reader moves the selection or edits.
@@ -421,11 +425,12 @@ export const revealField = StateField.define<RevealState>({
     if (
       pinned === value.pinned &&
       drag === value.drag &&
+      placed === value.placed &&
       compose === value.compose &&
       quiet === value.quiet
     )
       return value;
-    return { pinned, drag, compose, quiet };
+    return { pinned, drag, placed, compose, quiet };
   },
 });
 
