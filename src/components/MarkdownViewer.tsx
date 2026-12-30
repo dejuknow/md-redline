@@ -109,6 +109,10 @@ interface Props {
   activeCommentId: string | null;
   selectionText: string | null;
   selectionOffset: number | null;
+  /** The text on each side of the selection as it was taken: what tells its
+   *  copy of the words from another once a diagram, drawn, moved the offset. */
+  selectionContextBefore?: string;
+  selectionContextAfter?: string;
   onHighlightClick: (commentId: string) => void;
   /** A link to a Markdown file, with the place in it the link names, if any. */
   onLocalLinkClick?: (path: string, target: LocalLinkTarget) => void;
@@ -321,6 +325,8 @@ export const MarkdownViewer = memo(
       activeCommentId,
       selectionText,
       selectionOffset,
+      selectionContextBefore,
+      selectionContextAfter,
       onHighlightClick,
       onLocalLinkClick,
       onLocalLinkOpenInBackground,
@@ -1039,6 +1045,8 @@ export const MarkdownViewer = memo(
               selectionOffset ?? undefined,
               onSelectionSvgText,
               true,
+              selectionContextBefore,
+              selectionContextAfter,
             )
           : null;
         paintSelectionRanges = probe !== null && !probe.some(highlightMayNotPaint);
@@ -1051,12 +1059,12 @@ export const MarkdownViewer = memo(
               mark.dataset.composerAnchor = '';
             },
             selectionOffset ?? undefined,
-            undefined,
-            undefined,
+            selectionContextBefore,
+            selectionContextAfter,
             // The probe already drew any diagram labels.
             probe === null ? onSelectionSvgText : undefined,
             // The selection resolver measured this offset over the same text
-            // nodes, so it is exact.
+            // nodes, so it is exact until a diagram is drawn.
             true,
           );
         }
@@ -1098,6 +1106,8 @@ export const MarkdownViewer = memo(
           selectionOffset ?? undefined,
           undefined,
           true,
+          selectionContextBefore,
+          selectionContextAfter,
         );
         if (ranges) {
           setPendingSelection(container, ranges);
@@ -1207,6 +1217,8 @@ export const MarkdownViewer = memo(
       activeCommentId,
       selectionText,
       selectionOffset,
+      selectionContextBefore,
+      selectionContextAfter,
       toPlainOffset,
       sentCommentIds,
       searchQuery,
@@ -1631,6 +1643,8 @@ export function rangesForText(
   hintOffset?: number,
   onSvgText?: (textEl: SVGElement, matchStart: number, matchEnd: number) => void,
   exactHint = false,
+  contextBefore?: string,
+  contextAfter?: string,
 ): Range[] | null {
   const textNodes = collectVisibleTextNodes(container);
   if (textNodes.length === 0) return null;
@@ -1642,7 +1656,15 @@ export function rangesForText(
     pos += len;
   }
   const fullText = textNodes.map((n) => n.textContent || '').join('');
-  const match = matchTextAt(fullText, text, hintOffset, undefined, undefined, exactHint, false);
+  const match = matchTextAt(
+    fullText,
+    text,
+    hintOffset,
+    contextBefore,
+    contextAfter,
+    exactHint,
+    false,
+  );
   if (!match) return null;
   const wraps = wrapsForMatch(allNodeInfo, match.start, match.end);
   if (wraps === null) return null;

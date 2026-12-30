@@ -342,6 +342,31 @@ describe('MarkdownViewer onHighlightsPainted: unpainted anchors (#99)', () => {
     expect(reported?.size).toBe(0);
   });
 
+  it('keeps a selection on its own copy of the words when a drawn diagram moves its offset', () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `Paragraph ${i + 1} is about the document.`);
+    const html = renderMarkdown(lines.join('\n\n'));
+    // Taken from paragraph 9, while a diagram's source was still in the text
+    // above it: the offset now lands nearer paragraph 10's copy.
+    const text = lines.join('\n');
+    const { container } = render(
+      <MarkdownViewer
+        html={html}
+        cleanMarkdown={lines.join('\n\n')}
+        comments={[]}
+        activeCommentId={null}
+        selectionText="document"
+        selectionOffset={text.lastIndexOf('document', text.indexOf('Paragraph 10')) + 30}
+        selectionContextBefore="Paragraph 9 is about the "
+        selectionContextAfter="."
+        onHighlightClick={vi.fn()}
+      />,
+    );
+    const marks = [...container.querySelectorAll('mark.selection-highlight')];
+    expect(marks.map((m) => m.closest('p')?.textContent)).toEqual([
+      'Paragraph 9 is about the document.',
+    ]);
+  });
+
   it('does not report a resolved-only group, even when its anchor fails to paint', async () => {
     // Only OPEN comments count: a resolved-only group paints no mark and
     // therefore has no margin card to withhold in the first place.
