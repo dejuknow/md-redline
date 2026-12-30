@@ -316,23 +316,35 @@ describe('LiveEditor', () => {
   });
 
   it.each([
-    ['with bold, a link and code in it', 'one **two** [three](https://x.example) `four`', 0, 45],
-    ['that ends inside bold', 'one **two three** four', 0, 9],
-  ])('paints a selection %s, whose text has none of their marks', (_, doc, anchor, head) => {
-    const props = { onChange: () => {}, activeCommentId: null, onHighlightClick: () => {} };
-    const { container, rerender } = render(
-      <LiveEditor rawMarkdown={doc} {...props} selectionText={null} selectionOffset={null} />,
-    );
-    const view = viewOf(container);
-    act(() => view.dispatch({ selection: { anchor, head } }));
-    act(() => {
-      view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-    });
-    const said = head === 9 ? 'one two' : 'one two three four';
-    rerender(<LiveEditor rawMarkdown={doc} {...props} selectionText={said} selectionOffset={0} />);
-    const marks = [...container.querySelectorAll('mark.selection-highlight')];
-    expect(marks.map((m) => m.textContent).join('')).toContain('two');
-  });
+    [
+      'with bold and a link',
+      'one **two** [three](https://x.example) `4`',
+      [0, 42],
+      'one two three 4',
+    ],
+    ['that ends inside bold', 'one **two three** four', [0, 9], 'one two'],
+    ['over numbered items', '1) one **two**\n2) three', [3, 23], 'one two\n\nthree'],
+    ['of signs alone', 'so **✅** → **🚀** then', [3, 17], '✅ → 🚀'],
+  ])(
+    'paints a selection %s, whose text has none of their marks',
+    (_, doc, [anchor, head], said) => {
+      const props = { onChange: () => {}, activeCommentId: null, onHighlightClick: () => {} };
+      const { container, rerender } = render(
+        <LiveEditor rawMarkdown={doc} {...props} selectionText={null} selectionOffset={null} />,
+      );
+      const view = viewOf(container);
+      act(() => view.dispatch({ selection: { anchor, head } }));
+      act(() => {
+        view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      });
+      rerender(
+        <LiveEditor rawMarkdown={doc} {...props} selectionText={said} selectionOffset={0} />,
+      );
+      const marks = [...container.querySelectorAll('mark.selection-highlight')];
+      const painted = marks.map((m) => m.textContent).join('');
+      for (const word of said.split(/\s+/)) expect(painted).toContain(word);
+    },
+  );
 
   it('does not paint when selectionText does not match the mouse-recorded range', () => {
     // A selectionText from somewhere the editor never saw (e.g. a Mermaid

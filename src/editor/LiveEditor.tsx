@@ -291,7 +291,11 @@ function renderedText(doc: string, span: Span): string {
 /** Whether two readings of a selection are of the same words, however each has
  *  the spaces and signs between them. */
 function sameWords(a: string, b: string): boolean {
-  const words = (text: string) => text.replace(NOTE_SYNTAX, '').replace(/[^\p{L}\p{N}]+/gu, '');
+  const words = (text: string) => {
+    const said = text.replace(LINE_SYNTAX, '').replace(NOTE_SYNTAX, '').replace(/\s+/g, '');
+    // (All signs, an emoji for one: those are the words.)
+    return said.replace(/[^\p{L}\p{N}]+/gu, '') || said;
+  };
   return words(a) !== '' && words(a) === words(b);
 }
 

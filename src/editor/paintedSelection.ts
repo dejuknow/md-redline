@@ -85,12 +85,20 @@ function rangesOf(view: EditorView, span: Span): Range[] {
 const lineHolding = (node: Node) =>
   (node instanceof Element ? node : node.parentElement)?.closest('.cm-line') ?? null;
 
+function repaint(view: EditorView) {
+  const span = view.state.field(spanField);
+  if (span) setPendingSelection(view.contentDOM, rangesOf(view, span), { measured: false });
+  else clearPendingSelection(view.contentDOM);
+}
+
 const highlighted: Extension = [
-  // (A listener runs once the lines are drawn anew, a plugin's update before.)
+  // Both run once the lines are drawn: this for a selection to paint or clear,
+  // which draws none, and the plugin's hook for any that were drawn anew.
   EditorView.updateListener.of(({ view, startState }) => {
-    const span = view.state.field(spanField);
-    if (span) setPendingSelection(view.contentDOM, rangesOf(view, span), { measured: false });
-    else if (startState.field(spanField)) clearPendingSelection(view.contentDOM);
+    if (view.state.field(spanField) !== startState.field(spanField)) repaint(view);
   }),
-  ViewPlugin.define((view) => ({ destroy: () => clearPendingSelection(view.contentDOM) })),
+  ViewPlugin.define((view) => ({
+    docViewUpdate: repaint,
+    destroy: () => clearPendingSelection(view.contentDOM),
+  })),
 ];
