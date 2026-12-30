@@ -417,7 +417,9 @@ describe('useComments', () => {
           `${answered('u1', { text: 'first, but shorter' })}${answered('u2')}${answered('u3')}`,
         );
         await t.copy();
-        expect(t.prompts()[0]).toContain('That does not hold for `u1`, `u2`: I reworded');
+        expect(t.prompts()[0]).toContain(
+          'An answer of yours does not settle `u1`, `u2`, though: I reworded',
+        );
       });
     });
 

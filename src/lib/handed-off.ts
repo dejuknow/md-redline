@@ -1,5 +1,5 @@
 import type { MdComment } from '../types';
-import { isAgentReply, replyKey } from './answered-comments';
+import { againKey, isAgentReply, replyKey, subjectOf } from './answered-comments';
 import { hashDocKey } from './comment-drafts';
 import { mergeReaderEdit, textKeyOf, type ReaderEdit, type ToldEdit } from './reader-edits';
 
@@ -17,7 +17,7 @@ export interface HandedOffRecord {
    * again. `REOPENED` for a thread the reader reopened after it was given.
    */
   comments: Record<string, string>;
-  /** The reader's replies given, by `replyKey`. */
+  /** The reader's replies given, by `replyKey`, oldest first. */
   replies: string[];
   /** The comments whose last way out was a review's Send, not a copy, by id. */
   sent?: string[];
@@ -35,8 +35,9 @@ export interface HandedOffRecord {
   heard?: number;
   /**
    * Threads the agent answered that the reader has reworded or reopened since:
-   * the comment's id with the key of that answer. While it is the last word,
-   * the prompt has to say that it does not settle the comment.
+   * the comment's id with the key of that answer and when they did (`wishFor`).
+   * While that answer is the last word, the prompt has to say that it does not
+   * settle the comment.
    */
   again?: Record<string, string>;
 }
@@ -61,6 +62,11 @@ export interface Given {
   inFile?: readonly MdComment[];
   /** A review sent them, rather than Hand off copying them. */
   byReview?: boolean;
+  /**
+   * Whether a reply (`replyKey`) went out, when some in `comments` may be newer
+   * than that. Left out, all of them did.
+   */
+  wentOut?: (reply: string) => boolean;
 }
 
 /** How a card says its comment has gone out. */
@@ -85,23 +91,42 @@ export function lastReaderReply(c: MdComment): string | null {
   return c.agentInitiated || !isAgentReply(last, c.author) ? replyKey(last) : null;
 }
 
+/** Every reply of the reader's on a thread, by key, oldest first. */
+const readerReplies = (c: MdComment): string[] =>
+  (c.replies ?? [])
+    .filter((r) => (c.agentInitiated ? r.agent !== true : !isAgentReply(r, c.author)))
+    .map(replyKey);
+
 /** The agent's last word on a thread, or null when it is the reader's or there is no reply. */
 function lastAnswer(c: MdComment): string | null {
   const last = c.replies?.[c.replies.length - 1];
   return last !== undefined && isAgentReply(last, c.author) ? replyKey(last) : null;
 }
 
-/** Whether the agent has to look at a comment again although it has the last word on it. */
-export function needsAnotherLook(record: HandedOffRecord | undefined, c: MdComment): boolean {
+/** Each wish is its own: one reopened again on the same answer has to go out again. */
+const wishFor = (answer: string, at: number) => `${answer}\n${at}`;
+
+/**
+ * The `againKey` of a comment the agent has to look at again although it has
+ * the last word on it; null for any other.
+ */
+export function revisitKey(record: HandedOffRecord | undefined, c: MdComment): string | null {
   const answer = lastAnswer(c);
-  return answer !== null && record?.again?.[c.id] === answer;
+  const wish = record?.again?.[c.id];
+  if (answer === null || wish === undefined) return null;
+  // The bare answer is how the first builds noted it.
+  return wish === answer || wish.startsWith(`${answer}\n`) ? againKey(c.id, wish) : null;
 }
+
+/** Whether `reply` is how the reader's reply last went out: put back as it once was, it is new. */
+const isLastGiven = (replies: readonly string[], reply: string): boolean =>
+  replies.findLast((k) => subjectOf(k) === subjectOf(reply)) === reply;
 
 /** Whether an agent has been given the comment as it stands, last reply included. */
 export function isGiven(record: HandedOffRecord | undefined, c: MdComment): boolean {
   if (!record || record.comments[c.id] === REOPENED) return false;
   const reply = lastReaderReply(c);
-  if (reply !== null && !record.replies.includes(reply)) return false;
+  if (reply !== null && !isLastGiven(record.replies, reply)) return false;
   return c.agentInitiated ? reply !== null : record.comments[c.id] === textHash(c);
 }
 
@@ -136,15 +161,31 @@ export function givenMarks(
 }
 
 /**
- * Whether the record has not heard of the comment, or of the reader's last
- * reply on it. One the reader has changed or reopened since is known: that
- * went nowhere.
+ * Whether the record has yet to hear that a review sent the comment as it
+ * stands. One the reader reopened is news once the reopening went out, or a
+ * reply of theirs since (`wentOut`, by key): the agent may have answered that
+ * already. A reply that did not go out, as the reader's last on a thread they
+ * then resolved, is none. Without the wording a review sent (`wordingKnown`),
+ * one on record with another is known too.
  */
-export function isUnrecorded(record: HandedOffRecord | undefined, c: MdComment): boolean {
-  if (!record) return true;
-  const reply = lastReaderReply(c);
-  if (reply !== null && !record.replies.includes(reply)) return true;
-  return !c.agentInitiated && record.comments[c.id] === undefined;
+export function isSendNews(
+  record: HandedOffRecord | undefined,
+  c: MdComment,
+  wentOut: (key: string) => boolean,
+  wordingKnown = true,
+): boolean {
+  // One Hand off had copied before is on record, but not as sent.
+  if (isGiven(record, c)) return !record?.sent?.includes(c.id);
+  const given = record?.comments[c.id];
+  const replied = readerReplies(c).some(
+    (reply) => wentOut(reply) && !isLastGiven(record?.replies ?? [], reply),
+  );
+  if (record && given === REOPENED) {
+    const wish = record.again?.[c.id];
+    return replied || (wish !== undefined && wentOut(againKey(c.id, wish)));
+  }
+  if (record && given === textHash(c)) return replied || !record.sent?.includes(c.id);
+  return wordingKnown || given === undefined;
 }
 
 /** Whether a handoff of the file's text `raw` should say the reader edited it. */
@@ -192,7 +233,7 @@ function capped(keys: readonly string[], keep: ReadonlySet<string>): string[] {
 /** `record` after comments, edits or both went to an agent at `at`. */
 export function recordGiven(
   record: HandedOffRecord | undefined,
-  { comments, edit, inFile = comments, byReview = false }: Omit<Given, 'path'>,
+  { comments, edit, inFile = comments, byReview = false, wentOut }: Omit<Given, 'path'>,
   at: number,
 ): HandedOffRecord {
   const base = withEditTold(record ?? { comments: {}, replies: [] }, edit?.after);
@@ -203,19 +244,20 @@ export function recordGiven(
     // An agent's thread is known by the reader's reply on it.
     if (!c.agentInitiated) ids[c.id] = textHash(c);
   }
-  const replies = new Set([...base.replies, ...comments.flatMap((c) => lastReaderReply(c) ?? [])]);
+  const given = new Set(comments.flatMap(readerReplies).filter((k) => !wentOut || wentOut(k)));
+  const replies = [...base.replies.filter((k) => !given.has(k)), ...given];
   const sent = new Set(base.sent);
   for (const c of comments) {
     sent.delete(c.id);
     if (byReview) sent.add(c.id);
   }
-  const present = new Set(inFile.flatMap((c) => [c.id, lastReaderReply(c) ?? c.id]));
+  const present = new Set(inFile.flatMap((c) => [c.id, ...readerReplies(c)]));
   return {
     ...base,
     at,
     ...(sent.size > 0 || base.sent ? { sent: capped([...sent], present) } : {}),
     comments: Object.fromEntries(capped(Object.keys(ids), present).map((id) => [id, ids[id]])),
-    replies: capped([...replies], present),
+    replies: capped(replies, present),
     // It covers whatever a review told before it, which the page may hear of only now.
     ...(edit ? { told: edit.after, heard: Math.max(base.heard ?? 0, at) } : {}),
   };
@@ -249,24 +291,26 @@ export function recordWrite(
   return at === undefined && heard === undefined && !again ? undefined : rest;
 }
 
-/** `record` once the reader reworded a comment (`c` as it was). */
+/** `record` once the reader reworded a comment (`c` as it was) at `at`. */
 export function recordReworded(
   record: HandedOffRecord | undefined,
   c: MdComment,
+  at: number,
 ): HandedOffRecord | undefined {
   const answer = lastAnswer(c);
   if (answer === null) return record;
   const { again, ...rest } = record ?? { comments: {}, replies: [] };
-  const all = Object.entries({ ...again, [c.id]: answer });
+  const all = Object.entries({ ...again, [c.id]: wishFor(answer, at) });
   return { ...rest, again: Object.fromEntries(all.slice(-MAX_PER_FILE)) };
 }
 
-/** `record` once the reader reopened a comment: they want it looked at again. */
+/** `record` once the reader reopened a comment at `at`: they want it looked at again. */
 export function recordReopened(
   record: HandedOffRecord | undefined,
   c: MdComment,
+  at: number,
 ): HandedOffRecord | undefined {
-  const noted = recordReworded(record, c);
+  const noted = recordReworded(record, c, at);
   if (!noted || !isGiven(noted, c)) return noted;
   return { ...noted, comments: { ...noted.comments, [c.id]: REOPENED } };
 }

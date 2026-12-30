@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { resolve, dirname, basename } from 'path';
 import { fileURLToPath } from 'url';
+import { clickCardAction, getCard } from './helpers/comments';
 import { removeDir } from './helpers/remove-dir';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -185,6 +186,50 @@ test.describe('Review session banner', () => {
     expect(finishBody.status).toBe('done');
   });
 
+  test('a comment reworded after it was sent can be sent again', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    writeFileSync(FIXTURE_PATH, FIXTURE_CONTENT);
+    const sessionId = await createSession(baseURL!, request);
+    const wait = () => request.get(`${baseURL}/api/review-sessions/${sessionId}/wait`);
+    const first = wait();
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    const banner = page.getByTestId('review-banner');
+    const send = banner.getByRole('button', { name: 'Send 1 comment' });
+    const mark = page.locator('[data-given="sent"]');
+    await send.click({ timeout: 12_000 });
+    await first;
+    await expect(mark).toHaveText('Sent');
+    await expect(send).toHaveCount(0);
+
+    const reword = async (from: string, to: string) => {
+      await clickCardAction(page, from, 'Edit');
+      await page.locator('.group.rounded-lg textarea').first().fill(to);
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(getCard(page, to)).toBeVisible();
+    };
+    await reword('Test comment for E2E', 'Say what the fixture is for');
+    await expect(mark).toHaveCount(0);
+
+    const second = wait();
+    await expect(send).toBeEnabled({ timeout: 12_000 });
+    await send.click();
+    expect(((await (await second).json()) as { status: string }).status).toBe('batch');
+    await expect(mark).toHaveText('Sent');
+    await expect(send).toHaveCount(0);
+
+    // Back to the first wording: the agent has the other one now.
+    await reword('Say what the fixture is for', 'Test comment for E2E');
+    await expect(mark).toHaveCount(0);
+    const third = wait();
+    await expect(send).toBeEnabled({ timeout: 12_000 });
+    await send.click();
+    await third;
+    await expect(mark).toHaveText('Sent');
+  });
+
   test("review session navigates the Explorer to the file's parent directory", async ({
     page,
     request,
@@ -341,5 +386,34 @@ test.describe('Adding a file to an open review', () => {
     );
     // In the background: the reader stays on the file they were reading.
     await expect(page.getByRole('heading', { name: 'Review Session Fixture' })).toBeVisible();
+  });
+
+  test('a comment can be sent while another file of the review is closed', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    writeFileSync(FIXTURE_PATH, FIXTURE_CONTENT);
+    const res = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [FIXTURE_PATH, ADDED_PATH], enableResolve: false },
+    });
+    const { sessionId } = (await res.json()) as { sessionId: string };
+    const waiting = request.get(`${baseURL}/api/review-sessions/${sessionId}/wait`);
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    const send = page.getByTestId('review-banner').getByRole('button', { name: 'Send 1 comment' });
+    await expect(send).toBeEnabled({ timeout: 12_000 });
+
+    await tabFor(page, ADDED_PATH).click({ button: 'right' });
+    await page
+      .locator('.context-menu-enter')
+      .getByRole('button', { name: 'Close', exact: true })
+      .click();
+    await expect(tabFor(page, ADDED_PATH)).toHaveCount(0);
+    await expect(send).toBeEnabled();
+    await send.click();
+    const { status, prompt } = (await (await waiting).json()) as Record<string, string>;
+    expect(status).toBe('batch');
+    expect(prompt).toContain(FIXTURE_PATH);
+    await expect(page.locator('[data-given="sent"]')).toHaveText('Sent');
   });
 });

@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  againKey,
   computeAnsweredCommentIds,
   computeUserRepliedLast,
-  effectiveSentCommentIds,
   isCommentSent,
+  isWordingKnown,
   replyKey,
+  type Sent,
+  standingKeys,
+  toRevisit,
 } from './answered-comments';
 import type { MdComment, CommentReply } from '../types';
 
@@ -194,65 +198,172 @@ describe('computeUserRepliedLast', () => {
 });
 
 describe('isCommentSent', () => {
-  const none = new Map<string, string>();
+  const own = (over: Partial<MdComment> = {}) => comment(over);
+  /** One review's record, after it sent the comment as each of these in turn. */
+  const sentAs = (...states: Map<string, string[]>[]): Sent => ({
+    commentIds: new Set(['c1']),
+    keys: new Set(states.flatMap((s) => s.get('c1')!)),
+  });
+  const at = (comments: MdComment[], revisit?: (c: MdComment) => string | null) =>
+    standingKeys(comments, '/a.md', revisit);
 
-  it('is false for an id that was never sent', () => {
-    expect(isCommentSent('c1', new Set(), new Set(), none)).toBe(false);
+  it('is false for an id that was never sent, and true once it was', () => {
+    expect(isCommentSent('c1', [], at([own()]))).toBe(false);
+    expect(isCommentSent('c1', [sentAs(at([own()]))], at([own()]))).toBe(true);
   });
 
-  it('is true for a sent id with no reviewer reply waiting', () => {
-    expect(isCommentSent('c1', new Set(['c1']), new Set(), none)).toBe(true);
+  it('is false once it is reworded, until that goes out', () => {
+    const reworded = at([own({ text: 'Shorten it' })]);
+    expect(isCommentSent('c1', [sentAs(at([own()]))], reworded)).toBe(false);
+    expect(isCommentSent('c1', [sentAs(at([own()]), reworded)], reworded)).toBe(true);
+    // Put back: the agent has the other wording now.
+    expect(isCommentSent('c1', [sentAs(at([own()]), reworded)], at([own()]))).toBe(false);
   });
 
-  it('is true when the reviewer’s last reply is among the sent keys', () => {
-    const replied = new Map([['c1', 'r1~a']]);
-    expect(isCommentSent('c1', new Set(['c1']), new Set(['r1~a']), replied)).toBe(true);
+  it('goes by the id alone for one sent before wordings were recorded', () => {
+    const sent = { commentIds: new Set(['c1']), keys: new Set<string>() };
+    expect(isCommentSent('c1', [sent], at([own({ text: 'anything' })]))).toBe(true);
   });
 
-  it('is false when the reviewer’s last reply is not among the sent keys', () => {
-    const replied = new Map([['c1', 'r1~b']]);
-    expect(isCommentSent('c1', new Set(['c1']), new Set(['r1~a']), replied)).toBe(false);
+  it("is false for the reviewer's new or edited reply, until that goes out", () => {
+    const first = at([own({ replies: [stamped(true, 'r1'), stamped(false, 'r2', 'one')] })]);
+    const edited = at([own({ replies: [stamped(true, 'r1'), stamped(false, 'r2', 'two')] })]);
+    expect(isCommentSent('c1', [sentAs(at([own()]))], first)).toBe(false);
+    expect(isCommentSent('c1', [sentAs(at([own()]), first)], first)).toBe(true);
+    expect(isCommentSent('c1', [sentAs(first)], edited)).toBe(false);
+    // Put back: the agent has the other one now.
+    expect(isCommentSent('c1', [sentAs(first, edited)], first)).toBe(false);
+    expect(isCommentSent('c1', [sentAs(edited, first)], first)).toBe(true);
+  });
+
+  it('is false once the reader wants it looked at again, until that goes out', () => {
+    const answered = own({ replies: [stamped(true, 'r1')] });
+    const again = at([answered], (c) => againKey(c.id, 'r1~x'));
+    expect(isCommentSent('c1', [sentAs(at([answered]))], again)).toBe(false);
+    expect(isCommentSent('c1', [sentAs(again)], again)).toBe(true);
+    // The agent answers it anew.
+    expect(isCommentSent('c1', [sentAs(again)], at([answered]))).toBe(true);
+    // Reopened, then resolved after all: nothing to look at.
+    const closed = own({ replies: [stamped(true, 'r1')], status: 'resolved', resolved: true });
+    expect(at([closed], (c) => againKey(c.id, 'r1~x'))).toEqual(at([closed]));
+  });
+
+  it('asks one review for all of it, not each for a part', () => {
+    const reworded = at([own({ text: 'Shorten it' })]);
+    const [old, now] = [sentAs(at([own()])), sentAs(reworded)];
+    expect(isCommentSent('c1', [old, now], reworded)).toBe(true);
+    expect(isCommentSent('c1', [now, old], reworded)).toBe(true);
+    expect(isCommentSent('c1', [old, { ...now, commentIds: new Set() }], reworded)).toBe(false);
+  });
+
+  it('is judged in the file it stands in, though a copy holds the same ids', () => {
+    const [was, now] = [own(), own({ text: 'Shorten it' })];
+    const [here, there] = [standingKeys([was], '/a.md'), standingKeys([now], '/copy.md')];
+    const both = sentAs(here, there);
+    expect(isCommentSent('c1', [both], here)).toBe(true);
+    expect(isCommentSent('c1', [both], there)).toBe(true);
+    // Reworded here to what the copy says: that never went out about this file.
+    expect(isCommentSent('c1', [both], standingKeys([now], '/a.md'))).toBe(false);
+    // A copy the review took on after the send has had nothing sent from it.
+    expect(isCommentSent('c1', [sentAs(here)], there)).toBe(false);
+    expect(isCommentSent('c1', [sentAs(here)], standingKeys([was], '/copy.md'))).toBe(false);
+  });
+
+  it('takes the keys of an earlier version, which named no file', () => {
+    const replied = (text: string) =>
+      own({ replies: [stamped(true, 'r1'), stamped(false, 'r2', text)] });
+    const sent = {
+      commentIds: new Set(['c1']),
+      keys: new Set([replyKey(replied('one').replies![1])]),
+    };
+    expect(isCommentSent('c1', [sent], at([replied('one')]))).toBe(true);
+    expect(isCommentSent('c1', [sent], at([replied('two')]))).toBe(false);
   });
 });
 
-describe('effectiveSentCommentIds', () => {
-  it('lists the ids the sessions and this tab have sent, once each', () => {
-    expect(effectiveSentCommentIds(['c1', 'c2', 'c1'], ['c2', 'c3'], new Map(), [])).toEqual([
-      'c1',
-      'c2',
-      'c3',
-    ]);
+describe('isWordingKnown', () => {
+  const keys = (file: string, text: string) => standingKeys([comment({ text })], file).get('c1')!;
+  const sent = (...sentKeys: string[]): Sent => ({
+    commentIds: new Set(['c1']),
+    keys: new Set(sentKeys),
   });
 
-  it('leaves out a sent comment whose last reply has not gone out', () => {
-    const replied = new Map([['c2', 'r1~b']]);
-    expect(effectiveSentCommentIds(['c1', 'c2'], [], replied, ['r1~a'])).toEqual(['c1']);
+  it('is for the file it was sent from, in whichever wording', () => {
+    const now = keys('/a.md', 'now');
+    expect(isWordingKnown(sent(), now)).toBe(false);
+    expect(isWordingKnown(sent(...keys('/a.md', 'was')), now)).toBe(true);
+    expect(isWordingKnown(sent(...keys('/copy.md', 'now')), now)).toBe(false);
+    expect(isWordingKnown(sent(...now), undefined)).toBe(false);
+  });
+});
+
+describe('toRevisit', () => {
+  const keys = (file: string, id = 'c1', text = 'Cut this') =>
+    standingKeys([comment({ id, text })], file).get(id)!;
+  const before = (ids: string[], ...sent: string[]): Sent => ({
+    commentIds: new Set(ids),
+    keys: new Set(sent),
   });
 
-  it('keeps a sent comment whose last reply went out, per a session or this tab', () => {
-    const replied = new Map([
-      ['c1', 'r1~a'],
-      ['c2', 'r2~a'],
-    ]);
-    expect(effectiveSentCommentIds(['c1', 'c2'], [], replied, ['r1~a', 'r2~a'])).toEqual([
-      'c1',
-      'c2',
-    ]);
-    // Reported by the sessions, or only recorded optimistically: same result.
-    expect(effectiveSentCommentIds(['c1'], ['c2'], replied, ['r1~a', 'r2~a'])).toEqual([
-      'c1',
-      'c2',
-    ]);
+  it('names the reopened comments, whatever their ids hold', () => {
+    const ids = ['c1', 'a~b', 'text~1~c'];
+    const again = ids.flatMap((id) =>
+      ['r~1', 'r~2'].flatMap(
+        (wish) => standingKeys([comment({ id })], '/a.md', (c) => againKey(c.id, wish)).get(id)!,
+      ),
+    );
+    expect(toRevisit(ids, again, before([]))).toEqual(ids);
+    expect(toRevisit(ids, ['r1~abc', ...keys('/a.md')], before([]))).toEqual([]);
   });
 
-  it('does not add a comment with a pending reply that was never sent', () => {
-    const replied = new Map([['c9', 'r1~a']]);
-    expect(effectiveSentCommentIds(['c1'], [], replied, [])).toEqual(['c1']);
+  // An answer to what it said before can still land after this send.
+  it('names the ones that were sent before, whatever has changed on them', () => {
+    const batch = [...keys('/a.md', 'c1', 'Shorten this'), ...keys('/a.md', 'c2')];
+    const sent = before(['c1', 'c3'], ...keys('/a.md'), ...keys('/a.md', 'c3'));
+    expect(toRevisit(['c1', 'c2'], batch, sent)).toEqual(['c1']);
+    const replied = standingKeys([comment({ replies: [reply('Dennis', 'r2')] })], '/a.md');
+    const sentOnce = before(['c1'], ...standingKeys([comment()], '/a.md').get('c1')!);
+    expect(toRevisit(['c1'], replied.get('c1')!, sentOnce)).toEqual(['c1']);
   });
 
-  it('returns a comment to the sent list once its reply is sent', () => {
-    const replied = new Map([['c1', 'r1~b']]);
-    expect(effectiveSentCommentIds(['c1'], [], replied, ['r1~a'])).toEqual([]);
-    expect(effectiveSentCommentIds(['c1'], [], replied, ['r1~a', 'r1~b'])).toEqual(['c1']);
+  // Sent from a window that had not heard that another one sent it.
+  it('leaves out one that stands as it last went out', () => {
+    const thread = comment({ replies: [reply('Claude')] });
+    const again = standingKeys([thread], '/a.md', (c) => againKey(c.id, 'r1')).get('c1')!;
+    expect(toRevisit(['c1'], again, before(['c1'], ...again))).toEqual([]);
+    // Put back as it once was, it has changed since.
+    const other = keys('/a.md', 'c1', 'Shorten this');
+    const sent = before(['c1'], ...keys('/a.md'), ...other);
+    expect(toRevisit(['c1'], other, sent)).toEqual([]);
+    expect(toRevisit(['c1'], keys('/a.md'), sent)).toEqual(['c1']);
+  });
+
+  it('takes a reply for news on its own comment only, and once', () => {
+    const of = (...comments: MdComment[]) => [...standingKeys(comments, '/a.md').values()].flat();
+    const [one, two] = [comment(), comment({ id: 'c2' })];
+    const replied = { ...two, replies: [reply('Dennis')] };
+    const sent = before(['c1', 'c2'], ...of(one, two));
+    expect(toRevisit(['c1', 'c2'], of(one, replied), sent)).toEqual(['c2']);
+    // It answered a question of the agent's, which goes on record with no file.
+    const answered = before(['c1', 'c2'], ...of(one, two), replyKey(reply('Dennis')));
+    expect(toRevisit(['c1', 'c2'], of(one, replied), answered)).toEqual([]);
+  });
+
+  // The prompt names a comment by its id, which the file the agent answered in
+  // has too: it would answer there again.
+  it('leaves out one that was only sent from a copy of its file', () => {
+    const sent = before(['c1'], ...keys('/a.md'));
+    expect(toRevisit(['c1'], keys('/copy.md'), sent)).toEqual([]);
+    const both = [...keys('/copy.md'), ...keys('/a.md', 'c1', 'Shorten this')];
+    expect(toRevisit(['c1'], both, sent)).toEqual(['c1']);
+    // Nor for a reply in the copy.
+    const replied = comment({ text: 'Cut this', replies: [reply('Dennis')] });
+    const inCopy = standingKeys([replied], '/copy.md').get('c1')!;
+    expect(toRevisit(['c1'], [...inCopy, ...keys('/a.md')], sent)).toEqual([]);
+  });
+
+  it('goes by the id where no wording is on record, or none came along', () => {
+    expect(toRevisit(['c1'], keys('/a.md'), before(['c1']))).toEqual(['c1']);
+    expect(toRevisit(['c1'], [], before(['c1'], ...keys('/a.md')))).toEqual(['c1']);
   });
 });

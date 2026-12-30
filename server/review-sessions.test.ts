@@ -7,6 +7,7 @@ import {
   ReviewSessionStore,
   type PersistedStoreState,
 } from './review-sessions';
+import { againKey, standingKeys } from '../src/lib/answered-comments';
 import { textKeyOf } from '../src/lib/reader-edits';
 
 describe('ReviewSessionStore', () => {
@@ -554,6 +555,152 @@ describe('ReviewSessionStore', () => {
 
       expect(store.getQueuedBatch(session.id)?.commentIds).toEqual(['c2', 'c3']);
       expect(store.getSession(session.id)?.sentReplyIds).toEqual(['r1', 'r2', 'r3']);
+    });
+
+    it('a key sent again becomes the newest, so the last wording sent is known', () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      for (const keys of [['text~a~c1', 'r1~x'], ['text~b~c1'], ['text~a~c1']]) {
+        store.queueBatch(session.id, ['c1'], new Map(), keys);
+      }
+      expect(store.getSession(session.id)!.sentReplyIds).toEqual([
+        'r1~x',
+        'text~b~c1',
+        'text~a~c1',
+      ]);
+    });
+
+    it('its prompt names the comments to look at again, alone and with a finish', async () => {
+      const again = (id: string) => againKey(id, 'r1~x');
+      const files = { filePaths: ['/tmp/a.md'], enableResolve: false };
+      const first = store.createSession(files);
+      store.queueBatch(first.id, ['c1', 'c2'], new Map([['/tmp/a.md', 2]]), [again('c2')]);
+      const batch = await store.waitForSession(first.id);
+      expect(batch).toMatchObject({ status: 'batch' });
+      expect((batch as { prompt: string }).prompt).toContain('does not settle `c2`, though');
+
+      const second = store.createSession(files);
+      const ended = store.waitForSession(second.id);
+      store.queueBatch(second.id, ['c1'], new Map([['/tmp/a.md', 2]]), [again('c1')]);
+      store.finish(second.id, 'replaced', ['c3'], new Map([['/tmp/a.md', 2]]), [again('c3')]);
+      const done = await ended;
+      expect((done as { prompt: string }).prompt).toContain('does not settle `c1`, `c3`, though');
+    });
+
+    // The agent can answer the old wording after the new one was queued, which
+    // leaves its own reply last in a thread it still has to look at.
+    it('its prompt asks for a fresh look at whatever the agent was sent before', async () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      store.beginWaitPark(session.id);
+      store.waitForSession(session.id);
+      store.sendBatch(session.id, 'batch1', ['c1'], ['text~a~c1']);
+      store.queueBatch(session.id, ['c1', 'c2'], new Map(), ['text~b~c1', 'text~a~c2']);
+      // Reworded while it waited: the agent has yet to see it at all.
+      store.queueBatch(session.id, ['c2'], new Map(), ['text~b~c2']);
+      const batch = (await store.waitForSession(session.id)) as { prompt: string };
+      expect(batch.prompt).toContain('does not settle `c1`, though');
+
+      const done = store.waitForSession(session.id);
+      store.queueBatch(session.id, ['c3'], new Map(), []);
+      store.finish(session.id, 'replaced', ['c2', 'c3'], new Map(), ['text~c~c2']);
+      expect(((await done) as { prompt: string }).prompt).toContain('does not settle `c2`, though');
+    });
+
+    // Another window sent c1 since this page last heard, and the agent answered.
+    it('a batch or an end that goes straight out says so too', async () => {
+      const filePaths = ['/tmp/a.md', '/tmp/b.md'];
+      const session = store.createSession({ filePaths, enableResolve: false });
+      const counts = new Map([['/tmp/a.md', 2]]);
+      const send = async (ids: string[], keys: string[]) => {
+        const batch = store.waitForSession(session.id);
+        store.sendBatch(session.id, 'built by the page', ids, keys, counts);
+        return ((await batch) as { prompt: string }).prompt;
+      };
+      store.beginWaitPark(session.id);
+      expect(await send(['c1'], ['text~a~c1'])).toBe('built by the page');
+      const again = await send(['c1', 'c2'], ['text~b~c1', 'text~a~c2']);
+      expect(again).toContain('does not settle `c1`, though');
+      expect(again).toContain('/tmp/a.md (2 comments)');
+      expect(again).toContain('mdr_ask');
+
+      const done = store.waitForSession(session.id);
+      store.finish(session.id, 'built by the page', ['c2', 'c3'], counts, ['text~b~c2']);
+      const last = ((await done) as { prompt: string }).prompt;
+      expect(last).toContain('IDs: `c2`, `c3`');
+      expect(last).toContain('does not settle `c2`, though');
+      expect(last).not.toContain('mdr_ask');
+    });
+
+    const at = (file: string, text: string) => {
+      const comment = { id: 'c1', anchor: 'x', text, author: 'Dana', timestamp: 't' };
+      return standingKeys([comment], file).get('c1')!;
+    };
+
+    it('leaves the prompt alone for comments another window sent just so', async () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      const send = async () => {
+        store.beginWaitPark(session.id);
+        const batch = store.waitForSession(session.id);
+        store.sendBatch(session.id, 'built by the page', ['c1'], at('/tmp/a.md', 'Cut this'));
+        return ((await batch) as { prompt: string }).prompt;
+      };
+      await send();
+      expect(await send()).toBe('built by the page');
+    });
+
+    it('does not take a delivered comment for one on its way when it is sent again', async () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      store.beginWaitPark(session.id);
+      store.waitForSession(session.id);
+      store.sendBatch(session.id, 'batch1', ['c1'], at('/tmp/a.md', 'Cut this'));
+      // Another window sends it just so, and then it is reworded.
+      store.queueBatch(session.id, ['c1'], new Map(), at('/tmp/a.md', 'Cut this'));
+      store.queueBatch(session.id, ['c1'], new Map(), at('/tmp/a.md', 'Shorten this'));
+      const batch = (await store.waitForSession(session.id)) as { prompt: string };
+      expect(batch.prompt).toContain('does not settle `c1`, though');
+    });
+
+    it('a cancel forgets what waited, not what the agent was given before', () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      const first = at('/tmp/a.md', 'Cut this');
+      store.beginWaitPark(session.id);
+      store.waitForSession(session.id);
+      store.sendBatch(session.id, 'batch1', ['c1'], first);
+      const keys = [...at('/tmp/a.md', 'Shorten this'), 'text~x~c2'];
+      store.queueBatch(session.id, ['c1', 'c2'], new Map(), keys);
+      store.abort(session.id, 'user_cancelled');
+      const { sentCommentIds, sentReplyIds } = store.getSession(session.id)!;
+      expect({ sentCommentIds, sentReplyIds }).toEqual({
+        sentCommentIds: ['c1'],
+        sentReplyIds: first,
+      });
+    });
+
+    it('knows which file of the review a waiting comment is from', async () => {
+      const filePaths = ['/tmp/a.md', '/tmp/copy.md'];
+      const session = store.createSession({ filePaths, enableResolve: false });
+      store.beginWaitPark(session.id);
+      store.waitForSession(session.id);
+      store.sendBatch(session.id, 'batch1', ['c1'], at('/tmp/a.md', 'Cut this'));
+      store.queueBatch(session.id, ['c1'], new Map(), at('/tmp/copy.md', 'Cut this'));
+      // Reworded where the agent has it, while the copy's still waits.
+      store.queueBatch(session.id, ['c1'], new Map(), at('/tmp/a.md', 'Shorten this'));
+      const batch = (await store.waitForSession(session.id)) as { prompt: string };
+      expect(batch.prompt).toContain('does not settle `c1`, though');
+    });
+
+    it('what it asks a fresh look at survives a restart', async () => {
+      const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+      store.beginWaitPark(session.id);
+      store.waitForSession(session.id);
+      store.sendBatch(session.id, 'batch1', ['c1']);
+      store.queueBatch(session.id, ['c1'], new Map());
+      const saved = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+      const restarted = new ReviewSessionStore();
+      const now = new Date();
+      restarted.restoreState(saved, { now, savedAt: now.getTime() });
+      const batch = (await restarted.waitForSession(session.id)) as { prompt: string };
+      expect(batch.prompt).toContain('does not settle `c1`, though');
+      restarted.dispose();
     });
 
     it('queueBatch merges into an existing queued batch by unioning IDs and taking max-per-file counts', () => {

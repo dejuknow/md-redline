@@ -335,10 +335,10 @@ function parseCommentCounts(raw: unknown, filePaths: readonly string[]): Map<str
 }
 
 /**
- * Parse the optional `replyIds` body field shared by /batch and /finish: the
- * reviewer replies the batch carries, as the opaque keys (reply id plus a text
- * hash) the browser builds. Absent means none; any shape other than an array
- * of strings is null, which the caller rejects.
+ * Parse the optional `replyIds` body field shared by /batch and /finish: how
+ * the comments the batch carries stand, as the keys the browser builds
+ * (`standingKeys` in src/lib/answered-comments.ts). Absent means none; any
+ * shape other than an array of strings is null, which the caller rejects.
  */
 function parseReplyIds(raw: unknown): string[] | null {
   if (raw === undefined) return [];
@@ -663,13 +663,19 @@ export function registerReviewSessionRoutes(
       return c.json({ error: 'Session not found' }, 404);
     }
     const sessionForCounts = reviewSessions.getSession(id);
-    // commentCounts is optional; required only for the queue-rebuild path
-    // to render accurate per-file counts in multi-file mode.
+    // commentCounts is optional; it gives a prompt the server rebuilds
+    // accurate per-file counts in multi-file mode.
     const commentCountsByPath = parseCommentCounts(
       body.commentCounts,
       sessionForCounts?.filePaths ?? [],
     );
-    const ok = reviewSessions.sendBatch(id, body.prompt, body.commentIds as string[], replyIds);
+    const ok = reviewSessions.sendBatch(
+      id,
+      body.prompt,
+      body.commentIds as string[],
+      replyIds,
+      commentCountsByPath,
+    );
     if (!ok) {
       // Direct delivery wasn't possible: the agent is busy with the previous
       // batch (waitingForAgent), or no /wait poll is parked right now — the

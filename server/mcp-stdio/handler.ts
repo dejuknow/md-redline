@@ -1147,7 +1147,10 @@ export async function handleFocusToolCall(
             .map(
               (c) =>
                 `- on "${c.anchor}" (commentId ${c.commentId}): ${c.text}` +
-                c.replies.map((r) => `\n    reply: ${r}`).join(''),
+                c.replies.map((r) => `\n    reply: ${r}`).join('') +
+                (c.revisit
+                  ? '\n    An answer of yours does not settle this one: the user reworded, reopened or replied on it since you first got it. Address it again as it reads now.'
+                  : ''),
             )
             .join('\n')
         : '';

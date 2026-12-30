@@ -464,15 +464,20 @@ test.describe('Focus', () => {
       await expect(page.getByTestId('review-banner')).toContainText('You sent 1 decision', {
         timeout: 10_000,
       });
-      // Sent with the deck, it stays out of Hand off while that review is open.
-      await expect(page.locator('[data-given="sent"]')).toHaveText('Sent');
-      await expect(handOff).toContainText('1');
-      await expect(handOff).not.toContainText('2');
-      // And once it ends: the agent has it, and the answer, already.
+      // Sent with the deck, it stays out of Hand off while that review is open,
+      // and once it ends: the agent has it, and the answer, already. Not the new
+      // wording, which Hand off offers at once.
+      const mark = page.locator('[data-given="sent"]');
+      const offered = async () => {
+        if (reworded) await expect(mark).toHaveCount(0);
+        else await expect(mark).toHaveText('Sent');
+        await expect(handOff).toContainText(reworded ? '2' : '1');
+        await expect(handOff).not.toContainText(reworded ? '1' : '2');
+      };
+      await offered();
       await page.getByRole('button', { name: /^End review/ }).click();
       await expect(page.getByTestId('review-banner')).toBeHidden();
-      await expect(handOff).toContainText(reworded ? '2' : '1');
-      await expect(handOff).not.toContainText(reworded ? '1' : '2');
+      await offered();
     });
 
   test('a deck that arrives on an open tab opens straight into its cards', async ({

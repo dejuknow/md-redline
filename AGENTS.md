@@ -399,7 +399,7 @@ chooses, not about every byte that can reach disk during a request.
 - `POST /api/review-sessions` — create a session (`{ filePaths, enableResolve?, origin?: 'user' | 'agent', clientId? }`). `enableResolve` defaults to the READER's saved setting, falling back to `DEFAULT_ENABLE_RESOLVE` in `src/lib/settings.ts` (currently resolve mode) when none is saved; an explicit boolean from the caller still wins. The two used to be independent, which let the sidebar show Open/Resolved while the agent had been handed remove-mode instructions telling it to delete every marker it addressed, destroying any comment that was a question. `origin` defaults to `'user'`; the `mdr_comment` MCP tool passes `'agent'` to enable agent-specific banner states and GC behavior. `clientId` is an opaque caller identity that scopes dedupe: two different agents on the same files get distinct sessions, while the same agent batching successive calls reuses its own. Reuse needs an exact match on the requested file set, compared against both the session's current files and the files it started with, so a session widened by `mdr_add_files` is found again when its original files are asked for (#117). A larger session is never joined for a smaller request, since one Done would then end both reviews. The MCP client sends a process-scoped UUID, or `MD_REDLINE_CLIENT_ID` when set (`resolveClientId` in `server/mcp-stdio/client.ts`), for clients that start a fresh `mdr mcp` per tool call and would otherwise never match their own session. It must be at most 256 characters, checked when `mdr mcp` starts.
 - `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in; the page no longer reads it), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session. Whose turn the review is on comes from `agentWaiting`, `lastGiven` and `agentPosted` (see Review banner).
 - `GET /api/review-sessions/:id` — get session details
-- `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) names the reviewer replies the batch carries, one per thread being sent that has a reviewer reply last. Each entry is a reply id plus a hash of the reply text (`replyKey` in `src/lib/answered-comments.ts`), so an edited reply, which keeps its id, counts as new; the server treats entries as opaque. They are recorded, deduplicated, in the session's `sentReplyIds` next to `sentCommentIds`, and never join `commentIds`, which the agent's prompt is built from verbatim. The replies that answered an `mdr_ask` and the answers a critique's Send delivered are recorded there too. The banner uses `sentReplyIds` to stop offering a reply that already went out.
+- `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) says how the comments the batch carries stand: the keys `standingKeys` (`src/lib/answered-comments.ts`) gives them, each comment's together with its wording first, which is how the server knows whose a reply is. Each starts with a tag for its file (a hash of the path), since a copy of a file holds the same comment ids. Each comment has one for its wording (its id plus a hash of its text), and one for the reviewer's last word on it when there is one: the last reply (`replyKey`: its id plus a hash of its text, so an edited one counts as new), or that a comment the agent had answered is to be looked at again (`againKey`, after an edit or Reopen). They are recorded in the session's `sentReplyIds` next to `sentCommentIds`, each once and newest last (one sent again moves to the end, so a comment put back to its old wording is known by the one that went out last), and never join `commentIds`, which the agent's prompt is built from verbatim; the prompt says which comments no earlier answer settles (`toRevisit`): the ones marked to be looked at again, and every one that changed since the agent was sent it from that file, since it can still answer the old wording after the new one went out. One that stands as it last went out (a window that had not heard of the send sent it again) is not named, so the agent leaves what it already answered. Only the server knows them all (another window may have sent some), so it works them out as a batch or a finish arrives, and rebuilds the page's `prompt` when there are any. The replies that answered an `mdr_ask` and the answers a critique's Send delivered are recorded there too. The banner uses `sentReplyIds` to stop offering what already went out.
 - `POST /api/review-sessions/:id/finish` — send final batch and close session (`{ prompt?, commentIds?, replyIds?, commentCounts?, leftUnsent? }`). `leftUnsent: true` says the reader ended the review with comments of theirs not sent (or with a file not loaded, so the page cannot tell); it goes out on the `/wait` result, and `mdr_request_review` tells the agent not to take the end as approval. A batch still queued is delivered with the finishing result, not dropped: the terminal prompt is rebuilt for the queued ids plus `commentIds`, with `commentCounts` taking precedence over the counts recorded at queue time, and replaces any `prompt` sent. With nothing queued the `prompt` passes through unchanged. `replyIds` is validated and recorded exactly as on `/batch`. Pending asks do not block finish: inline replies found in the markers are delivered to the agent first, and remaining unanswered asks close as `done_without_reply` with their markers preserved (flags cleared).
 - `POST /api/review-sessions/:id/files` — add files to an open session (`{ filePaths }`, #117). Paths go through the same checks as creating a session (`resolveReviewPaths`: canonical, allowed roots, markdown files (`.md`, `.markdown`) only), at most 64 per call and 256 per session (the total is checked in `ReviewSessionStore.addFiles` on the live list, so concurrent adds can't overshoot). Records each added file's time in `fileAddedAt`. Returns `{ sessionId, filePaths, added }`; 404 for an unknown session, 409 for one that has ended. A tab showing the session opens each newly added file in the background and toasts "{author} added b.md to this review" (`useOpenAddedReviewFiles`). A file counts as added when it appears after the tab first saw the session, or, for the review the page's `?review=` link opened, when its `fileAddedAt` is after the page loaded (covers a file added before the first poll; other reviews skip this, so a long-lived tab that only now shows a review doesn't open its older additions). Each opens at most once per page, so a file the reader closed is never reopened.
 - `POST /api/review-sessions/:id/abort` — cancel session
@@ -435,7 +435,9 @@ commentIds, warnings, superseded }`; `superseded` is always 0 (kept for compatib
   `enableFocus` setting is off.
 - `POST /api/review-sessions/:id/decisions/send`: sends the deck's verdicts back to the agent, the
   way `Send N decisions` / `Send now` both end up here. Body
-  `{ askId, expected }`, where `expected` is the complete answer map as the reader sees it: one
+  `{ askId, expected, again? }`, where `again` (array of strings, else 400) holds the `againKey`s of
+  the file's comments the reader reworded or reopened after the agent's answer, which only the page
+  knows, and `expected` is the complete answer map as the reader sees it: one
   `{ commentId, verdict: { option, label } | { own: true } | { discuss: true } | null, note }` per
   question of the deck (400 for a missing `askId`, an unknown, duplicate or missing id, `every Discuss
 and own answer needs a note` when one has a blank note, or `nothing to send` when every verdict is
@@ -447,7 +449,8 @@ retry: true }` with nothing written. The client flushes its pending saves and re
   `retry: true` in the body; a mismatch on that flagged resend answers 409 `{ error: 'your answers
 changed in another window. Reopen the deck and send again.' }` with no `retry`. Otherwise the result (labels, `matchesSuggestion`, and
   `comments`: open reader comments in the file written since the deck was posted and not already
-  sent, with the reader's reply texts; none are carried while another open session covers the
+  sent, with the reader's reply texts, and `revisit: true` on one no earlier answer settles, which
+  the tool's result says next to it; none are carried while another open session covers the
   file, since they may be meant for that session's ordinary Send) is stored on the ask and saved with `flushDurable` (waits out any async save in flight, then
   writes synchronously; a failed save is a 500 and writes nothing), then the markers are compacted
   (`compactSentDecisions`). On success the result settles the ask, the session records `lastDeck`
@@ -1839,7 +1842,7 @@ agent since (`lastDeck.sentAt` against `lastAgentActivityAt`), which stays open 
 the reader can end it. Within each of those: a review with an agent
 question awaiting a reply or a live critique deck (any card count, answered or not, since it
 still needs its Send) first, then one on the reader's turn with comments ready to
-send (every file's count loaded, and at least one unsent), then any other on the
+send (no file still opening, and at least one unsent), then any other on the
 reader's turn, then the first in the list; ties keep list order. So a question on
 another file does not take the row: it marks the **+N** button (below), beside
 the toast that announced it. That pick is redone
@@ -1878,18 +1881,26 @@ does End review when there is no primary.
 The default `layout="banner"` (a bar of its own, one row per session) is what
 the component tests render; the app always uses the header layout.
 
-**What counts as unsent.** A comment counts as unsent until it is sent; a sent one counts
-as unsent again only when the reviewer's last reply on it is not recorded in
-`sentReplyIds` (a resolved thread is skipped in either mode). A reply is recorded by its id
-plus a hash of its text, so an edit made after sending counts as new. So a reply on a sent
-thread turns Send on once, sending it turns Send off until the reviewer writes or edits
-a reply, and Send and end never repeats a reply that already went out. What the tab
-has just sent counts as sent at once (App keeps the ids and reply keys and passes them
-back as `optimisticSent`, per session and until that session ends), so the gap before the
-next session refresh cannot send the same batch twice, and another review of the same file
-still offers it. The same rule hides the **Sent** mark
-on a card whose thread is waiting on a reply that has not gone out
-(`effectiveSentCommentIds`).
+**What counts as unsent.** A comment counts as unsent until it is sent, and again once it
+no longer stands as it was sent (`isCommentSent`, `standingKeys`): the reviewer has reworded it, has
+written or edited the last reply on it, or has edited or reopened it after the agent's
+answer (a resolved thread is skipped in either mode). So a change to a sent
+comment turns Send on once, sending it turns Send off until the next change, and Send and
+end never repeats what already went out. A wording or a reply counts as sent only while it
+is the last one that went out, so one put back as it once was is offered again. Each review
+is asked by itself, so what one sent
+in the old wording and another in the new are not added up. How comments stand is kept per
+file (`commentStanding`), and every key names its file, since a copy of a file holds the same
+comment ids; in a review of both, a send carries the keys of the file a comment is unsent in.
+The server's record is the only one: after a send or an end the row's buttons
+stay off until the list has been fetched again (`onBatchSent`, `onResolved`), by a later
+poll if that fetch fails, so the same batch cannot go out twice. An answer to a poll asked before the newest one taken in is
+dropped. The same rule hides the **Sent** mark
+on a card that has changed since. A comment sent by a version
+that recorded no wordings is judged without its wording, and one the reviewer resolved and
+reopened with no answer of the agent's on it stays sent. A file of the review that has no tab here
+has nothing to offer and does not hold Send back; one still opening does, since what it
+holds is not known yet.
 
 A review the agent opened has no Send: its agent reads replies and edits from the file.
 
@@ -3910,8 +3921,9 @@ told of. A comment counts as given:
   outlives the session, so ending a review does not bring its comments back.
   A batch queued behind a busy agent counts only once the agent has taken it:
   while the session has one (`hasQueuedBatch`) nothing is taken from its sent
-  lists, since a cancel (`/abort`) would drop it. The comments are recorded with
-  the wording they had at the Send (`hold`), so one reworded meanwhile is new again.
+  lists, since a cancel (`/abort`) would drop it. A comment is recorded only while it
+  stands as the session sent it, so one reworded meanwhile is new again. A reply that
+  did not go out with it is not recorded, nor a reason to record it once more.
   A critique's Send does the same with the comments it carries. A finish the
   server puts off (`{ ok: true }` with no `session`) is treated as queued, since a
   cancel from another window can still win.
@@ -3922,15 +3934,14 @@ apart, so the mark outlives the review), and a green **Answered** in its place o
 agent has replied. Nothing fades for having gone out. While a review the agent asked for
 is open its Send offers everything still open in the file, whatever went out before it, so
 only what that review sent is marked (`givenMarks`). A comment that is new again, or
-whose thread has a reader reply that has not gone out, shows no mark. (While the review that
-sent it is open this goes by id, so rewording the comment does not take the mark off.)
+whose thread has a reader reply that has not gone out, shows no mark.
 
 A reply the reader adds, an edit to a comment and Reopen make it new again. After
 an edit or Reopen the agent's reply can still be the last in the thread, which
 the prompt otherwise calls settled, so the record keeps that reply's key
-(`again`) and Hand off's prompt names the comment as not settled (`revisitIds`)
-until the agent has answered once more. The review banner's own prompt and the
-ones the server builds do not say this.
+(`again`) and the prompt names the comment as not settled (`revisitIds`)
+until the agent has answered once more: Hand off's, the one a review's Send posts, and the
+one the server rebuilds for a batch that waited (from the `againKey`s it was sent with).
 
 The reader's edits are those their own saves put on disk (`FileSync`'s `wrote` hook),
 compared without comment markers, so commenting is not an edit, and one that is
@@ -7438,7 +7449,7 @@ From `src/lib/agent-prompts.ts`:
 - `buildAddressCommentsPrompt(options)` — generate LLM prompt for addressing review comments
 - `sendableComments(comments)` — the reviewer's own open comments: the banner's Send set and the badge count
 - `buildEditedFilesPrompt({ filePaths, commentsGiven? })` — the note Hand off copies when the reader has only edited the text since the last handoff
-- `handoffComments(comments, liveSessionIds?, reviewer?, hold?)` — what the Hand off button sends: the sendable comments plus open agent threads the reviewer replied to last, from reviews no longer open. `hold` (`HandoffHold`: open reviews' sent ids and reply keys, and `deckSince`, when the file's live deck was posted) leaves out the reader's comments an open review already carries. `reviewer` is the reader's author name, consulted only for a reply written before the `agent` stamp; without it (the eval adapters) such a reply never counts
+- `handoffComments(comments, liveSessionIds?, reviewer?, hold?)` — what the Hand off button sends: the sendable comments plus open agent threads the reviewer replied to last, from reviews no longer open. `hold` (`HandoffHold`: what each open review sent, and `deckSince`, when the file's live deck was posted) leaves out the reader's comments an open review already carries. `reviewer` is the reader's author name, consulted only for a reply written before the `agent` stamp; without it (the eval adapters) such a reply never counts
 
   A scoped prompt (`commentIds`) tells the agent to leave other markers alone
   except for their `anchor` and context fields, which it must still keep valid

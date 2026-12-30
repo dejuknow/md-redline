@@ -217,14 +217,14 @@ describe('useFocusDeck', () => {
     const flush = vi.fn().mockResolvedValue({ ok: true });
     let r: unknown;
     await act(async () => {
-      r = await result.current.send(expected, flush);
+      r = await result.current.send(expected, ['again~1~c1'], flush);
     });
     expect(r).toEqual({ ok: true, decided: 1, skipped: 0 });
     expect(flush).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[1] as [string, { method: string; body: string }];
     expect(url).toBe('/api/review-sessions/s1/decisions/send');
     expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body)).toEqual({ askId: 'ask_1', expected });
+    expect(JSON.parse(init.body)).toEqual({ askId: 'ask_1', expected, again: ['again~1~c1'] });
   });
 });
 

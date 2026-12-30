@@ -5,7 +5,7 @@ import {
   type DecisionSpec,
   type MdComment,
 } from '../types';
-import { computeUserRepliedLast, isCommentSent } from './answered-comments';
+import { isCommentSent, standingKeys, type Sent } from './answered-comments';
 
 /**
  * The reviewer's own open comments: what the review banner's Send counts and
@@ -25,9 +25,12 @@ const NO_LIVE_SESSIONS: ReadonlySet<string> = new Set();
  * Hand off leaves out so the agent does not get them twice.
  */
 export interface HandoffHold {
-  /** Comments an open review has sent, and the reader replies it sent with them. */
-  sentIds: ReadonlySet<string>;
-  sentReplyKeys: ReadonlySet<string>;
+  /** The file the comments are in. */
+  file: string;
+  /** What each open review of the file has sent. */
+  sent: readonly Sent[];
+  /** The `againKey` of a comment the reader wants looked at again (`revisitKey`). */
+  revisit?: (c: MdComment) => string | null;
   /**
    * When this file's live critique deck was posted (epoch ms), if its review is
    * the only one open on the file: the reader's comments written since then go
@@ -39,9 +42,9 @@ export interface HandoffHold {
 function isHeld(
   c: MdComment,
   hold: HandoffHold,
-  repliedLast: ReadonlyMap<string, string>,
+  standing: ReadonlyMap<string, readonly string[]>,
 ): boolean {
-  if (isCommentSent(c.id, hold.sentIds, hold.sentReplyKeys, repliedLast)) return true;
+  if (isCommentSent(c.id, hold.sent, standing)) return true;
   if (hold.deckSince === undefined || c.decision !== undefined || c.decided !== undefined) {
     return false;
   }
@@ -75,10 +78,10 @@ export function handoffComments(
   reviewer?: string,
   hold?: HandoffHold,
 ): MdComment[] {
-  const repliedLast = hold ? computeUserRepliedLast(comments) : undefined;
+  const standing = hold ? standingKeys(comments, hold.file, hold.revisit) : undefined;
   return comments.filter((c) => {
     if (getEffectiveStatus(c) === 'resolved') return false;
-    if (!c.agentInitiated) return !(hold && repliedLast && isHeld(c, hold, repliedLast));
+    if (!c.agentInitiated) return !(hold && standing && isHeld(c, hold, standing));
     // A decision card is the reader's deck to answer and send, never a handoff.
     if (c.decision) return false;
     if (c.sessionId !== undefined && liveSessionIds.has(c.sessionId)) return false;
@@ -169,11 +172,20 @@ export interface BuildAddressCommentsPromptOptions {
    * in server/mcp-stdio/handler.ts).
    */
   editedFiles?: readonly string[];
-  /** Comments among `commentIds` the reader reworded or reopened after the agent answered them. */
+  /** Comments among `commentIds` that no earlier answer of the agent's settles (`toRevisit`). */
   revisitIds?: readonly string[];
 }
 
 const codeList = (items: readonly string[]) => items.map((p) => `\`${p}\``).join(', ');
+
+/** What to do with comments an answer of the agent's own may seem to settle. */
+function revisitRule(ids: readonly string[]): string {
+  const one = ids.length === 1;
+  return (
+    `An answer of yours does not settle ${codeList(ids)}, though: I reworded, reopened or replied on ${one ? 'it' : 'them'} since you first got ${one ? 'it' : 'them'}. ` +
+    `Unless its marker has \`"status":"resolved"\`, address ${one ? 'it' : 'each one'} again as it reads now, and add a new reply.`
+  );
+}
 
 export function buildAddressCommentsPrompt({
   filePaths,
@@ -188,7 +200,8 @@ export function buildAddressCommentsPrompt({
 
   // An empty list scopes to nothing, which would read "the following IDs: ."
   // and forbid touching every marker, so it means unscoped instead.
-  const scopedIds = commentIds && commentIds.length > 0 ? commentIds : null;
+  // Once each: a file and its copy hold the same ids.
+  const scopedIds = commentIds && commentIds.length > 0 ? [...new Set(commentIds)] : null;
   const scopeInstruction = scopedIds
     ? `Address ONLY the comments with the following IDs: ${scopedIds.map((id) => `\`${id}\``).join(', ')}. Do not reply to, resolve, or remove any other comment marker in the file. The one exception is when your edit rewrites text another marker points at: then update that marker's \`anchor\` and its context fields as "Keeping anchors valid" below describes, and change nothing else in it.`
     : null;
@@ -235,9 +248,7 @@ export function buildAddressCommentsPrompt({
     'a comment whose marker has `"status":"resolved"` is finished, even if my reply is the latest in its thread, ' +
     'and a comment that already carried a reply from you, with no later reply from me, was answered in an earlier round. ' +
     'If I replied after your last reply on an open comment, address my latest reply and add a new reply.' +
-    (revisitIds.length > 0
-      ? ` That does not hold for ${codeList(revisitIds)}: I reworded or reopened ${revisitIds.length === 1 ? 'it' : 'them'} after your answer, so ${revisitIds.length === 1 ? 'it is' : 'they are'} not settled. Address ${revisitIds.length === 1 ? 'it' : 'each one'} again as it reads now, and add a new reply.`
-      : '');
+    (revisitIds.length > 0 ? ` ${revisitRule(revisitIds)}` : '');
 
   const askSection = askSessionId
     ? `## Asking me a question
@@ -271,8 +282,10 @@ I changed the text of ${codeList(editedFiles)} directly, so the version you reme
     : '\n\n## Files to review\n' +
       filePaths
         .map((path, index) => {
-          const count = commentCounts.get(path) ?? 0;
-          return `${index + 1}. ${path} (${count} comment${count !== 1 ? 's' : ''})`;
+          // Unknown for a file the reader has closed: "0 comments" would say to skip it.
+          const count = commentCounts.get(path);
+          const told = count === undefined ? '' : ` (${count} comment${count !== 1 ? 's' : ''})`;
+          return `${index + 1}. ${path}${told}`;
         })
         .join('\n');
 

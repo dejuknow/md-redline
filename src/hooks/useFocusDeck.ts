@@ -153,10 +153,13 @@ export async function postDeck(args: {
   sessionId: string;
   askId: string;
   expected: ExpectedAnswer[];
+  /** The `againKey`s of the deck's file, for the comments that go with the deck. */
+  again?: readonly string[];
   flush: () => Promise<FlushResult>;
   onRequest?: () => void;
 }): Promise<SendResult> {
-  const { sessionId, askId, expected, flush, onRequest } = args;
+  const { sessionId, askId, expected, again = [], flush, onRequest } = args;
+  const answers = { askId, expected, ...(again.length > 0 ? { again } : {}) };
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       const flushed = await flush();
@@ -165,9 +168,7 @@ export async function postDeck(args: {
       const res = await fetch(`/api/review-sessions/${sessionId}/decisions/send`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(
-          attempt === 0 ? { askId, expected } : { askId, expected, retry: true },
-        ),
+        body: JSON.stringify(attempt === 0 ? answers : { ...answers, retry: true }),
       });
       if (res.ok) {
         const body = (await res.json()) as { decided: number; skipped: number };
@@ -256,6 +257,7 @@ export function useFocusDeck(args: {
   const send = useCallback(
     async (
       expected: ExpectedAnswer[],
+      again: readonly string[],
       flush: () => Promise<FlushResult>,
       onRequest?: () => void,
     ): Promise<SendResult> => {
@@ -264,6 +266,7 @@ export function useFocusDeck(args: {
         sessionId: pending.sessionId,
         askId: pending.askId,
         expected,
+        again,
         flush,
         onRequest,
       });

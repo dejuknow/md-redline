@@ -2,8 +2,8 @@
 import { act, renderHook } from '@testing-library/react';
 import { useMemo } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { replyKey } from '../lib/answered-comments';
-import { givenMark, isGiven } from '../lib/handed-off';
+import { replyKey, standingKeys } from '../lib/answered-comments';
+import { givenMark, isGiven, revisitKey } from '../lib/handed-off';
 import { textKeyOf } from '../lib/reader-edits';
 import type { MdComment } from '../types';
 import { HANDED_OFF_STORAGE_KEY, useHandedOff, useSentToHandedOff } from './useHandedOff';
@@ -163,7 +163,8 @@ describe('useSentToHandedOff', () => {
   });
 
   it("does not take a comment's later wording for the one that was sent", () => {
-    const sent = [session({ sentCommentIds: ['c1'] })];
+    const keys = standingKeys([comment('c1')], '/a.md').get('c1');
+    const sent = [session({ sentCommentIds: ['c1'], sentReplyIds: keys })];
     const { result, rerender } = setup([comment('c1')], sent);
     const reworded = comment('c1', { text: 'reworded' });
     rerender({ comments: [reworded], sessions: sent });
@@ -259,41 +260,129 @@ describe('useSentToHandedOff', () => {
     expect(isGiven(result.current.read('/a.md'), comment('c1'))).toBe(true);
   });
 
-  it('counts a queued comment reworded before the page heard it went out', () => {
-    const queued = session({ sentCommentIds: ['c1'], hasQueuedBatch: true });
-    const { result, rerender } = setup([comment('c1')], [queued]);
-    result.current.hold([comment('c1')]);
-    const reworded = comment('c1', { text: 'reworded' });
-    rerender({ comments: [reworded], sessions: [{ ...queued, hasQueuedBatch: false }] });
-    expect(isGiven(result.current.read('/a.md'), reworded)).toBe(false);
-    expect(isGiven(result.current.read('/a.md'), comment('c1'))).toBe(true);
+  it('goes by the wording that went out', () => {
+    const [was, now] = [comment('c1'), comment('c1', { text: 'reworded' })];
+    const sentAs = (c: MdComment) =>
+      session({ sentCommentIds: ['c1'], sentReplyIds: standingKeys([c], '/a.md').get('c1') });
+    // Reworded before the page heard it went out: the agent has the old one.
+    const { result, rerender } = setup([now], [sentAs(was)]);
+    expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
+    // Sent again, from another window say.
+    rerender({ comments: [now], sessions: [sentAs(now)] });
+    expect(isGiven(result.current.read('/a.md'), now)).toBe(true);
   });
 
-  it('goes by the replies as they went out, not as they read at the Send', () => {
-    // A critique's Send rewrites a Discuss first note before it goes.
-    const note = { ...answer, text: 'why 3?' };
-    const rewritten = { ...answer, text: 'Before deciding: why 3?' };
-    const card = (reply: typeof answer) => ({ ...question, replies: [reply] });
-    const { result, rerender } = setup([card(note)], [session({})]);
-    result.current.hold([card(note)]);
-    rerender({
-      comments: [card(rewritten)],
-      sessions: [session({ sentReplyIds: [replyKey(rewritten)] })],
+  it('keeps a reworded comment waiting when the review never said which wording it sent', () => {
+    const [was, now] = [comment('c1'), comment('c1', { text: 'reworded' })];
+    const sent = [session({ sentCommentIds: ['c1'] })];
+    const { result, rerender } = setup([was], sent);
+    expect(isGiven(result.current.read('/a.md'), was)).toBe(true);
+    rerender({ comments: [now], sessions: sent });
+    expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
+  });
+
+  it('does not take the wording of one review for what another says it sent', () => {
+    const [was, now] = [comment('c1'), comment('c1', { text: 'reworded' })];
+    // One from before wordings were recorded, and a newer one that sent it as
+    // it was. Reworded since, neither has it as it reads now.
+    const old = session({ sentCommentIds: ['c1'] });
+    const newer = session({
+      id: 'rev_2',
+      sentCommentIds: ['c1'],
+      sentReplyIds: standingKeys([was], '/a.md').get('c1'),
     });
-    expect(isGiven(result.current.read('/a.md'), card(rewritten))).toBe(true);
+    const { result, rerender } = setup([was], [old, newer]);
+    expect(isGiven(result.current.read('/a.md'), was)).toBe(true);
+    rerender({ comments: [now], sessions: [old, newer] });
+    expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
+    // Nor of a copy of the file, which holds the same ids.
+    const ofCopy = session({
+      id: 'rev_3',
+      filePaths: ['/a.md', '/copy.md'],
+      sentCommentIds: ['c1'],
+      sentReplyIds: [
+        ...standingKeys([was], '/a.md').get('c1')!,
+        ...standingKeys([now], '/copy.md').get('c1')!,
+      ],
+    });
+    rerender({ comments: [now], sessions: [ofCopy] });
+    expect(isGiven(result.current.read('/a.md'), now)).toBe(false);
   });
 
-  it('lets go of the wording it held once the comment has been given', () => {
-    const { result, rerender } = setup([comment('c1')], [session({})]);
-    result.current.hold([comment('c1')]);
-    const reworded = comment('c1', { text: 'reworded' });
-    act(() => result.current.give([{ path: '/a.md', comments: [reworded] }]));
-    const answered = { ...reworded, replies: [answer] };
+  it('counts a comment sent again after the reader reopened it', () => {
+    const answered = comment('c1', { replies: [{ ...answer, author: 'Claude', agent: true }] });
+    const sent = (keys?: string[]) => session({ sentCommentIds: ['c1'], sentReplyIds: keys });
+    const { result, rerender } = setup(
+      [answered],
+      [sent(standingKeys([answered], '/a.md').get('c1'))],
+    );
+    act(() => result.current.noteReopened('/a.md', answered));
     rerender({
       comments: [answered],
-      sessions: [session({ sentCommentIds: ['c1'], sentReplyIds: [replyKey(answer)] })],
+      sessions: [sent(standingKeys([answered], '/a.md').get('c1'))],
     });
+    expect(isGiven(result.current.read('/a.md'), answered)).toBe(false);
+    const again = standingKeys([answered], '/a.md', (c) =>
+      revisitKey(result.current.read('/a.md'), c),
+    );
+    rerender({ comments: [answered], sessions: [sent(again.get('c1'))] });
     expect(isGiven(result.current.read('/a.md'), answered)).toBe(true);
+  });
+
+  it('counts a reopened comment whose send the agent answered before the page heard of it', () => {
+    const says = (id: string, agent: boolean) => ({
+      ...answer,
+      id,
+      author: agent ? 'Claude' : 'Dana',
+      agent,
+    });
+    const thread = (...replies: MdComment['replies'] & object) => comment('c1', { replies });
+    const before = thread(says('r1', true));
+    const keys = standingKeys([before], '/a.md').get('c1')!;
+    const sent = session({ sentCommentIds: ['c1'], sentReplyIds: keys });
+    const { result, rerender } = setup([before], [sent]);
+    act(() => result.current.noteReopened('/a.md', before));
+    const replied = thread(says('r1', true), says('r2', false));
+    const queued = {
+      ...sent,
+      sentReplyIds: standingKeys([replied], '/a.md').get('c1')!,
+      hasQueuedBatch: true,
+    };
+    rerender({ comments: [replied], sessions: [queued] });
+    expect(isGiven(result.current.read('/a.md'), replied)).toBe(false);
+    const answeredAgain = thread(says('r1', true), says('r2', false), says('r3', true));
+    rerender({ comments: [answeredAgain], sessions: [{ ...queued, hasQueuedBatch: false }] });
+    expect(isGiven(result.current.read('/a.md'), answeredAgain)).toBe(true);
+  });
+
+  it('does not take a reply edited since for the one that went out', () => {
+    const says = (id: string, text: string, agent: boolean) => ({
+      ...answer,
+      id,
+      text,
+      author: agent ? 'Claude' : 'Dana',
+      agent,
+    });
+    const thread = (...replies: MdComment['replies'] & object) => comment('c1', { replies });
+    const keys = standingKeys([thread(says('r1', 'two weeks', false))], '/a.md').get('c1')!;
+    // The agent answered the old words before the page heard they went out.
+    const edited = says('r1', 'three weeks', false);
+    const { result } = setup(
+      [thread(edited, says('r2', 'Done', true))],
+      [session({ sentCommentIds: ['c1'], sentReplyIds: keys })],
+    );
+    expect(isGiven(result.current.read('/a.md'), thread(edited))).toBe(false);
+  });
+
+  it('nor one put back to words that went out before the last ones', () => {
+    const says = (text: string) => comment('c1', { replies: [{ ...answer, text }] });
+    const keys = ['Two weeks', 'Three weeks'].flatMap(
+      (text) => standingKeys([says(text)], '/a.md').get('c1')!,
+    );
+    // Resolved without a send, so only its wording is asked about.
+    const over = { ...says('Two weeks'), status: 'resolved' as const };
+    const { result } = setup([over], [session({ sentCommentIds: ['c1'], sentReplyIds: keys })]);
+    expect(isGiven(result.current.read('/a.md'), over)).toBe(false);
   });
 
   it('leaves storage alone while a review lists nothing new', () => {

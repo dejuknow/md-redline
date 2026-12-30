@@ -12,7 +12,13 @@ import {
   setVerdict,
   transformCommentMarkers,
 } from '../../src/lib/comment-parser';
-import { computeUserRepliedLast, isCommentSent, replyKey } from '../../src/lib/answered-comments';
+import {
+  againKey,
+  isCommentSent,
+  replyKey,
+  sentInSession,
+  standingKeys,
+} from '../../src/lib/answered-comments';
 import { ReviewSessionStore, type AskResult, type PersistedStoreState } from '../review-sessions';
 import type { MdComment, Verdict } from '../../src/types';
 
@@ -1390,8 +1396,9 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       expect(sent).toContain(lastReplyKey(commentIds[0]));
       expect(sent).toContain(lastReplyKey(commentIds[1]));
       expect(lastReplyKey(commentIds[2])).toBeNull();
-      expect(sent).toContain(lastReplyKey('c_at'));
-      expect(sent).toHaveLength(3);
+      expect(sent.some((k) => k.endsWith(`~${lastReplyKey('c_at')}`))).toBe(true);
+      // And how the carried comment reads.
+      expect(sent).toHaveLength(4);
     });
 
     it('ordinary Send no longer offers a carried comment', async () => {
@@ -1399,13 +1406,34 @@ describe('POST /api/review-sessions/:id/decisions/send', () => {
       expect((await send({ askId, expected })).status).toBe(200);
       const session = reviewSessions.getSession(sessionId)!;
       const comments = parseComments(await readFile(filePath, 'utf8')).comments;
-      const sent = isCommentSent(
-        'c_at',
-        new Set(session.sentCommentIds),
-        new Set(session.sentReplyIds),
-        computeUserRepliedLast(comments),
+      const sent = [sentInSession(session)];
+      expect(isCommentSent('c_at', sent, standingKeys(comments, filePath))).toBe(true);
+      // Reworded since, it is offered.
+      const reworded = comments.map((c) => ({ ...c, text: `${c.text}, please` }));
+      expect(isCommentSent('c_at', sent, standingKeys(reworded, filePath))).toBe(false);
+    });
+
+    // The agent answered it and the reader reopened it: only the page knows that.
+    it('carries one the reader wants looked at again, and records that', async () => {
+      const { send, askId, expected, waiter, reviewSessions, sessionId, filePath } =
+        await withComments();
+      const answer = { id: 'r9', text: 'Per org', author: 'Claude', timestamp: 't', agent: true };
+      const answered = transformCommentMarkers(await readFile(filePath, 'utf8'), (cm) =>
+        cm?.id === 'c_at'
+          ? { type: 'replace', comment: { ...cm, replies: [answer] } }
+          : { type: 'keep' },
       );
-      expect(sent).toBe(true);
+      await writeFile(filePath, answered, 'utf8');
+      const comments = parseComments(answered).comments;
+      reviewSessions.markSent(sessionId, ['c_at'], standingKeys(comments, filePath).get('c_at')!);
+      expect((await send({ askId, expected, again: 'c_at' })).status).toBe(400);
+      const again = againKey('c_at', 'a wish');
+      expect((await send({ askId, expected, again: [again] })).status).toBe(200);
+      const result = (await waiter) as Extract<AskResult, { status: 'decided' }>;
+      expect(result.comments).toMatchObject([{ commentId: 'c_at', revisit: true }]);
+      const sent = [sentInSession(reviewSessions.getSession(sessionId)!)];
+      const asked = standingKeys(comments, filePath, (c) => againKey(c.id, 'a wish'));
+      expect(isCommentSent('c_at', sent, asked)).toBe(true);
     });
   });
 });
