@@ -65,9 +65,18 @@ export function useUndoSlot(activeFilePath: string | null) {
     return true;
   }, []);
 
+  /**
+   * A discarded draft goes with its file when that is renamed. The other
+   * kinds hold on to the name they were made under.
+   */
+  const renameFile = useCallback((from: string, to: string) => {
+    const e = entryRef.current;
+    if (e?.kind === 'draft-discard' && e.filePath === from) e.filePath = to;
+  }, []);
+
   const available = entry && entry.filePath === activeFilePath ? entry : null;
 
-  return { available, offer, peek, holds, take, undoLast };
+  return { available, offer, peek, holds, take, undoLast, renameFile };
 }
 
 export type UndoSlot = ReturnType<typeof useUndoSlot>;

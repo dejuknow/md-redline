@@ -17,6 +17,7 @@ import {
   isMeaningfulDraftText,
   liveDrafts,
   newDraftIds,
+  samePassage,
   type DraftSelection,
   type DraftStaleReason,
   type StoredDraft,
@@ -260,6 +261,10 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
   // What the mounted composer last reported, and the selection its draft is on.
   const composerRef = useRef<CommentDraft | null>(null);
   const boundRef = useRef<SelectionInfo | null>(null);
+  // The text of the composer's draft when it was opened or last recorded. The
+  // record can go while the composer is open: posted, discarded or reworded in
+  // another window. These words are then not typed here, and are not kept again.
+  const recordedTextRef = useRef<string | null>(null);
   // The draft open in the composer when its file left the rendered view.
   const editingByFileRef = useRef(new Map<string, string>());
   // Where each draft's composer last was, for a mark that has not painted.
@@ -348,6 +353,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
         else store.upsert({ ...fields(rec), text, prefillPristine, failed }, { immediate: true });
         return;
       }
+      if (id !== null && d?.text === recordedTextRef.current) return;
       if (d && isMeaningfulDraftText(d.text, d.prefillPristine)) {
         const created = createDraft(d, true);
         if (created) lastRectRef.current.set(created.id, d.selection.rect);
@@ -358,6 +364,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     const resetComposer = () => {
       composerRef.current = null;
       boundRef.current = null;
+      recordedTextRef.current = null;
       setComposerHasText(false);
       setEditing(null);
       setInitialDraft(null);
@@ -372,6 +379,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       adoptSelection(info);
       composerRef.current = null;
       boundRef.current = info;
+      recordedTextRef.current = d.text;
       setComposerHasText(isMeaningfulDraftText(d.text, d.prefillPristine));
       setEditing(d.id);
       setInitialDraft({ text: d.text, prefillPristine: d.prefillPristine, failed: d.failed });
@@ -436,7 +444,8 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       open(d);
     };
 
-    const onComposerChange = (key: number, d: CommentDraft) => {
+    /** `submitted`: the reader asked for these words to be posted. */
+    const onComposerChange = (key: number, d: CommentDraft, submitted = false) => {
       if (key !== formKeyRef.current) return;
       const cur = pRef.current;
       if (!cur.file || !cur.rendered) return;
@@ -468,6 +477,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
         // without re-rendering the app. Closing the composer, posting or
         // discarding writes it again and notifies.
         const textOnly = rec.prefillPristine === d.prefillPristine && rec.failed === !!d.failed;
+        recordedTextRef.current = d.text;
         cur.store.upsert(
           {
             ...fields(rec),
@@ -480,8 +490,10 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
         return;
       }
       if (!meaningful) return;
+      if (id !== null && !submitted && d.text === recordedTextRef.current) return;
       const created = createDraft(d, false);
       if (created) {
+        recordedTextRef.current = d.text;
         boundRef.current = d.selection;
         setEditing(created.id);
       }
@@ -526,10 +538,12 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
           // content from the disk that the comment never reached: removed
           // only once the comment is in the content that saved. That is the
           // posted file's own content, which need not be the active tab's.
+          // And only the text that was posted: a comment put back as a draft
+          // (yieldCommentsToDisk) may have been reworded since.
           if (
             state === 'saved' &&
             cur.contentCommentIdsFor(file).has(commentId) &&
-            cur.store.get(id)
+            cur.store.get(id)?.commentId === commentId
           ) {
             cur.store.remove(id);
           }
@@ -558,6 +572,9 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       // Already in the content: an earlier post still waiting to save.
       if (cur.inMemoryCommentIds.has(d.commentId)) return false;
       const fromCard = editingIdRef.current !== id;
+      // Ahead of the file's own save: a page closed between the two finds the
+      // posted words in the store, and knows them for posted.
+      cur.store.flush();
       if (!cur.addComment(d.selection, d.text.trim(), d.commentId, { fromCard })) {
         cur.store.upsert({ ...fields(d), failed: true }, { immediate: true });
         return false;
@@ -582,7 +599,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       }
       // Reported here rather than waiting for the form's effect, and never as
       // an untouched template: submitting it is the reader's choice of text.
-      onComposerChange(key, { ...d, prefillPristine: false });
+      onComposerChange(key, { ...d, prefillPristine: false }, true);
       const id = editingIdRef.current;
       return id === null ? false : post(id);
     };
@@ -670,6 +687,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       // Locked by the composer, which mounts on a draft and locks.
       composerRef.current = null;
       boundRef.current = sel;
+      recordedTextRef.current = moved.text;
       setComposerHasText(isMeaningfulDraftText(moved.text, moved.prefillPristine));
       setEditing(id);
       setInitialDraft({ text: moved.text, prefillPristine: moved.prefillPristine, failed: false });
@@ -715,12 +733,28 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       );
       composerRef.current = null;
       boundRef.current = sel;
+      recordedTextRef.current = moved.text;
       setInitialDraft({
         text: held?.text ?? moved.text,
         prefillPristine: held?.prefillPristine ?? moved.prefillPristine,
         failed: false,
       });
       bumpFormKey();
+    };
+
+    /**
+     * The composer's draft was moved to another passage in another window. The
+     * composer closes and the draft is a card there: what is posted from here
+     * goes where the reader sees it. Nothing typed is lost, since the record has
+     * it (one with words not stored yet is never moved from elsewhere).
+     */
+    const movedElsewhere = () => {
+      const { store, clearSelection } = pRef.current;
+      const id = editingIdRef.current;
+      const rec = id === null ? undefined : store.get(id);
+      if (!rec || !boundRef.current || samePassage(rec.selection, boundRef.current)) return;
+      resetComposer();
+      clearSelection();
     };
 
     /** The surface (the file in the rendered view) changed. */
@@ -814,6 +848,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       resumePending,
       takeRetarget,
       followWidened,
+      movedElsewhere,
       selectionMoved,
       surfaceChanged,
       selectionGone,
@@ -871,6 +906,10 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     actions.takeRetarget(p.selection);
   }, [retargetId, p.selection, p.selectionDoc, actions]);
 
+  useLayoutEffect(() => {
+    actions.movedElsewhere();
+  }, [p.store, actions]);
+
   // Also before paint, and before the composer's own effects see the line.
   useLayoutEffect(() => {
     if (p.selection !== null) actions.followWidened(p.selection);
@@ -891,6 +930,17 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
   useEffect(() => {
     actions.resumePending();
   }, [p.highlightPaintTick, actions]);
+
+  // A comment new to the open file may be a draft posted in another window, in
+  // other words than the ones it has here.
+  const seenIdsRef = useRef({ file: p.file, ids: p.commentIds });
+  const { refresh, countFor } = p.store;
+  useEffect(() => {
+    const before = seenIdsRef.current;
+    seenIdsRef.current = { file: p.file, ids: p.commentIds };
+    if (p.file === null || before.file !== p.file || countFor(p.file) === 0) return;
+    if ([...p.commentIds].some((id) => !before.ids.has(id))) refresh();
+  }, [p.file, p.commentIds, refresh, countFor]);
 
   // Every render: a save landing changes no input here but the save state.
   useEffect(() => {

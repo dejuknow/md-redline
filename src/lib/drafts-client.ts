@@ -5,9 +5,15 @@ import type { StoredDraft } from './comment-drafts';
 const DRAFTS_FETCH_TIMEOUT_MS = 10_000;
 
 export interface DraftWriteResult {
+  /** The text is stored now. */
   applied: boolean;
-  /** The record the server now holds, or null when a tombstone blocked the write. */
+  /**
+   * The record holding the text. Not applied: the one that took its place in
+   * another window, or null when the draft was posted or discarded there.
+   */
   draft: StoredDraft | null;
+  /** Another window's text of the same draft is stored beside this one. */
+  other: boolean;
 }
 
 /** The server refused the request for good (400, 403, 409); retrying cannot help. */
@@ -43,47 +49,57 @@ export async function fetchDrafts(
   }
 }
 
-/** Writes one draft. Null means a transient failure to retry; REJECTED means do not retry. */
+/**
+ * Writes one draft. `basedOn` names the texts it was made from, by comment id:
+ * the server matches on those, not on the draft id. Null means a transient
+ * failure to retry; REJECTED means do not retry.
+ */
 export async function putDraft(
   d: StoredDraft,
+  basedOn: readonly string[],
   opts: RequestOpts = {},
 ): Promise<DraftWriteResult | Rejected | null> {
   try {
     const res = await fetch(`/api/comment-drafts/${encodeURIComponent(d.id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(d),
+      body: JSON.stringify({ ...d, basedOn }),
       keepalive: opts.keepalive === true,
       signal: AbortSignal.timeout(DRAFTS_FETCH_TIMEOUT_MS),
     });
     if (isRejection(res.status)) return REJECTED;
-    const data = await readJsonResponse<{ applied?: boolean; draft?: StoredDraft | null }>(res);
+    const data = await readJsonResponse<Partial<DraftWriteResult>>(res);
     if (!res.ok || !data || typeof data.applied !== 'boolean') return null;
-    return { applied: data.applied, draft: data.draft ?? null };
+    return { applied: data.applied, draft: data.draft ?? null, other: data.other === true };
   } catch {
     return null;
   }
 }
 
-/** Deletes one draft. Resolves to the tombstone rev the server wrote, null on a transient failure, REJECTED on a refusal. */
+/**
+ * Deletes one draft by the texts this page knew it by. `other`: another window
+ * has put its own text in its place, which stays. Null on a transient failure,
+ * REJECTED on a refusal.
+ */
 export async function deleteDraftRequest(
   id: string,
   file: string,
   rev: number,
+  basedOn: readonly string[],
   opts: RequestOpts = {},
-): Promise<number | Rejected | null> {
+): Promise<{ other: boolean } | Rejected | null> {
   try {
     const res = await fetch(`/api/comment-drafts/${encodeURIComponent(id)}/delete`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ file, rev }),
+      body: JSON.stringify({ file, rev, basedOn }),
       keepalive: opts.keepalive === true,
       signal: AbortSignal.timeout(DRAFTS_FETCH_TIMEOUT_MS),
     });
     if (isRejection(res.status)) return REJECTED;
-    const data = await readJsonResponse<{ ok?: boolean; rev?: number }>(res);
+    const data = await readJsonResponse<{ ok?: boolean; other?: boolean }>(res);
     if (!res.ok || !data?.ok) return null;
-    return typeof data.rev === 'number' ? data.rev : rev;
+    return { other: data.other === true };
   } catch {
     return null;
   }

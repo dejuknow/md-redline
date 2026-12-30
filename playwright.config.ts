@@ -61,6 +61,7 @@ export default defineConfig({
         // The desktop app is where drafts are mostly written.
         'multi-drafts.spec.ts',
         'comment-draft.spec.ts',
+        'draft-windows.spec.ts',
         // The comment box in the margin: placement, focus and the fallback.
         'margin-composer.spec.ts',
         // The catch-up on focus: the desktop app keeps its watchers open
