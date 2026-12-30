@@ -671,7 +671,11 @@ describe('sessionsOpenElsewhere (#333)', () => {
         makeSession({ id }),
       );
       await save(port, { sessions }, longAgo());
-      expect([...(await ask('awake', 'ended-since', 'purged', 'silent'))]).toEqual(['awake']);
+      // One too slow to say may still have its question waiting.
+      expect([...(await ask('awake', 'ended-since', 'purged', 'silent'))].sort()).toEqual([
+        'awake',
+        'silent',
+      ]);
       expect(asked.sort()).toEqual(
         ['awake', 'ended-since', 'purged', 'silent'].map((id) => `/api/review-sessions/${id}`),
       );
@@ -681,6 +685,29 @@ describe('sessionsOpenElsewhere (#333)', () => {
     }
     // Nobody answers there any more.
     expect((await ask('awake')).size).toBe(0);
+  });
+
+  it('believes a fresh file until the server is known to be gone, where that holds a caller up', async () => {
+    const server = createServer((req, res) => {
+      const id = req.url!.split('/').at(-1)!;
+      if (id === 'slow') return;
+      res.writeHead(id === 'purged' ? 404 : 200).end(JSON.stringify({ id, status: 'open' }));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const ids = ['here', 'slow', 'purged'];
+    const running = () => sessionsOpenElsewhere(testDir, ids, new Date(), { running: true });
+    try {
+      const { port } = server.address() as AddressInfo;
+      await save(port, { sessions: ids.map((id) => makeSession({ id })) });
+      expect([...(await ask(...ids))].sort()).toEqual([...ids].sort());
+      expect([...(await running())].sort()).toEqual(['here', 'slow']);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    }
+    // It may yet restore them, so a question they asked keeps its flag.
+    expect((await ask(...ids)).size).toBe(3);
+    expect((await running()).size).toBe(0);
   });
 });
 

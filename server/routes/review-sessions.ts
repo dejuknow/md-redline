@@ -287,7 +287,7 @@ export interface ReviewSessionRoutesDeps {
   fileActionClock?: () => number;
   /** `fileActionClock`'s value when an action last started on this path, 0 for never. */
   fileActionGeneration?: (resolvedPath: string) => number;
-  /** Which of these sessions, unknown to this server, another one has open (#540). */
+  /** Which of these sessions, unknown to this server, another running one has open (#540). */
   openElsewhere: (sessionIds: readonly unknown[]) => Promise<ReadonlySet<string>>;
   /**
    * Resolve mode for a session whose creator did not specify one. Reads the

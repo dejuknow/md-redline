@@ -431,11 +431,10 @@ export async function loadPersistedState(
 const ANSWER_WAIT_MS = 500;
 
 /**
- * Whether the mdr server on `port` says the session is open. Asked only of a
- * server whose saved file is old: it stopped, or the computer slept and it has
- * not saved again yet (#540).
+ * Whether the mdr server on `port` says the session is open, or undefined when
+ * it does not say in time. No, when no mdr server is there any more.
  */
-async function answersForSession(port: string, id: string): Promise<boolean> {
+async function answersForSession(port: string, id: string): Promise<boolean | undefined> {
   try {
     const res = await fetch(
       `http://127.0.0.1:${port}/api/review-sessions/${encodeURIComponent(id)}`,
@@ -444,8 +443,8 @@ async function answersForSession(port: string, id: string): Promise<boolean> {
     if (!res.ok) return false;
     const session: unknown = await res.json();
     return isRecord(session) && session.id === id && session.status === 'open';
-  } catch {
-    return false;
+  } catch (err) {
+    return err instanceof Error && err.name === 'TimeoutError' ? undefined : false;
   }
 }
 
@@ -454,15 +453,22 @@ async function answersForSession(port: string, id: string): Promise<boolean> {
  * session another server owns from one that is gone (#333). Every server with
  * an open review saves its file at least once a minute (startPeriodicSave) and
  * before it writes a question, so the sessions in a file older than the restore
- * window are over, unless the server itself still answers for them. A file that
- * can't be read vouches for nothing. Questions a listed session closed itself
- * (closedQuestions) are not told apart: one asked again is saved as closed
- * until the ask is registered.
+ * window are over, unless the server itself still answers for them: the computer
+ * slept, and it has not saved again yet (#540). A file that can't be read
+ * vouches for nothing.
+ *
+ * A server that crashed can restore the sessions of a file inside the window,
+ * so they count as open. With `running`, for a caller they would hold up, they
+ * do not once the server is known to be gone or says they are over.
+ *
+ * Questions a listed session closed itself (closedQuestions) are not told
+ * apart: one asked again is saved as closed until the ask is registered.
  */
 export async function sessionsOpenElsewhere(
   homeDir: string,
   ids: readonly string[],
   now: Date,
+  { running = false }: { running?: boolean } = {},
 ): Promise<Set<string>> {
   const open = new Set<string>();
   if (ids.length === 0) return open;
@@ -487,7 +493,9 @@ export async function sessionsOpenElsewhere(
           .map((session) => session.id);
         await Promise.all(
           listed.map(async (id) => {
-            if (age <= RESTORE_WINDOW_MS || (await answersForSession(port, id))) open.add(id);
+            // One that is only slow to answer, just awake say, may have it.
+            if (age <= RESTORE_WINDOW_MS && !running) open.add(id);
+            else if ((await answersForSession(port, id)) !== false) open.add(id);
           }),
         );
       } catch {

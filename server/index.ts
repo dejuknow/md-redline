@@ -942,12 +942,16 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return reviewSessions.isQuestionClosed(session.id, commentId);
   }
 
-  /** Which of these sessions this server does not know another one has open. */
-  function openElsewhere(sessionIds: readonly unknown[]): Promise<ReadonlySet<string>> {
+  /** Which of these sessions this server does not know another one has open.
+   *  `running`: see sessionsOpenElsewhere. */
+  function openElsewhere(
+    sessionIds: readonly unknown[],
+    running = false,
+  ): Promise<ReadonlySet<string>> {
     const unknown = sessionIds.filter(
       (id): id is string => typeof id === 'string' && !reviewSessions.getSession(id),
     );
-    return sessionsOpenElsewhere(homeDir, [...new Set(unknown)], new Date());
+    return sessionsOpenElsewhere(homeDir, [...new Set(unknown)], new Date(), { running });
   }
 
   async function sweepStrandedAskMarkers(
@@ -1089,7 +1093,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     isFileActionPending: (p) => fileActions.isBusy(p),
     fileActionClock: () => fileActions.clock(),
     fileActionGeneration: (p) => fileActions.generation(p),
-    openElsewhere,
+    openElsewhere: (sessionIds) => openElsewhere(sessionIds, true),
     // The reader's saved setting, so an agent that does not name a mode is
     // instructed in the one the reader is actually looking at. Falls back to
     // the shipped default if preferences cannot be read; a session still has
