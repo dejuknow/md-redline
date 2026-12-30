@@ -596,6 +596,13 @@ test('a reply put back while the file is open for editing leaves the editor on t
   await expect.poll(() => state.held).toBe(true);
   writeFileSync(FIXTURE, NOTED_BY_AGENT);
   release();
+  await expect(getCard(page, 'Which template?')).toContainText('The welcome one.');
+  // The reply left the page at its comment, which may be too far down for the
+  // editor to draw the heading.
+  await page
+    .locator('[data-doc-page]')
+    .locator('..')
+    .evaluate((el) => (el.scrollTop = 0));
   const line = editor(page).locator('.cm-line', { hasText: 'Overview by the agent' }).first();
   await expect(line).toBeVisible();
   await expect.poll(() => notedOnDisk()?.replies?.length).toBe(2);
@@ -838,6 +845,37 @@ test("a reply refused in a tab left for another is put back on the agent's versi
   await fileTab(page, 'edit-mode-doc.md').click();
   await expect(page.getByRole('heading', { name: 'Overview by the agent' })).toBeVisible();
   await expect(getCard(page, 'Which template?')).toBeVisible();
+});
+
+test("undo after an agent's reply brings back deleted words and keeps the reply (#394)", async ({
+  page,
+}) => {
+  const saved = () => {
+    const { cleanMarkdown } = parseComments(readFileSync(FIXTURE, 'utf-8'));
+    const c = notedOnDisk();
+    return [cleanMarkdown, c?.anchor, c?.replies?.map((r) => r.text)];
+  };
+  const { cleanMarkdown: whole } = parseComments(NOTED);
+  writeFileSync(FIXTURE, NOTED);
+  await openFixture(page);
+  await pencil(page).click();
+  const line = editor(page).locator('.cm-line', { hasText: 'System sends' }).first();
+  // On its first words: a click on the comment's own opens it.
+  await line.getByText('System sends').click({ clickCount: 3, position: { x: 20, y: 8 } });
+  await page.keyboard.press('Backspace');
+  await expect.poll(() => saved()[0]).not.toContain('System sends verification email');
+  const [without] = saved();
+  writeFileSync(
+    FIXTURE,
+    addReply(readFileSync(FIXTURE, 'utf-8'), 'noted', 'The welcome one.', 'Claude'),
+  );
+  await expect(page.getByText(/1 reply added/)).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(saved).toEqual([whole, 'verification email', ['The welcome one.']]);
+  await expect(line.locator('.cm-comment-anchor')).toHaveText('verification email');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect.poll(() => saved()[0]).toBe(without);
+  expect(notedOnDisk()?.replies?.map((r) => r.text)).toEqual(['The welcome one.']);
 });
 
 test('leaving the page asks first while typing has not reached the disk', async ({ page }) => {

@@ -16,6 +16,7 @@ import {
   tableSource,
   tableSourceField,
 } from './tableCommands';
+import { markerRepair } from './sync';
 
 const DOC = 'before\n\n| Name | Age |\n|:---|---:|\n| Ann | 3 |\n| Bob | 4 |\n\nafter';
 
@@ -192,6 +193,32 @@ describe('tableAutoFormat', () => {
       '| Name      | Age |\n| --------- | --- |\n| Annabelle | 3   |',
     );
     expect(v.state.selection.main.head).toBe(2);
+    v.destroy();
+  });
+  it('re-aligns one an undo changed, though the editor repaired a marker with it', async () => {
+    const at = doc.indexOf('Ann') + 3;
+    const v = viewWith(at);
+    const edit = v.state.update({ changes: { from: at, insert: 'abelle' } });
+    const repair = edit.state.update({
+      changes: { from: 0, insert: 'x' },
+      annotations: markerRepair.of(true),
+    });
+    v.update([edit, repair]);
+    v.dispatch({ selection: { anchor: 2 } });
+    await tick();
+    expect(v.state.doc.toString()).toContain('| Annabelle | 3   |');
+    v.destroy();
+  });
+  it('leaves a table alone that only the editor’s own repair touched', async () => {
+    const at = doc.indexOf('Ann') + 3;
+    const v = viewWith(at);
+    v.dispatch({
+      changes: { from: at, insert: 'abelle' },
+      annotations: markerRepair.of(true),
+    });
+    v.dispatch({ selection: { anchor: 2 } });
+    await tick();
+    expect(v.state.doc.toString()).toBe(doc.replace('Ann', 'Annabelle'));
     v.destroy();
   });
   it('leaves a table alone that the caret only passed through', async () => {

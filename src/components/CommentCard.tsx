@@ -9,7 +9,6 @@ import {
 } from 'react';
 import type { MdComment, CommentReply, CommentStatus } from '../types';
 import { getEffectiveStatus } from '../types';
-import { getAuthorColor } from '../hooks/useAuthor';
 import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { useCardDraftsApi } from '../contexts/CardDraftsContext';
@@ -21,6 +20,7 @@ import { DECIDED_REPLY_PREFIX, discussTurn } from '../lib/decisions';
 import { isAgentReply } from '../lib/answered-comments';
 import type { GivenMark } from '../lib/handed-off';
 import { ActionButton } from './ActionButton';
+import { AuthorMark } from './AuthorMark';
 import { LinkifiedText } from './LinkifiedText';
 
 interface Props {
@@ -84,7 +84,7 @@ const collapsedChevron = (
 
 /**
  * A margin card is narrow, so the summary line names at most this many authors
- * and counts the rest. The author dots render from the same cap, so every dot
+ * and counts the rest. The author marks render from the same cap, so every mark
  * belongs to a name the reader can actually see.
  */
 const MAX_NAMED_AUTHORS = 2;
@@ -94,9 +94,18 @@ function replyAuthors(replies: CommentReply[]): string[] {
   return [...new Set(replies.map((reply) => reply.author))];
 }
 
-/** The authors the summary line names, and the dots that stand next to it. */
+/** The authors the summary line names, and the marks that stand next to it. */
 function namedReplyAuthors(replies: CommentReply[]): string[] {
   return replyAuthors(replies).slice(0, MAX_NAMED_AUTHORS);
+}
+
+/**
+ * Whether the summary line marks this author as an agent. It has one mark per
+ * name, so the robot shows only when every reply under the name is stamped as
+ * an agent's: the line never claims more than the open thread will show.
+ */
+function isAgentAuthor(replies: CommentReply[], author: string): boolean {
+  return replies.every((reply) => reply.author !== author || reply.agent === true);
 }
 
 function summarizeReplies(replies: CommentReply[], isNew: boolean): string {
@@ -742,11 +751,7 @@ export const CommentCard = memo(function CommentCard({
           comment's own Edit, revealed by hovering or focusing this row. */}
       <div className="group/root px-3 pb-2 flex items-center flex-wrap gap-y-1">
         <span className="text-xs text-content-muted flex items-center gap-1.5 mr-auto">
-          <span
-            className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
-            style={{ backgroundColor: getAuthorColor(comment.author).text }}
-            title={comment.author}
-          />
+          <AuthorMark author={comment.author} agent={comment.agentInitiated === true} size="md" />
           {comment.author}
           {commentTimeAgo && <> &middot; {commentTimeAgo}</>}
         </span>
@@ -889,10 +894,7 @@ export const CommentCard = memo(function CommentCard({
                     </p>
                     <div className="mt-1 flex items-center justify-between gap-2">
                       <span className="min-w-0 flex flex-1 items-center gap-1 text-content-muted">
-                        <span
-                          className="inline-block w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: getAuthorColor(reply.author).text }}
-                        />
+                        <AuthorMark author={reply.author} agent={reply.agent === true} size="sm" />
                         {reply.author}
                         {replyTimeAgo && <> &middot; {replyTimeAgo}</>}
                       </span>
@@ -1012,7 +1014,7 @@ export const CommentCard = memo(function CommentCard({
           // Rounds the card's bottom edge, so only when it is the bottom edge:
           // the reply composer opens below this line on a compact card, and a
           // rounded corner (and the ring it clips) mid-card reads as a seam.
-          className={`flex w-full items-center gap-1.5 px-3 pb-2 text-xs text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-ring ${
+          className={`flex w-full items-center gap-1 pl-3 pr-2 pb-2 text-xs text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-ring ${
             !isResolved && isReplying ? '' : 'rounded-b-lg'
           } ${
             hasUnread
@@ -1021,12 +1023,14 @@ export const CommentCard = memo(function CommentCard({
           }`}
         >
           {collapsedChevron}
-          <span className="flex shrink-0 items-center -space-x-0.5">
+          <span className="flex shrink-0 items-center gap-px">
             {namedReplyAuthors(summaryReplies).map((author) => (
-              <span
+              <AuthorMark
                 key={author}
-                className="inline-block w-2 h-2 rounded-full ring-1 ring-surface-raised"
-                style={{ backgroundColor: getAuthorColor(author).text }}
+                author={author}
+                agent={isAgentAuthor(summaryReplies, author)}
+                size="sm"
+                bare
               />
             ))}
           </span>

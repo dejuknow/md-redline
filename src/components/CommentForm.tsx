@@ -7,7 +7,7 @@ import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
 import { isOnPendingSelection } from '../lib/selection-mark';
 import { isMeaningfulDraftText } from '../lib/comment-drafts';
-import { getAuthorColor } from '../hooks/useAuthor';
+import { useAuthorColor } from '../contexts/AuthorColorsContext';
 
 /** Where the margin slot puts the box, in viewport pixels. */
 export interface MarginSlotPosition {
@@ -185,6 +185,7 @@ export function CommentForm({
   clipRect,
   authorName,
 }: Props) {
+  const authorColor = useAuthorColor(authorName ?? '');
   const { settings } = useSettings();
   const TEMPLATES = settings.templates;
   const COMMENT_MAX_LENGTH = settings.commentMaxLength;
@@ -1153,7 +1154,7 @@ export function CommentForm({
               <span
                 aria-hidden="true"
                 className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
-                style={{ backgroundColor: getAuthorColor(authorName).text }}
+                style={{ backgroundColor: authorColor }}
               />
               <span className="truncate">{authorName}</span>
             </>

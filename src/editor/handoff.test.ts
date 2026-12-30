@@ -24,6 +24,7 @@ function handoffOf(state: EditorState, extra: Partial<EditorHandoff> = {}): Edit
     caretTop: 40,
     topPos: 0,
     history: state.toJSON({ history: historyField }).history,
+    outside: undefined,
     ...extra,
   };
 }

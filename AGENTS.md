@@ -3078,8 +3078,14 @@ accent:
   `unreadReplyIds`; when a card has any, the line counts and attributes only
   those, reading "1 new reply from Claude" in the accent color with
   `data-unread="true"`. The line names at most two authors and counts the rest
-  ("3 replies from Claude, Dennis +1"); the author dots come from the same cap,
-  so every dot belongs to a name on the line. All three paths that take content
+  ("3 replies from Claude, Dennis +1"); the author marks come from the same cap,
+  so every mark belongs to a name on the line. A mark (`AuthorMark.tsx`) is a dot
+  for a person and a small robot for an agent, both in the author's color
+  (see "Author colors"), on comment bylines, reply bylines and this line. Shape
+  carries the role and color only tells authors apart. Only mdr's stamps count
+  (`agentInitiated` on a comment, `agent` on a reply), never the name, so an entry
+  with no stamp shows the dot. The summary line has one mark per name, so it shows
+  the robot only when every reply it counts under that name is stamped as an agent's. All three paths that take content
   from disk mark arriving replies, through `applyExternalContent` in App, which
   `installFromDisk` calls whenever the sync store puts disk text into a tab
   (active or background, a watcher frame, a read on reconnect or focus, an
@@ -5054,7 +5060,20 @@ anchor's new visible text and fresh forty-character contexts, so the parser
 finds the anchor exactly and the highlight stays put rather than the comment
 detaching or being recovered. The rewrite carries the `anchorRewrite`
 annotation, which the change filter lets through; it is otherwise a normal
-change, saved and undone together with the edit. Insertions exactly at an
+change, saved and undone together with the edit. Undo and Redo put markers
+back as they were when the edit was made, with every filter off, so a reply
+an agent added since would be lost, or left in the prose as bare JSON (#394).
+`keepMarkersOnUndo` (`undoMarkers.ts`, both editors' `dispatchTransactions`)
+adds a repair to that same update for every comment whose marker a change
+outside the undo history has written (`outsideHistory`, which goes to the
+other editor with the history on a view switch); the rest come back
+exactly as the history has them. Such a comment keeps the marker it had just
+before the step, where the step puts it and on the words the step gives back,
+or on its own where those stand there instead: an agent has rewritten the
+words, or put the comment on others of them. One deleted since does not
+return. The repair changes only the fields that differ in a marker
+(`minimalReplaces`), so the history still holds the rest for the step the
+other way. Insertions exactly at an
 anchor's edge stay outside it, and an anchor deleted entirely is left to the
 parser's recovery. A recovered comment is drawn on its recovered text, as in
 the reading view, and `anchorSync` leaves its marker alone, so the stored
@@ -5154,8 +5173,8 @@ typing. CodeMirror keeps every line break as `\n`, so each change is given
 back the line endings the file was written with (`lineEndingOf`, kept per file while an edit leaves it one line, and `withLineEnding`; \r\n and a lone \r both survive; a mixed
 file goes with the majority) before it is saved, or one edit to a `\r\n`
 file would rewrite every line ending in it. External changes (a comment inserted while editing,
-an agent rewrite landing on disk) apply as the smallest single-range replace
-that turns the buffer into the new text (`sync.ts`), tagged to bypass the
+an agent rewrite landing on disk) apply as the few replaces
+that turn the buffer into the new text (`sync.ts`), tagged to bypass the
 marker filter and excluded from undo history, so the cursor stays put and
 Undo never walks back someone else's edit. A change the watcher installs
 goes into the editor at once (`LiveEditorHandle.syncText`), not on the next
@@ -5809,8 +5828,13 @@ Architecture, all under `src/editor/`:
 - `linkRefs.ts`: which references the document defines (CommonMark label
   matching, footnote definitions) and a link's tail range, shared by the
   decorations, the reveal, the outline and the link command.
-- `sync.ts`: the minimal-replace helper external changes apply through,
-  outside undo history.
+- `sync.ts`: `minimalReplaces`, which external changes apply through outside
+  undo history: one replace per place that changed (by line, then by word), so
+  what the reader deleted between two of them comes back in its own place on
+  Undo. Markers are compared by comment id, and one that changed is replaced by
+  whole JSON fields, so a marker the history gives back without them still parses.
+- `undoMarkers.ts`: keeps comment markers as they are now through Undo and
+  Redo.
 - `focus.ts`: mirrors DOM focus into editor state, since a state field can't
   read focus directly and block widgets need it to decide whether to reveal.
 - `theme.ts`: the minimal CM6 theme that makes the editor inherit the
@@ -5970,7 +5994,8 @@ offset from the scroller top, and `exact`.
   `onChange`), then both capture an `EditorHandoff` (`handoff.ts`: the text,
   the caret, the top of the caret's own row within the scroller (not its
   line's: a wrapped line can start above the viewport), the top visible
-  position and the undo history as `state.toJSON` JSON). App then flushes the
+  position, and the undo history with what it does not know of the comments
+  (`outsideHistory`), as `state.toJSON` JSON). App then flushes the
   save and switches. The arriving editor rebuilds its state with
   `initialState`/`stateFromHandoff` when the text matches (CRLF counted as LF),
   so the caret and the whole undo stack carry across; if the history JSON
@@ -7160,6 +7185,17 @@ Tailwind exposes as `bg-frame` (`--color-frame`). `[data-app-root]` paints it an
 as rounded panels, with the tab strip on the frame itself. It is a step darker than the panels in light themes (default light
 `#ebebee`) and a step darker than the canvas in dark ones (default dark `#141416`). A new
 theme must set it: `server/theme-contrast.test.ts` (`inset frame`) checks every theme.
+
+**Author colors.** Eight colors mark authors, `--author-0` to `--author-7` in
+`index.css`: one set for light themes and one for dark, so a new dark theme must join the
+dark rule's selector list. `server/theme-contrast.test.ts` holds each at 3:1 on an
+open card, selected or not, in every theme (a resolved card is dimmed on purpose). `assignAuthorColors` (`src/lib/author-colors.ts`) gives
+them out per document: a name takes its usual color (a hash of the name), or the next free
+one when an author who wrote earlier has it. Order is by first timestamp. `AuthorColorsProvider`
+in App serves the active document's map and keeps each document's while the app is open, so
+neither a new author nor a deleted comment changes a color in use; reopening the app starts
+from the file again. Draft authors and the reader come last until they post. Past eight
+authors, colors repeat. `useAuthorColor` falls back to the usual color outside the provider.
 
 The Settings panel's Theme tab shows a miniature live page preview per theme
 (`ThemeSelector.tsx`, a dropdown built on the same previews, is not mounted anywhere) (`ThemePreview.tsx`: sheet

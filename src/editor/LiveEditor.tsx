@@ -84,7 +84,8 @@ import {
 } from './diffOverlay';
 import type { DiffMarkPiece } from '../hooks/useDiffMarks';
 import type { DiffLine } from '../lib/diff';
-import { externalSync, minimalReplace } from './sync';
+import { externalSync, minimalReplaces } from './sync';
+import { keepMarkersOnUndo, outsideHistory } from './undoMarkers';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, pastFirstHeading, type EditorHeading } from './headings';
 import { jumps, jumpToComment, jumpToHeading, jumpToMatch } from './jumps';
@@ -1016,6 +1017,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
     let slashRaf = 0;
     const view = new EditorView({
       parent: host,
+      dispatchTransactions: keepMarkersOnUndo,
       // A view switch while editing hands over the text, caret and history.
       state: initialState({
         doc: rawMarkdown,
@@ -1060,6 +1062,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             isDraftId(id) ? draftClickRef.current?.(id) : clickRef.current?.(id),
           ),
           commentLayer(),
+          outsideHistory,
           paintedDrafts(),
           paintedSelectionField,
           nestedMarks((state) => state.field(paintedSelectionField)),
@@ -1284,17 +1287,17 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
   }, []);
 
   // External text changes (a comment inserted, a reload) land as the smallest
-  // replace that turns the buffer into the new text, so the cursor stays put.
+  // replaces that turn the buffer into the new text, so the cursor stays put.
   // The change carries externalSync (lets it touch a marker the change filter
   // would otherwise protect) and is excluded from history, so Undo never
   // walks back an agent rewrite or a comment insertion.
   const syncText = useCallback((text: string) => {
     const view = viewRef.current;
     if (!view) return;
-    const change = minimalReplace(view.state.doc.toString(), text);
-    if (!change) return;
+    const changes = minimalReplaces(view.state.doc.toString(), text);
+    if (!changes) return;
     view.dispatch({
-      changes: change,
+      changes,
       annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
     });
   }, []);
