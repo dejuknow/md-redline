@@ -1,0 +1,199 @@
+import type { CommentReply, MdComment } from '../types';
+import { isAgentReply, isCommentSent, sentInSession, standingKeys } from './answered-comments';
+import { carriedOffset, placeAt } from './comment-yield';
+import {
+  insertComment,
+  LEADING_SCAFFOLDING,
+  parseComments,
+  serializeComment,
+  stripInlineFormatting,
+  transformCommentMarkers,
+} from './comment-parser';
+import { computeDiff } from './diff';
+import {
+  changedSinceGiven,
+  isOpen,
+  revisitKey,
+  wordsKey,
+  type HandedOffRecord,
+} from './handed-off';
+
+export interface KeptWords {
+  /** `disk` with the comments open again. */
+  text: string;
+  /** Those comments, as they are in it. */
+  opened: MdComment[];
+  /** Taken out of the file, with no place found to put them back. */
+  lost: MdComment[];
+}
+
+/**
+ * Opens again, on `disk`, the comments that a newer version of the file has
+ * resolved or taken out although the reader changed them since an agent was
+ * last given them (#531): the agent finished what it was given, and may never
+ * have read the rest. Null when there are none.
+ *
+ * Whether it did read them can't be told, so one it handled may open again too.
+ * Once is all: finished again after that, the new words were there to be read
+ * (`HandedOffRecord.settled`, which `recordOpenedAgain` adds to).
+ *
+ * `mine` is the page's text and `base` the last version it knew to be on disk.
+ * `waits` says a comment still waits to be told to the agent (`waitsInReview`).
+ */
+export function keepUnheardWords(
+  { base, mine, disk }: { base: string; mine: string; disk: string },
+  record: HandedOffRecord | undefined,
+  waits: (c: MdComment) => boolean = () => false,
+): KeptWords | null {
+  if (!record) return null;
+  const { comments, cleanMarkdown: page } = parseComments(mine);
+  const changed = comments.filter((c) => isOpen(c) && changedSinceGiven(record, c));
+  if (changed.length === 0) return null;
+
+  const there = new Map<string, MdComment[]>();
+  for (const c of parseComments(disk).comments) there.set(c.id, [...(there.get(c.id) ?? []), c]);
+  // Settled counts only for one that was open on disk: until then nobody but this
+  // page can have finished it, or seen it open again.
+  const wasOpen = new Set(
+    (base === mine ? comments : parseComments(base).comments).filter(isOpen).map(wordsKey),
+  );
+  const kept = changed.filter((c) => {
+    const copies = there.get(c.id);
+    if (copies?.some(isOpen)) return false;
+    const key = wordsKey(c);
+    if (record.settled?.[key] && wasOpen.has(key)) return false;
+    return copies === undefined || !waits(c);
+  });
+  if (kept.length === 0) return null;
+
+  const resolved = new Map(kept.filter((c) => there.has(c.id)).map((c) => [c.id, c]));
+  const lost: MdComment[] = [];
+  let text = disk;
+  if (resolved.size > 0) {
+    text = transformCommentMarkers(disk, (c) => {
+      const own = c && resolved.get(c.id);
+      return own ? { type: 'replace', comment: reopened(c, own) } : { type: 'keep' };
+    });
+  }
+  const opened = new Set(resolved.keys());
+  for (const c of kept) {
+    if (resolved.has(c.id)) continue;
+    const next = putBack(text, page, c);
+    if (next === null) lost.push(c);
+    else {
+      text = next;
+      opened.add(c.id);
+    }
+  }
+  return { text, opened: parseComments(text).comments.filter((c) => opened.has(c.id)), lost };
+}
+
+/**
+ * Whether `c`, as it stands, is in a batch that still waits for its agent to come
+ * back. It is told then to look at the comment again although it resolved it
+ * (`toRevisit`), so there is no need to open it.
+ */
+export function waitsInReview(
+  c: MdComment,
+  path: string,
+  sessions: ReadonlyArray<{
+    filePaths: readonly string[];
+    sentCommentIds: readonly string[];
+    sentReplyIds?: readonly string[];
+    hasQueuedBatch?: boolean;
+  }>,
+  record: HandedOffRecord | undefined,
+): boolean {
+  const queued = sessions.filter((s) => s.hasQueuedBatch && s.filePaths.includes(path));
+  const standing = standingKeys([c], path, (x) => revisitKey(record, x));
+  return isCommentSent(c.id, queued.map(sentInSession), standing);
+}
+
+/** `theirs`, resolved, open again as the reader left it (`mine`), with what the agent answered. */
+function reopened(theirs: MdComment, mine: MdComment): MdComment {
+  // Theirs can be written over from a copy read before the reader's last change.
+  const own = new Map((mine.replies ?? []).filter((r) => isReaders(r, mine)).map((r) => [r.id, r]));
+  const replies = (theirs.replies ?? []).map((r) => {
+    const here = own.get(r.id);
+    own.delete(r.id);
+    return here ?? r;
+  });
+  replies.push(...own.values());
+  return {
+    ...theirs,
+    text: mine.text,
+    ...(replies.length > 0 ? { replies } : {}),
+    resolved: false,
+    status: 'open',
+  };
+}
+
+const isReaders = (r: CommentReply, c: MdComment) => !isAgentReply(r, c.author);
+
+/**
+ * `raw` with comment `c` of `page` (a text without comments) put back: where it
+ * was, else at what its line became, else at the end, for the reader to place.
+ */
+function putBack(raw: string, page: string, c: MdComment): string | null {
+  const { cleanMarkdown: newPage } = parseComments(raw);
+  const at = carriedOffset(page, newPage, c);
+  const inPlace = at === null ? null : placeAt(raw, c, at);
+  if (inPlace !== null) return inPlace;
+
+  const { plain, toPlainOffset } = stripInlineFormatting(newPage);
+  for (const line of linesNow(page, newPage, c.wordsAt ?? c.cleanOffset ?? 0)) {
+    const from = toPlainOffset(line.start);
+    const text = plain.slice(from, toPlainOffset(line.end));
+    const own = c.anchor === '' ? -1 : text.indexOf(c.anchor);
+    // A table row's first cell: its cells are not one text on the page.
+    const [body] = text.replace(LEADING_SCAFFOLDING, '').split('|');
+    const words = own === -1 ? body.trim().slice(0, 80).trim() : c.anchor;
+    if (!/[\p{L}\p{N}]/u.test(words)) continue;
+    const hint = from + (own === -1 ? text.indexOf(words) : own);
+    const next = holding(
+      insertComment(raw, words, c.text, c.author, undefined, undefined, hint, c.id),
+      c,
+    );
+    if (next !== null) return next;
+  }
+  const newline = raw.includes('\r\n') ? '\r\n' : '\n';
+  const end = raw === '' || raw.endsWith('\n') ? raw : raw + newline;
+  return holding(end + serializeComment(c), c);
+}
+
+/** `raw` with its marker for `c` written as `c`, or null when it has none. */
+function holding(raw: string, c: MdComment): string | null {
+  const next = transformCommentMarkers(raw, (x) =>
+    x?.id === c.id ? { type: 'replace', comment: c } : { type: 'keep' },
+  );
+  return parseComments(next).comments.some((x) => x.id === c.id) ? next : null;
+}
+
+/** The lines of `newPage` that stand where the line of `page` at `offset` was, the likeliest first. */
+function linesNow(page: string, newPage: string, offset: number) {
+  const was = page.slice(0, offset).split('\n').length;
+  const diff = computeDiff(page, newPage);
+  const at = diff.findIndex((d) => d.oldLineNo === was);
+  if (at === -1) return [];
+  let numbers = [diff[at].newLineNo];
+  if (diff[at].type !== 'same') {
+    let [from, to] = [at, at + 1];
+    while (from > 0 && diff[from - 1].type !== 'same') from--;
+    while (to < diff.length && diff[to].type !== 'same') to++;
+    const run = diff.slice(from, to);
+    const nth = run.filter((d) => d.type === 'removed').findIndex((d) => d.oldLineNo === was);
+    const added = run.filter((d) => d.type === 'added').map((d) => d.newLineNo);
+    // As many lines in as it was, then the ones after, then before.
+    numbers = [...added.slice(nth), ...added.slice(0, nth).reverse()];
+  }
+  const starts = [0];
+  for (const line of newPage.split('\n')) starts.push(starts[starts.length - 1] + line.length + 1);
+  return numbers.map((n) => ({ start: starts[n! - 1], end: starts[n!] - 1 }));
+}
+
+/** The toast for comments that `keepUnheardWords` opened again. */
+export function keptWordsMessage(count: number): string {
+  return count === 1
+    ? "The agent finished a comment before you sent your change to it. It's open again."
+    : `The agent finished ${count} comments before you sent your changes to them. They're open again.`;
+}

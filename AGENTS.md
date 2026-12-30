@@ -114,6 +114,7 @@ failure.
 - `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
 - `src/lib/reader-edits.ts`: `textWithoutMarkers`, `textKeyOf` (that text named by hash) and `mergeReaderEdit`, what is remembered of the reader's own edits until an agent is told, by the server for a review and by the page for Hand off. Both name a text the same way, so the page can tell which edits a review passed on
 - `src/lib/handed-off.ts`: what the agent has been given from each file and what the reader changed since (`HandedOffRecord`), and what that leaves Hand off to offer (`handoffState`); `src/hooks/useHandedOff.ts` keeps it in localStorage (see "What it counts" under Handoff button)
+- `src/lib/unheard-words.ts`: `keepUnheardWords`, which opens a comment again when the agent finished it before the reader's newest words on it were sent (#531, see "What it counts")
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
 - `server/document-lock.ts`: `createDocumentLock`, one change to a document at a time across every mdr server of this user (#332)
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
@@ -4195,8 +4196,34 @@ lands on something it never read. The file does not say who resolved a comment, 
 agent knows what it did, so the prompt has it reopen one it resolved before reading the
 newest words (`revisitRule`). One the reader resolves after sending it, while the batch
 waits, is done: the server sees that save and takes it off the batch's `revisitIds`
-(`dropResolvedFromQueue`). Known limits: with resolving off the agent removes the marker,
-new words and all, and words not sent yet can still go under its resolve (#531).
+(`dropResolvedFromQueue`).
+
+Words not sent yet can go under the agent's resolve too, or with the marker where
+resolving is off (#531). So when a newer version of an open file finishes a comment the
+reader changed since it was given (`changedSinceGiven`), the page opens it again as they
+left it, with what the agent answered, and says so (`keepUnheardWords` in
+`src/lib/unheard-words.ts`, called where a version is taken in: `installFromDisk`, and
+`putCommentWorkBackRef` when unsaved comment work goes back on top of it). It counts as
+reopened by the reader, so Hand off offers it. A removed one returns to its place, else to
+what its line became (it reads "Re-anchored"), else to the end of the file; with no place
+at all its words are kept aside as an unsaved edit's are. The save waits two seconds
+(`BACKFILL_WRITE_DELAY_MS`), so an agent can finish a batch first.
+
+The page can't tell whether the agent did read the new words, so one it handled can open
+again as well. What stays finished:
+
+- what the reader finished themselves, in any window: every save that is about to go out
+  is compared with the version it goes over (`FileSync`'s `sending` hook,
+  `recordSending`), so another window knows by the time it sees the file change;
+- what was opened again once already and saved: by then the words were there to be read.
+  Both are on the record as the comment reads (`HandedOffRecord.settled`, by `wordsKey`),
+  so new words make it count again;
+- what waits in a review's queue (`waitsInReview`): the agent is told to look at it again.
+  Not with its marker gone, since nothing is left to look at.
+
+Known limits: words that Hand off had already copied when the agent finished the ones
+before them, a file no page has open, and two windows changing the same comment at once,
+where the last save wins.
 
 The reader's edits are those their own saves put on disk (`FileSync`'s `wrote` hook),
 compared without comment markers, so commenting is not an edit, and one that is

@@ -12,8 +12,10 @@ import {
   parseRecord,
   recordEditTold,
   recordGiven,
+  recordOpenedAgain,
   recordReopened,
   recordReworded,
+  recordSending,
   recordWrite,
   revisitKey,
   type Given,
@@ -64,12 +66,16 @@ export interface HandedOff {
   give: (given: readonly Given[]) => void;
   /** Reviews told their agents of the reader's edits, newest first. */
   tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) => void;
+  /** A save of the reader's is about to go out, over `before`. */
+  noteSending: (path: string, before: string, after: string) => void;
   /** A save of the reader's landed: `before` is the text it replaced, null for a file that was gone. */
   noteWrite: (path: string, before: string | null, after: string) => void;
   /** The reader reopened a resolved comment. */
   noteReopened: (path: string, comment: MdComment) => void;
   /** The reader reworded a comment. */
   noteReworded: (path: string, comment: MdComment) => void;
+  /** The page opened comments again for them (`keepUnheardWords`). */
+  noteOpenedAgain: (path: string, comments: readonly MdComment[]) => void;
   rename: (from: string, to: string) => void;
   forget: (path: string) => void;
 }
@@ -136,12 +142,16 @@ export function useHandedOff(): HandedOff {
         update((map) =>
           told.reduce((any, t) => change(map, t.path, (r) => recordEditTold(r, t)) || any, false),
         ),
+      noteSending: (path: string, before: string, after: string) =>
+        update((map) => change(map, path, (r) => recordSending(r, before, after))),
       noteWrite: (path: string, before: string | null, after: string) =>
         update((map) => change(map, path, (r) => recordWrite(r, before, after))),
       noteReopened: (path: string, comment: MdComment) =>
         update((map) => change(map, path, (r) => recordReopened(r, comment, Date.now()))),
       noteReworded: (path: string, comment: MdComment) =>
         update((map) => change(map, path, (r) => recordReworded(r, comment, Date.now()))),
+      noteOpenedAgain: (path: string, comments: readonly MdComment[]) =>
+        update((map) => change(map, path, (r) => recordOpenedAgain(r, comments, Date.now()))),
       rename: (from: string, to: string) =>
         update((map) => {
           const moved = map.get(from);

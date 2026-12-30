@@ -1033,15 +1033,27 @@ describe('FileSync: combinations a second review found', () => {
     expect(sync.textOf(P)).toBe('B');
   });
 
-  it('install hands over the text it replaces', () => {
-    const priors: string[] = [];
+  it('install hands over the text it replaces, and the last version that was on disk', async () => {
+    const replaced: string[][] = [];
     const sync = new Sync({
       put: async () => ({ ok: false, error: 'unused' }),
-      hooks: { install: (_p, _v, prior) => priors.push(prior), hold: () => {}, changed: () => {} },
+      hooks: {
+        install: (_p, _v, prior, base) => replaced.push([prior, base]),
+        hold: () => {},
+        changed: () => {},
+      },
     });
     sync.load(P, v('A'));
+    sync.edit(P, 'A, tidied', { user: false, delay: 300 });
     sync.observe(P, v('B'));
-    expect(priors).toEqual(['A']);
+    // The reader gives up an edit for what is on disk.
+    sync.edit(P, 'B, mine', { user: true, delay: 300 });
+    sync.observe(P, v('C'));
+    await sync.takeDisk(P, async () => v('C'), 'rev:C');
+    expect(replaced).toEqual([
+      ['A, tidied', 'A'],
+      ['B, mine', 'B'],
+    ]);
   });
 });
 
@@ -1806,6 +1818,33 @@ describe('FileSync: what the reader changed on disk (wrote)', () => {
       expect(wrote).toEqual([[P, 'one', 'two']]);
     },
   );
+});
+
+describe('FileSync: a text on its way to disk (sending)', () => {
+  it('is told before the write, with the text it goes over', async () => {
+    const order: string[] = [];
+    const sync = new Sync({
+      put: async (_p, content) => {
+        order.push(`put ${content}`);
+        return { ok: false, error: 'EIO' };
+      },
+      hooks: {
+        install: () => {},
+        hold: () => {},
+        changed: () => {},
+        sending: (_p, before, after) => order.push(`${before} > ${after}`),
+      },
+    });
+    sync.load(P, v('one'));
+    sync.edit(P, 'two', { user: true });
+    await tick();
+    expect(order).toEqual(['one > two', 'put two']);
+    // Over a deleted file there is nothing it takes the place of.
+    sync.observe(P, { gone: true, seq: ++seq, boot: BOOT });
+    sync.keepMine(P, 'gone');
+    await tick();
+    expect(order.slice(2)).toEqual(['put two']);
+  });
 });
 
 describe('FileSync.diskTextOf', () => {

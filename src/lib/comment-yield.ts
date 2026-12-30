@@ -285,7 +285,7 @@ export function carryCommentWork(
  * null when that place may have changed: nothing is guessed from the words,
  * which can be there twice.
  */
-function carriedOffset(page: string, newPage: string, c: MdComment): number | null {
+export function carriedOffset(page: string, newPage: string, c: MdComment): number | null {
   const from = c.cleanOffset;
   if (from === undefined) return null;
   if (page === newPage) return from;
@@ -305,7 +305,7 @@ function carriedOffset(page: string, newPage: string, c: MdComment): number | nu
 
 /** `raw` with comment `c` at `at` of its text without comments, moved there if
  *  `raw` holds it elsewhere, or null when it would not land there. */
-function placeAt(raw: string, c: MdComment, at: number): string | null {
+export function placeAt(raw: string, c: MdComment, at: number): string | null {
   const { cleanMarkdown, comments } = parseComments(raw);
   const isThere = (list: MdComment[]) =>
     list.some((x) => x.id === c.id && x.anchor === c.anchor && x.cleanOffset === at);

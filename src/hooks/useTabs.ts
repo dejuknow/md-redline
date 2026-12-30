@@ -410,11 +410,13 @@ export function useTabs(options?: {
    * had nothing of the reader's off disk. Runs synchronously. Without it the
    * text goes into the tab as is.
    */
-  onDiskInstall?: (path: string, version: DiskVersion, prior: string) => void;
+  onDiskInstall?: (path: string, version: DiskVersion, prior: string, base: string) => void;
   /** The file changed on disk while the reader's edits were off it. */
   onDiskHold?: (path: string, version: Observation) => void;
   /** Every open file has to be asked for again (see FileSyncHooks.unplaced). */
   onUnplaced?: () => void;
+  /** The reader's text is about to be sent (see FileSyncHooks.sending). */
+  onSending?: (path: string, before: string, after: string) => void;
   /** The reader's text replaced `before` on disk (see FileSyncHooks.wrote). */
   onWrote?: (path: string, before: string | null, after: string) => void;
   /**
@@ -434,6 +436,8 @@ export function useTabs(options?: {
   onDiskHoldRef.current = options?.onDiskHold;
   const onUnplacedRef = useRef(options?.onUnplaced);
   onUnplacedRef.current = options?.onUnplaced;
+  const onSendingRef = useRef(options?.onSending);
+  onSendingRef.current = options?.onSending;
   const onWroteRef = useRef(options?.onWrote);
   onWroteRef.current = options?.onWrote;
   const onPathResolvedRef = useRef(options?.onPathResolved);
@@ -478,13 +482,14 @@ export function useTabs(options?: {
   syncRef.current ??= new FileSync({
     put: putFile,
     hooks: {
-      install: (path, version, prior) => {
-        if (onDiskInstallRef.current) onDiskInstallRef.current(path, version, prior);
+      install: (path, version, prior, base) => {
+        if (onDiskInstallRef.current) onDiskInstallRef.current(path, version, prior, base);
         else syncHooksRef.current?.installed(path, version);
       },
       hold: (path, version) => onDiskHoldRef.current?.(path, version),
       changed: (path) => syncHooksRef.current?.changed(path),
       saved: (path) => syncHooksRef.current?.saved(path),
+      sending: (path, before, after) => onSendingRef.current?.(path, before, after),
       wrote: (path, before, after) => onWroteRef.current?.(path, before, after),
       failed: (path, message) => syncHooksRef.current?.failed(path, message),
       unplaced: () => onUnplacedRef.current?.(),

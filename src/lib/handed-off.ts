@@ -1,6 +1,7 @@
-import type { MdComment } from '../types';
+import { getEffectiveStatus, type MdComment } from '../types';
 import { againKey, isAgentReply, replyKey, subjectOf } from './answered-comments';
 import { hashDocKey } from './comment-drafts';
+import { parseComments } from './comment-parser';
 import { mergeReaderEdit, textKeyOf, type ReaderEdit, type ToldEdit } from './reader-edits';
 
 /**
@@ -40,6 +41,12 @@ export interface HandedOffRecord {
    * settle the comment.
    */
   again?: Record<string, string>;
+  /**
+   * Comments, as they read (`wordsKey`), that stay finished once a newer version of
+   * the file finishes them, sent or not: the reader resolved or deleted them, or they
+   * were opened again once already (`keepUnheardWords`). Other words are another key.
+   */
+  settled?: Record<string, 'finished' | 'opened'>;
 }
 
 /** What Hand off has to offer for a file. */
@@ -129,6 +136,20 @@ export function isGiven(record: HandedOffRecord | undefined, c: MdComment): bool
   if (reply !== null && !isLastGiven(record.replies, reply)) return false;
   return c.agentInitiated ? reply !== null : record.comments[c.id] === textHash(c);
 }
+
+/**
+ * Whether the reader reworded, reopened or replied on a comment of theirs since
+ * an agent was given it, and no agent has been given that.
+ */
+export function changedSinceGiven(record: HandedOffRecord, c: MdComment): boolean {
+  return !c.agentInitiated && record.comments[c.id] !== undefined && !isGiven(record, c);
+}
+
+/** A comment as the reader left it: its id, its text and their newest reply. */
+export const wordsKey = (c: MdComment): string =>
+  `${c.id}~${hashDocKey(JSON.stringify([c.text, readerReplies(c).at(-1) ?? null]))}`;
+
+export const isOpen = (c: MdComment): boolean => getEffectiveStatus(c) !== 'resolved';
 
 /** The mark for a comment an agent has as it stands; null for one it does not have. */
 export function givenMark(record: HandedOffRecord | undefined, c: MdComment): GivenMark | null {
@@ -230,6 +251,48 @@ function capped(keys: readonly string[], keep: ReadonlySet<string>): string[] {
   return over <= 0 ? [...keys] : keys.filter((k) => keep.has(k) || over-- <= 0);
 }
 
+type Settled = NonNullable<HandedOffRecord['settled']>;
+
+/** `record` with the `settled` entries that `keep` says to, and `added`. */
+function withSettled<T extends HandedOffRecord>(
+  record: T,
+  keep: (key: string, how: Settled[string]) => boolean,
+  added: Settled = {},
+): T {
+  const { settled = {}, ...rest } = record;
+  const left = Object.entries(settled).filter(([key, how]) => keep(key, how));
+  const all = Object.entries({ ...Object.fromEntries(left), ...added }).slice(-MAX_PER_FILE);
+  if (JSON.stringify(all) === JSON.stringify(Object.entries(settled))) return record;
+  return (all.length > 0 ? { ...rest, settled: Object.fromEntries(all) } : rest) as T;
+}
+
+const isAbout = (key: string, ids: ReadonlySet<string>) =>
+  ids.has(key.slice(0, key.lastIndexOf('~')));
+
+/**
+ * `record` when a save of the reader's is about to take the file from `before` to
+ * `after`: what is open in the one and not in the other they finished themselves,
+ * which another window must know by the time it sees the file change. What is open
+ * again (an undo) they did not.
+ */
+export function recordSending(
+  record: HandedOffRecord | undefined,
+  before: string,
+  after: string,
+): HandedOffRecord | undefined {
+  // Only what an agent was given can come back (`changedSinceGiven`).
+  if (!record || Object.keys(record.comments).length === 0) return record;
+  const [was, is] = [before, after].map((raw) => parseComments(raw).comments.filter(isOpen));
+  const [wasOpen, isStillOpen] = [was, is].map((list) => new Set(list.map((c) => c.id)));
+  const finished = was.filter((c) => !isStillOpen.has(c.id) && changedSinceGiven(record, c));
+  const back = new Set([...isStillOpen].filter((id) => !wasOpen.has(id)));
+  return withSettled(
+    record,
+    (key, how) => how !== 'finished' || !isAbout(key, back),
+    Object.fromEntries(finished.map((c) => [wordsKey(c), 'finished'])),
+  );
+}
+
 /** `record` after comments, edits or both went to an agent at `at`. */
 export function recordGiven(
   record: HandedOffRecord | undefined,
@@ -252,8 +315,9 @@ export function recordGiven(
     if (byReview) sent.add(c.id);
   }
   const present = new Set(inFile.flatMap((c) => [c.id, ...readerReplies(c)]));
+  const went = new Set(comments.map((c) => c.id));
   return {
-    ...base,
+    ...withSettled(base, (key) => !isAbout(key, went)),
     at,
     ...(sent.size > 0 || base.sent ? { sent: capped([...sent], present) } : {}),
     comments: Object.fromEntries(capped(Object.keys(ids), present).map((id) => [id, ids[id]])),
@@ -311,8 +375,28 @@ export function recordReopened(
   at: number,
 ): HandedOffRecord | undefined {
   const noted = recordReworded(record, c, at);
-  if (!noted || !isGiven(noted, c)) return noted;
-  return { ...noted, comments: { ...noted.comments, [c.id]: REOPENED } };
+  if (!noted) return noted;
+  const open = withSettled(noted, (key) => !isAbout(key, new Set([c.id])));
+  if (!isGiven(open, c)) return open;
+  return { ...open, comments: { ...open.comments, [c.id]: REOPENED } };
+}
+
+/**
+ * `record` once the page opened `comments` again for the reader at `at`: as good as
+ * reopened by them, so they still have to go out. Once is all, for these words.
+ */
+export function recordOpenedAgain(
+  record: HandedOffRecord | undefined,
+  comments: readonly MdComment[],
+  at: number,
+): HandedOffRecord | undefined {
+  const open = comments.reduce((r, c) => recordReopened(r, c, at), record);
+  if (!open) return open;
+  return withSettled(
+    open,
+    () => true,
+    Object.fromEntries(comments.map((c) => [wordsKey(c), 'opened'])),
+  );
 }
 
 const isStringMap = (v: unknown): v is Record<string, string> =>
@@ -327,7 +411,7 @@ const isStringList = (v: unknown): v is string[] =>
 /** A stored record, or undefined for one this version cannot read. */
 export function parseRecord(value: unknown): HandedOffRecord | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { at, comments, replies, sent, edit, told, heard, again } = value as Record<
+  const { at, comments, replies, sent, edit, told, heard, again, settled } = value as Record<
     string,
     unknown
   >;
@@ -344,6 +428,7 @@ export function parseRecord(value: unknown): HandedOffRecord | undefined {
     ...(typeof told === 'string' ? { told } : {}),
     ...(typeof heard === 'number' ? { heard } : {}),
     ...(isStringMap(again) ? { again } : {}),
+    ...(isStringMap(settled) ? { settled: settled as Settled } : {}),
   };
 }
 

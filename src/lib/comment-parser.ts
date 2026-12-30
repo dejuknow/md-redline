@@ -1179,7 +1179,7 @@ const MAX_RECOVERED_ANCHOR = 120;
 const MIN_RECOVERED_ANCHOR = 8;
 /** List bullets, heading hashes, blockquote arrows, ordered-list numbering and
  * leading table pipes: document scaffolding that is never part of an anchor. */
-const LEADING_SCAFFOLDING = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+|\|\s*)+/;
+export const LEADING_SCAFFOLDING = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+|\|\s*)+/;
 /**
  * Lines recovery refuses, because nothing it could extract from them would be
  * findable in the rendered document. Recovery is the ONLY producer of anchors

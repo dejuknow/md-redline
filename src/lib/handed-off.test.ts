@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MdComment } from '../types';
 import {
   canHandOff,
+  changedSinceGiven,
   copiedMessage,
   formatGivenAt,
   givenMark,
@@ -14,12 +15,16 @@ import {
   parseRecord,
   recordEditTold,
   recordGiven,
+  recordOpenedAgain,
   recordReopened,
   recordReworded,
+  recordSending,
   recordWrite,
+  wordsKey,
   type HandedOffRecord,
 } from './handed-off';
 import { replyKey } from './answered-comments';
+import { serializeComment } from './comment-parser';
 import { textKeyOf } from './reader-edits';
 
 const comment = (id: string, over: Partial<MdComment> = {}): MdComment => ({
@@ -241,6 +246,82 @@ describe('a comment to look at again', () => {
   });
 });
 
+describe('a comment changed since it was given', () => {
+  const reworded = comment('a', { text: 'reworded' });
+
+  it('is one of the reader, reworded, answered back or reopened, that no agent has as it is', () => {
+    const record = given(comment('a'), comment('q', { agentInitiated: true }));
+    expect(changedSinceGiven(record, comment('a'))).toBe(false);
+    expect(changedSinceGiven(record, reworded)).toBe(true);
+    const back = comment('a', { replies: [reply('r', 'And this?', false)] });
+    expect(changedSinceGiven(record, back)).toBe(true);
+    expect(changedSinceGiven(recordReopened(record, comment('a'), 5)!, comment('a'))).toBe(true);
+    // Never given, or the agent's own question.
+    expect(changedSinceGiven(record, comment('b'))).toBe(false);
+    const asked = comment('q', { agentInitiated: true, replies: [reply('r', 'Yes', false)] });
+    expect(changedSinceGiven(record, asked)).toBe(false);
+  });
+
+  it('has a key of its own for each wording, whatever the agent says or does', () => {
+    const { a } = { a: comment('a', { replies: [reply('r1', 'Or June?', false)] }) };
+    const same = { ...a, resolved: true, replies: [...a.replies!, reply('r2', 'Done', true)] };
+    expect(wordsKey(same)).toBe(wordsKey(a));
+    const others = [
+      { ...a, text: 'new' },
+      { ...a, id: 'b' },
+      { ...a, replies: [reply('r1', 'Or July?', false)] },
+      { ...a, replies: undefined },
+    ];
+    expect(new Set([a, ...others].map(wordsKey)).size).toBe(5);
+  });
+});
+
+describe('what stays finished', () => {
+  const DOC = 'Ship in Q2.\n';
+  const file = (...comments: MdComment[]) => comments.map(serializeComment).join('') + DOC;
+  const reworded = comment('a', { text: 'new words' });
+  const key = wordsKey(reworded);
+  const closed = { ...reworded, status: 'resolved' as const, resolved: true };
+
+  it('is what the reader resolved or deleted, once their save goes out', () => {
+    const record = given(comment('a'));
+    for (const after of [file(closed), file()]) {
+      expect(recordSending(record, file(reworded), after)!.settled).toEqual({ [key]: 'finished' });
+    }
+    // An agent has it as it stands, or never had it, or it is open still.
+    expect(recordSending(record, file(comment('a')), file())).toBe(record);
+    expect(recordSending(record, file(comment('b')), file())).toBe(record);
+    expect(recordSending(record, file(reworded), file(reworded))).toBe(record);
+    expect(recordSending(undefined, file(reworded), file())).toBeUndefined();
+  });
+
+  it('is not what they brought back', () => {
+    const done = recordSending(given(comment('a')), file(reworded), file())!;
+    expect(recordSending(done, file(reworded), file())).toBe(done);
+    expect(recordSending(done, file(), file(reworded))!.settled).toBeUndefined();
+    expect(recordReopened(done, closed, 5)!.settled).toBeUndefined();
+    expect(recordGiven(done, { comments: [reworded] }, 6).settled).toBeUndefined();
+    expect(recordGiven(done, { comments: [comment('b')] }, 6).settled).toEqual(done.settled);
+  });
+
+  it('is what was opened again once, which still has to go out', () => {
+    // The agent has the last word, so the comment itself does not show it.
+    const thread = comment('a', {
+      replies: [reply('r1', 'Or June?', false), reply('r2', 'Done', true)],
+    });
+    const record = given(comment('a'));
+    expect(isGiven(record, thread)).toBe(true);
+    const opened = recordOpenedAgain(record, [thread], 5)!;
+    expect(opened.settled).toEqual({ [wordsKey(thread)]: 'opened' });
+    expect(isGiven(opened, thread)).toBe(false);
+    expect(handoffState(opened, [thread], '').fresh).toBe(1);
+    // The save that opens it does not count as the reader bringing it back.
+    const save = file({ ...thread, status: 'resolved', resolved: true });
+    expect(recordSending(opened, save, file(thread))).toBe(opened);
+    expect(recordReopened(opened, thread, 6)!.settled).toBeUndefined();
+  });
+});
+
 describe('the reader edits', () => {
   const marker =
     '<!-- @comment{"id":"c1","anchor":"Ship","text":"t","author":"a","timestamp":"t"} -->';
@@ -362,6 +443,7 @@ describe('parseRecord', () => {
       told: 'k',
       heard: AT,
       again: { a: 'r' },
+      settled: { 'a~k': 'finished' },
     };
     expect(parseRecord(JSON.parse(JSON.stringify(record)))).toEqual(record);
   });

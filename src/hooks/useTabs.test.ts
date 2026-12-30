@@ -454,6 +454,7 @@ describe('useTabs: external content hooks', () => {
       '/notes.md',
       expect.objectContaining({ content: '# after\n', rev: 'r:# after\n' }),
       '# before\n',
+      '# before\n',
     );
   });
 

@@ -50,15 +50,18 @@ export interface FileSyncHooks {
    * off disk. `prior` is the text it replaces, as the store held it (a
    * render may not have caught up with it yet). Runs synchronously inside the decision, so nothing can type into
    * the old text in between. The caller may derive text from it (reply
-   * timestamps) and hand that back with `edit(..., { user: false })`.
+   * timestamps) and hand that back with `edit(..., { user: false })`. `base`
+   * is the last version that was on disk, as far as the page knew.
    */
-  install(path: string, version: DiskVersion, prior: string): void;
+  install(path: string, version: DiskVersion, prior: string, base: string): void;
   /** Both sides changed: the tab keeps its text, `version` waits for the reader. */
   hold(path: string, version: Observation): void;
   /** Anything about the record changed (save state, hold, failure). */
   changed(path: string): void;
   /** A write landed. */
   saved?(path: string): void;
+  /** The reader's text is about to be sent, to take the place of `before`. */
+  sending?(path: string, before: string, after: string): void;
   /**
    * The reader's text took the place of `before` on disk (null: the file was
    * gone). Told for a tab closed or reloaded since too: the file changed
@@ -552,6 +555,7 @@ export class FileSync {
     const asked = this.mark();
     r.inFlight = flight;
     this.notify(path);
+    if (!sentOver.recreate) this.hooks.sending?.(path, sentOver.content, flight.text);
     let result: PutResult;
     try {
       result = await this.put(path, flight.text, r.base.recreate ? null : r.base.rev);
@@ -818,12 +822,10 @@ export class FileSync {
       return finish('gone');
     }
     const prior = r.local;
+    const base = r.base?.content ?? prior;
     let putBack: (() => void) | undefined;
     try {
-      putBack = carry?.(
-        { base: r.base?.content ?? prior, unheard: this.unheardOf(path), local: prior },
-        v.content,
-      );
+      putBack = carry?.({ base, unheard: this.unheardOf(path), local: prior }, v.content);
     } catch (err) {
       console.error('Could not carry unsaved work onto the file on disk', err);
       this.decide(path, r, v);
@@ -836,7 +838,7 @@ export class FileSync {
     r.held = null;
     r.failed = null;
     try {
-      this.hooks.install(path, v, prior);
+      this.hooks.install(path, v, prior, base);
       putBack?.();
     } finally {
       finish('installed');
@@ -988,11 +990,12 @@ export class FileSync {
     if (!userDirty) {
       if (r.inFlight) r.inFlight.superseded = true;
       const prior = r.local;
+      const base = r.base?.content ?? prior;
       r.base = v;
       r.local = v.content;
       r.held = null;
       r.failed = null;
-      this.hooks.install(path, v, prior);
+      this.hooks.install(path, v, prior, base);
       this.notify(path);
       return 'install';
     }
