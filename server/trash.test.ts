@@ -60,17 +60,11 @@ describe('trashFile', () => {
     expect(calls[0].args[3]).not.toContain('/x/a.md');
   });
 
-  it('refuses on win32 without spawning', async () => {
-    const { deps, calls } = makeDeps({ platformName: 'win32' });
-    const err = await trashFile('C:\\a.md', deps).catch((e) => e);
-    expect(err).toBeInstanceOf(TrashUnavailableError);
-    expect(err).toBeInstanceOf(TrashError);
-    expect(calls).toHaveLength(0);
-  });
-
   it('refuses on other platforms without spawning', async () => {
     const { deps, calls } = makeDeps({ platformName: 'freebsd' });
-    await expect(trashFile('/x/a.md', deps)).rejects.toBeInstanceOf(TrashUnavailableError);
+    const err = await trashFile('/x/a.md', deps).catch((e) => e);
+    expect(err).toBeInstanceOf(TrashUnavailableError);
+    expect(err).toBeInstanceOf(TrashError);
     expect(calls).toHaveLength(0);
   });
 

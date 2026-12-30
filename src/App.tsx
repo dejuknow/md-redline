@@ -274,6 +274,7 @@ import { composerSlotRect, toPageTop } from './lib/composer-slot';
 import { getEnabledHiddenCommentPrefixes } from './lib/settings';
 import { desktopNotificationsSupported, isDesktopApp } from './lib/desktop';
 import { deleteAllMessage } from './lib/delete-all-copy';
+import { trashNameFor } from './lib/trash-name';
 import { useAgentNotifications } from './hooks/useAgentNotifications';
 import { useDesktopShellHooks, type DropHighlight } from './hooks/useDesktopShellHooks';
 import { DISMISS_POPUPS_EVENT } from './hooks/useDismiss';
@@ -1447,12 +1448,13 @@ export default function App() {
 
   // Platform info for context menu labels
   const [revealLabel, setRevealLabel] = useState('Reveal in File Manager');
-  // Whether the host can move a file to the Trash (not on Windows yet). Off
+  // Whether the host can move a file to the Trash. Off
   // until the server says so, so Move to Trash never shows where it would fail.
   const [canTrash, setCanTrash] = useState(false);
   // The host's platform, for whether its file names ignore case and how the
   // file opener splits a typed path; null until read.
   const [hostPlatform, setHostPlatform] = useState<string | null>(null);
+  const trashName = trashNameFor(hostPlatform);
   useEffect(() => {
     const controller = new AbortController();
     fetch('/api/platform', { signal: controller.signal })
@@ -6689,7 +6691,7 @@ export default function App() {
       const inReview = inReviewMessage(path);
       if (inReview) return { ok: false, code: 'IN_REVIEW', error: inReview };
       if (pendingFileActionsRef.current.has(path) || trashingPathRef.current === path) {
-        return { ok: false, error: `${label} is being renamed or moved to the Trash.` };
+        return { ok: false, error: `${label} is being renamed or moved to the ${trashName}.` };
       }
       // A tab open on the new name could hold edits to a file deleted outside
       // the app; renaming onto it would merge two buffers. Compared the way the
@@ -6810,6 +6812,7 @@ export default function App() {
       showToast,
       refreshExplorerListing,
       hostPlatform,
+      trashName,
       refreshFavorites,
     ],
   );
@@ -6980,8 +6983,8 @@ export default function App() {
         const favoriteStayed = result.ok && (result.warnings?.includes('favorites') ?? false);
         showToast(
           favoriteStayed
-            ? `Moved ${fileLabel(path)} to the Trash. It is still in Favorites.`
-            : `Moved ${fileLabel(path)} to the Trash`,
+            ? `Moved ${fileLabel(path)} to the ${trashName}. It is still in Favorites.`
+            : `Moved ${fileLabel(path)} to the ${trashName}`,
           'success',
         );
       } else {
@@ -7005,6 +7008,7 @@ export default function App() {
     draftStore,
     resyncAfterFileAction,
     refreshFavorites,
+    trashName,
   ]);
 
   // What the explorer and the menus are handed: nothing while the setting is off.
@@ -7029,9 +7033,18 @@ export default function App() {
             duplicate: (path: string) => void requestDuplicate(path),
             trash: (path: string) => void requestTrash(path),
             canTrash,
+            trashName,
           }
         : null,
-    [fileActionsOn, requestNewFile, requestRename, requestDuplicate, requestTrash, canTrash],
+    [
+      fileActionsOn,
+      requestNewFile,
+      requestRename,
+      requestDuplicate,
+      requestTrash,
+      canTrash,
+      trashName,
+    ],
   );
 
   // Add to Favorites / Remove from Favorites in the explorer and tab menus, once favorites have loaded.
@@ -7962,7 +7975,7 @@ export default function App() {
         if (canTrash) {
           cmds.push({
             id: 'trash-file',
-            label: 'Move file to Trash',
+            label: `Move file to ${trashName}`,
             section: 'File',
             onExecute: () => void requestTrash(activeFilePath),
           });
@@ -8005,6 +8018,7 @@ export default function App() {
     requestDuplicate,
     requestTrash,
     canTrash,
+    trashName,
     isFavorite,
     toggleFavoriteWithNotice,
     favoritesLoaded,
@@ -9841,14 +9855,14 @@ export default function App() {
 
           <ConfirmDialog
             open={trashConfirm !== null}
-            title={trashConfirm ? `Move ${fileLabel(trashConfirm.path)} to the Trash?` : ''}
+            title={trashConfirm ? `Move ${fileLabel(trashConfirm.path)} to the ${trashName}?` : ''}
             message={
               (PAGE_IS_LOCAL
-                ? 'You can restore it from the Trash.'
-                : 'You can restore it from the Trash on the host computer.') +
+                ? `You can restore it from the ${trashName}.`
+                : `You can restore it from the ${trashName} on the host computer.`) +
               (trashConfirm?.unsaved ? ' Unsaved changes will be lost.' : '')
             }
-            confirmLabel="Move to Trash"
+            confirmLabel={`Move to ${trashName}`}
             cancelLabel="Cancel"
             onConfirm={() => void confirmTrash()}
             onCancel={cancelTrash}

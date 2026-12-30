@@ -25,7 +25,7 @@ import {
 import { createHash } from 'crypto';
 import { createServer } from 'http';
 import type { AddressInfo } from 'net';
-import { basename, dirname, join } from 'path';
+import { basename, dirname, join, win32 } from 'path';
 import { tmpdir } from 'os';
 import { readdirSync, rmSync, writeFileSync } from 'fs';
 import {
@@ -325,7 +325,8 @@ function createExecFileStub(
     calls.push(
       options === undefined ? { file, args: [...args] } : { file, args: [...args], options },
     );
-    const failure = opts.failWith?.[file];
+    // Windows programs are started by their full path.
+    const failure = opts.failWith?.[win32.basename(file, '.exe')];
     if (failure) {
       opts.beforeFail?.(file);
       const error = Object.assign(new Error(failure.message ?? `${file} failed`), {
@@ -2523,7 +2524,8 @@ describe('/api/pick-file', () => {
     expect(response.status).toBe(200);
     expect(body).toEqual({ path: 'C:\\docs\\spec.md' });
     expect(calls).toHaveLength(1);
-    expect(calls[0].file).toBe('powershell');
+    // By its full path: a bare name is looked for in the current folder first.
+    expect(calls[0].file).toMatch(/\\System32\\.*\\powershell\.exe$/i);
     expect(calls[0].args).toContain('-STA');
     expect(calls[0].args.join(' ')).toContain('OpenFileDialog');
   });
@@ -3650,7 +3652,7 @@ describe('/api/reveal', () => {
     expect(body).toEqual({ success: true });
     expect(calls).toHaveLength(1);
     expect(calls[0]).toEqual({
-      file: 'explorer',
+      file: expect.stringMatching(/^[A-Z]:\\.*\\explorer\.exe$/i),
       args: ['/select,', docsFile],
     });
   });
