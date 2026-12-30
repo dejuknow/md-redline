@@ -6870,10 +6870,11 @@ export default function App() {
         ? {
             create: performCreate,
             rename: performRename,
+            failed: (message: string) => showToast(message, 'error'),
             ...(canTrash ? { trash: (path: string) => void requestTrash(path) } : {}),
           }
         : undefined,
-    [fileActionsOn, performCreate, performRename, canTrash, requestTrash],
+    [fileActionsOn, performCreate, performRename, canTrash, requestTrash, showToast],
   );
   const menuFileActions = useMemo<MenuFileActions | null>(
     () =>
@@ -8095,7 +8096,8 @@ export default function App() {
   // still reading; taking that over would hide their work behind a card with
   // no dismiss. Those tabs keep their content, and the reload's 403 shows the
   // page notice instead ("Lost access to this file's folder", with Allow).
-  const showAccessRequest = errorKind === 'access-denied' && !rawMarkdown;
+  // Whether it loaded is the question, not whether it has text: a file can be empty.
+  const showAccessRequest = errorKind === 'access-denied' && !activeTab?.lastSaved;
 
   // Every other load failure on a tab that never loaded takes the page too (a
   // red line over a blank sheet named no file and offered no way out). Gated on

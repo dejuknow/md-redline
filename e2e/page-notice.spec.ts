@@ -158,6 +158,36 @@ test.describe('Page notice', () => {
     await expect(title).toHaveText('Test Document');
   });
 
+  test('an empty file whose folder is lost stays open under the notice (#428)', async ({
+    page,
+  }) => {
+    writeFileSync(FIXTURE, '');
+    await resetTestAppState(page);
+    const loaded = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/api/file' && r.request().method() === 'GET' && r.ok(),
+    );
+    await page.goto(`/?file=${encodeURIComponent(FIXTURE)}`);
+    await loaded;
+    await page.route(
+      (url) => url.pathname === '/api/file',
+      (route) =>
+        route.request().method() !== 'GET'
+          ? route.fallback()
+          : route.fulfill({
+              status: 403,
+              contentType: 'application/json',
+              body: JSON.stringify({ error: 'Access denied: path outside allowed directories' }),
+            }),
+    );
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('Reload file');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-page-notices]')).toContainText(
+      'Lost access to this file’s folder',
+    );
+    await expect(page.getByTestId('access-request')).toHaveCount(0);
+  });
+
   test('a change on disk seen by the watcher clears a failed reload once the server reads again', async ({
     page,
   }) => {

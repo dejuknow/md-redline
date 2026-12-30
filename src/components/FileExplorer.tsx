@@ -208,6 +208,8 @@ export interface ExplorerContextMenuInfo {
 export interface ExplorerFileActions {
   create: (dir: string, name: string) => Promise<FileActionResult>;
   rename: (path: string, name: string) => Promise<FileActionResult>;
+  /** Tells the reader what went wrong when the name field is no longer there to. */
+  failed: (message: string) => void;
   /** Delete key on a focused row: App confirms and trashes. Absent where the host can't trash (Windows). */
   trash?: (path: string) => void;
 }
@@ -486,6 +488,8 @@ export function FileExplorer({
   }, [loading]);
 
   const [field, setField] = useState<NameField | null>(null);
+  const fieldRef = useRef(field);
+  fieldRef.current = field;
   const [dupFlashPath, setDupFlashPath] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   // The tree is one Tab stop: the row last focused or clicked, else the
@@ -2019,7 +2023,7 @@ export function FileExplorer({
               mode="create"
               initial={field.name}
               pad={rowPad(0, data.directories.length > 0)}
-              onCommit={(name) => commitField(fileActions.create(field.dir, name))}
+              onCommit={(name) => commitField(fileActions.create(field.dir, name), 'create', name)}
               onCancel={() => {
                 setField(null);
                 newFileButtonRef.current?.focus();
@@ -2160,17 +2164,25 @@ export function FileExplorer({
     pendingFocusRef.current = null;
   }
 
-  /** Runs an action; on success closes the field and re-lists the folder on screen. */
+  /**
+   * Runs an action; on success closes the field and re-lists the folder on
+   * screen. A failure shows in the field, or in a message when the field went
+   * meanwhile: its folder was closed, or the panel hidden (#454).
+   */
   async function commitField(
     request: Promise<FileActionResult>,
-    focusResult = false,
+    kind: NameField['kind'],
+    name: string,
   ): Promise<FileActionResult> {
     const openedWith = field;
     const result = await request;
+    if (!result.ok && (!mountedRef.current || fieldRef.current !== openedWith)) {
+      fileActions?.failed(`Couldn't ${kind} ${normalizeNewName(name) ?? name}. ${result.error}`);
+    }
     if (result.ok) {
       // Only the field this commit came from; a newer one stays open.
       setField((f) => (f === openedWith ? null : f));
-      if (focusResult) {
+      if (kind === 'rename') {
         pendingFocusRef.current = {
           path: result.path,
           afterGen: genOf(dataRef.current),
@@ -2322,7 +2334,7 @@ export function FileExplorer({
             mode="create"
             initial={field.name}
             pad={rowPad(depth, true)}
-            onCommit={(name) => commitField(fileActions.create(dir, name))}
+            onCommit={(name) => commitField(fileActions.create(dir, name), 'create', name)}
             onCancel={() => {
               setField(null);
               folderRow(dir)?.focus();
@@ -2395,7 +2407,7 @@ export function FileExplorer({
           initial={file.name}
           currentName={file.name}
           pad={rowPad(depth, gutter)}
-          onCommit={(name) => commitField(fileActions.rename(file.path, name), true)}
+          onCommit={(name) => commitField(fileActions.rename(file.path, name), 'rename', file.name)}
           onCancel={() => {
             setField(null);
             pendingFocusRef.current = {

@@ -1708,8 +1708,9 @@ the resize assertion in `e2e/error-states.spec.ts`.
 
 Two conditions gate it, and they are not the same one:
 
-- `showAccessRequest` (App) is `errorKind === 'access-denied' && !rawMarkdown`.
-  The `!rawMarkdown` term is load-bearing: `reloadFile` keeps the loaded content
+- `showAccessRequest` (App) is `errorKind === 'access-denied'` on a tab that
+  never loaded (`!activeTab?.lastSaved`, not empty text: a loaded file can be
+  empty). That second term is load-bearing: `reloadFile` keeps the loaded content
   on failure, so a directory that rotates out from under an open file 403s a tab
   the user is still reading. The card must not cover a document it cannot give
   back. Those tabs keep their content and the page notice reports the refusal with
@@ -6370,7 +6371,9 @@ another window keeps the field open with its text, to finish with Enter), empty
 cancels and an unchanged name makes no request. Switching the setting off drops
 an open field. An error (taken name, refused name, anything else) keeps the field
 open with the text and shows the message under it as `role="alert"`; the field is read-only while a request is
-out. A rename from the tab menu or palette goes through `requestRename`, which
+out. When the field has gone by the time the error arrives (its folder was
+closed, the panel hidden, another field opened), App shows it as an error message
+that names the file instead (`fileActions.failed`). A rename from the tab menu or palette goes through `requestRename`, which
 reveals the file's folder in the explorer (opening the panel) and sets
 `renameRequest { path, nonce }`; the explorer opens the field at once when the
 file's row is on screen, else when its reveal is served (and drops it when the
