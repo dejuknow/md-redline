@@ -627,7 +627,7 @@ export function registerReviewSessionRoutes(
   app.get('/api/review-sessions/:id', (c) => {
     const id = c.req.param('id');
     const session = reviewSessions.getSession(id);
-    if (!session) {
+    if (!session || reviewSessions.endedAWhileAgo(id)) {
       return c.json({ error: 'Session not found' }, 404);
     }
     return c.json(session);
@@ -1159,6 +1159,7 @@ export function registerReviewSessionRoutes(
           400,
         );
       }
+      await reviewSessions.persistBeforeAsking();
       // A deck being written holds the slot before it has an ask to show.
       if (reviewSessions.getPendingAsks(id).length > 0 || reviewSessions.hasAskReservation(id)) {
         return c.json(
@@ -1965,6 +1966,10 @@ export function registerReviewSessionRoutes(
       timeoutMs = parsedSec * 1000;
     }
 
+    // ?poll=<id> names the request until the client has its answer, so one
+    // whose connection dropped can be told apart from one asking for more (#506).
+    const poll = c.req.query('poll') || undefined;
+
     // Bracket the await with parked-waiter accounting so sendBatch can tell
     // whether a live poll is listening (deliver directly) or not (queue for
     // the next poll). release() is once-only so the finally can't
@@ -1973,10 +1978,10 @@ export function registerReviewSessionRoutes(
     const release = () => {
       if (!released) {
         released = true;
-        reviewSessions.endWaitPark(id);
+        reviewSessions.endWaitPark(id, poll);
       }
     };
-    reviewSessions.beginWaitPark(id);
+    reviewSessions.beginWaitPark(id, poll);
     try {
       // waitForSession's resolution handles queued-batch delivery internally
       // (it inspects s.queuedBatch and resolves the waiter with that batch
@@ -1986,7 +1991,7 @@ export function registerReviewSessionRoutes(
       // session is already resolved, the promise is already settled and
       // resolves immediately. If still open, this awaits until
       // batch/finish/abort/sweep.
-      const waiterPromise = reviewSessions.waitForSession(id);
+      const waiterPromise = reviewSessions.waitForSession(id, poll);
 
       // A poll whose client vanished must not count as parked — sendBatch
       // would deliver into the dead connection and the batch would be lost.
@@ -2054,6 +2059,9 @@ export function registerReviewSessionRoutes(
         409,
       );
     }
+    // No body is a plain end.
+    const body = (await c.req.json().catch(() => null)) as { leftUnsent?: unknown } | null;
+    const leftUnsent = body?.leftUnsent === true;
     // Inline-reply delivery and the close are one unit, so a hold on the
     // session defers both.
     const performDone = async (): Promise<string | null> => {
@@ -2079,7 +2087,7 @@ export function registerReviewSessionRoutes(
         console.warn(`[review-session] inline-reply delivery on agent-done failed for ${id}:`, err);
       }
       try {
-        reviewSessions.setSessionDone(id);
+        reviewSessions.setSessionDone(id, leftUnsent);
       } catch (err) {
         return err instanceof Error ? err.message : 'agent-done failed';
       }
@@ -2101,7 +2109,7 @@ export function registerReviewSessionRoutes(
 
   app.get('/api/review-sessions/:id/agent-wait', async (c) => {
     const id = c.req.param('id');
-    // If the session has aged out of TERMINAL_RETENTION_MS but was previously
+    // If the session has aged out of ENDED_REVIEW_RETENTION_MS but was previously
     // marked done, the agent's late mdr_wait poll should still see 'done'
     // rather than a noisy 404. We check this BEFORE the existence test so the
     // returned status reflects what actually happened, not the GC state.
@@ -2161,7 +2169,12 @@ export function registerReviewSessionRoutes(
       const edited = reviewSessions.getEditedFiles(id);
       const editedFiles = edited.length > 0 ? { editedFiles: edited } : {};
       if (reason === null || reason === 'done') {
-        return { status: 'done' as const, ...editedFiles };
+        const leftUnsent = reviewSessions.endedWithLeftUnsent(id);
+        return {
+          status: 'done' as const,
+          ...(leftUnsent ? { leftUnsent } : {}),
+          ...editedFiles,
+        };
       }
       return { status: 'aborted' as const, reason, ...editedFiles };
     };

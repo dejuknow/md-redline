@@ -41,6 +41,7 @@ import {
   type FileActionDeps,
 } from './routes/file-actions';
 import { trashFile } from './trash';
+import { createDocumentLock } from './document-lock';
 import { fileLockKey } from './file-lock-key';
 import {
   baselinesDirPath,
@@ -51,6 +52,7 @@ import {
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
 import { parseComments, removeComment, transformCommentMarkers } from '../src/lib/comment-parser';
 import { isMarkdownExtension } from '../src/lib/markdown-path';
+import type { MdComment } from '../src/types';
 import { resolveApiPort, resolveHomeDir, resolveStrictApiPort, resolveVitePort } from './env';
 import { createUpdateChecker, isUpdateCheckDisabled } from './update-check';
 import {
@@ -58,6 +60,7 @@ import {
   createSessionSaver,
   holdRequestsUntilOpen,
   loadPersistedState,
+  savedOpenSessionIds,
   sessionsFilePath,
   startPeriodicSave,
 } from './session-persistence';
@@ -343,6 +346,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
   // Every per-file lock and file-action mark is keyed through this. See
   // fileLockKey: on macOS and Windows two spellings of one name share a key.
   const lockKey = (p: string) => fileLockKey(p, platformName);
+  const documentLock = createDocumentLock(homeDir);
   const rawAllowedHosts =
     options.allowedHosts ?? (process.env.MD_REDLINE_ALLOWED_HOSTS ?? '').split(',');
   const extraAllowedHosts = rawAllowedHosts.map(normalizeHostname).filter(Boolean);
@@ -794,7 +798,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // cleanup serializes with concurrent user edits and the agent-comments
         // route. Without this, a Done-while-ask cleanup can clobber a user
         // edit landed via PUT /api/file under writeLocks.
-        const result = await withFileLock(real, async () => {
+        const result = await withWriteLock(real, async () => {
           // A writer outside the server (an agent) can change the file while
           // the rewrite is staged; then the cleanup is worked out again on
           // the new text rather than put over it.
@@ -892,6 +896,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return result;
   }
 
+  /** withFileLock for whatever changes the file: other mdr servers wait for it too. */
+  function withWriteLock<T>(resolved: string, fn: () => Promise<T>): Promise<T> {
+    return withFileLock(resolved, () => documentLock(lockKey(resolved), fn));
+  }
+
   /**
    * Clear expectsReply flags whose owning session is no longer open.
    *
@@ -911,11 +920,21 @@ export function createAppFull(options: CreateAppOptions = {}) {
    * restore closed because its file was outside the trusted folders then
    * (#273): the server could not write the file at the time, and the agent
    * already has its answer.
+   *
+   * A session this server never had may be open in another server on this
+   * machine, whose agent is still waiting (#333). `ownedElsewhere` holds the
+   * ids those servers saved as open, and their questions are left alone.
    */
-  function isStrandedAskMarker(filePath: string, sessionId: unknown, commentId: unknown): boolean {
+  function isStrandedAskMarker(
+    filePath: string,
+    sessionId: unknown,
+    commentId: unknown,
+    ownedElsewhere: ReadonlySet<string>,
+  ): boolean {
     const session =
       typeof sessionId === 'string' ? reviewSessions.getSession(sessionId) : undefined;
-    if (!session || session.status !== 'open') return true;
+    if (!session) return typeof sessionId !== 'string' || !ownedElsewhere.has(sessionId);
+    if (session.status !== 'open') return true;
     if (typeof commentId !== 'string') return false;
     // A newer question on the same thread is live: its flag is its own, even
     // when a restore closed an older ask there.
@@ -923,25 +942,24 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return reviewSessions.isQuestionClosed(session.id, commentId);
   }
 
-  function sweepStrandedAskMarkers(
+  async function sweepStrandedAskMarkers(
     resolved: string,
     content: string,
   ): Promise<{ content: string; mtime: number; rev: string; seq: number } | null> {
-    let foundStranded = false;
+    let asked: MdComment[];
     try {
-      const { comments } = parseComments(content);
-      for (const cm of comments) {
-        if (cm.expectsReply !== true) continue;
-        if (isStrandedAskMarker(resolved, cm.sessionId, cm.id)) {
-          foundStranded = true;
-          break;
-        }
-      }
+      asked = parseComments(content).comments.filter((cm) => cm.expectsReply === true);
     } catch {
-      return Promise.resolve(null); // unparseable content — leave it alone
+      return null; // unparseable content — leave it alone
     }
-    if (!foundStranded) return Promise.resolve(null);
-    return withFileLock(resolved, async () => {
+    const strandedBy = (elsewhere: ReadonlySet<string>) =>
+      asked.filter((cm) => isStrandedAskMarker(resolved, cm.sessionId, cm.id, elsewhere));
+    // The other servers' files are read only when something looks stranded.
+    if (strandedBy(new Set()).length === 0) return null;
+    const ownedElsewhere = await savedOpenSessionIds(homeDir, new Date());
+    const stranded = strandedBy(ownedElsewhere);
+    if (stranded.length === 0) return null;
+    return withWriteLock(resolved, async () => {
       // The content and mtime a read answers with must come from one version
       // of the file (one descriptor, as the plain GET does): the page saves
       // against that mtime, so a pair from two versions could let its next
@@ -967,7 +985,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const current = await readVersion();
       const updated = transformCommentMarkers(current.content, (cm) => {
         if (!cm?.expectsReply) return { type: 'keep' };
-        if (!isStrandedAskMarker(resolved, cm.sessionId, cm.id)) return { type: 'keep' };
+        // One that landed since the sessions were read may have an owner they
+        // don't show yet.
+        if (!stranded.some((s) => s.id === cm.id && s.sessionId === cm.sessionId)) {
+          return { type: 'keep' };
+        }
+        if (!isStrandedAskMarker(resolved, cm.sessionId, cm.id, ownedElsewhere)) {
+          return { type: 'keep' };
+        }
         const cleared = { ...cm };
         delete cleared.expectsReply;
         return { type: 'replace', comment: cleared };
@@ -1018,7 +1043,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     transform: (current: string) => string | null | Promise<string | null>,
   ) => {
     const real = await checkSessionFile(resolved);
-    return withFileLock(real, async () => {
+    return withWriteLock(real, async () => {
       for (let attempt = 1; ; attempt++) {
         const beforeMs = (await stat(real)).mtimeMs;
         const bytes = await readFile(real);
@@ -1074,7 +1099,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     readFileText: readSessionFile,
     writeFileText: async (p, content) => {
       const real = await checkSessionFile(p);
-      await withFileLock(real, () => atomicWriteFile(real, content));
+      await withWriteLock(real, () => atomicWriteFile(real, content));
     },
     notifyFileChanged,
   });
@@ -1086,7 +1111,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
   registerFileActionRoutes(app, {
     resolveAndValidate,
     rawPath: (p) => resolve(cwd, expandHomePath(p, homeDir)),
-    withFileLock,
+    withFileLock: withWriteLock,
     lockKey,
     isEditingEnabled: async () =>
       (await readPreferences(homeDir)).settings?.enableEditMode === true,
@@ -1308,8 +1333,6 @@ export function createAppFull(options: CreateAppOptions = {}) {
       }
       // Serialize writes to the same path to prevent concurrent write races
       const commentCount = (body.content.match(/@comment\{/g) ?? []).length;
-      const lockKeyOfSave = lockKey(resolved);
-      const prevLock = writeLocks.get(lockKeyOfSave) ?? Promise.resolve();
       let conflictResponse: Response | null = null;
       let writtenMtime = 0;
       let writtenSeq = 0;
@@ -1317,141 +1340,127 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // that was gone, undefined when nothing was read or nothing changed.
       let replaced: string | null | undefined;
       const writtenRev = revOf(body.content);
-      const currentWrite = prevLock
-        // Settle, don't succeed. See withFileLock. A save that queued behind
-        // a failing one used to inherit its rejection and answer 500 without
-        // ever attempting the write, and because each failure became the next
-        // request's prevLock, one bounced save could take the whole queue
-        // behind it down with it.
-        .catch(() => {})
-        .then(async () => {
-          // Conflict detection: if the client sent an expectedMtime, verify the
-          // file hasn't been modified externally since the client last loaded it.
-          // The older check, by mtime, for a client that sends no version.
-          if (body.expectedMtime != null && body.expectedRev == null && !body.expectedAbsent) {
-            try {
-              const currentStat = await stat(resolved);
-              if (Math.abs(currentStat.mtimeMs - body.expectedMtime) > 1) {
-                const currentBytes = await readFile(resolved);
-                conflictResponse = c.json(
-                  {
-                    error: 'File was modified externally. Reload to see the latest version.',
-                    code: 'CONFLICT',
-                    currentContent: currentBytes.toString('utf-8'),
-                    mtime: currentStat.mtimeMs,
-                    rev: revOf(currentBytes),
-                    seq: versionClock.next(),
-                    boot: versionClock.boot,
-                  },
-                  409,
-                );
-                return;
-              }
-            } catch {
-              // File may have been deleted — proceed with write to recreate it
-            }
-          }
-
-          // The version check, when the client sent one: the file must still
-          // hold the text the client's was built on. Made after the new text
-          // is staged and again before any rename retry, so the gap a writer
-          // outside the server could land in is only the check and the
-          // rename. A file already holding this exact text passes too (a
-          // retry after a rename that landed, or the same edit made twice).
-          // `expectedAbsent` is the version check for recreating a deleted
-          // file: it must still be missing, not created by someone else.
-          const expectedRev = typeof body.expectedRev === 'string' ? body.expectedRev : null;
-          const expectAbsent = expectedRev == null && body.expectedAbsent === true;
-          const beforeRename =
-            expectedRev == null && !expectAbsent
-              ? undefined
-              : async () => {
-                  let bytes: Buffer;
-                  let mtime: number;
-                  try {
-                    const fd = await open(resolved, 'r');
-                    try {
-                      mtime = (await fd.stat()).mtimeMs;
-                      bytes = await fd.readFile();
-                    } finally {
-                      await fd.close();
-                    }
-                  } catch (err) {
-                    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-                      if (expectAbsent) {
-                        replaced = null;
-                        return;
-                      }
-                      throw new VersionConflict(null);
-                    }
-                    throw err;
-                  }
-                  const rev = revOf(bytes);
-                  // Already this text, so this save changes nothing. On a retry
-                  // someone else wrote it while the rename bounced (one that
-                  // landed never gets back here), so it is no edit of the reader's.
-                  if (rev === writtenRev) {
-                    replaced = undefined;
-                    return;
-                  }
-                  if (!expectAbsent && rev === expectedRev) {
-                    replaced = bytes.toString('utf-8');
-                    return;
-                  }
-                  throw new VersionConflict({ content: bytes.toString('utf-8'), rev, mtime });
-                };
+      await withWriteLock(resolved, async () => {
+        // Conflict detection: if the client sent an expectedMtime, verify the
+        // file hasn't been modified externally since the client last loaded it.
+        // The older check, by mtime, for a client that sends no version.
+        if (body.expectedMtime != null && body.expectedRev == null && !body.expectedAbsent) {
           try {
-            await atomicWriteFile(resolved, body.content, { beforeRename });
-          } catch (err) {
-            if (!(err instanceof VersionConflict)) throw err;
-            // The refusal hands the tab the file's text, or that it is gone:
-            // see noteServed.
-            fileWatchers.get(resolved)?.noteServed(err.current?.content);
-            const seq = versionClock.next();
-            conflictResponse = c.json(
-              err.current
-                ? {
-                    error: err.message,
-                    code: 'CONFLICT',
-                    currentContent: err.current.content,
-                    mtime: err.current.mtime,
-                    rev: err.current.rev,
-                    seq,
-                    boot: versionClock.boot,
+            const currentStat = await stat(resolved);
+            if (Math.abs(currentStat.mtimeMs - body.expectedMtime) > 1) {
+              const currentBytes = await readFile(resolved);
+              conflictResponse = c.json(
+                {
+                  error: 'File was modified externally. Reload to see the latest version.',
+                  code: 'CONFLICT',
+                  currentContent: currentBytes.toString('utf-8'),
+                  mtime: currentStat.mtimeMs,
+                  rev: revOf(currentBytes),
+                  seq: versionClock.next(),
+                  boot: versionClock.boot,
+                },
+                409,
+              );
+              return;
+            }
+          } catch {
+            // File may have been deleted — proceed with write to recreate it
+          }
+        }
+
+        // The version check, when the client sent one: the file must still
+        // hold the text the client's was built on. Made after the new text
+        // is staged and again before any rename retry, so the gap a writer
+        // outside the server could land in is only the check and the
+        // rename. A file already holding this exact text passes too (a
+        // retry after a rename that landed, or the same edit made twice).
+        // `expectedAbsent` is the version check for recreating a deleted
+        // file: it must still be missing, not created by someone else.
+        const expectedRev = typeof body.expectedRev === 'string' ? body.expectedRev : null;
+        const expectAbsent = expectedRev == null && body.expectedAbsent === true;
+        const beforeRename =
+          expectedRev == null && !expectAbsent
+            ? undefined
+            : async () => {
+                let bytes: Buffer;
+                let mtime: number;
+                try {
+                  const fd = await open(resolved, 'r');
+                  try {
+                    mtime = (await fd.stat()).mtimeMs;
+                    bytes = await fd.readFile();
+                  } finally {
+                    await fd.close();
                   }
-                : {
-                    error: 'File was deleted or moved on disk.',
-                    code: 'CONFLICT',
-                    gone: true,
-                    seq,
-                    boot: versionClock.boot,
-                  },
-              409,
-            );
-            return;
-          }
-          // Read and stamped inside the lock, before anything else can write
-          // the file, so the version this answer names is this save's own.
-          writtenMtime = (await stat(resolved)).mtimeMs;
-          writtenSeq = versionClock.next();
-          // A tab now holds this text, which the watcher never sent.
-          fileWatchers.get(resolved)?.noteServed(body.content);
-          // Only the page saves here, so what changed is the reader's doing,
-          // and the agents reviewing this file have to be told to read it again.
-          if (replaced !== undefined) {
-            reviewSessions.recordReaderEdit(resolved, replaced, body.content);
-          }
-          console.log(
-            `[SAVE OK] ${resolved} — ${commentCount} comment(s), ${body.content.length} bytes`,
+                } catch (err) {
+                  if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                    if (expectAbsent) {
+                      replaced = null;
+                      return;
+                    }
+                    throw new VersionConflict(null);
+                  }
+                  throw err;
+                }
+                const rev = revOf(bytes);
+                // Already this text, so this save changes nothing. On a retry
+                // someone else wrote it while the rename bounced (one that
+                // landed never gets back here), so it is no edit of the reader's.
+                if (rev === writtenRev) {
+                  replaced = undefined;
+                  return;
+                }
+                if (!expectAbsent && rev === expectedRev) {
+                  replaced = bytes.toString('utf-8');
+                  return;
+                }
+                throw new VersionConflict({ content: bytes.toString('utf-8'), rev, mtime });
+              };
+        try {
+          await atomicWriteFile(resolved, body.content, { beforeRename });
+        } catch (err) {
+          if (!(err instanceof VersionConflict)) throw err;
+          // The refusal hands the tab the file's text, or that it is gone:
+          // see noteServed.
+          fileWatchers.get(resolved)?.noteServed(err.current?.content);
+          const seq = versionClock.next();
+          conflictResponse = c.json(
+            err.current
+              ? {
+                  error: err.message,
+                  code: 'CONFLICT',
+                  currentContent: err.current.content,
+                  mtime: err.current.mtime,
+                  rev: err.current.rev,
+                  seq,
+                  boot: versionClock.boot,
+                }
+              : {
+                  error: 'File was deleted or moved on disk.',
+                  code: 'CONFLICT',
+                  gone: true,
+                  seq,
+                  boot: versionClock.boot,
+                },
+            409,
           );
-        })
-        .finally(() => {
-          if (writeLocks.get(lockKeyOfSave) === currentWrite) {
-            writeLocks.delete(lockKeyOfSave);
-          }
-        });
-      writeLocks.set(lockKeyOfSave, currentWrite);
-      await currentWrite;
+          return;
+        }
+        // Read and stamped inside the lock, before anything else can write
+        // the file, so the version this answer names is this save's own.
+        writtenMtime = (await stat(resolved)).mtimeMs;
+        writtenSeq = versionClock.next();
+        // A tab now holds this text, which the watcher never sent.
+        fileWatchers.get(resolved)?.noteServed(body.content);
+        // Only the page saves here, so what changed is the reader's doing,
+        // and the agents reviewing this file have to be told to read it again.
+        if (replaced !== undefined) {
+          reviewSessions.recordReaderEdit(resolved, replaced, body.content);
+        }
+        console.log(
+          `[SAVE OK] ${resolved} — ${commentCount} comment(s), ${body.content.length} bytes`,
+        );
+      });
       if (conflictResponse) return conflictResponse;
       // If this save answered every question of a pending agent ask (the
       // user replied via the sidebar, which stores replies inside the
@@ -2759,13 +2768,13 @@ if (isMainModule) {
           // the shift and treating the sessions as freshly seen again.
           saver.schedule();
         }
-        // onChange only fires on a state mutation, so an idle live review's
+        // onChange only fires on a state mutation, so an idle review's
         // savedAt would otherwise go stale forever; this refreshes it on a
         // fixed cadence regardless of whether anything else changed (see
         // startPeriodicSave's own doc comment).
         periodicSave = startPeriodicSave({
           saver,
-          hasOpenSessions: () => reviewSessions.listOpenSessions().length > 0,
+          hasSessions: () => reviewSessions.hasSessions(),
         });
       }
 

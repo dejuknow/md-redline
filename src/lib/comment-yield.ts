@@ -52,7 +52,13 @@ export interface CarriedCommentWork {
 }
 
 /** Set by the parser on every read, never written to the file. */
-const COMPUTED: ReadonlySet<string> = new Set(['cleanOffset', 'anchorStale', 'recoveredAnchor']);
+const COMPUTED: ReadonlySet<string> = new Set([
+  'cleanOffset',
+  'wordsAt',
+  'anchorStale',
+  'anchorElsewhere',
+  'recoveredAnchor',
+]);
 /** Where a comment sits: its move is made again apart (`placeAt`). */
 const PLACE: ReadonlySet<string> = new Set(['anchor', 'contextBefore', 'contextAfter']);
 /** Not merged field by field. */
@@ -207,8 +213,9 @@ export function carryCommentWork(
   const offsetNow = (c: MdComment) => carriedOffset(page, newPage, c);
   const unmoved = (before: MdComment, theirs: MdComment) => {
     if (!same(place(theirs), place(before))) return false;
-    // One whose words are gone has a guess for an offset.
-    const at = before.anchorStale ? null : offsetNow(before);
+    // One whose words are gone has a guess for an offset, unless they are still
+    // there in another copy.
+    const at = before.anchorStale && !before.anchorElsewhere ? null : offsetNow(before);
     return at === null || at === theirs.cleanOffset;
   };
 

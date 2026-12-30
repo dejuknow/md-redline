@@ -12,12 +12,13 @@ import {
   mkdir as mkdirAsync,
   readFile,
   readdir,
+  stat,
   unlink as unlinkAsync,
 } from 'fs/promises';
 import { chmodSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { randomBytes } from 'crypto';
-import { atomicWriteFile, retryTransientSync } from './fs-retry';
+import { atomicWriteFile, retryTransient, retryTransientSync } from './fs-retry';
 import type { AskResult, PersistedStoreState } from './review-sessions';
 
 const PERSISTENCE_VERSION = 1;
@@ -205,6 +206,7 @@ function isPersistedSession(value: unknown): boolean {
     isNullableString(value.terminalAt) &&
     isReviewResult(value.terminalResult) &&
     isQueuedBatch(value.queuedBatch) &&
+    (value.lastBatch === undefined || isLastBatch(value.lastBatch)) &&
     (value.lastDeck === undefined || isLastDeck(value.lastDeck)) &&
     (value.lastGiven === undefined || isLastGiven(value.lastGiven)) &&
     (value.agentPosted === undefined || isAgentPosted(value.agentPosted))
@@ -222,6 +224,15 @@ function isLastGiven(value: unknown): boolean {
     GIVEN_KINDS.has(value.what) &&
     typeof value.count === 'number' &&
     typeof value.at === 'string'
+  );
+}
+
+function isLastBatch(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isStringArray(value.polls) &&
+    isRecord(value.result) &&
+    isReviewResult(value.result)
   );
 }
 
@@ -416,6 +427,46 @@ export async function loadPersistedState(
   };
 }
 
+/**
+ * The ids of the sessions any server's saved file lists as open, for telling a
+ * session another server on this machine owns from one that is gone (#333).
+ * Every server with an open review saves its file at least once a minute
+ * (startPeriodicSave) and before it writes a question, so a file older than
+ * the restore window belongs to a server that stopped, and its sessions can't
+ * come back. A file that can't be read vouches for nothing. Questions a listed
+ * session closed itself (closedQuestions) are not told apart: one asked again
+ * is saved as closed until the ask is registered.
+ */
+export async function savedOpenSessionIds(homeDir: string, now: Date): Promise<Set<string>> {
+  const dir = join(homeDir, '.md-redline');
+  const names = await readdir(dir).catch(() => [] as string[]);
+  const ids = new Set<string>();
+  await Promise.all(
+    names
+      .filter((name) => /^sessions-\d+\.json$/.test(name))
+      .map(async (name) => {
+        try {
+          // Most of these are left over from servers long gone: their age says
+          // so without reading them.
+          const info = await retryTransient(() => stat(join(dir, name)));
+          if (!info.isFile() || now.getTime() - info.mtimeMs > RESTORE_WINDOW_MS) return;
+          const saved: unknown = JSON.parse(
+            await retryTransient(() => readFile(join(dir, name), 'utf8')),
+          );
+          if (!isPersistedFileShape(saved) || saved.version !== PERSISTENCE_VERSION) return;
+          const age = now.getTime() - saved.savedAt;
+          if (age > RESTORE_WINDOW_MS || age < -FUTURE_SLOP_MS) return;
+          for (const session of saved.sessions) {
+            if (session.status === 'open') ids.add(session.id);
+          }
+        } catch {
+          // Gone, unreadable or half a file.
+        }
+      }),
+  );
+  return ids;
+}
+
 function toPersistedFile(state: PersistedStoreState, savedAt: number): PersistedFile {
   return { version: PERSISTENCE_VERSION, savedAt, ...state };
 }
@@ -581,18 +632,18 @@ export function createSessionSaver(opts: {
  * saved (see PersistedSession.lastHeartbeatAt), a periodic resave carries a
  * current one onto disk on a fixed cadence, independent of whether anything
  * else changed. `.unref()`'d like the debounce timer: this must never be the
- * reason the process stays alive. Cheap by design: `hasOpenSessions` is
- * meant to be a fast check (e.g. `listOpenSessions().length > 0`), skipped
- * entirely (no `schedule()` call, so no write) whenever nothing is open.
+ * reason the process stays alive. An ended review counts too: it can hold
+ * the reader's last comments for an agent that has yet to come back (#527).
+ * Skipped entirely (no `schedule()` call, so no write) while there is none.
  */
 export function startPeriodicSave(opts: {
   saver: Pick<SessionSaver, 'schedule'>;
-  hasOpenSessions: () => boolean;
+  hasSessions: () => boolean;
   intervalMs?: number;
 }): { stop: () => void } {
-  const { saver, hasOpenSessions, intervalMs = 60_000 } = opts;
+  const { saver, hasSessions, intervalMs = 60_000 } = opts;
   const timer = setInterval(() => {
-    if (hasOpenSessions()) saver.schedule();
+    if (hasSessions()) saver.schedule();
   }, intervalMs);
   if (typeof timer === 'object' && 'unref' in timer) {
     (timer as unknown as { unref: () => void }).unref();

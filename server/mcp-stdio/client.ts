@@ -43,6 +43,14 @@ export function resolveClientId(env: NodeJS.ProcessEnv = process.env): string {
 const PROCESS_CLIENT_ID = resolveClientId();
 
 /**
+ * The waits that never got their answer, by session: the id each went out
+ * with. The next wait on the session goes out with the same one, so the server
+ * knows a batch it answered it with was lost on the way (#506). Kept for the
+ * process, as each tool call makes its own client.
+ */
+const unansweredPolls = new Map<string, string>();
+
+/**
  * Connection-level failures a server produces when it stops mid-request. A
  * client-side timeout (UND_ERR_HEADERS_TIMEOUT, say, while a long wait is still
  * legitimately parked) is deliberately NOT here: the server is still up, and
@@ -286,17 +294,24 @@ export function createMdrClient(
       },
 
       async waitForSession(sessionId: string, timeoutSeconds?: number) {
-        const path =
-          timeoutSeconds !== undefined
-            ? `/api/review-sessions/${sessionId}/wait?timeout=${timeoutSeconds}`
-            : `/api/review-sessions/${sessionId}/wait`;
-        const res = await request(path, {
-          method: 'GET',
-        });
-        if (!res.ok) {
-          throw new Error(`wait failed (HTTP ${res.status})`);
+        const poll = unansweredPolls.get(sessionId) ?? randomUUID();
+        const query = new URLSearchParams({ poll });
+        if (timeoutSeconds !== undefined) query.set('timeout', String(timeoutSeconds));
+        // Not left there while this one waits: a second call on the session
+        // meanwhile is one of its own.
+        unansweredPolls.delete(sessionId);
+        try {
+          const res = await request(`/api/review-sessions/${sessionId}/wait?${query}`, {
+            method: 'GET',
+          });
+          if (!res.ok) {
+            throw new Error(`wait failed (HTTP ${res.status})`);
+          }
+          return (await res.json()) as WaitResult;
+        } catch (err) {
+          unansweredPolls.set(sessionId, poll);
+          throw err;
         }
-        return (await res.json()) as WaitResult;
       },
 
       async abortSession(sessionId: string) {

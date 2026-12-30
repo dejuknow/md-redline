@@ -112,6 +112,7 @@ failure.
 - `src/lib/reader-edits.ts`: `textWithoutMarkers`, `textKeyOf` (that text named by hash) and `mergeReaderEdit`, what is remembered of the reader's own edits until an agent is told, by the server for a review and by the page for Hand off. Both name a text the same way, so the page can tell which edits a review passed on
 - `src/lib/handed-off.ts`: what the agent has been given from each file and what the reader changed since (`HandedOffRecord`), and what that leaves Hand off to offer (`handoffState`); `src/hooks/useHandedOff.ts` keeps it in localStorage (see "What it counts" under Handoff button)
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`), `claimBootTime` (a boot that sorts after the last server's, #400) and `VersionConflict`
+- `server/document-lock.ts`: `createDocumentLock`, one change to a document at a time across every mdr server of this user (#332)
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/routes/file-actions.ts`: New file, Duplicate, Rename and Move to Trash (`/api/files/create|duplicate|rename|trash`): name rules, the no-overwrite rename, and moving comment drafts and baselines with the file
 - `server/trash.ts`: `trashFile`, the Move to Trash implementation per platform (macOS `/usr/bin/trash`, else a fixed `osascript` script; Linux `gio trash`; Windows refused), injectable like `/api/reveal`, plus the e2e folder stand-in
@@ -334,7 +335,7 @@ insertion knows about and detection does not, is what silently loses comments.
 - `POST /api/files/trash` — `{ path }`. Moves the file to the system Trash (`server/trash.ts`), never deleting it for good. Answers `{ ok: true, warnings? }`
   - All four are POST with a JSON body, so the Host, Sec-Fetch-Site, CORS and content-type guards cover them with no exception. Every one is refused with 403 unless the `enableEditMode` preference is on (`Editing is off. Turn on "Editing (beta)" in md-redline settings.`), and 403 outside the trusted folders (`resolveAndValidate`; a missing folder is 404). Only Markdown files: 400 `NOT_MARKDOWN`. A name that is empty, `.`, `..`, over 255 bytes, holds a separator, a control character or any of `< > : " | ? *` (refused on every platform, since on NTFS `spec.md:x` would write into an existing file), or that the filesystem refuses (Windows device names), is 400 `BAD_NAME`. Rename, duplicate and trash `lstat` the path as given and refuse a link: 400 `SYMLINK` (`<name> is a link. Rename or delete it in your file manager.`). Anything else that is not a regular file, such as a folder named `notes.md`, is the same 400 `SYMLINK` code with `<name> is not a file.`
   - Codes: 403 `EDITING_OFF` (the setting is off), 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (the file was replaced while it moved, or, for rename, duplicate and trash, the path no longer resolves to the file validated before the lock), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is any of `'drafts'`, `'baseline'` and `'favorites'` when the file moved but the comment drafts, the agent baseline or its favorite did not follow it or go with it (rename moves a favorite to the new path in place, trash removes it from Favorites); the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
-  - Duplicate and trash run under the source's file lock; rename holds the locks of both the source and the destination (taken in sorted lock-key order, so two renames in opposite directions never wait on each other), so a save to the new name waits until the rename has committed or rolled back. Every per-file lock (`withFileLock` and the `PUT /api/file` queue) and the `FileActionTracker`'s busy marks and generations are keyed by `fileLockKey` (`server/file-lock-key.ts`): on `darwin` and `win32` the full path is NFC-normalized and lowercased, since the default volumes there treat `B.md`, `b.md` and a decomposed spelling as one file and a request for a name that does not exist yet keeps the spelling it was given; elsewhere the key is the exact path. Folding only ever joins keys, so at worst two files on a case-sensitive volume wait for each other. Paths that share a key take one lock (a case-only rename locks once). The `IN_REVIEW` check compares by the same key. Under the lock each route resolves the requested path and its folder again (`resolveAndValidate`) and refuses when the real path changed (409 `CHANGED`) or now lies outside the trusted folders (403).
+  - Duplicate and trash run under the source's file lock; rename holds the locks of both the source and the destination (taken in sorted lock-key order, so two renames in opposite directions never wait on each other), so a save to the new name waits until the rename has committed or rolled back. Every per-file lock (`withFileLock`, and `withWriteLock`, which these actions and every save take) and the `FileActionTracker`'s busy marks and generations are keyed by `fileLockKey` (`server/file-lock-key.ts`): on `darwin` and `win32` the full path is NFC-normalized and lowercased, since the default volumes there treat `B.md`, `b.md` and a decomposed spelling as one file and a request for a name that does not exist yet keeps the spelling it was given; elsewhere the key is the exact path. Folding only ever joins keys, so at worst two files on a case-sensitive volume wait for each other. Paths that share a key take one lock (a case-only rename locks once). The `IN_REVIEW` check compares by the same key. Under the lock each route resolves the requested path and its folder again (`resolveAndValidate`) and refuses when the real path changed (409 `CHANGED`) or now lies outside the trusted folders (403).
   - Rename and trash mark their paths (rename: both names) busy in a `FileActionTracker` for the action's length, and the tracker also stamps the path with a generation each time an action starts on it. `resolveReviewPaths` notes the tracker's clock before resolving each path, and the session write rechecks, with no await before it, that no path is busy and none had an action start since it was checked, so a review cannot be admitted onto a file mid-action, or onto one an action started and finished on while a later path was being validated (400 `<path> is being renamed or moved to the Trash.`).
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out). A missing folder is a 404 that logs nothing, since the explorer asks again every few seconds (#440)
@@ -398,17 +399,17 @@ chooses, not about every byte that can reach disk during a request.
 
 - `POST /api/review-sessions` — create a session (`{ filePaths, enableResolve?, origin?: 'user' | 'agent', clientId? }`). `enableResolve` defaults to the READER's saved setting, falling back to `DEFAULT_ENABLE_RESOLVE` in `src/lib/settings.ts` (currently resolve mode) when none is saved; an explicit boolean from the caller still wins. The two used to be independent, which let the sidebar show Open/Resolved while the agent had been handed remove-mode instructions telling it to delete every marker it addressed, destroying any comment that was a question. `origin` defaults to `'user'`; the `mdr_comment` MCP tool passes `'agent'` to enable agent-specific banner states and GC behavior. `clientId` is an opaque caller identity that scopes dedupe: two different agents on the same files get distinct sessions, while the same agent batching successive calls reuses its own. Reuse needs an exact match on the requested file set, compared against both the session's current files and the files it started with, so a session widened by `mdr_add_files` is found again when its original files are asked for (#117). A larger session is never joined for a smaller request, since one Done would then end both reviews. The MCP client sends a process-scoped UUID, or `MD_REDLINE_CLIENT_ID` when set (`resolveClientId` in `server/mcp-stdio/client.ts`), for clients that start a fresh `mdr mcp` per tool call and would otherwise never match their own session. It must be at most 256 characters, checked when `mdr mcp` starts.
 - `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in; the page no longer reads it), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session. Whose turn the review is on comes from `agentWaiting`, `lastGiven` and `agentPosted` (see Review banner).
-- `GET /api/review-sessions/:id` — get session details
+- `GET /api/review-sessions/:id` — get session details; 404 from 5 minutes after the review ended, so a page reloaded on its link does not open its files again
 - `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) says how the comments the batch carries stand: the keys `standingKeys` (`src/lib/answered-comments.ts`) gives them, each comment's together with its wording first, which is how the server knows whose a reply is. Each starts with a tag for its file (a hash of the path), since a copy of a file holds the same comment ids. Each comment has one for its wording (its id plus a hash of its text), and one for the reviewer's last word on it when there is one: the last reply (`replyKey`: its id plus a hash of its text, so an edited one counts as new), or that a comment the agent had answered is to be looked at again (`againKey`, after an edit or Reopen). They are recorded in the session's `sentReplyIds` next to `sentCommentIds`, each once and newest last (one sent again moves to the end, so a comment put back to its old wording is known by the one that went out last), and never join `commentIds`, which the agent's prompt is built from verbatim; the prompt says which comments no earlier answer settles (`toRevisit`): the ones marked to be looked at again, and every one that changed since the agent was sent it from that file, since it can still answer the old wording after the new one went out. One that stands as it last went out (a window that had not heard of the send sent it again) is not named, so the agent leaves what it already answered. Only the server knows them all (another window may have sent some), so it works them out as a batch or a finish arrives, and rebuilds the page's `prompt` when there are any. The replies that answered an `mdr_ask` and the answers a critique's Send delivered are recorded there too. The banner uses `sentReplyIds` to stop offering what already went out.
 - `POST /api/review-sessions/:id/finish` — send final batch and close session (`{ prompt?, commentIds?, replyIds?, commentCounts?, leftUnsent? }`). `leftUnsent: true` says the reader ended the review with comments of theirs not sent (or with a file not loaded, so the page cannot tell); it goes out on the `/wait` result, and `mdr_request_review` tells the agent not to take the end as approval. A batch still queued is delivered with the finishing result, not dropped: the terminal prompt is rebuilt for the queued ids plus `commentIds`, with `commentCounts` taking precedence over the counts recorded at queue time, and replaces any `prompt` sent. With nothing queued the `prompt` passes through unchanged. `replyIds` is validated and recorded exactly as on `/batch`. Pending asks do not block finish: inline replies found in the markers are delivered to the agent first, and remaining unanswered asks close as `done_without_reply` with their markers preserved (flags cleared).
 - `POST /api/review-sessions/:id/files` — add files to an open session (`{ filePaths }`, #117). Paths go through the same checks as creating a session (`resolveReviewPaths`: canonical, allowed roots, markdown files (`.md`, `.markdown`) only), at most 64 per call and 256 per session (the total is checked in `ReviewSessionStore.addFiles` on the live list, so concurrent adds can't overshoot). Records each added file's time in `fileAddedAt`. Returns `{ sessionId, filePaths, added }`; 404 for an unknown session, 409 for one that has ended. A tab showing the session opens each newly added file in the background and toasts "{author} added b.md to this review" (`useOpenAddedReviewFiles`). A file counts as added when it appears after the tab first saw the session, or, for the review the page's `?review=` link opened, when its `fileAddedAt` is after the page loaded (covers a file added before the first poll; other reviews skip this, so a long-lived tab that only now shows a review doesn't open its older additions). Each opens at most once per page, so a file the reader closed is never reopened.
 - `POST /api/review-sessions/:id/abort` — cancel session
 - The three ways to end a review (`/finish`, `/abort`, `/agent-done`) answer `{ ok: true, session }`, the session as it closed. It has left `GET /api/review-sessions` by then, so this is how the page learns what the end itself delivered (inline answers, `toldEdits`). An end the server puts off while an ask is being written answers `{ ok: true }` alone, so what it goes on to deliver stays on offer in Hand off. A cancel takes the ids of a batch still queued back out of `sentCommentIds` and `sentReplyIds`, since it never went out; so does a restart that drops one because its files are no longer allowed.
 - `POST /api/review-sessions/:id/heartbeat` — keep session alive (each browser tab sends every 10s for sessions covering a file it has open)
-- **The reader's own edits.** The agent knows the text it wrote, so nothing else tells it that the reader changed a file by hand. A versioned save (`expectedRev` or `expectedAbsent` on `PUT /api/file`, which only the page sends) is compared with the text it replaced, comment markers, line endings and a final newline aside (`textKeyOf` in `src/lib/reader-edits.ts`); a difference is recorded on every open session covering the file (`recordReaderEdit`), and saved with the session. An edit undone again is dropped, unless something else wrote the file in between; a deleted file the reader put back counts as edited. The paths go out as `editedFiles`, absent when there are none, on `/wait` (batch, done, aborted), `/agent-wait` (done, aborted) and `/asks/:askId/wait` (reply, decided, no_reply). Telling the agent once is enough: a delivered batch, an answered ask and a sent critique clear the record as they settle, so a later result names only later edits, and changing the text back after that counts as one. An ask that ends unanswered names them but keeps the record, so the review's end does too. What the agent was told is on the session as `toldEdits` (`{ [filePath]: { text, at } }`: the text the reader had left, by `textKeyOf`, and a time that is later for every telling; not saved across a restart), which is how the page knows to stop offering those edits on Hand off. Nothing is listed when nobody heard: an ask the agent stopped waiting on, or the end of a review it opened without ever calling `mdr_wait`. An agent that waited before and is gone by the end cannot be told apart from one still working, so its edits count as told, as comments sent to it do. A late `/agent-wait` for a session already dropped from memory (5 minutes after it ended) no longer has them; `mdr_wait` tells the agent to read the file in any case. The MCP tools turn it into "The user also edited the text of ... directly during this review" (`editedNote` in `server/mcp-stdio/handler.ts`). Edits made in another editor, or before the review opened, are not known to be the reader's and are not reported.
-- `GET /api/review-sessions/:id/wait` — long-poll for the user-batch flow; agent blocks here until a batch or finish arrives. 409 on agent-origin sessions (use `/agent-wait`). Optional `?timeout=<seconds>` returns `{ status: 'pending' }` for re-polling clients.
-- `GET /api/review-sessions/:id/agent-wait` — long-poll for agent-origin sessions; resolves when the user clicks End review (`{ status: 'done' }`) or the session ends another way (`{ status: 'aborted', reason }`). Same `?timeout` contract as `/wait`. Backs the `mdr_wait` tool.
-- `POST /api/review-sessions/:id/agent-done` — the End review click. Delivers any inline replies sitting in the markers to a pending ask (partial delivery allowed), clears `expectsReply` on unanswered markers, then resolves the agent's `/agent-wait`. 409 on user-origin sessions.
+- **The reader's own edits.** The agent knows the text it wrote, so nothing else tells it that the reader changed a file by hand. A versioned save (`expectedRev` or `expectedAbsent` on `PUT /api/file`, which only the page sends) is compared with the text it replaced, comment markers, line endings and a final newline aside (`textKeyOf` in `src/lib/reader-edits.ts`); a difference is recorded on every open session covering the file (`recordReaderEdit`), and saved with the session. An edit undone again is dropped, unless something else wrote the file in between; a deleted file the reader put back counts as edited. The paths go out as `editedFiles`, absent when there are none, on `/wait` (batch, done, aborted), `/agent-wait` (done, aborted) and `/asks/:askId/wait` (reply, decided, no_reply). Telling the agent once is enough: a delivered batch, an answered ask and a sent critique clear the record as they settle, so a later result names only later edits, and changing the text back after that counts as one. An ask that ends unanswered names them but keeps the record, so the review's end does too. What the agent was told is on the session as `toldEdits` (`{ [filePath]: { text, at } }`: the text the reader had left, by `textKeyOf`, and a time that is later for every telling; not saved across a restart), which is how the page knows to stop offering those edits on Hand off. Nothing is listed when nobody heard: an ask the agent stopped waiting on, or the end of a review it opened without ever calling `mdr_wait`. An agent that waited before and is gone by the end cannot be told apart from one still working, so its edits count as told, as comments sent to it do. A late `/agent-wait` for a session already dropped from memory (a day after it ended) no longer has them, nor `leftUnsent`; `mdr_wait` tells the agent to read the file in any case. The MCP tools turn it into "The user also edited the text of ... directly during this review" (`editedNote` in `server/mcp-stdio/handler.ts`). Edits made in another editor, or before the review opened, are not known to be the reader's and are not reported.
+- `GET /api/review-sessions/:id/wait` — long-poll for the user-batch flow; agent blocks here until a batch or finish arrives. 409 on agent-origin sessions (use `/agent-wait`). Optional `?timeout=<seconds>` returns `{ status: 'pending' }` for re-polling clients. Optional `?poll=<id>` names the request (#506). A batch counts as sent the moment a waiting request is answered with it, and nothing says the answer arrived, so the session keeps the last batch with the ids of the requests it answered (`lastBatch`), and one of those ids asking again gets the same batch again: ahead of anything queued since (that waits for the next request), also when the reader has ended the review meanwhile (the next request hears of the end), but not after a cancel. The MCP client gives each wait an id and uses it again only when the wait failed, on its own retry or in the agent's next call (`unansweredPolls` in `server/mcp-stdio/client.ts`), so coming back for more is never taken for a lost answer. A client that sends no id gets each batch once, and so does an agent whose own process ended: a new one cannot be told apart from another agent. An ended review waits for its agent for a day (`ENDED_REVIEW_RETENTION_MS`, #527): the end can carry the reader's last comments, and an agent at work on an earlier batch only comes back for them when it is through.
+- `GET /api/review-sessions/:id/agent-wait` — long-poll for agent-origin sessions; resolves when the user clicks End review (`{ status: 'done' }`, with `leftUnsent: true` when `/agent-done` said so) or the session ends another way (`{ status: 'aborted', reason }`). Same `?timeout` contract as `/wait`. Backs the `mdr_wait` tool.
+- `POST /api/review-sessions/:id/agent-done` — the End review click. Delivers any inline replies sitting in the markers to a pending ask (partial delivery allowed), clears `expectsReply` on unanswered markers, then resolves the agent's `/agent-wait`. Optional body `{ leftUnsent: true }`: a file of the review did not save, so the agent, which reads what the reader did from the files, may miss some of it (#515); `mdr_wait` then says not to take a missing reply for agreement. 409 on user-origin sessions.
 - `POST /api/review-sessions/:id/agent-comments` — agent posts comments and/or replies.
   Body accepts:
   - `mode: 'ask' | 'review'` — explicit intent. Without it, mode is inferred from shape (`questions[]` alone → ask; `comments[]` alone → review); contradictory combinations are rejected with specific 400s.
@@ -487,7 +488,7 @@ which delivers whatever replies exist.
 
 **Restart recovery**: review sessions survive a restart that comes back
 within a few minutes (#116). Each server saves its sessions (including each
-one's `lastHeartbeatAt` and its `sentReplyIds`; a save from before reply tracking restores with none), pending asks, recent ask results and queued batches
+one's `lastHeartbeatAt` and its `sentReplyIds`; a save from before reply tracking restores with none; and its `lastBatch`), pending asks, recent ask results and queued batches
 to `<home>/.md-redline/sessions-<port>.json` (`server/session-persistence.ts`;
 directory `0700`, file `0600`, chmod'd explicitly even when the directory
 already existed), debounced 250 ms after any change, on a 60-second timer
@@ -506,6 +507,9 @@ boot, leftover `sessions-<port>.json.*.tmp` files for that port are removed
 first (`cleanStaleTempFiles`: a write whose process died before its rename
 could run), then the saved file is restored only if it was saved within
 `RESTORE_WINDOW_MS` (5 minutes), so a reboot or a long outage starts clean.
+The file is written again every minute while the server holds any review, an
+ended one its agent may still come back to included, so it never looks older
+than the outage itself (`startPeriodicSave`).
 Restoring shifts every open session's heartbeat clock, and the silent-agent
 clock `gcSilentAgentSessions` checks it against, forward by the server's
 actual downtime (`now - savedAt`) rather than resetting them to `now`: the
@@ -772,7 +776,8 @@ server never read, then reported success. `server/fs-retry.ts` re-exports the
 first, `server/env.ts` the third; `server/preferences.ts` imports the second
 directly.
 
-The lock covers `.md-redline.json` only. Claude Desktop's MCP config gets the
+The lock covers `.md-redline.json`, and documents by way of
+`server/document-lock.ts`. Claude Desktop's MCP config gets the
 atomic write, which is what keeps a bounced or interrupted write from
 truncating every other MCP server out of it, but NOT the lock: Claude Desktop
 does not take ours, so a read-modify-write there still races that app. Nothing
@@ -954,6 +959,9 @@ returned sessionId back to continue) until the human sends batches or finishes. 
 batch returns `{ status: 'batch', prompt, commentIds }`; finish returns
 `{ status: 'done', prompt?, commentIds? }`. A batch queued while the agent was busy
 is folded into that finish result, so the agent still sees those comments.
+A call that loses its connection gets the answer it missed on the next call with the same
+sessionId (`?poll` on `/wait`), so a first call that ends that way names the sessionId in
+its error (`LOST_WHILE_WAITING`).
 
 **`mdr_ask`** — Called with
 `{ sessionId, questions: [{ filePath, anchor, text, author?, contextBefore?, contextAfter? }] }`
@@ -995,6 +1003,10 @@ queued on the old text gets a 409 rather than undoing the hand-back. Every serve
 (`ensureMtimeMoved` in `server/mtime-step.ts`), so a hand-back landing in the same millisecond as
 the save still reads as a newer version. The read-time stranded-marker sweep skips a thread with a
 live question on it, so an older ask a restore closed there never clears a newer question's flag.
+It also leaves a question whose session another server on this machine has open, told by that
+server's saved sessions file (`savedOpenSessionIds`): a server with an open review saves its file
+at least once a minute and right before it writes a question (`persistBeforeAsking`), so one older
+than the restore window belongs to a server that is gone (#333).
 While a close is held (a deck being sent), a conditional close (silence, heartbeat expiry) is
 re-checked at replay and is replaced by any explicit close that follows, such as End review. The same release runs when the ask is answered through the inline-reply
 sweep, whether from `PUT /api/file` or the restore sweep. A failed registration
@@ -1830,8 +1842,8 @@ its End buttons wait while one is posting. Ending without sending leaves everyth
 file, and the agent is told that the reader may have kept comments back (`leftUnsent` on
 `/finish`, then on `/wait`), so it does not take the end for approval. The same goes for an
 end with a file that is not open here, or that did not save (**End anyway**). On a review
-the agent opened, whose agent reads the files anyway, `/agent-done` says nothing of the
-kind. A review the reader ends always goes through `/finish` or `/agent-done`; the page no
+the agent opened, whose agent reads the files anyway, only a file that did not save counts
+(`leftUnsent` on `/agent-done`, then on `/agent-wait`). A review the reader ends always goes through `/finish` or `/agent-done`; the page no
 longer calls `/abort`.
 
 The band shows one review. `pickHeaderSessions` picks it. A review of the file
@@ -1970,7 +1982,10 @@ the same remark parse as the code spans (#198, #200), so a glob like
 `hosts/*/bin/`, a stray `modify_` or a lone `~~` stays in the plain text the
 way it renders. The same parse supplies the marker of a list item, blockquote
 or heading that opens inside another list item on the same line (`1. - step`,
-`- > quote`), and the `1)` form, which the line-start branches miss.
+`- > quote`), and the `1)` form, which the line-start branches miss. Hashes
+that close a heading (`# Title ##`) go too, read off its line (#203). An anchor
+quoting the whole line still matches; one that left out the hashes in front
+(`Title ##`) is on the page nowhere, so it is recovered as the page shows it.
 When the anchor occurs more than once, `pickBestOccurrence` picks the
 occurrence whose surroundings best match the selection's `contextBefore` and
 `contextAfter`. The plain text keeps every HTML comment, but the rendered view
@@ -1992,6 +2007,10 @@ Callers with no rendered selection (the server, agents, re-anchoring, the
 fullscreen diagram, whose hint is a plain-text offset) omit `hiddenRanges` and
 search the full plain text as before. The parser itself knows nothing about
 HTML comment settings.
+Text the rendered diff shows as deleted can't take a comment at all, though the
+file may have the same words elsewhere (#211): `resolveSelection` sets `deleted`
+on a selection that takes any of it in, and `canPlaceRenderedSelection` refuses
+that before it searches.
 `stripInlineFormatting` memoizes its result for
 document-sized texts (a few entries, least recently used out), so the check,
 detection, the viewer and the diagram view share one per document; short
@@ -3325,9 +3344,47 @@ still points at whatever replaced it. `parseComments` uses that: for any comment
 whose `anchor` no longer resolves, it sets `anchorStale: true` and calls
 `recoverAnchorAtOffset`, which takes the first line following the marker,
 strips leading scaffolding (heading hashes, bullets, blockquote arrows,
-ordered-list numbering, table pipes) and inline formatting, and returns it as
+ordered-list numbering, table pipes) and inline formatting (with the emphasis
+and code spans the whole document pairs, #198, #201), and returns it as
 `recoveredAnchor` (8 to 120 chars, truncated back to a word boundary). Both
 fields are parse-time only and stripped by `serializeComment`.
+
+The old words may still be somewhere else in the document, and a comment on text
+that was rewritten must not jump there (#350). `parseComments` looks for the
+anchor where the marker is first: in its own lines (`linesAtMarker`: the
+paragraph, heading, list item or table row), or, for a marker in front of a
+top-level block, in that block and the one before (`blocksAtMarker`; an agent may
+write one under its text, or above a heading whose section holds the words). Only when it
+is not there does `whereWordsAre` judge the copies elsewhere. One is followed
+as the same text, moved, when it shares 30 letters and digits with the comment's
+own words and stored context (`SAME_TEXT`), unless the context still stands
+around the marker with other words in the middle: those replaced the comment's
+own, however alike the sections are (with context on one side only, at least as
+much of it as around any copy). Otherwise the comment is `anchorStale` with
+`anchorElsewhere: true`, also parse-time only: it recovers from its marker as
+below, and with nothing to recover it is missing (`detectMissingAnchors`) and
+neither view paints it (`hasNoPlace` in `src/types.ts`). Its `cleanOffset` is the
+marker's own place, so `carryCommentWork` can still tell whether someone moved
+it. Words copied with their marker have the same id twice; the id is missing only
+when neither copy has its words. Placement puts a marker in front of its words
+and stores what is around them, so a copy before the marker counts as there only
+with that context around it, or when the comment has none. Not told apart: a copy
+further on in the marker's own lines, and, for a comment with no stored context,
+one before the marker there or in the block before, or one of 30 letters or more
+anywhere.
+
+Which copy the comment is on is settled here too, as `wordsAt` (parse-time only):
+where its words start in the clean markdown. Both views go by it, so they show a
+comment on the same copy (#543). It is the copy right behind the marker, whatever
+became of the text around it; else, of those where the marker is, or else of those
+the words may have moved to, the one with most of the stored context, then the
+nearest. A marker in front of a block that holds code stands for words in the code
+(#136), and one on its own line behind the frontmatter may be for a value in it.
+`cleanOffset` stays the marker's place, and only that says whether the editor may
+write a commented word's edit back to the stored anchor (`anchorSync`): where the
+words are can be the parser's best guess. `orderCommentsByAnchor` goes by `wordsAt`.
+It is missing when the parser can't tell: a diagram's labels, words that are gone,
+and recovered text.
 
 Five guards keep recovery from attaching a comment to text that is not its own,
 each of which produced a wrong anchor before it existed:
@@ -3404,7 +3461,16 @@ it was saved, even though the viewer highlighted it correctly.
 #### Anchor matching tiers
 
 `findMatchRange` (`MarkdownViewer.tsx`) locates an anchor in the concatenated
-visible text nodes, in order:
+visible text nodes. For a comment with `wordsAt` it looks in one block of the page
+first: the one written from there, by the `data-src-*` span it carries
+(`placeOnPage`, `src/lib/page-place.ts`), wherever the page puts it (a footnote
+goes to the end). In that block it takes the copy as far into the page's text as the
+words are into the markdown's (`copyAtPlace`, by a diff of the letters and digits of
+the two), not the one the stored context points at, which an edit may have left
+behind, and not by a count, since the page can have fewer words (a hidden HTML
+comment) or more (a footnote's number, cells run together). A diagram draws its
+labels in an order of its own, so there the stored context decides. Without
+`wordsAt`, a block, or the words in it, these tiers search the whole page, in order:
 
 1. Literal match (hint and context aware).
 2. Flexible-whitespace match on the original text, hint aware via
@@ -3417,7 +3483,8 @@ visible text nodes, in order:
 3. Stripped-formatting match (`**bold**` → `bold`), literal then flexible, for
    each reading `stripAnchorFormatting` gives: the anchor as the renderer would
    show it, then with every `*`, `_` and `~~` that looks like formatting dropped, for
-   a quote that stops inside emphasis (`**Status: draft`).
+   a quote that stops inside emphasis (`**Status: draft`), then, for a quote of
+   table rows, as their cells with no pipes and no delimiter row, nearest the hint.
 4. Quoted blocks as the page draws them (`renderedAnchorTexts`): an anchor that
    holds a table row, a rule or an image is rendered on its own (rows cut off
    from their table get a blank head first) and its text matched with the
@@ -3957,6 +4024,14 @@ the prompt otherwise calls settled, so the record keeps that reply's key
 (`again`) and the prompt names the comment as not settled (`revisitIds`)
 until the agent has answered once more: Hand off's, the one a review's Send posts, and the
 one the server rebuilds for a batch that waited (from the `againKey`s it was sent with).
+A resolved comment stays finished, with one exception where the agent may resolve (#525):
+new words can reach the marker while the agent is on the old ones, and its resolve then
+lands on something it never read. The file does not say who resolved a comment, but the
+agent knows what it did, so the prompt has it reopen one it resolved before reading the
+newest words (`revisitRule`). One the reader resolves after sending it, while the batch
+waits, is done: the server sees that save and takes it off the batch's `revisitIds`
+(`dropResolvedFromQueue`). Known limits: with resolving off the agent removes the marker,
+new words and all, and words not sent yet can still go under its resolve (#531).
 
 The reader's edits are those their own saves put on disk (`FileSync`'s `wrote` hook),
 compared without comment markers, so commenting is not an edit, and one that is
@@ -4735,7 +4810,14 @@ Commenting works in a table's grid as in the text around it. A drag across
 cells that are not open selects their text (the press is held off from the
 browser so the editor's caret stays put, and the range is set by hand from
 the pointer), while a plain click opens the cell; a selection inside an open
-cell works too. The grid paints each comment's anchor itself
+cell works too. A drag that leaves the grid goes on as the editor's own
+selection, from the pressed place in the cell's source to the pointer
+(`sourceOf` in `tableCells.ts`), since Chromium cuts the browser's selection at
+the widget's edge; the table shows its source from there on, as it does for a
+drag that comes in from the text, and keeps it when the drag comes back into
+one cell (`showTableSource`), which would otherwise open that cell and lose
+the selection (#536). The comment's words then hold the rows' pipes, which
+`stripAnchorFormatting` reads as cells. The grid paints each comment's anchor itself
 (`mark[data-grid-comment]` with the editor's highlight classes, from
 `commentAnchorsIn`), since the editor's decorations cannot reach into a
 widget: an open cell by offset, a rendered cell by the anchored words
@@ -5084,7 +5166,13 @@ edit lands inside an anchored range, a transaction filter (`anchorSync`)
 appends a rewrite of that comment's marker to the same transaction, with the
 anchor's new visible text and fresh forty-character contexts, so the parser
 finds the anchor exactly and the highlight stays put rather than the comment
-detaching or being recovered. The rewrite carries the `anchorRewrite`
+detaching or being recovered. Text typed at an anchor's end is outside it,
+with one exception (`typedOver`): typing that replaces the anchor's words, or
+its last ones, goes on being the anchor until the caret moves, a line starts,
+or an undo, so "15 minutes" typed over as "an hour" keeps the whole phrase
+and not its first letter. A first letter taken back does not end it: until the
+next one the marker says "15 minutes" again, as when the words are deleted.
+The rewrite carries the `anchorRewrite`
 annotation, which the change filter lets through; it is otherwise a normal
 change, saved and undone together with the edit. Undo and Redo put markers
 back as they were when the edit was made, with every filter off, so a reply
@@ -5439,7 +5527,20 @@ landed after all (temp file gone, destination holding the staged bytes,
 `landed` in `bin/fs-atomic.js`, its probes retried like every other call)
 and stops there, so the version check never
 reads the write's own bytes as someone else's and the rewrite is not made
-twice. Known limit: an agent writing the file in the instant between
+twice.
+
+Every one of these writes runs in `withWriteLock`: the file's own queue
+(`withFileLock`, which knows this process only) and then the lock other mdr
+servers of the same user take too (`server/document-lock.ts`, #332). Without it
+two servers could both pass the check above and the later rename dropped the
+other's write: 167 of 480 comments posted through two servers at once. The lock
+is an `acquireFileLock` file named by a hash of the document's lock key, in
+`<home>/.md-redline/locks/` rather than beside the document, whose folder may be
+synced, watched or under version control. One a killed server left behind is
+taken over after a second (`STALE_MS`, against 30 for the preferences lock). A
+write that can't have it (the folder is not writable) goes ahead without, with a
+warning: the version check still stands. Rename, duplicate and trash take it
+too; reads take `withFileLock` alone. Known limit: an agent writing the file in the instant between
 a check and its rename is not caught (agents write files directly, not
 through the server). Once a file is gone, a
 watch stream looks for it to come back about once a second
@@ -7462,7 +7563,7 @@ Key exports from `src/lib/comment-parser.ts`:
 - `displayAnchor(comment)` / `anchorSearchText(comment)` (`types.ts`) — the anchor as the reviewer sees it (recovered when stale) and the lowercased search haystack covering both. Anything read, copied, searched, or navigated by should go through these
 - `moveComment(rawMarkdown, id, newAnchor, hintOffset?)` — re-anchor an existing comment to `newAnchor`; preserves id, author, timestamp, replies, and status; refreshes context
 - `stripInlineFormatting(md)` — plain text with offset mapping. Decodes HTML character references like the renderer; code spans are copied verbatim, and an escaped character maps to its backslash so a marker lands before the whole escape; only the `*`, `_` and `~` the renderer pairs into emphasis or strikethrough are dropped, so an unpaired one (a glob, a trailing `*`, a lone `~~`) stays, and nested list markers are dropped as the renderer drops them
-- `stripAnchorFormatting(anchor)` — the plain readings of an anchor that may quote markdown: as rendered, then (when different) with every `*`, `_` and `~~` that looks like formatting dropped, for a quote that starts or stops inside emphasis or strikethrough. `detectMissingAnchors` and the viewer's stripped tier try each
+- `stripAnchorFormatting(anchor)` — the plain readings of an anchor that may quote markdown: as rendered, then (when different) with every `*`, `_` and `~~` that looks like formatting dropped, for a quote that starts or stops inside emphasis or strikethrough, then (for a quote of table rows) as the rows' cells, with no pipes and no delimiter row. `detectMissingAnchors` and the viewer's stripped tier try each
 - `findRenderedAnchor(cleanMarkdown, anchor, hint)`: where edit mode paints a comment whose anchor the source writes another way (over bold text, a link, code, a character reference or a wrapped line): the anchor found in the stripped text of the blocks at `hint`, as source offsets, never inside an HTML comment. `locateAnchors` (`src/editor/comments.ts`) takes it when it stands right at the marker, or when the source has the anchor's own words nowhere. An edit there writes back the page's text (`renderedText`), not the source's, but only where the place is not in doubt and that text is the anchor; otherwise the marker is left alone, as for an anchor across list items.
 - `resolveAnchorOffset(cleanMarkdown, anchor, opts?)`: the anchor search half of `insertComment`: the clean-markdown offset where the marker goes, or `null`. `opts` takes `contextBefore`, `contextAfter`, `hintOffset`, and `hiddenRanges` (source ranges of the HTML comments the rendered view hides, see above). The last fallback needs every segment of a multi-line anchor
 - `canPlaceAnchor(cleanMarkdown, sel, hiddenRanges?)`: whether `resolveAnchorOffset` finds a place for a selection (`{ text, contextBefore?, contextAfter?, offset? }`); the UI's up-front check

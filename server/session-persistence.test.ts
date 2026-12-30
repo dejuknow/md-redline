@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'fs/promises';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -9,6 +9,8 @@ import {
   createSessionSaver,
   holdRequestsUntilOpen,
   loadPersistedState,
+  RESTORE_WINDOW_MS,
+  savedOpenSessionIds,
   sessionsFilePath,
   startPeriodicSave,
 } from './session-persistence';
@@ -324,6 +326,32 @@ describe('loadPersistedState', () => {
     expect(await load(makeTerminalSession({ terminalResult: oddly }))).toBeNull();
   });
 
+  it('reads back the last batch and the polls it answered, and rejects a malformed one', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = new Date();
+    const load = async (lastBatch: unknown) => {
+      const file = join(testDir, 'last-batch.json');
+      await writeRawFile(file, {
+        version: 1,
+        savedAt: now.getTime(),
+        sessions: [makeSession({ lastBatch } as never)],
+        pendingAsks: [],
+        settledAsks: [],
+      });
+      return (await loadPersistedState(file, now))?.state.sessions[0]?.lastBatch ?? null;
+    };
+    const result = { status: 'batch', prompt: 'P', commentIds: ['c1'], editedFiles: ['/a.md'] };
+    expect(await load({ polls: ['p1'], result })).toEqual({ polls: ['p1'], result });
+    for (const bad of [
+      'p1',
+      { polls: 'p1', result },
+      { polls: ['p1'] },
+      { polls: ['p1'], result: null },
+      { polls: ['p1'], result: { status: 'batch', prompt: 'P' } },
+    ])
+      expect(await load(bad)).toBeNull();
+  });
+
   it('rejects a malformed lastDeck or carried comments list', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const now = new Date();
@@ -596,6 +624,36 @@ describe('what a queued batch was saved with', () => {
   });
 });
 
+describe('savedOpenSessionIds (#333)', () => {
+  const save = async (port: number, state: Partial<PersistedStoreState>, savedAt = Date.now()) => {
+    const path = sessionsFilePath(testDir, port);
+    await mkdir(join(testDir, '.md-redline'), { recursive: true });
+    await writeRawFile(path, { version: 1, savedAt, ...emptyState(), ...state });
+    return path;
+  };
+
+  it('lists the open sessions of every server that is still saving', async () => {
+    await save(1, { sessions: [makeSession({ id: 'one' }), makeTerminalSession({ id: 'ended' })] });
+    await save(2, { sessions: [makeSession({ id: 'two' })] });
+    await save(3, { sessions: [makeSession({ id: 'old' })] }, Date.now() - RESTORE_WINDOW_MS - 1);
+    await writeFile(sessionsFilePath(testDir, 4), '{"version":1,', 'utf8');
+    await mkdir(sessionsFilePath(testDir, 5));
+    const open = await savedOpenSessionIds(testDir, new Date());
+    expect([...open].sort()).toEqual(['one', 'two']);
+  });
+
+  it('goes by the age of the file before reading it', async () => {
+    const path = await save(1, { sessions: [makeSession({ id: 'one' })] });
+    const old = new Date(Date.now() - RESTORE_WINDOW_MS - 60_000);
+    await utimes(path, old, old);
+    expect((await savedOpenSessionIds(testDir, new Date())).size).toBe(0);
+  });
+
+  it('is empty where nothing was ever saved', async () => {
+    expect((await savedOpenSessionIds(join(testDir, 'none'), new Date())).size).toBe(0);
+  });
+});
+
 describe('createSessionSaver', () => {
   it('debounce coalesces repeated schedule() calls into a single write', async () => {
     // Real timers rather than fake ones: schedule()'s write is real async fs
@@ -837,25 +895,25 @@ describe('createSessionSaver', () => {
 });
 
 describe('startPeriodicSave (#116)', () => {
-  it('schedules a save on the interval only while sessions are open', () => {
+  it('schedules a save on the interval only while there are sessions', () => {
     vi.useFakeTimers();
     try {
       const schedule = vi.fn();
-      let open = false;
+      let any = false;
       const { stop } = startPeriodicSave({
         saver: { schedule },
-        hasOpenSessions: () => open,
+        hasSessions: () => any,
         intervalMs: 1_000,
       });
 
       vi.advanceTimersByTime(3_000);
       expect(schedule).not.toHaveBeenCalled();
 
-      open = true;
+      any = true;
       vi.advanceTimersByTime(3_000);
       expect(schedule).toHaveBeenCalledTimes(3);
 
-      open = false;
+      any = false;
       stop();
       vi.advanceTimersByTime(5_000);
       expect(schedule).toHaveBeenCalledTimes(3);

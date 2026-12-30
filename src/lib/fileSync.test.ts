@@ -265,6 +265,25 @@ describe('FileSync.observe', () => {
     expect(sync.textOf(P)).toBe('mine more');
   });
 
+  it('a save made while a derived write is out follows it, and both land (#269)', async () => {
+    const { sync, calls, holds, failures } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'A stamped', { user: false });
+    await tick();
+    sync.edit(P, 'A stamped, with a comment', { user: true });
+    await tick();
+    expect(calls).toHaveLength(1);
+    const stamped = await calls[0].land();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toMatchObject({
+      content: 'A stamped, with a comment',
+      expectedRev: stamped.rev,
+    });
+    await calls[1].land();
+    expect(sync.isDirty(P)).toBe(false);
+    expect([holds, failures]).toEqual([[], []]);
+  });
+
   it('takes its own write seen before its answer as a landing, not a conflict', async () => {
     const { sync, calls, holds } = setup();
     sync.load(P, v('A'));

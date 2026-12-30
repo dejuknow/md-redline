@@ -172,7 +172,9 @@ describe('mcp-stdio: createMdrClient', () => {
 
     expect(result).toEqual({ status: 'handed_off', prompt: 'PROMPT' });
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://localhost:3001/api/review-sessions/rev_1/wait',
+      expect.stringMatching(
+        /^http:\/\/localhost:3001\/api\/review-sessions\/rev_1\/wait\?poll=[0-9a-f-]{36}$/,
+      ),
       expect.any(Object),
     );
   });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { createRef } from 'react';
+import { createRef, type ComponentProps } from 'react';
 import { cleanup, createEvent, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -15,6 +15,7 @@ import {
 import { renderMarkdown } from '../markdown/pipeline';
 import { computeTableOverflow } from '../lib/table-overflow';
 import { insertComment, parseComments } from '../lib/comment-parser';
+import { anchorRange } from '../editor/comments';
 import { getVisibleTextContent, getVisibleTextOffset } from '../lib/visible-text';
 import type { MdComment } from '../types';
 
@@ -2027,6 +2028,216 @@ describe('MarkdownViewer: native selection across a rebuild', () => {
       collapse.mockRestore();
       selection.removeAllRanges();
       outside.remove();
+    }
+  });
+});
+
+describe('a comment on words that are there more than once', () => {
+  const around = {
+    contextBefore: 'fault timeout for interactive sessions is ',
+    contextAfter: ' in production and staging.',
+  };
+  const mark = (extra = {}) =>
+    `<!-- @comment${JSON.stringify({ id: 'c1', anchor: '15 minutes', text: 'x', author: 'A', timestamp: '2026-12-29T00:00:00.000Z', ...around, ...extra })} -->`;
+  const view = (raw: string, props: Partial<ComponentProps<typeof MarkdownViewer>> = {}) => {
+    const { comments, cleanMarkdown } = parseComments(raw);
+    return render(
+      <MarkdownViewer
+        html={renderMarkdown(cleanMarkdown)}
+        cleanMarkdown={cleanMarkdown}
+        comments={comments}
+        activeCommentId={null}
+        selectionText={null}
+        selectionOffset={null}
+        onHighlightClick={vi.fn()}
+        {...props}
+      />,
+    );
+  };
+  /** The block (or table cell) each view shows the comment in. */
+  const shownIn = (raw: string) => {
+    const { container } = view(raw);
+    const read = [...container.querySelectorAll('mark[data-comment-ids]')].map(
+      (el) => el.closest('tr, p, li')?.textContent,
+    );
+    const span = anchorRange(raw, 'c1');
+    const lineAt = (i: number) => raw.slice(raw.lastIndexOf('\n', i) + 1).split('\n')[0];
+    return { read, edit: span && lineAt(span.from).replace(/<!--.*?-->/g, '') };
+  };
+
+  it('is on the ones that moved away from its marker, in both views (#543)', () => {
+    const moved =
+      'Default timeout for interactive sessions is 15 minutes in production and staging.';
+    const near = 'A break lasts 15 minutes at most.';
+    const { read, edit } = shownIn(`${mark()}See the handbook.\n\n${near}\n\nMore.\n\n${moved}\n`);
+    expect(read).toEqual([moved]);
+    expect(edit).toBe(moved);
+  });
+
+  it('is on the ones at its marker, though others have what was around it', () => {
+    const now = 'Sessions now end after 15 minutes, no matter what.';
+    const other = 'The break for all sessions is 15 minutes in production and staging.';
+    const { read, edit } = shownIn(`${now.replace('15', `${mark()}15`)}\n\n${other}\n`);
+    expect(read).toEqual([now]);
+    expect(edit).toBe(now);
+  });
+
+  it('is on the one at its marker in a table, whose cells run together on the page', () => {
+    const rows = [
+      '| 15 minutes | x |',
+      `| ${mark()}15 minutes | gone |`,
+      '| sessions is 15 minutes | in |',
+    ];
+    const { read, edit } = shownIn(`| A | B |\n| --- | --- |\n${rows.join('\n')}\n`);
+    expect(read).toHaveLength(1);
+    expect(read[0]).toContain('gone');
+    expect(edit).toBe('| 15 minutes | gone |');
+  });
+
+  it('is on its own paragraph past a footnote, which the page puts last', () => {
+    const now = 'Sessions end after 15 minutes in production.';
+    const { read, edit } = shownIn(
+      `Breaks last 15 minutes.[^1]\n\n[^1]: Audits take 15 minutes.\n\n${now.replace('15', `${mark()}15`)}\n`,
+    );
+    expect(read).toEqual([now]);
+    expect(edit).toBe(now);
+  });
+
+  it('is on words written in bold or over two lines, not on another copy that reads alike', () => {
+    const other = 'A break always lasts 15 minutes at most.';
+    for (const words of ['**15** minutes', '15\nminutes', '15&#32;minutes']) {
+      const moved = `The timeout for interactive sessions is ${words} in production and staging.`;
+      const { read, edit } = shownIn(`${mark()}See the handbook.\n\n${other}\n\n${moved}\n`);
+      expect(read.length, words).toBeGreaterThan(0);
+      for (const block of read) expect(block, words).toContain('interactive sessions');
+      expect(edit, words).toContain('interactive sessions');
+    }
+  });
+
+  it('is on the ones further on in the lines at its marker', () => {
+    const now = 'Sessions now end after 15 minutes, no matter what.';
+    const other =
+      'Default timeout for interactive sessions is 15 minutes in production and staging.';
+    const { read, edit } = shownIn(`${mark()}${now}\n\n${other}\n`);
+    expect(read).toEqual([now]);
+    expect(edit).toBe(now);
+  });
+
+  it('is on code in a list, not on the same words of the item it is in', () => {
+    for (const item of ['Run npm install:', 'npm install']) {
+      const doc = `1. ${item}\n   \`\`\`\n   npm install\n   \`\`\`\n`;
+      const at = doc.lastIndexOf('npm install');
+      const raw = insertComment(doc, 'npm install', 'x', 'A', `${item}\n`, '\n', at, 'c1');
+      const span = anchorRange(raw, 'c1')!;
+      expect(span.from, item).toBe(raw.lastIndexOf('npm install'));
+      const { container, unmount } = view(raw);
+      const marks = [...container.querySelectorAll('mark[data-comment-ids]')];
+      expect(marks.map((m) => m.closest('pre')?.textContent?.trim())).toEqual(['npm install']);
+      unmount();
+    }
+  });
+
+  it('is on the label it was put on in a diagram, which draws them in its own order', () => {
+    const doc = '```mermaid\nflowchart LR\n  A[Start] -->|Retry| B[Retry]\n```\n';
+    const raw = insertComment(doc, 'Retry', 'x', 'A', 'Start', 'End', doc.indexOf('Retry'), 'c1');
+    const { container } = view(raw, {
+      mermaidSvgMap: new Map([
+        [
+          'flowchart LR\n  A[Start] -->|Retry| B[Retry]',
+          {
+            svg: '<svg><text>Retry</text><text>Start</text><text>Retry</text><text>End</text></svg>',
+          },
+        ],
+      ]),
+    });
+    const labels = [...container.querySelectorAll('.mermaid-block text')];
+    expect(labels).toHaveLength(4);
+    const lit = labels.map((l) => l.classList.contains('mermaid-comment-highlight'));
+    expect(lit).toEqual([false, false, true, false]);
+  });
+
+  it('is on a numbered heading with its number', () => {
+    const raw = `## 1. Current Strategy\n${mark({ anchor: '1. Current Strategy', contextBefore: undefined, contextAfter: undefined })}\nText.\n`;
+    const marks = [...view(raw).container.querySelectorAll('mark[data-comment-ids]')];
+    expect(marks.map((m) => m.textContent)).toEqual(['1. Current Strategy']);
+  });
+
+  const markedIn = (raw: string) =>
+    [...view(raw).container.querySelectorAll('mark[data-comment-ids]')].map((m) => [
+      m.closest('pre') ? 'code' : 'text',
+      m.textContent,
+    ]);
+
+  it('is on a line of code in a list, not on the item that opens the same way', () => {
+    const doc = '10. retry\n\n    ```\n    10. retry\n    ```\n';
+    const raw = insertComment(doc, '10. retry', 'x', 'A', 'retry\n', '\n', 6, 'c1');
+    expect(raw).toMatch(/^<!--.*-->\n/);
+    expect(anchorRange(raw, 'c1')!.from).toBe(raw.lastIndexOf('10. retry'));
+    expect(markedIn(raw)).toEqual([['code', '10. retry']]);
+  });
+
+  it('is on the list item an agent quotes with its bullet, not on code that says as much', () => {
+    const at = { anchor: '- retry', contextBefore: undefined, contextAfter: undefined };
+    const raw = `${mark(at)}\n- retry\n\n  \`\`\`\n  retry()\n  \`\`\`\n`;
+    expect(anchorRange(raw, 'c1')!.from).toBe(raw.indexOf('\n- retry') + 1);
+    expect(markedIn(raw)).toEqual([['text', 'retry']]);
+  });
+
+  it('is on its own word beside a footnote number or a rare character', () => {
+    for (const [doc, before] of [
+      ['The Mlimit[^1] applies. Later the limit applies.\n\n[^1]: Note.', 'The '],
+      [
+        'The limit[^1] applies. Later the Mlimit applies.\n\n[^1]: Note.',
+        'The limit1 applies. Later the ',
+      ],
+      ['The limit here. \u{20BB7} says the Mlimit there.', 'The limit here. \u{20BB7} says the '],
+      ['A limit[^1], a Mlimit[^1], a limit[^1].\n\n[^1]: Note.', 'A limit1, a '],
+    ]) {
+      const { container } = view(doc.replace('M', mark({ anchor: 'limit' })));
+      const marks = [...container.querySelectorAll('mark[data-comment-ids]')];
+      const ahead = marks.map((m) => {
+        const range = document.createRange();
+        range.setStart(m.closest('p')!, 0);
+        range.setEndBefore(m);
+        return range.toString();
+      });
+      expect(ahead, doc).toEqual([before]);
+      cleanup();
+    }
+  });
+
+  it('is on its own words beside others that only the page or only the file has', () => {
+    const doc = (m: string) =>
+      `tar<!-- gap -->get decoy. Real ${m}target is correct. <!-- target --> end.`;
+    const raw = doc(
+      mark({ anchor: 'target', contextBefore: 'decoy. Real ', contextAfter: ' is correct. ' }),
+    );
+    const { cleanMarkdown } = parseComments(raw);
+    const html = renderMarkdown(cleanMarkdown, undefined, { renderHtmlComments: false });
+    const marks = [...view(raw, { html }).container.querySelectorAll('mark[data-comment-ids]')];
+    expect(marks.map((m) => m.previousSibling?.textContent?.slice(-5))).toEqual(['Real ']);
+    expect(anchorRange(raw, 'c1')!.from).toBe(raw.lastIndexOf('target is'));
+  });
+
+  it('is found in a paragraph that says one word ten thousand times', () => {
+    const raw = `${mark({ anchor: '**x**', contextBefore: undefined, contextAfter: undefined })}\n${'x '.repeat(10_000)}\n`;
+    const start = performance.now();
+    const marks = [...view(raw).container.querySelectorAll('mark[data-comment-ids]')];
+    expect(marks.map((m) => m.previousSibling?.textContent ?? '')).toEqual(['']);
+    expect(performance.now() - start).toBeLessThan(1500);
+  });
+
+  it('is on the frontmatter it was put on, not on the text that opens with the same words', () => {
+    const doc = '---\nlimit: 15 minutes\n---\n15 minutes is the limit.\n';
+    for (const [hint, text, line] of [
+      [doc.indexOf('15'), 'limit: ', 'limit: 15 minutes'],
+      [doc.lastIndexOf('15'), '', '15 minutes is the limit.'],
+    ] as const) {
+      const after = text ? '\n' : ' is the limit.';
+      const raw = insertComment(doc, '15 minutes', 'x', 'A', text, after, hint, 'c1');
+      expect(raw).not.toBe(doc);
+      expect(shownIn(raw).edit).toBe(line);
+      expect(shownIn(raw).read).toEqual([text ? undefined : line]);
     }
   });
 });

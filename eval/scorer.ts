@@ -1,5 +1,5 @@
 import { parseComments, detectMissingAnchors } from '../src/lib/comment-parser.js';
-import { getEffectiveStatus, type CommentReply } from '../src/types.js';
+import { getEffectiveStatus, hasNoPlace, type CommentReply } from '../src/types.js';
 import type {
   ExpectedCriteria,
   ScoringResult,
@@ -324,7 +324,7 @@ export function score(
       // An empty anchor matches everything by construction (no parts to
       // locate), so presence alone would hand out full credit for erasing the
       // field. Nothing can be re-anchored to nothing.
-      if (detached.has(c.id) || c.anchor.trim() === '') {
+      if (detached.has(c.id) || hasNoPlace(c) || c.anchor.trim() === '') {
         details.push(
           `anchorIntegrity: ${c.id} — anchor "${trunc(c.anchor)}" no longer locatable in document`,
         );

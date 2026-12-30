@@ -23,6 +23,8 @@ import {
   writeFile,
 } from 'fs/promises';
 import { createHash } from 'crypto';
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
 import { basename, dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { readdirSync, rmSync, writeFileSync } from 'fs';
@@ -38,7 +40,9 @@ import {
 import { addReply, insertComment, parseComments, setVerdict } from '../src/lib/comment-parser';
 import { textKeyOf } from '../src/lib/reader-edits';
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
+import { createMdrClient, ServerUnreachableError } from './mcp-stdio/client';
 import { handleReviewToolCall } from './mcp-stdio/handler';
+import { createSessionSaver, RESTORE_WINDOW_MS, sessionsFilePath } from './session-persistence';
 
 // Fails ONLY the synchronous boot read of the prefs file, leaving the async
 // read-modify-write path working. That asymmetry is the real shape of the bug:
@@ -4393,6 +4397,64 @@ describe('review sessions API', () => {
     expect((result2.body as { prompt: string }).prompt).toMatch(/`c2`/);
   });
 
+  it('a batch whose answer is lost on the way goes to the same agent again, once (#506)', async () => {
+    const create = await requestJson(app, '/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [writtenFile], enableResolve: false, clientId: 'lost' }),
+    });
+    const sessionId = (create.body as { sessionId: string }).sessionId;
+    const url = `/api/review-sessions/${sessionId}`;
+    onTestFinished(async () => {
+      await requestJson(app, `${url}/abort`, { ...PICK, body: '{}' });
+    });
+
+    // The real app behind a real connection, which breaks after the app has
+    // answered with a batch and before any of the answer is out.
+    let drop = true;
+    const answers: string[] = [];
+    const server = createServer((req, res) => {
+      void (async () => {
+        const response = await app.request(`http://localhost${req.url}`);
+        const text = await response.text();
+        // An ephemeral port can be reached by a client of another test file.
+        if (req.url?.startsWith(url)) {
+          const { status } = JSON.parse(text) as { status: string };
+          answers.push(status);
+          if (drop && status === 'batch') {
+            drop = false;
+            req.socket.destroy();
+            return;
+          }
+        }
+        res.writeHead(response.status, { 'content-type': 'application/json' });
+        res.end(text);
+      })();
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    onTestFinished(() => new Promise<void>((done) => server.close(() => done())));
+    const { port } = server.address() as AddressInfo;
+    // No retry of its own: the agent hears of the error and calls again.
+    const agent = () => createMdrClient(`http://127.0.0.1:${port}`, { reconnectWindowMs: 0 });
+
+    const lost = agent()
+      .waitForSession(sessionId, 20)
+      .catch((err: unknown) => err);
+    await vi.waitFor(async () => {
+      const { body } = await requestJson(app, `${url}/batch`, {
+        ...PICK,
+        body: JSON.stringify({ prompt: 'lost batch', commentIds: ['c1'] }),
+      });
+      expect(body).toMatchObject({ ok: true });
+    });
+    expect(await lost).toBeInstanceOf(ServerUnreachableError);
+
+    const again = await agent().waitForSession(sessionId, 20);
+    expect(again).toMatchObject({ status: 'batch', commentIds: ['c1'] });
+    expect(await agent().waitForSession(sessionId, 1)).toEqual({ status: 'pending' });
+    expect(answers).toEqual(['batch', 'batch', 'pending']);
+  });
+
   it('POST .../finish delivers a queued batch to the agent, merging commentCounts from the body', async () => {
     const create = await requestJson(app, '/api/review-sessions', {
       method: 'POST',
@@ -6799,6 +6861,63 @@ describe('Stranded expectsReply marker sweep', () => {
     expect(after).not.toMatch(/"expectsReply":true/); // pending flag cleared
   });
 
+  it('leaves the question of a session open in another server until that server is gone (#333)', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-other-server-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Title\n\nAn anchor sentence.\n', 'utf8');
+    const { app: asking, reviewSessions: askingSessions } = await buildTestApp({
+      allowedRoots: [tmp],
+    });
+    const create = await asking.request('/api/review-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    // As a running server on another port does. Its save is on disk by the
+    // time the question is in the file.
+    const savedPath = sessionsFilePath(fakeHome, 7123);
+    const saver = createSessionSaver({
+      path: savedPath,
+      getState: () => askingSessions.exportState(),
+    });
+    const savedOver: string[] = [];
+    askingSessions.setPersistNow(async () => {
+      savedOver.push(await readFile(filePath, 'utf8'));
+      await saver.flushDurable();
+    });
+    await asking.request(`/api/review-sessions/${sessionId}/agent-comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'ask',
+        questions: [{ filePath, anchor: 'An anchor', text: 'still waiting?' }],
+      }),
+    });
+    expect(savedOver[0]).not.toContain('expectsReply');
+
+    const { app: reading } = await buildTestApp({ allowedRoots: [tmp] });
+    const read = async () => {
+      const res = await reading.request(`/api/file?path=${encodeURIComponent(filePath)}`);
+      return ((await res.json()) as { content: string }).content;
+    };
+    try {
+      const before = await readFile(filePath, 'utf8');
+      expect(before).toContain('"expectsReply":true');
+      expect(await read()).toBe(before);
+      expect(await readFile(filePath, 'utf8')).toBe(before);
+
+      // That server stopped saving: it is gone, and its session with it.
+      const saved = JSON.parse(await readFile(savedPath, 'utf8')) as { savedAt: number };
+      saved.savedAt -= RESTORE_WINDOW_MS + 1000;
+      await writeFile(savedPath, JSON.stringify(saved), 'utf8');
+      expect(await read()).not.toContain('"expectsReply":true');
+      expect(await readFile(filePath, 'utf8')).toContain('"text":"still waiting?"');
+    } finally {
+      await rm(savedPath, { force: true });
+    }
+  });
+
   it('GET /api/file leaves markers of open sessions untouched', async () => {
     const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-live-ask-')));
     const filePath = join(tmp, 'spec.md');
@@ -7068,6 +7187,30 @@ describe('/api/review-sessions/:id/agent-done + /agent-wait', () => {
     expect(waitRes.status).toBe(200);
     const waitBody = (await waitRes.json()) as { status: string };
     expect(waitBody.status).toBe('done');
+  });
+
+  it('says on /agent-wait that some of what the reader wrote is missing (#515)', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-agent-left-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Spec\n', 'utf8');
+    const { app: testApp } = await buildTestApp({ allowedRoots: [tmp] });
+    const endedWith = async (body?: string) => {
+      const create = await requestJson(testApp, '/api/review-sessions', {
+        ...PICK,
+        body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+      });
+      const url = `/api/review-sessions/${create.body.sessionId}`;
+      const waiting = requestJson(testApp, `${url}/agent-wait?timeout=20`);
+      const done = await requestJson(testApp, `${url}/agent-done`, { ...PICK, body });
+      expect(done.response.status).toBe(200);
+      return (await waiting).body;
+    };
+    expect(await endedWith(JSON.stringify({ leftUnsent: true }))).toEqual({
+      status: 'done',
+      leftUnsent: true,
+    });
+    for (const plain of [undefined, '{}', '{"leftUnsent":"yes"}', 'not json'])
+      expect(await endedWith(plain)).toEqual({ status: 'done' });
   });
 
   it('GET /agent-wait returns pending after timeout when not yet done', async () => {
