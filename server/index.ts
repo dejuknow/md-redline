@@ -20,6 +20,7 @@ import {
 import { atomicWriteFile } from './fs-retry';
 import { claimBootTime, createVersionClock, revOf, VersionConflict } from './file-version';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
+import { folderStamp, listingStamp } from './folder-stamp';
 import { injectSvgDimensions } from './svg-dimensions';
 import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from './review-sessions';
 import {
@@ -331,6 +332,10 @@ const UNSETTLED_REREAD_MS = 150;
 // How often a watch stream looks for a file it lost (deleted, or its folder
 // removed) to come back.
 const REWATCH_POLL_MS = 1000;
+// The most folders one request asks the stamps of, and how long it waits for
+// them (see /api/browse/stamps).
+const MAX_STAMPED_DIRS = 500;
+const STAMP_WAIT_MS = 300;
 
 export function createAppFull(options: CreateAppOptions = {}) {
   const cwd = options.cwd ? resolve(options.cwd) : process.cwd();
@@ -1623,10 +1628,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
     try {
       const resolved = await resolveAndValidate(dir);
       target = resolved;
-      const stats = await stat(resolved);
+      // Before the entries: a change while they are read moves it on.
+      const stats = await stat(resolved, { bigint: true });
       if (!stats.isDirectory()) {
         return c.json({ error: 'Not a directory' }, 400);
       }
+      const stamp = listingStamp(stats);
 
       const entries = await readdir(resolved, { withFileTypes: true });
 
@@ -1675,6 +1682,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         directories,
         files,
         otherFiles,
+        stamp,
       });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Access denied')) {
@@ -1698,6 +1706,40 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (!missing) console.error('GET /api/browse failed:', err);
       return c.json({ error: 'Directory not found or not accessible' }, 404);
     }
+  });
+
+  /**
+   * The stamps of the folders the explorer shows, for it to list again only the
+   * ones that changed (#445). Null for a folder that is gone, refused or
+   * another one by now; one that is slow to answer (a network share) is left
+   * out, so it does not hold up the rest.
+   */
+  app.post('/api/browse/stamps', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { dirs?: unknown } | null;
+    const dirs = body?.dirs;
+    if (
+      !Array.isArray(dirs) ||
+      dirs.length > MAX_STAMPED_DIRS ||
+      !dirs.every((d): d is string => typeof d === 'string')
+    ) {
+      return c.json({ error: 'dirs must be a list of paths' }, 400);
+    }
+    const stamps: Record<string, string | null> = {};
+    let slow: ReturnType<typeof setTimeout> | undefined;
+    const enough = new Promise<void>((done) => {
+      slow = setTimeout(done, STAMP_WAIT_MS);
+    });
+    const each = [...new Set(dirs)].map(async (dir) => {
+      const read = async () => {
+        if ((await resolveAndValidate(dir)) !== dir) return null;
+        const stats = await stat(dir, { bigint: true });
+        return stats.isDirectory() ? folderStamp(stats) : null;
+      };
+      stamps[dir] = await read().catch(() => null);
+    });
+    await Promise.race([Promise.all(each), enough]);
+    clearTimeout(slow);
+    return c.json({ stamps });
   });
 
   app.post('/api/pick-file', async (c) => {

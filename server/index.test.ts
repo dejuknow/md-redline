@@ -1463,6 +1463,12 @@ describe('/api/files', () => {
 });
 
 describe('/api/browse', () => {
+  const withoutStamp = (body: unknown) => {
+    const { stamp, ...listing } = body as { stamp: unknown };
+    expect(stamp === null || typeof stamp === 'string').toBe(true);
+    return listing;
+  };
+
   it('lists visible directories and markdown files with an allowed parent', async () => {
     const { response, body } = await requestJson(
       app,
@@ -1470,7 +1476,7 @@ describe('/api/browse', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(body).toEqual({
+    expect(withoutStamp(body)).toEqual({
       dir: docsDir,
       parent: cwdRoot,
       ancestors: [cwdRoot],
@@ -1550,7 +1556,7 @@ describe('/api/browse', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(body).toEqual({
+    expect(withoutStamp(body)).toEqual({
       dir: nestedDir,
       parent: docsDir,
       ancestors: [cwdRoot, docsDir],
@@ -1577,7 +1583,7 @@ describe('/api/browse', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(body).toEqual({
+    expect(withoutStamp(body)).toEqual({
       dir: initialDir,
       parent: null,
       ancestors: [],
@@ -1587,6 +1593,83 @@ describe('/api/browse', () => {
         { name: 'initial.md', path: join(initialDir, 'initial.md') },
       ],
       otherFiles: [],
+    });
+  });
+
+  describe('stamps (#445)', () => {
+    const post = (body: unknown) =>
+      requestJson(app, '/api/browse/stamps', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const stampOf = async (dir: string) => {
+      const { body } = await post({ dirs: [dir] });
+      return (body as { stamps: Record<string, string | null> }).stamps[dir];
+    };
+    const listed = async (dir: string) => {
+      const { body } = await requestJson(app, `/api/browse?dir=${encodeURIComponent(dir)}`);
+      return (body as { stamp: string | null }).stamp;
+    };
+    let dir: string;
+    beforeEach(async () => {
+      dir = join(docsDir, 'stamped');
+      await mkdir(dir);
+      await writeFile(join(dir, 'a.md'), '# A\n');
+    });
+    afterEach(() => rm(dir, { recursive: true, force: true }));
+
+    it('move on when an entry is added, renamed or removed, not when one is written', async () => {
+      // A listing read as the folder changes is not to be trusted by its stamp.
+      expect(await listed(dir)).toBeNull();
+      await expect.poll(() => listed(dir)).toEqual(expect.any(String));
+      let last = await listed(dir);
+      expect(await stampOf(dir)).toBe(last);
+      await writeFile(join(dir, 'a.md'), '# A, longer\n');
+      expect(await stampOf(dir)).toBe(last);
+      for (const change of [
+        () => writeFile(join(dir, 'b.md'), ''),
+        () => rename(join(dir, 'b.md'), join(dir, 'c.md')),
+        () => rm(join(dir, 'c.md')),
+      ]) {
+        await change();
+        const now = await stampOf(dir);
+        expect(now).toEqual(expect.any(String));
+        expect(now).not.toBe(last);
+        // Windows stamps two changes in one tick alike.
+        await new Promise((r) => setTimeout(r, 30));
+        last = now;
+      }
+    });
+
+    it('move on when a tool puts the folder back to an older time', async () => {
+      await expect.poll(() => listed(dir)).toEqual(expect.any(String));
+      const { atime, mtime } = await stat(dir);
+      const before = await stampOf(dir);
+      await writeFile(join(dir, 'copied.md'), '');
+      await utimes(dir, atime, mtime);
+      expect(await stampOf(dir)).not.toBe(before);
+    });
+
+    it('are null for a folder that is gone, refused, reached by another path or no folder', async () => {
+      const paths = [
+        join(dir, 'gone'),
+        outsideSymlinkDir,
+        allowedSymlinkDir,
+        join(dir, 'a.md'),
+        dirname(cwdRoot),
+      ];
+      const { response, body } = await post({ dirs: [...paths, dir] });
+      expect(response.status).toBe(200);
+      const { stamps } = body as { stamps: Record<string, string | null> };
+      expect(paths.map((p) => stamps[p])).toEqual(paths.map(() => null));
+      expect(stamps[dir]).toEqual(expect.any(String));
+    });
+
+    it('need a list of paths, and not an endless one', async () => {
+      for (const body of [{}, { dirs: 'x' }, { dirs: [1] }, { dirs: Array(501).fill(dir) }]) {
+        expect((await post(body)).response.status).toBe(400);
+      }
     });
   });
 });
