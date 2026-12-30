@@ -590,9 +590,10 @@ export function useSelection(
       // Nothing claimed the click, so the browser's menu opens: hand it back
       // the word it selected for that menu. Settling can clear an old
       // selection, and where that one was marks in the page, the viewer then
-      // rebuilds its text, which would take the word with it. So the word is kept as text offsets, the settle is
-      // flushed through that rebuild, and the word is found again after it,
-      // all before the browser builds its menu.
+      // rebuilds its text, which would take the word with it. So the word is
+      // kept as text offsets, the settle is flushed through that rebuild, and
+      // the word is found again after it, all before the browser builds its
+      // menu.
       //
       // Not while another button is held: that is a drag in progress, whose
       // range routeRightClick already put back for its own release to commit.

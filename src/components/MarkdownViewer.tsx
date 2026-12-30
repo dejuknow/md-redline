@@ -31,7 +31,12 @@ import {
   type MermaidResult,
 } from '../hooks/useMermaidRenderer';
 import { collectVisibleTextNodes } from '../lib/visible-text';
-import { ACTIVE_MATCH, highlightSearchMatches, scrollMarkToCenter } from '../lib/search-highlight';
+import {
+  ACTIVE_MATCH,
+  clearSearchMatches,
+  highlightSearchMatches,
+  scrollMarkToCenter,
+} from '../lib/search-highlight';
 import {
   applyMermaidHighlightStyles,
   applyMermaidSvgTextHighlight,
@@ -382,10 +387,14 @@ export const MarkdownViewer = memo(
       searchQuery: string | undefined;
       searchActiveIndex: number | undefined;
     } | null>(null);
-    // What the page on screen was built from, besides the selection, and
-    // whether that build put the selection into the page's own elements. Null
-    // before the first build and after an unmount.
-    const builtRef = useRef<{ from: readonly unknown[]; selectionInPage: boolean } | null>(null);
+    // The page on screen: its first element, what it was built from, and
+    // whether that build put the selection into it. Null before the first
+    // build and after an unmount.
+    const builtRef = useRef<{
+      page: Element | null;
+      from: readonly unknown[];
+      selectionInPage: boolean;
+    } | null>(null);
     /** Stops the watchers of the tables the last build put in the page. */
     const stopTablesRef = useRef<Array<() => void>>([]);
 
@@ -582,41 +591,100 @@ export const MarkdownViewer = memo(
       const container = containerRef.current;
       if (!container) return;
 
-      // Making or dropping a selection leaves the page as it is (#86). Building
-      // the same page again took over a second in WebKit on a long document,
-      // and replaced what the reader pressed before the click came: a link or
-      // a highlight clicked with text selected did nothing. Only a selection
-      // that is part of the page (marks, a diagram's labels), now or before,
-      // takes the build below.
+      const scroller = container.closest<HTMLElement>('.overflow-y-auto');
+      const prior = lastRebuildRef.current;
+      const arriving = prior === null || prior.documentKey !== documentKey;
+      const searchChanged =
+        arriving ||
+        (prior.searchQuery ?? '') !== (searchQuery ?? '') ||
+        prior.searchActiveIndex !== searchActiveIndex;
+      const searchMoved = arriving || (!!searchQuery && searchChanged);
+
+      // Every pass that paints the search's matches does it here. Only one
+      // that moved the search (a new query, a step to the next or previous
+      // match) or brought a document in scrolls to the active one. An agent
+      // edit with the find bar open is neither: the reader stays where they
+      // are reading, held there by the correction below.
+      const paintSearch = () => {
+        if (!searchQuery) {
+          searchCountCb.current?.(0);
+          return;
+        }
+        // A move through the matches (not an arrival) is a jump for Back,
+        // reported before the scroll starts, while the reader is still where
+        // they were, and only with a match to scroll to.
+        const reportJump = searchMoved && !arriving && !!searchJumpCb.current;
+        const count = highlightSearchMatches(
+          container,
+          searchQuery,
+          searchActiveIndex ?? 0,
+          searchMoved && !reportJump,
+        );
+        if (reportJump && count > 0) {
+          searchJumpCb.current?.();
+          const active = container.querySelector(ACTIVE_MATCH);
+          if (active) scrollMarkToCenter(container, active);
+        }
+        searchCountCb.current?.(count);
+      };
+      const findActiveMark = () => {
+        // For the drag handles.
+        activeMarkRef.current = container.querySelector<HTMLElement>(
+          '.comment-highlight-active, .mermaid-comment-highlight-active',
+        );
+      };
+
+      // A new selection, open comment or search leaves the page as it is, and
+      // changes only its own highlights (#86, #550). Building the same page
+      // again took seconds in WebKit on a long document, and replaced what the
+      // reader pressed before the click came: a link or a highlight clicked
+      // with text selected did nothing. A highlight that is drawn into the
+      // page takes the build below: a selection of marks or on a diagram's
+      // label, now or before, and a comment on such a label.
       const from = [
         html,
         documentKey,
         comments,
-        activeCommentId,
         strippedDoc,
         sentCommentIds,
-        searchQuery,
-        searchActiveIndex,
         mermaidSvgMap,
         extractableMermaidSources,
         drafts,
       ];
       const built = builtRef.current;
-      if (built && !built.selectionInPage && from.every((v, i) => v === built.from[i])) {
-        const ranges = selectionText
-          ? rangesOverPage(
-              container,
-              selectionText,
-              selectionOffset ?? undefined,
-              selectionContextBefore,
-              selectionContextAfter,
-            )
-          : [];
-        if (ranges) {
+      // A cancelled anchor drag puts a copy in the page's place (useDragHandles).
+      const samePage = built?.page === container.firstElementChild;
+      if (
+        prior &&
+        built &&
+        samePage &&
+        !built.selectionInPage &&
+        from.every((v, i) => v === built.from[i])
+      ) {
+        const findSelection = () =>
+          selectionText
+            ? rangesOverPage(
+                container,
+                selectionText,
+                selectionOffset ?? undefined,
+                selectionContextBefore,
+                selectionContextAfter,
+              )
+            : [];
+        let ranges = findSelection();
+        if (ranges && moveActiveHighlight(container, prior.activeCommentId, activeCommentId)) {
+          findActiveMark();
+          if (searchChanged) {
+            clearSearchMatches(container);
+            paintSearch();
+            // The marks moved its text into other nodes.
+            ranges = findSelection() ?? [];
+          }
           if (ranges.length > 0) collapseNativeSelection(container);
           paintSelectionOver(container, ranges);
-          // The comments keep their marks, and what is placed beside the
-          // selection (the comment box in the margin) measures it again.
+          lastRebuildRef.current = { ...prior, activeCommentId, searchQuery, searchActiveIndex };
+          // The comments keep their places, and what is placed beside one or
+          // beside the selection measures it again.
           highlightsPaintedCb.current?.(null);
           return;
         }
@@ -627,9 +695,9 @@ export const MarkdownViewer = memo(
 
       // Capture each wide table's horizontal scroll BEFORE the innerHTML
       // rebuild below tears the subtree down. This effect re-runs on dep
-      // changes that don't touch table content (search query, active comment),
+      // changes that don't touch table content (a comment added or resolved),
       // so without this a reviewer scrolled into a hidden column snaps back to
-      // the left the moment they type into search.
+      // the left the moment they comment.
       // Captured with a content-identity key (not DOM position) so the restore
       // below survives edits/agent rewrites that add or reorder tables.
       // A live native selection inside the container (a word a right-click
@@ -674,13 +742,6 @@ export const MarkdownViewer = memo(
       // selection painted into the page. Highlights do not move text, but the
       // rebuild re-inserts every image and diagram, and one that refetches or
       // collapses while it loads still shifts what is below it.
-      const scroller = container.closest<HTMLElement>('.overflow-y-auto');
-      const prior = lastRebuildRef.current;
-      const arriving = prior === null || prior.documentKey !== documentKey;
-      const searchMoved =
-        arriving ||
-        (!!searchQuery &&
-          (prior.searchQuery !== searchQuery || prior.searchActiveIndex !== searchActiveIndex));
       const edited = !arriving && (prior.html !== html || prior.mermaidSvgMap !== mermaidSvgMap);
       const jumping =
         !arriving && !edited && (searchMoved || prior.activeCommentId !== activeCommentId);
@@ -1100,8 +1161,10 @@ export const MarkdownViewer = memo(
       // inside that text would be pulled back to the match's start.
       // Mirror the comment-highlight treatment so the pending selection
       // stays visible on sequence-diagram labels while the composer is open.
+      let selectionInPage = false;
       const onSelectionSvgText = (textEl: SVGElement, matchStart: number, matchEnd: number) => {
         if (!textEl.closest('.mermaid-block')) return;
+        selectionInPage = true;
         textEl.setAttribute('data-composer-anchor', '');
         applyMermaidSvgTextHighlight(textEl, mermaidTheme, true, matchStart, matchEnd);
       };
@@ -1129,6 +1192,7 @@ export const MarkdownViewer = memo(
             container,
             selectionText,
             (mark) => {
+              selectionInPage = true;
               mark.className = SELECTION_MARK_CLASS;
               mark.dataset.composerAnchor = '';
             },
@@ -1144,32 +1208,7 @@ export const MarkdownViewer = memo(
         }
       }
 
-      // --- Search highlights ---
-      // Every pass with a query repaints the matches, but only a pass that
-      // moved the search (a new query, a step to the next or previous match)
-      // or brought a document in scrolls to the active one. An agent edit
-      // with the find bar open is neither: the reader stays where they are
-      // reading, held there by the correction below.
-      if (searchQuery) {
-        // A move through the matches (not an arrival) is a jump for Back,
-        // reported before the scroll starts, while the reader is still where
-        // they were, and only with a match to scroll to.
-        const reportJump = searchMoved && !arriving && !!searchJumpCb.current;
-        const count = highlightSearchMatches(
-          container,
-          searchQuery,
-          searchActiveIndex ?? 0,
-          searchMoved && !reportJump,
-        );
-        if (reportJump && count > 0) {
-          searchJumpCb.current?.();
-          const active = container.querySelector(ACTIVE_MATCH);
-          if (active) scrollMarkToCenter(container, active);
-        }
-        searchCountCb.current?.(count);
-      } else {
-        searchCountCb.current?.(0);
-      }
+      paintSearch();
 
       if (selectionText && paintSelectionRanges) {
         const ranges = rangesForText(
@@ -1183,15 +1222,9 @@ export const MarkdownViewer = memo(
         );
         if (ranges) paintSelectionOver(container, ranges);
       }
-      builtRef.current = {
-        from,
-        selectionInPage: !!container.querySelector(SELECTION_IN_PAGE_SELECTOR),
-      };
+      builtRef.current = { page: container.firstElementChild, from, selectionInPage };
 
-      // Store reference to the active mark for drag handles
-      activeMarkRef.current = container.querySelector(
-        '.comment-highlight-active, .mermaid-comment-highlight-active',
-      ) as HTMLElement | null;
+      findActiveMark();
 
       // A diagram still loading makes this pass's unpainted report unreliable
       // for any comment anchored inside it, so report nothing rather than a
@@ -1292,7 +1325,18 @@ export const MarkdownViewer = memo(
       drafts,
     ]);
 
+    // The selection painted when the mouse was last pressed here.
+    const selectionKey = selectionText ? `${selectionOffset ?? ''}:${selectionText}` : null;
+    const pressedWithRef = useRef<string | null>(null);
+
     const handleClick = (e: React.MouseEvent) => {
+      // A drag that starts and ends on one highlight or link ends in a click on
+      // it. The reader selected its words, and did not ask for it to open. (A
+      // click from the keyboard has no press, and no detail.)
+      if (e.detail > 0 && selectionKey !== null && selectionKey !== pressedWithRef.current) {
+        e.preventDefault();
+        return;
+      }
       if (
         handleLocalLinkClick(e, {
           onLocalLinkClick,
@@ -1449,6 +1493,9 @@ export const MarkdownViewer = memo(
       <div
         ref={containerRef}
         className={PROSE_CLASS}
+        onMouseDown={() => {
+          pressedWithRef.current = selectionKey;
+        }}
         onClick={handleClick}
         // A middle click sends no click, only auxclick (WebKit before Safari
         // 18.2 sends a click, which handleClick takes). On a local link (whose
@@ -1775,9 +1822,6 @@ export function rangesForText(
   });
 }
 
-/** A selection that is part of the page: marks, or a diagram label's fill. */
-const SELECTION_IN_PAGE_SELECTOR = `${SELECTION_MARK_SELECTOR}, [data-composer-anchor]`;
-
 /**
  * The selection's ranges when it can be painted over the page as it stands,
  * none when the page does not have its text. Null when it has to go into the
@@ -1811,6 +1855,40 @@ function paintSelectionOver(container: HTMLElement, ranges: Range[]): void {
   }
   setPendingSelection(container, ranges);
   markCoveredChips(container, ranges);
+}
+
+/**
+ * Takes the open highlight from one comment to another. False, with nothing
+ * changed, when one of them is on a diagram: that highlight is drawn into the
+ * diagram, for the build to do.
+ */
+function moveActiveHighlight(
+  container: HTMLElement,
+  from: string | null,
+  to: string | null,
+): boolean {
+  if (from === to) return true;
+  const changed: [HTMLElement, boolean][] = [];
+  for (const mark of container.querySelectorAll<HTMLElement>(COMMENT_MARK_SELECTOR)) {
+    const ids = mark.dataset.commentIds?.split(',') ?? [];
+    const isActive = ids.includes(to ?? '');
+    if (isActive === ids.includes(from ?? '')) continue;
+    if (mark.closest('.mermaid-block')) return false;
+    changed.push([mark, isActive]);
+  }
+  for (const [mark, isActive] of changed) {
+    // At once, as in a page just built: a mark's own transition is for hover.
+    mark.style.transition = 'none';
+    mark.classList.toggle(
+      mark.classList.contains('comment-highlight-resolved')
+        ? 'comment-highlight-resolved-active'
+        : 'comment-highlight-active',
+      isActive,
+    );
+    void getComputedStyle(mark).backgroundColor;
+    mark.removeAttribute('style');
+  }
+  return true;
 }
 
 /** Collapses the browser's own selection when it is inside the container. */

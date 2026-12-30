@@ -3720,7 +3720,7 @@ export default function App() {
   );
 
   // Spotlight and citations follow the shown card. The viewer rebuilds its
-  // subtree on every highlight pass, which drops the dimming and detaches the
+  // subtree on most highlight passes, which drops the dimming and detaches the
   // painted ranges, so this keys on the paint tick as well as the shown id.
   // A layout effect, not a passive one: the rebuild happens in the viewer's
   // layout effect, and re-dimming after the browser paints showed the whole

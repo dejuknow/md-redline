@@ -3,6 +3,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { writeFileSync } from 'fs';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
+import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
 import {
   expectNoPendingSelection,
@@ -112,6 +113,58 @@ test('a link and a comment take the first click while text is selected (#86)', a
   await dragOver(page, 'these words');
   await page.getByRole('link', { name: 'the jump' }).click();
   await expect(page.getByRole('heading', { name: 'Far below' })).toBeInViewport();
+});
+
+test('a drag inside a highlight selects its words and leaves its comment closed (#86)', async ({
+  page,
+}) => {
+  writeFileSync(
+    FIXTURE,
+    TEST_DOC_BASELINE.replace(
+      'valid credentials',
+      '<!-- @comment{"id":"c1","anchor":"valid credentials","text":"Why?","author":"Sam","timestamp":"2026-01-01T00:00:00Z"} -->valid credentials',
+    ),
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('.prose mark[data-comment-ids="c1"]')).toBeVisible({ timeout: 10_000 });
+  await dragOver(page, 'credentials');
+  // The click that ends the drag has come and gone.
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 200)));
+  expect(await pendingSelectionText(page)).toBe('credentials');
+  await expect(page.locator('.prose .comment-highlight-active')).toHaveCount(0);
+});
+
+test('opening a comment and searching keep the page as it is (#550)', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    TEST_DOC_BASELINE.replace(
+      'valid credentials',
+      '<!-- @comment{"id":"c1","anchor":"valid credentials","text":"Why?","author":"Sam","timestamp":"2026-01-01T00:00:00Z"} -->valid credentials',
+    ),
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  const mark = page.locator('.prose mark[data-comment-ids="c1"]');
+  await expect(mark).toBeVisible({ timeout: 10_000 });
+  const paragraph = (await page.locator('.prose p').first().elementHandle())!;
+  const kept = () => paragraph.evaluate((el) => el.isConnected);
+
+  await mark.click();
+  await expect(page.locator('.prose .comment-highlight-active')).toHaveText('valid credentials');
+  await page.keyboard.press(withMod('f'));
+  await page.keyboard.type('credentials');
+  const matches = page.locator('.prose [data-search-mark]');
+  await expect(matches.first()).toHaveText('credentials');
+  const active = page.locator('.prose [data-search-active]');
+  const first = await active.evaluate((el) => el.getBoundingClientRect().top);
+  await page.keyboard.press('Enter');
+  if ((await matches.count()) > 1) {
+    await expect
+      .poll(() => active.evaluate((el) => el.getBoundingClientRect().top))
+      .not.toBe(first);
+  }
+  await page.keyboard.press('Escape');
+  await expect(matches).toHaveCount(0);
+  expect(await kept()).toBe(true);
 });
 
 test("a right-click on a plain word clears the old selection and keeps the word for the browser's menu (#229)", async ({

@@ -55,7 +55,7 @@ export function codeBlockText(pre: Element): string {
  * A copy button in the top-right corner of the code block under the pointer.
  *
  * One floating button for the whole document rather than one per block: the
- * viewer rebuilds its HTML on every highlight pass, and the comment anchors are
+ * viewer builds its HTML again on every change, and the comment anchors are
  * text offsets into that HTML, so a button inside each block would add text to
  * what the reader selects and what the anchors count. This one lives in a
  * portal, outside the prose, and only reads the block it sits over.

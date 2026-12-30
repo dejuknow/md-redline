@@ -2782,7 +2782,7 @@ describe('the right-click menu over a code block', () => {
   });
 });
 
-describe('MarkdownViewer: a selection leaves the page as it is (#86)', () => {
+describe('MarkdownViewer: a highlight leaves the page as it is (#86, #550)', () => {
   const md = 'The quick brown fox.\n\nRun `npm test` now.\n\n- parent words\n  - child\n';
   let painted: Map<string, Range[]>;
 
@@ -2839,7 +2839,7 @@ describe('MarkdownViewer: a selection leaves the page as it is (#86)', () => {
     };
   }
 
-  it('is painted, replaced and dropped over the same elements', () => {
+  it('a selection is painted, replaced and dropped over the same elements', () => {
     const { prose, select } = show();
     const before = [...prose.children];
     const native = document.createRange();
@@ -2861,7 +2861,7 @@ describe('MarkdownViewer: a selection leaves the page as it is (#86)', () => {
     before.forEach((el, i) => expect(prose.children[i]).toBe(el));
   });
 
-  it('leaves a selection being made alone when the last one goes', () => {
+  it('dropping a selection leaves the next one being made alone', () => {
     const { prose, select } = show();
     select('quick brown');
     const next = document.createRange();
@@ -2872,7 +2872,7 @@ describe('MarkdownViewer: a selection leaves the page as it is (#86)', () => {
     expect(window.getSelection()!.toString()).toBe('Run npm test now.');
   });
 
-  it('is painted again when the page is built for another reason', () => {
+  it('a selection is painted again when the page is built for another reason', () => {
     const { prose, select } = show();
     select('quick brown');
     const before = prose.firstElementChild;
@@ -2882,7 +2882,7 @@ describe('MarkdownViewer: a selection leaves the page as it is (#86)', () => {
     expect(prose.contains(painted.get('pending-selection')![0].startContainer)).toBe(true);
   });
 
-  it('goes into the page as marks where WebKit cannot paint it, and out again', () => {
+  it('a selection goes into the page as marks where WebKit cannot paint it, and out again', () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 AppleWebKit/605.1.15 Safari/605.1.15' });
     const { prose, select } = show();
     const marks = () => [...prose.querySelectorAll('mark')].map((m) => m.textContent);
@@ -2898,12 +2898,132 @@ describe('MarkdownViewer: a selection leaves the page as it is (#86)', () => {
     expect(prose.querySelector('li')!.firstChild!.textContent).toContain('parent words');
   });
 
-  it('is gone with the viewer, and shown by one mounted twice', () => {
+  it('a selection is gone with the viewer, and shown by one mounted twice', () => {
     const { select, prose, unmount } = show(md, StrictMode);
     expect(prose.querySelectorAll('p').length).toBeGreaterThan(0);
     select('quick brown');
     expect(texts()).toEqual(['quick brown']);
     unmount();
     expect(texts()).toEqual([]);
+  });
+
+  it('a mark of the same class in the document does not count as a selection', () => {
+    const { prose, select } = show('A <mark class="selection-highlight">mark</mark> of ours.\n');
+    expect(prose.querySelectorAll('mark.selection-highlight')).toHaveLength(1);
+    const before = prose.firstElementChild;
+    select('of ours');
+    select(null);
+    expect(prose.firstElementChild).toBe(before);
+  });
+
+  it('is built again when a cancelled anchor drag has put a copy in its place', () => {
+    const { prose, select } = show();
+    prose.innerHTML = String(prose.innerHTML);
+    const copy = prose.firstElementChild;
+    select('quick brown');
+    expect(prose.firstElementChild).not.toBe(copy);
+    expect(texts()).toEqual(['quick brown']);
+  });
+
+  it('a drag that ends on the highlight it began on does not open its comment', () => {
+    const source = insertComment(md, 'quick brown', 'Why?', 'Sam', '', '', 4);
+    const { cleanMarkdown, comments } = parseComments(source);
+    const onHighlightClick = vi.fn();
+    const base = { cleanMarkdown, comments, onHighlightClick };
+    const { prose, select } = show(cleanMarkdown);
+    select(null, base);
+    const mark = prose.querySelector('mark')!;
+    fireEvent.mouseDown(mark);
+    select('quick', base);
+    fireEvent.click(mark, { detail: 1 });
+    expect(onHighlightClick).not.toHaveBeenCalled();
+    // Pressed with that selection up, which the release drops.
+    fireEvent.mouseDown(mark);
+    select(null, base);
+    fireEvent.click(mark, { detail: 1 });
+    expect(onHighlightClick).toHaveBeenCalledTimes(1);
+    // From the keyboard, with a selection up.
+    select('quick', base);
+    fireEvent.click(mark, { detail: 0 });
+    expect(onHighlightClick).toHaveBeenCalledTimes(2);
+  });
+
+  it('comes to the same page as a build, whatever changed on the way', () => {
+    const diagram = 'flowchart LR\n  A[quick start] --> B[the end]';
+    const svg =
+      '<svg viewBox="0 0 100 40"><text x="1" y="1"><tspan x="1">quick start</tspan></text>' +
+      '<g><foreignObject><div><p>the end</p></div></foreignObject></g></svg>';
+    const text = [
+      'The **quick** brown fox and the quick dog, `quick code` and all.',
+      '- a quick parent\n  - a quick child',
+      '| quick | slow |\n|---|---|\n| the end | of it |',
+      `\`\`\`mermaid\n${diagram}\n\`\`\``,
+      'The quick end, and then some.',
+    ].join('\n\n');
+    const comment = (id: string, anchor: string, over: Partial<MdComment> = {}): MdComment => ({
+      id,
+      anchor,
+      text: id,
+      author: 'Sam',
+      timestamp: '2026-01-01T00:00:00Z',
+      cleanOffset: text.indexOf(anchor),
+      ...over,
+    });
+    const base: ComponentProps<typeof MarkdownViewer> = {
+      html: renderMarkdown(text),
+      cleanMarkdown: text,
+      documentKey: 'a.md',
+      comments: [
+        comment('open', 'brown fox and the'),
+        comment('inner', 'fox'),
+        comment('sent', 'quick child'),
+        comment('done', 'slow', { status: 'resolved' }),
+        comment('label', 'quick start'),
+        comment('box', 'the end]'.slice(0, -1), { cleanOffset: text.indexOf('the end]') }),
+      ],
+      sentCommentIds: ['sent'],
+      activeCommentId: null,
+      selectionText: null,
+      selectionOffset: null,
+      onHighlightClick: () => {},
+      mermaidSvgMap: new Map([[diagram, { svg }]]),
+    };
+    Element.prototype.scrollIntoView ??= () => {};
+    const view = render(<MarkdownViewer {...base} />);
+    const page = view.container.querySelector('.prose') as HTMLElement;
+    const pageText = page.textContent!;
+    let seed = 7;
+    const pick = <T,>(list: readonly T[]): T => {
+      seed = (seed * 48271) % 2147483647;
+      return list[seed % list.length];
+    };
+    let props = base;
+    let kept = 0;
+    for (let step = 0; step < 150; step++) {
+      const what = pick(['open', 'open', 'find', 'find', 'select'] as const);
+      if (what === 'open') {
+        const activeCommentId = pick([null, 'open', 'inner', 'sent', 'done', 'label', 'box']);
+        props = { ...props, activeCommentId };
+      } else if (what === 'find') {
+        const searchQuery = pick([undefined, '', 'quick', 'the', 'fox and', 'end']);
+        props = { ...props, searchQuery, searchActiveIndex: pick([0, 1, 2]) };
+      } else {
+        const selectionText = pick([null, 'brown', 'fox and the quick', 'quick code', 'then some']);
+        const selectionOffset = selectionText === null ? null : pageText.indexOf(selectionText);
+        props = { ...props, selectionText, selectionOffset };
+      }
+      const first = page.firstElementChild;
+      view.rerender(<MarkdownViewer {...props} />);
+      if (page.firstElementChild === first) kept++;
+      const painted = texts();
+      const fresh = render(<MarkdownViewer {...props} />);
+      const built = fresh.container.querySelector('.prose')!;
+      expect(page.innerHTML, `step ${step}: ${what}`).toBe(built.innerHTML);
+      // Both viewers paint under one name: this one's first, then the other's.
+      expect(texts(), `step ${step}: ${what}`).toEqual([...painted, ...painted]);
+      fresh.unmount();
+    }
+    // Only a comment on the diagram takes a build.
+    expect(kept).toBeGreaterThan(100);
   });
 });
