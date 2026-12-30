@@ -2017,6 +2017,28 @@ test.describe('a selection across the items of a loose list', () => {
   }
 });
 
+test('the comment button waits for the mouse to be let go, and takes the whole selection', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await pencil(page).click();
+  await expect(editor(page)).toBeFocused();
+  const { from, to } = await textEndsInEditor(page, 'This document outlines the authentication');
+  const button = page.getByTestId('pending-selection-commit');
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, to.y, { steps: 3 });
+  // Longer than the pause the button waits for once a selection settles.
+  await page.waitForTimeout(500);
+  await expect(button).toHaveCount(0);
+  await page.mouse.move(to.x, to.y, { steps: 3 });
+  await page.mouse.up();
+  await button.click();
+  await expect(page.locator('[data-comment-form]')).toContainText(
+    '“This document outlines the authentication”',
+  );
+});
+
 // The page joins the lines of a paragraph with a space unless Keep line breaks
 // is on, and the comment box's copy of the selection has what the page shows.
 const WRAPPED = resolve(__dirname, 'fixtures/wrapped-selection-tmp.md');
