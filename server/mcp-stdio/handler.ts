@@ -616,6 +616,10 @@ export async function handleAskToolCall(
 const WAIT_DONE =
   'User has finished engaging. Read the file to see their replies, deletions, and resolutions.';
 
+const WAIT_LEFT_UNSENT =
+  'Some of what they wrote last could not be saved, so the file may be missing replies, ' +
+  'comments or edits. Do not take a missing reply as their agreement: ask them about it.';
+
 const WAIT_STILL_REVIEWING = (sessionId: string) =>
   `The user is still reviewing. Call mdr_wait again with sessionId "${sessionId}" to keep waiting.`;
 
@@ -721,7 +725,15 @@ export async function handleWaitToolCall(
 
   if (result.status === 'done') {
     return {
-      content: [{ type: 'text', text: withEditedNote(WAIT_DONE, result.editedFiles) }],
+      content: [
+        {
+          type: 'text',
+          text: withEditedNote(
+            result.leftUnsent ? `${WAIT_DONE} ${WAIT_LEFT_UNSENT}` : WAIT_DONE,
+            result.editedFiles,
+          ),
+        },
+      ],
     };
   }
 

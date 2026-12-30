@@ -73,12 +73,18 @@ export const MAX_SESSION_AUTHOR_LEN = 64;
 const FIND_OPEN_FRESHNESS_MS = 5 * 60_000;
 
 /**
- * How long to keep a terminal (done / aborted) session in memory after
- * it resolves. Keeps in-flight /wait and /:id lookups working for the
- * resolution moment, then lets the session age out so a long-running dev
- * server doesn't accumulate sessions forever.
+ * How long a settled ask's result stays for a request that comes back for it,
+ * and how long the page can still ask for a review that has ended. Those come
+ * back within moments; the agent's own /wait has much longer, see below.
  */
 const TERMINAL_RETENTION_MS = 5 * 60_000;
+
+/**
+ * How long an ended review waits for its agent. The end can carry the
+ * reader's last comments, which the page shows as sent, and an agent at work
+ * on an earlier batch only comes back for them when it is through (#527).
+ */
+const ENDED_REVIEW_RETENTION_MS = 24 * 60 * 60_000;
 
 /**
  * How long to wait before auto-clearing waitingForAgent. If the agent
@@ -1015,8 +1021,6 @@ export class ReviewSessionStore {
     }
     if (poll !== undefined && s.lastBatch?.polls.includes(poll) && s.status !== 'aborted') {
       if (s.status === 'open') this.batchIsOut(s);
-      // The end of the review is still to be heard: keep it from now on.
-      else s.terminalAt = new Date();
       this.onChange?.();
       return Promise.resolve(s.lastBatch.result);
     }
@@ -1118,8 +1122,11 @@ export class ReviewSessionStore {
    * sessions (they use finish/abort). Guarding here ensures a future caller
    * that wires this method up incorrectly can't silently deadlock the
    * legacy ReviewResult waiter for a user-origin session.
+   *
+   * `leftUnsent` says that some of what the reader wrote never reached the
+   * file, where this agent looks for it.
    */
-  setSessionDone(id: string): void {
+  setSessionDone(id: string, leftUnsent = false): void {
     const s = this.sessions.get(id);
     if (!s) throw new Error(`Session not found: ${id}`);
     if (s.origin !== 'agent') {
@@ -1128,7 +1135,7 @@ export class ReviewSessionStore {
       );
     }
     if (s.sessionDoneAt) return; // already done, idempotent
-    if (this.deferClose(id, 'done', () => this.setSessionDone(id))) return;
+    if (this.deferClose(id, 'done', () => this.setSessionDone(id, leftUnsent))) return;
     const now = new Date();
     s.sessionDoneAt = now;
     s.terminalReason = 'done';
@@ -1173,8 +1180,11 @@ export class ReviewSessionStore {
     // with finish()/abort(). The /wait HTTP route 409s on agent-origin so
     // no production consumer awaits this promise today, but an in-process
     // helper that calls waitForSession(agentSessionId) would otherwise hang
-    // until TERMINAL_RETENTION_MS GCs the session.
-    const result: ReviewResult = { status: 'done' };
+    // until ENDED_REVIEW_RETENTION_MS GCs the session.
+    const result: ReviewResult = {
+      status: 'done',
+      ...(leftUnsent ? { leftUnsent: true as const } : {}),
+    };
     s.terminalResult = result;
     s.resolver(result);
     this.noteEditsToldAtEnd(s);
@@ -1191,7 +1201,7 @@ export class ReviewSessionStore {
   /**
    * Bounded log of recently-completed session IDs and their terminal reason.
    * Used by `wasSessionDone` / `getTerminalReason` so a late `mdr_wait` poll
-   * after TERMINAL_RETENTION_MS still resolves correctly (with the right
+   * after ENDED_REVIEW_RETENTION_MS still resolves correctly (with the right
    * reason — not a blanket 'done') even after the session is GC'd from the
    * live map. Cap and FIFO eviction keep memory bounded over a long-lived
    * server.
@@ -1210,16 +1220,32 @@ export class ReviewSessionStore {
     this.recentlyDoneIds.set(id, reason);
   }
 
+  /** Whether a review ended with something of the reader's the agent cannot find. */
+  endedWithLeftUnsent(id: string): boolean {
+    const result = this.sessions.get(id)?.terminalResult;
+    return result?.status === 'done' && result.leftUnsent === true;
+  }
+
+  /**
+   * True once a review ended long enough ago to be over for the page. It is
+   * still kept for its agent, but a page that reloads on its link must not
+   * open its files again.
+   */
+  endedAWhileAgo(id: string): boolean {
+    const at = this.sessions.get(id)?.terminalAt;
+    return !!at && at.getTime() < Date.now() - TERMINAL_RETENTION_MS;
+  }
+
   /**
    * True if the given session id ever reached a terminal state (Done, finish,
    * abort, sweep), even if the session has since been GC'd past
-   * TERMINAL_RETENTION_MS.
+   * ENDED_REVIEW_RETENTION_MS.
    *
    * Note: the `recentlyDoneIds` map lives in process memory only — it does
    * NOT survive a server restart. After a restart, a late mdr_wait poll for
    * a session that completed before the restart will see 404. Acceptable for
    * a single-user dev tool; if you ever need durable wait semantics,
-   * persist this set or extend TERMINAL_RETENTION_MS.
+   * persist this set or extend ENDED_REVIEW_RETENTION_MS.
    */
   wasSessionDone(id: string): boolean {
     if (this.recentlyDoneIds.has(id)) return true;
@@ -1596,7 +1622,7 @@ export class ReviewSessionStore {
    * known. Used by /agent-wait to distinguish "user clicked Done" from the
    * various abort paths so mdr_wait can report the right thing to the
    * agent. Falls back to `recentlyDoneIds` for sessions that have been GC'd
-   * past TERMINAL_RETENTION_MS. Returns null only if the session was never
+   * past ENDED_REVIEW_RETENTION_MS. Returns null only if the session was never
    * seen by this store (process restart, typo, etc.).
    */
   getTerminalReason(id: string): InternalSession['terminalReason'] {
@@ -2264,7 +2290,6 @@ export class ReviewSessionStore {
       if (now - settled.at > TERMINAL_RETENTION_MS) this.settledAsks.delete(askId);
     }
     const heartbeatCutoff = now - HEARTBEAT_TIMEOUT_MS;
-    const retentionCutoff = now - TERMINAL_RETENTION_MS;
     const agentTimeoutCutoff = now - WAITING_FOR_AGENT_TIMEOUT_MS;
     for (const [id, s] of this.sessions.entries()) {
       if (s.status === 'open') {
@@ -2302,7 +2327,7 @@ export class ReviewSessionStore {
         continue;
       }
       // Terminal session — age it out once retention window has elapsed.
-      if (s.terminalAt && s.terminalAt.getTime() < retentionCutoff) {
+      if (s.terminalAt && s.terminalAt.getTime() < now - ENDED_REVIEW_RETENTION_MS) {
         this.sessions.delete(id);
       }
     }
@@ -2345,7 +2370,7 @@ export class ReviewSessionStore {
    * freshly seen (#116 follow-up). recentlyDoneIds is also left out: it
    * exists only to answer a late mdr_wait after in-memory GC, which
    * restoreState already handles by keeping terminal sessions for
-   * TERMINAL_RETENTION_MS.
+   * ENDED_REVIEW_RETENTION_MS.
    */
   exportState(): PersistedStoreState {
     const sessions: PersistedSession[] = [];
@@ -2447,7 +2472,7 @@ export class ReviewSessionStore {
    * reset to `now`: the outage itself must never count against a live tab or
    * agent, but whatever idling had already happened before the crash must
    * still count against the budget it already used. Any session whose
-   * terminal state is older than TERMINAL_RETENTION_MS is dropped rather
+   * terminal state is older than ENDED_REVIEW_RETENTION_MS is dropped rather
    * than restored, so a long-dead session doesn't reappear as if it just
    * ended. Never touches a markdown file and never fires onSessionAborted /
    * onAsksClosedOnDone: those callbacks exist to keep a file's markers in
@@ -2482,7 +2507,7 @@ export class ReviewSessionStore {
     // might), not a real clock skew case this needs to handle gracefully.
     const downtimeMs = Math.max(0, now.getTime() - savedAt);
 
-    const retentionCutoff = now.getTime() - TERMINAL_RETENTION_MS;
+    const retentionCutoff = now.getTime() - ENDED_REVIEW_RETENTION_MS;
     for (const persisted of state.sessions) {
       if (
         persisted.status !== 'open' &&
@@ -2570,11 +2595,11 @@ export class ReviewSessionStore {
         // Nobody can be parked on a promise that was just recreated.
         parkedWaitCount: 0,
         parkedPolls: [],
-        // Its prompt names every file, so it goes with the first one no longer allowed.
-        lastBatch:
-          persisted.lastBatch && filePaths.length === persisted.filePaths.length
-            ? { ...persisted.lastBatch, polls: [...persisted.lastBatch.polls] }
-            : null,
+        // Whole, like a terminal result: it was given out before the restart,
+        // and its comments count as sent.
+        lastBatch: persisted.lastBatch
+          ? { ...persisted.lastBatch, polls: [...persisted.lastBatch.polls] }
+          : null,
         terminalAt: persisted.terminalAt ? new Date(persisted.terminalAt) : null,
         queuedBatch,
         agentCommentCount: persisted.agentCommentCount,

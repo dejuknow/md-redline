@@ -540,6 +540,8 @@ describe('ReviewBanner: ending a review', () => {
     // As it closed, with what the end delivered.
     await waitFor(() => expect(over.onResolved.mock.calls).toEqual([[ended]]));
     expect(urls()).toEqual([url]);
+    const { body } = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(body ?? '').not.toContain('leftUnsent');
     expect(over.showToast.mock.calls).toEqual([['Review ended', 'success']]);
   });
 
@@ -1018,6 +1020,8 @@ describe('ReviewBanner: ending a review', () => {
       choose('End anyway');
       await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1));
       expect(urls()).toEqual(['/api/review-sessions/rev_agent/agent-done']);
+      // It reads the file, and must not take a missing reply for none.
+      expect(bodyOf(0)).toEqual({ leftUnsent: true });
     });
   });
 

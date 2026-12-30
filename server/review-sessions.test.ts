@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished, vi, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -356,7 +356,7 @@ describe('ReviewSessionStore', () => {
     expect(store.getSession(session.id)?.waitingForAgent).toBe(false);
   });
 
-  it('terminal sessions are retained for the resolution window then aged out', async () => {
+  it('an ended review waits a day for its agent, and minutes for the page', async () => {
     store.startSweep(10_000);
     const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
     store.beginWaitPark(session.id);
@@ -367,13 +367,34 @@ describe('ReviewSessionStore', () => {
     // awaiting /wait or /:id after the Send click).
     expect(store.getSession(session.id)?.status).toBe('done');
 
-    // Still retrievable four minutes later (inside the retention window).
     vi.advanceTimersByTime(4 * 60_000);
-    expect(store.getSession(session.id)?.status).toBe('done');
-
-    // Six minutes total — past the retention window. Next sweep removes it.
+    expect(store.endedAWhileAgo(session.id)).toBe(false);
     vi.advanceTimersByTime(2 * 60_000);
+    expect(store.endedAWhileAgo(session.id)).toBe(true);
+
+    vi.advanceTimersByTime(23 * 60 * 60_000);
+    expect(store.getSession(session.id)?.status).toBe('done');
+    vi.advanceTimersByTime(60 * 60_000);
     expect(store.getSession(session.id)).toBeUndefined();
+  });
+
+  it("the reader's last comments wait for an agent that takes its time (#527)", async () => {
+    store.startSweep(10_000);
+    const { id } = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
+    store.beginWaitPark(id);
+    store.waitForSession(id);
+    store.sendBatch(id, 'first batch', ['c1']);
+    store.endWaitPark(id);
+    store.finish(id, 'last comments', ['c2'], new Map([['/tmp/a.md', 2]]));
+
+    vi.advanceTimersByTime(2 * 60 * 60_000);
+    const saved = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+    const end = { status: 'done', prompt: 'last comments' };
+    expect(await store.waitForSession(id)).toEqual(end);
+    const restarted = new ReviewSessionStore();
+    restarted.restoreState(saved, { now: new Date(), savedAt: Date.now() });
+    expect(await restarted.waitForSession(id)).toEqual(end);
+    restarted.dispose();
   });
 
   describe('ReviewSessionStore — pendingAsks', () => {
@@ -1446,24 +1467,6 @@ describe('ReviewSessionStore', () => {
       expect(await poll(id, 'p2')).toMatchObject({ status: 'done', prompt: 'final words' });
     });
 
-    it('keeps the end of the review as long after the repeat as after the end', async () => {
-      vi.useFakeTimers();
-      onTestFinished(() => void vi.useRealTimers());
-      const swept = new ReviewSessionStore();
-      swept.startSweep(1_000);
-      onTestFinished(() => swept.dispose());
-      const id = swept.createSession({ filePaths: [FILE], enableResolve: false }).id;
-      swept.beginWaitPark(id, 'p1');
-      const first = swept.waitForSession(id, 'p1');
-      swept.sendBatch(id, 'batch c1', ['c1']);
-      swept.endWaitPark(id, 'p1');
-      swept.finish(id, 'final words', ['c2']);
-      vi.advanceTimersByTime(4 * 60_000);
-      expect(await swept.waitForSession(id, 'p1')).toEqual(await first);
-      vi.advanceTimersByTime(4 * 60_000);
-      expect(await swept.waitForSession(id, 'p2')).toMatchObject({ prompt: 'final words' });
-    });
-
     it('stays unsent once the review was cancelled', async () => {
       const id = open();
       await poll(id, 'p1', send(id, 'c1'));
@@ -1500,7 +1503,7 @@ describe('ReviewSessionStore', () => {
       expect(await poll(id, 'p1')).toEqual({ status: 'pending' });
     });
 
-    it('goes out again after a restart, unless a file is no longer allowed', async () => {
+    it('goes out again after a restart, also when a file is no longer allowed', async () => {
       const other = '/elsewhere/b.md';
       const id = store.createSession({ filePaths: [FILE, other], enableResolve: false }).id;
       const first = await poll(id, 'p1', send(id, 'c1'));
@@ -1513,7 +1516,7 @@ describe('ReviewSessionStore', () => {
         return answer.finally(() => after.dispose());
       };
       expect(await restored()).toEqual(first);
-      expect(await restored((p) => p === FILE)).toBe('pending');
+      expect(await restored((p) => p === FILE)).toEqual(first);
     });
   });
 

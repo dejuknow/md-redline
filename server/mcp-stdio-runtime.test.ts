@@ -874,6 +874,20 @@ describe('handleWaitToolCall', () => {
     expect(client.waitForReview).toHaveBeenCalledWith('rev_1', 90, undefined);
   });
 
+  it('says when some of what the user wrote never reached the file (#515)', async () => {
+    const waited = async (result: object) =>
+      (
+        await handleWaitToolCall(
+          { sessionId: 'rev_1' },
+          { client: makeWaitClient({ waitForReview: vi.fn().mockResolvedValue(result) }) },
+        )
+      ).content[0].text;
+    expect(await waited({ status: 'done', leftUnsent: true })).toMatch(
+      /finished engaging.*could not be saved.*Do not take a missing reply as their agreement/,
+    );
+    expect(await waited({ status: 'done' })).not.toContain('could not be saved');
+  });
+
   it('returns pending message when timeout elapses', async () => {
     const client = makeWaitClient({
       waitForReview: vi.fn().mockResolvedValue({ status: 'pending' }),

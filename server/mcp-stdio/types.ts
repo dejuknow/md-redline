@@ -223,7 +223,7 @@ export interface ListBaselinesResult {
 }
 
 export type WaitForReviewResult =
-  | ({ status: 'done' } & WithEditedFiles)
+  | ({ status: 'done'; leftUnsent?: true } & WithEditedFiles)
   | { status: 'pending' }
   /**
    * The session ended without the user explicitly clicking End review — they

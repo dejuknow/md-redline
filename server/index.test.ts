@@ -7045,6 +7045,30 @@ describe('/api/review-sessions/:id/agent-done + /agent-wait', () => {
     expect(waitBody.status).toBe('done');
   });
 
+  it('says on /agent-wait that some of what the reader wrote is missing (#515)', async () => {
+    const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-agent-left-')));
+    const filePath = join(tmp, 'spec.md');
+    await writeFile(filePath, '# Spec\n', 'utf8');
+    const { app: testApp } = await buildTestApp({ allowedRoots: [tmp] });
+    const endedWith = async (body?: string) => {
+      const create = await requestJson(testApp, '/api/review-sessions', {
+        ...PICK,
+        body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+      });
+      const url = `/api/review-sessions/${create.body.sessionId}`;
+      const waiting = requestJson(testApp, `${url}/agent-wait?timeout=20`);
+      const done = await requestJson(testApp, `${url}/agent-done`, { ...PICK, body });
+      expect(done.response.status).toBe(200);
+      return (await waiting).body;
+    };
+    expect(await endedWith(JSON.stringify({ leftUnsent: true }))).toEqual({
+      status: 'done',
+      leftUnsent: true,
+    });
+    for (const plain of [undefined, '{}', '{"leftUnsent":"yes"}', 'not json'])
+      expect(await endedWith(plain)).toEqual({ status: 'done' });
+  });
+
   it('GET /agent-wait returns pending after timeout when not yet done', async () => {
     const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-agent-wait-pending-')));
     const filePath = join(tmp, 'spec.md');
