@@ -5725,10 +5725,12 @@ describe('POST /agent-comments with replies and expectsReply=false', () => {
       askId?: string;
       commentsWritten: number;
       repliesWritten: number;
+      origin: string;
     };
     expect(body.askId).toBeUndefined();
     expect(body.commentsWritten).toBe(1);
     expect(body.repliesWritten).toBe(1);
+    expect(body.origin).toBe(reviewSessions.getSession(sessionId)!.origin);
     // Verify no pendingAsks created for this session
     expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(0);
     expect(reviewSessions.getSession(sessionId)?.agentPosted).toMatchObject({

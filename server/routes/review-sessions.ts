@@ -1650,6 +1650,7 @@ export function registerReviewSessionRoutes(
           commentIds: resolvedComments.map((q) => q.commentId),
           commentsWritten: resolvedComments.length,
           repliesWritten: resolvedReplies.length,
+          origin: session.origin,
         },
         201,
       );
@@ -1734,6 +1735,7 @@ export function registerReviewSessionRoutes(
         askId,
         commentsWritten: resolvedComments.length,
         repliesWritten: resolvedReplies.length,
+        origin: session.origin,
       },
       201,
     );

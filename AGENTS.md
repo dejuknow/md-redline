@@ -417,7 +417,8 @@ chooses, not about every byte that can reach disk during a request.
   - `replies[]` — `{ filePath, commentId, text }` objects to append to existing comments (review mode)
   - Ask mode works on BOTH session origins; asking about the user's own review comments (a `mdr_request_review` handoff) is the flagship case.
   - Length caps enforced server-side: anchor and context 8 KB, text 64 KB.
-    Response includes `failedComments[]` and `failedReplies[]`.
+    Response includes `failedComments[]` and `failedReplies[]`, and on success the session's
+    `origin`, which `mdr_comment` reads to name the tool that goes on with the review (#78).
 - `POST /api/review-sessions/:id/focus`: the `mdr_critique` tool's write path. Body:
   `{ filePath, decisions[], author? }`, one entry in `decisions` per card
   (`{ anchor, question, why, stakes, options[], suggested?, unless?, cites?, contextBefore?, contextAfter? }`,
