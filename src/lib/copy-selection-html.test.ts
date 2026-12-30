@@ -72,7 +72,8 @@ describe('the box a list item text gets in WebKit (boxListText)', () => {
       });
       expect(copies[1], `${from}+${start} to ${to}+${end}`).toEqual(copies[0]);
     }
-  });
+    // Under a second here, but a busy Windows runner has taken over five.
+  }, 30_000);
 });
 
 describe('buildRangeHtml', () => {
