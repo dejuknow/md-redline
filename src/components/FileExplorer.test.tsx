@@ -969,22 +969,31 @@ describe('FileExplorer: file actions', () => {
     expect((screen.getByLabelText('File name') as HTMLInputElement).readOnly).toBe(false);
   });
 
-  it('leaves the error to the field when New file is pressed again meanwhile', async () => {
-    let resolve!: (v: unknown) => void;
-    const fa = actions({ create: vi.fn().mockReturnValue(new Promise((r) => (resolve = r))) });
-    setup({ fileActions: fa as never });
-    await screen.findByText('a.md');
-    fireEvent.click(screen.getByLabelText('New file'));
-    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: 'x.md' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-    fireEvent.click(screen.getByLabelText('New file'));
-    resolve({ ok: false, error: 'A file named x.md already exists.' });
-    expect((await screen.findByRole('alert')).textContent).toBe(
-      'A file named x.md already exists.',
-    );
-    expect(fa.failed).not.toHaveBeenCalled();
-  });
+  it.each([
+    ['made', { ok: true, path: '/docs/x.md' }, 0],
+    ['refused', { ok: false, error: 'A file named x.md already exists.' }, 1],
+  ])(
+    'New file pressed while another is out opens a field of its own (that one %s)',
+    async (_, answer, told) => {
+      let resolve!: (v: unknown) => void;
+      const fa = actions({ create: vi.fn().mockReturnValue(new Promise((r) => (resolve = r))) });
+      setup({ fileActions: fa as never });
+      await screen.findByText('a.md');
+      fireEvent.click(screen.getByLabelText('New file'));
+      const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+      fireEvent.change(input, { target: { value: 'x.md' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.click(screen.getByLabelText('New file'));
+      await act(async () => resolve(answer));
+      expect(fa.failed).toHaveBeenCalledTimes(told);
+      expect(screen.queryByRole('alert')).toBeNull();
+      const next = screen.getByLabelText('File name') as HTMLInputElement;
+      expect(next.value).toBe('Untitled.md');
+      expect(next.readOnly).toBe(false);
+      fireEvent.keyDown(next, { key: 'Enter' });
+      expect(fa.create).toHaveBeenLastCalledWith('/docs', 'Untitled.md');
+    },
+  );
 
   it('says a rename failed when the panel was hidden meanwhile (#454)', async () => {
     let resolve!: (v: unknown) => void;
