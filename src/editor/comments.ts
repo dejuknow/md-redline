@@ -526,6 +526,12 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
     // still says what the comment was on and still offers to keep the new
     // text; one across list items keeps the text the reader selected.
     if (layer.frozen.has(id) || over?.ids.get(id)?.empty) continue;
+    // Up to where the typing stands: a marker of another comment on part of the
+    // words can be between its last letter and there.
+    if (over?.ids.has(id)) {
+      touched.push([id, { from: span.from, to: Math.max(span.to, over.at) }]);
+      continue;
+    }
     let hit = false;
     tr.changes.iterChangedRanges((fromA, toA) => {
       if (fromA <= span.to && toA >= span.from) hit = true;

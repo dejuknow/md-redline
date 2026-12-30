@@ -319,6 +319,14 @@ describe('a comment on text the source writes another way', () => {
       expect(comments.map((c) => c.anchor)).toEqual(['an hour', 'an hour']);
       expect(cleanMarkdown).toBe('Sessions last an hour.');
     });
+    it('goes on for a comment on more words too', () => {
+      const wide = mark('last 15 minutes').replace('"c1"', '"c2"');
+      for (const keys of ['an hour', 's<an hour']) {
+        const s = over(doc.replace('last ', `${wide}last `), '15 minutes', keys);
+        const anchors = parseComments(s.doc.toString()).comments.map((c) => c.anchor);
+        expect(anchors).toEqual(['last an hour', 'an hour']);
+      }
+    });
     it('has the old words again when all that was typed is taken back', () => {
       const s = over(doc, '15 minutes', 's<');
       expect(on(s)[0]).toBe('15 minutes');
