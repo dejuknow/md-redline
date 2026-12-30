@@ -1,5 +1,6 @@
-import { afterAll, describe, it, expect } from 'vitest';
-import { spawn } from 'child_process';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import { execFileSync, spawn } from 'child_process';
+import { createServer, type AddressInfo } from 'net';
 import {
   chmodSync,
   existsSync,
@@ -22,24 +23,55 @@ import { createBrowserStub } from '../bin/cli-browser-stub.js';
 const BIN = join(__dirname, '..', 'bin', 'md-redline');
 const DIST_MCP = join(__dirname, '..', 'dist', 'mcp-stdio.js');
 
-// A tool call that gets as far as opening a review hands it to the browser
-// launcher. A no-op stub there keeps these runs from opening a real browser or
-// the mdr desktop app (which the CLI skips whenever a browser override is set).
-// Made on first use, so a run that skips this file (stale bundle) leaves no
-// directory behind.
-let browserStubDir = '';
-function mcpEnv(): NodeJS.ProcessEnv {
-  if (!browserStubDir) browserStubDir = mkdtempSync(join(tmpdir(), 'mdr-mcp-browser-'));
-  return {
-    ...process.env,
-    NODE_ENV: 'test',
-    MDR_BROWSER: '',
-    MD_REDLINE_BROWSER: createBrowserStub(browserStubDir),
+// A tool call starts an `mdr` server when it finds none, and that server
+// outlives the MCP process that started it. So these runs get a home, a temp
+// folder and a port of their own: the call can't reach the developer's own
+// server, and the one it starts can be found and stopped afterwards (#499).
+// The no-op browser stub keeps a review from opening a real browser or the mdr
+// desktop app (which the CLI skips whenever a browser override is set).
+let sandbox: { dir: string; env: NodeJS.ProcessEnv } | null = null;
+
+async function openSandbox(): Promise<void> {
+  const port = await new Promise<number>((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'mdr-mcp-'));
+  sandbox = {
+    dir,
+    env: {
+      ...process.env,
+      NODE_ENV: 'test',
+      TMPDIR: dir,
+      TEMP: dir,
+      TMP: dir,
+      MD_REDLINE_HOME: dir,
+      MD_REDLINE_PORT: String(port),
+      PORT: '',
+      MDR_BROWSER: '',
+      MD_REDLINE_BROWSER: createBrowserStub(dir),
+      NO_UPDATE_NOTIFIER: '1',
+    },
   };
 }
-afterAll(() => {
-  if (browserStubDir) rmSync(browserStubDir, { recursive: true, force: true });
-});
+
+function closeSandbox(): void {
+  if (!sandbox) return;
+  const { dir, env } = sandbox;
+  sandbox = null;
+  // The port is named, so this stops the server on it or none.
+  execFileSync('node', [BIN, '--stop'], { env, stdio: 'ignore' });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+function mcpEnv(): NodeJS.ProcessEnv {
+  if (!sandbox) throw new Error('mcpEnv() before openSandbox()');
+  return sandbox.env;
+}
 
 /**
  * Whether the built MCP bundle is current enough to spawn.
@@ -173,6 +205,9 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
 // Requires dist/mcp-stdio.js — `npm test` builds first, but local
 // `vitest run` may not. Skip cleanly so local dev isn't blocked.
 (HAS_DIST ? describe : describe.skip)('mdr mcp stdio (subprocess)', () => {
+  beforeAll(openSandbox);
+  afterAll(closeSandbox, 30_000);
+
   it('exposes both mdr_request_review and mdr_ask in ListTools', async () => {
     const focusHome = mkdtempSync(join(tmpdir(), 'mdr-list-home-'));
     writeFileSync(
@@ -230,6 +265,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
       ]);
     } finally {
       child.kill();
+      rmSync(focusHome, { recursive: true, force: true });
     }
   }, 15_000);
 
@@ -237,7 +273,7 @@ async function until<T>(probe: () => Promise<T | null>, ceilingMs: number): Prom
     const offHome = mkdtempSync(join(tmpdir(), 'mdr-list-off-'));
     const child = spawn('node', [BIN, 'mcp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, NODE_ENV: 'test', MD_REDLINE_HOME: offHome },
+      env: { ...mcpEnv(), MD_REDLINE_HOME: offHome },
     });
     const stdoutRef = { current: '' };
     child.stdout.on('data', (chunk: Buffer) => {
