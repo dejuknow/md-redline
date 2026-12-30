@@ -738,6 +738,16 @@ describe('an empty line opened to type into', () => {
         tidyOpenLine(v);
       }),
     ).toBe('Alpha\n');
+    // With a block below, where the key writes past the line it opens.
+    const between = 'One.\n\nTwo.\n';
+    expect(
+      press(between, 4, enter, (v) => {
+        undo(v);
+        redo(v);
+        expect(v.state.doc.toString()).not.toBe(between);
+        tidyOpenLine(v);
+      }),
+    ).toBe(between);
   });
 
   it('leaves a line that holds text, even one the key carried there', () => {
@@ -789,6 +799,53 @@ describe('an empty line opened to type into', () => {
       tidyOpenLine(v);
     });
     expect(out).toBe('> Alpha  \n>     >\n');
+  });
+
+  it('is tidied once typing a redo brought back with it is deleted (#365)', () => {
+    for (const [key, doc] of [
+      [shiftEnter, 'Alpha'],
+      [enter, 'Alpha'],
+      [enter, 'Alpha\n\nBeta\n'],
+      [shiftEnter, '> Alpha\n'],
+    ] as const) {
+      const out = press(doc, doc.indexOf('Alpha') + 5, key, (v) => {
+        const at = v.state.selection.main.head;
+        v.dispatch({
+          changes: { from: at, insert: 'x' },
+          selection: { anchor: at + 1 },
+          userEvent: 'input.type',
+        });
+        undo(v);
+        expect(v.state.doc.toString()).toBe(doc);
+        redo(v);
+        v.dispatch({
+          changes: { from: at, to: at + 1 },
+          selection: { anchor: at },
+          userEvent: 'delete.backward',
+        });
+        moveTo(0)(v);
+      });
+      expect(out).toBe(doc);
+    }
+  });
+
+  it('is not recorded by the undo of the key itself', () => {
+    // The key was pressed at the top, so its line starts where the title does.
+    press('# Title\n', 2, enter, (v) => {
+      undo(v);
+      expect(v.state.doc.toString()).toBe('# Title\n');
+      expect(v.state.field(openLineField)).toBeNull();
+    });
+  });
+
+  it("keeps a line holding a > that was text, not the quote's mark (#365)", () => {
+    let after = '';
+    const out = press('> Alpha    >\n', 7, shiftEnter, (v) => {
+      after = v.state.doc.toString();
+      moveTo(0)(v);
+    });
+    expect(after).toMatch(/^> Alpha {2}\n> .*>\n$/);
+    expect(out).toBe(after);
   });
 
   it('takes the caret before the key from the key, not from the redo', () => {

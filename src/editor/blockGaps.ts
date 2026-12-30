@@ -384,8 +384,8 @@ const tidiedOpenLine = StateEffect.define<OpenLineRecord>();
 function tidied(state: EditorState): StateEffect<OpenLineRecord>[] {
   const rec = state.field(openLineField, false);
   if (!rec) return [];
-  const { afterBreak, undo, after, before } = rec;
-  return [tidiedOpenLine.of({ afterBreak, undo, after, before })];
+  const { afterBreak, undo, after, before, caret } = rec;
+  return [tidiedOpenLine.of({ afterBreak, undo, after, before, caret })];
 }
 
 /**
@@ -411,9 +411,9 @@ const tidyOnLeave = EditorState.transactionFilter.of((tr) => {
 /**
  * Undo and redo keep the open line's record, which the history does not: the
  * undo of the key carries it, and so does the redo of that undo, which
- * records it again only if it leaves exactly the document the key left (not
- * when the key was grouped with typing after it). The caret before the key
- * comes with it.
+ * records it again if it leaves the document the key left. Typing grouped
+ * with the key may come back too: the record waits, and the line counts as
+ * open again once that is deleted. The caret before the key comes with it.
  */
 const openLineHistory = invertedEffects.of((tr) => {
   const out: StateEffect<OpenLineRecord>[] = [];
@@ -428,6 +428,7 @@ const openLineHistory = invertedEffects.of((tr) => {
             undo: rec.undo,
             after: rec.after,
             before: rec.before,
+            caret: rec.caret,
           }),
         );
     }

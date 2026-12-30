@@ -4562,9 +4562,10 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
   window does not tidy it. A key that replaced a selection records nothing
   (undoing it would put back what the reader deleted). Undo and redo carry
   the record (`openLineRecord`, via `invertedEffects` in `openLineHistory`):
-  a redo records it again, caret and all, only when it leaves exactly the
-  document the key left, so a key grouped with the typing after it does
-  not. A tidy carries it too (`tidiedOpenLine`), so undoing a tidy brings
+  a redo that leaves the document the key left records it again, caret and
+  all. Typing grouped with the key comes back with it, and the line counts as
+  open again once that is deleted (#365). A line holding a `>` past the prefix
+  the key wrote is not empty: it was text on the line the key split. A tidy carries it too (`tidiedOpenLine`), so undoing a tidy brings
   the line back still open, and leaving it again tidies it again.
   Up and Down from it step to the block beyond, and a click in its gap
   stays on it.
