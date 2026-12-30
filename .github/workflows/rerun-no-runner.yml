@@ -53,7 +53,9 @@ jobs:
           newest=$(gh api --method GET "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs" \
             -f branch="$BRANCH" -f event="$EVENT" -F per_page=100 \
             --jq '[.workflow_runs[] | select(.head_repository.full_name == env.HEAD_REPO)][0].id')
-          if [ "$newest" != "$RUN" ]; then
+          # GitHub sometimes answers with no runs at all. That says nothing about
+          # a newer push, and this run is still waiting for its machines.
+          if [ -n "$newest" ] && [ "$newest" != "$RUN" ]; then
             echo "Run $RUN was replaced by run $newest. Nothing to do."
             exit 0
           fi
