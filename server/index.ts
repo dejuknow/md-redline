@@ -1704,7 +1704,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
         err instanceof PathMissingError ||
         (code === 'ENOENT' && (err as NodeJS.ErrnoException).path === target);
       if (!missing) console.error('GET /api/browse failed:', err);
-      return c.json({ error: 'Directory not found or not accessible' }, 404);
+      // `missing` tells a folder that is gone from one that can't be read now.
+      return c.json(
+        { error: 'Directory not found or not accessible', ...(missing ? { missing } : {}) },
+        404,
+      );
     }
   });
 

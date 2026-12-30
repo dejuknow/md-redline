@@ -205,6 +205,51 @@ test.describe('Recent files', () => {
     await expect(opener.getByText('test-doc.md', { exact: true })).toHaveCount(0);
   });
 
+  // #315, #317
+  test('Shift+Delete in the opener removes the selected recent file, and Undo brings it back', async ({
+    page,
+  }) => {
+    const empty = await emptyPageWithTwoRecents(page);
+    await page.locator('button[title="Open file"]').first().click();
+    const opener = fileOpener(page);
+    const input = page.getByPlaceholder('File path or name...');
+    const selected = opener.locator('[data-selected="true"]');
+    // Not while there is a query: the keys edit it.
+    await input.fill('test-doc');
+    await input.press('Shift+Delete');
+    await expect(opener.getByText('test-doc.md', { exact: true })).toHaveCount(1);
+    await input.fill('');
+
+    while (!(await selected.count()) || !(await selected.textContent())?.includes('test-doc.md')) {
+      await input.press('ArrowDown');
+    }
+    await input.press('Shift+Delete');
+    await expect(opener.getByText('test-doc.md', { exact: true })).toHaveCount(0);
+    await expect(input).toBeFocused();
+
+    // The notice is above the dialog, and its button leaves the dialog open.
+    const toast = page.getByRole('status').filter({ hasText: 'Removed from Recent.' });
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await expect(opener.getByText('test-doc.md', { exact: true })).toHaveCount(1);
+    await expect(input).toBeFocused();
+
+    await input.press('Escape');
+    await expect(empty.getByRole('button', { name: /^test-doc\.md/ })).toBeVisible();
+  });
+
+  test('removing a recent file on the empty page offers Undo', async ({ page }) => {
+    const empty = await emptyPageWithTwoRecents(page);
+    await empty.getByRole('button', { name: /^test-doc\.md/ }).hover();
+    await empty.getByRole('button', { name: 'Remove test-doc.md from Recent' }).click();
+    const rows = empty.getByRole('button', { name: /^test-doc(-2)?\.md/ });
+    await expect(rows).toHaveCount(1);
+    const toast = page.getByRole('status').filter({ hasText: 'Removed from Recent.' });
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    // Back in its old place, under the newer one.
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText('test-doc.md');
+  });
+
   test('removing a recent file from the keyboard moves focus to the next row', async ({ page }) => {
     const empty = await emptyPageWithTwoRecents(page);
     await empty.getByRole('button', { name: 'Remove test-doc-2.md from Recent' }).focus();

@@ -139,11 +139,14 @@ export function useRecentFiles({ isFavorite, favoritesLoaded = true }: Options =
 
   const addRecentFile = useCallback((path: string) => addRecentFiles([path]), [addRecentFiles]);
 
+  /** Returns the list as it stood, for `restoreRecentFile`, or null if the file was not in it. */
   const removeRecentFile = useCallback(
-    (path: string) =>
-      commit((prev) =>
-        prev.some((f) => f.path === path) ? prev.filter((f) => f.path !== path) : prev,
-      ),
+    (path: string): RecentFile[] | null => {
+      const before = listRef.current;
+      if (!before.some((f) => f.path === path)) return null;
+      commit((prev) => prev.filter((f) => f.path !== path));
+      return before;
+    },
     [commit],
   );
 
@@ -215,6 +218,31 @@ export function useRecentFiles({ isFavorite, favoritesLoaded = true }: Options =
     [commit, trim],
   );
 
+  /**
+   * Undoes one removal: `path` goes back to its place in `before`, below the
+   * nearest file it was under that has not been opened again since. One opened
+   * again meanwhile stays where that put it.
+   */
+  const restoreRecentFile = useCallback(
+    (path: string, before: readonly RecentFile[]) =>
+      commit((prev) => {
+        const at = before.findIndex((f) => f.path === path);
+        if (at < 0 || prev.some((f) => f.path === path)) return prev;
+        const same = (a: RecentFile) => (b: RecentFile) =>
+          b.path === a.path && b.openedAt === a.openedAt;
+        const above = before.slice(0, at).findLast((f) => prev.some(same(f)));
+        // First in the list, or nothing above it is left: over what was below it.
+        const below = before.slice(at + 1).find((f) => prev.some(same(f)));
+        const index = above
+          ? prev.findIndex(same(above)) + 1
+          : below
+            ? prev.findIndex(same(below))
+            : prev.length;
+        return trim([...prev.slice(0, index), before[at], ...prev.slice(index)]);
+      }),
+    [commit, trim],
+  );
+
   return {
     recentFiles,
     addRecentFile,
@@ -223,6 +251,7 @@ export function useRecentFiles({ isFavorite, favoritesLoaded = true }: Options =
     renameRecentFile,
     clearRecentFiles,
     restoreRecentFiles,
+    restoreRecentFile,
     bringRecentToFront,
   };
 }

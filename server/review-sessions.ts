@@ -435,6 +435,11 @@ export interface ReviewSession {
    * the page reads those from the file.
    */
   agentWaiting: boolean;
+  /**
+   * The questions of a pending mdr_ask, for the files the page has no tab open
+   * on: it reads the others from the file. Critiques have a list of their own.
+   */
+  openQuestions: Array<Pick<AskQuestion, 'commentId' | 'filePath'>>;
   /** Absent until the reader has given the agent something here. */
   lastGiven?: LastGiven;
   agentPosted: AgentPosted;
@@ -460,10 +465,10 @@ export type SessionTerminalReason =
   | 'agent_silent'
   | null;
 
-// hasQueuedBatch and agentWaiting are derived in toPublic, never stored.
+// hasQueuedBatch, agentWaiting and openQuestions are derived in toPublic, never stored.
 interface InternalSession extends Omit<
   ReviewSession,
-  'lastAgentActivityAt' | 'hasQueuedBatch' | 'agentWaiting' | 'toldEdits'
+  'lastAgentActivityAt' | 'hasQueuedBatch' | 'agentWaiting' | 'openQuestions' | 'toldEdits'
 > {
   /**
    * Question markers whose ask restoreState closed as file_untrusted (#273).
@@ -2852,6 +2857,10 @@ export class ReviewSessionStore {
       hasQueuedBatch: s.queuedBatch !== null,
       ...(s.lastDeck ? { lastDeck: { ...s.lastDeck } } : {}),
       agentWaiting: this.isAgentWaiting(s),
+      openQuestions: this.getPendingAsks(s.id)
+        .filter((ask) => ask.kind === 'ask')
+        .flatMap((ask) => ask.questions)
+        .map(({ commentId, filePath }) => ({ commentId, filePath })),
       ...(s.lastGiven ? { lastGiven: { ...s.lastGiven } } : {}),
       agentPosted: { ...s.agentPosted },
       ...(s.toldEdits.size > 0 ? { toldEdits: Object.fromEntries(s.toldEdits) } : {}),

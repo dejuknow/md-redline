@@ -195,10 +195,12 @@ function resolvedMarkInk(theme: Theme): string {
   return theme.vars[themeVar];
 }
 
-/** The theme's rgba --theme-tint laid over a hex background, as the browser paints it. */
-function tintOver(base: string, theme: Theme): string {
-  const tint = /--theme-tint:\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/.exec(theme.body);
-  if (!tint) throw new Error(`no rgba tint in ${theme.name}`);
+/** One of the theme's rgba fills laid over a hex background, as the browser paints it. */
+function fillOver(base: string, theme: Theme, name: string): string {
+  const tint = new RegExp(
+    `--theme-${name}:\\s*rgba\\((\\d+),\\s*(\\d+),\\s*(\\d+),\\s*([\\d.]+)\\)`,
+  ).exec(theme.body);
+  if (!tint) throw new Error(`no rgba ${name} in ${theme.name}`);
   const alpha = Number(tint[4]);
   return `#${[1, 3, 5]
     .map((i, c) =>
@@ -208,6 +210,8 @@ function tintOver(base: string, theme: Theme): string {
     )
     .join('')}`;
 }
+
+const tintOver = (base: string, theme: Theme) => fillOver(base, theme, 'tint');
 
 describe('resolved tab mark contrast', () => {
   const themes = themeBlocks();
@@ -226,6 +230,54 @@ describe('resolved tab mark contrast', () => {
       }
     },
   );
+});
+
+/** The theme variable behind a Tailwind color name (`text-content` -> `text`). */
+function varOf(utility: string): string {
+  const name = new RegExp(`--color-${utility}:\\s*var\\(--theme-([a-z-]+)\\)`).exec(CSS)?.[1];
+  if (!name) throw new Error(`no --color-${utility} in index.css`);
+  return name;
+}
+
+// Small text on a fill that is not one of the theme's flat surfaces (#312).
+// The classes are read from the components, as the resolved mark's are.
+describe('counts and labels on composited fills', () => {
+  const themes = themeBlocks().map((t) => [t.name, t] as const);
+  const source = (file: string) =>
+    readFileSync(join(__dirname, '..', 'src', 'components', file), 'utf-8');
+
+  it.each(themes)("an active tab's comment count reads at 4.5:1 on %s", (_name, theme) => {
+    const pills = [...source('TabBar.tsx').matchAll(/'bg-(primary-bg-strong) text-([a-z-]+)'/g)];
+    expect(pills.length).toBeGreaterThan(0);
+    for (const [, fill, ink] of pills) {
+      const pill = fillOver(theme.vars.bg, theme, varOf(fill));
+      expect(contrast(theme.vars[varOf(ink)], pill)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it.each(themes)("the file opener's group labels read at 4.5:1 on %s", (_name, theme) => {
+    const labels = [
+      ...source('FileOpener.tsx').matchAll(
+        /"text-\[10px\] font-semibold text-([a-z-]+) uppercase/g,
+      ),
+      ...source('FileOpener.tsx').matchAll(/"text-\[10px\] text-([a-z-]+) hover:text-danger/g),
+    ];
+    expect(labels).toHaveLength(3);
+    for (const [, ink] of labels) {
+      expect(
+        contrast(theme.vars[varOf(ink)], theme.vars[varOf('surface-raised')]),
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it.each(themes)('the open file in the explorer reads at 4.5:1 on %s', (_name, theme) => {
+    const row = fillOver(theme.vars['bg-secondary'], theme, varOf('primary-bg'));
+    expect(contrast(theme.vars[varOf('primary-text')], row)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('the Hand off count has the ink of its label', () => {
+    expect(source('HandOffButton.tsx')).toMatch(/<span className="tabular-nums">\{activeCount\}/);
+  });
 });
 
 describe('inset frame', () => {

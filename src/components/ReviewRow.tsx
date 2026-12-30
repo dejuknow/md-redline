@@ -88,7 +88,11 @@ const agentNameFirst = (s: ReviewSession) => s.author ?? 'The agent';
 const NAMES_FILES: ReadonlySet<ReviewTurn['why']> = new Set(['review', 'posted', 'starting']);
 
 /** What follows "Your turn." or "Claude's turn.": why, and since when. */
-function TurnReason({ session, turn }: { session: ReviewSession; turn: ReviewTurn }) {
+function TurnReason({
+  session,
+  turn,
+  askFiles,
+}: Pick<ReviewRowProps, 'session' | 'turn' | 'askFiles'>) {
   const agent = agentNameFirst(session);
   const { filePaths } = session;
   switch (turn.why) {
@@ -96,6 +100,12 @@ function TurnReason({ session, turn }: { session: ReviewSession; turn: ReviewTur
       return (
         <>
           {agent} asked you {turn.count === 1 ? 'a question' : `${turn.count} questions`}
+          {askFiles && askFiles.length > 0 && (
+            <>
+              {' '}
+              <OnFiles paths={askFiles} preposition="in" />
+            </>
+          )}
         </>
       );
     case 'critique':
@@ -157,6 +167,8 @@ function TurnReason({ session, turn }: { session: ReviewSession; turn: ReviewTur
 interface ReviewRowProps {
   session: ReviewSession;
   turn: ReviewTurn;
+  /** The files the agent's questions are in, when none is in the file on screen. */
+  askFiles?: readonly string[];
   /** The reader's comments this review has not sent; null while one of its files is opening. */
   unsent: number | null;
   /** A send or an end of this review is out, so nothing else can be sent. */
@@ -165,7 +177,7 @@ interface ReviewRowProps {
   endBusy: boolean;
   onSend: () => void;
   onEnd: () => void;
-  /** Scroll to the agent's first waiting question. */
+  /** Go to the agent's first waiting question, opening its file if need be. */
   onGoToQuestion?: () => void;
   /** Open the critique on its next unanswered decision. */
   onOpenCritique?: () => void;
@@ -202,6 +214,7 @@ interface ReviewRowProps {
 export function ReviewRow({
   session,
   turn,
+  askFiles,
   unsent,
   busy,
   endBusy,
@@ -284,7 +297,7 @@ export function ReviewRow({
           <strong role="status">
             {yours ? 'Your turn.' : `${agentNameFirst(session)}'s turn.`}
           </strong>{' '}
-          <TurnReason session={session} turn={turn} />
+          <TurnReason session={session} turn={turn} askFiles={askFiles} />
           {/* The header's row is about the open file, but in a list of reviews
               only the file, and whose critique it is, tell one from another. */}
           {!inline && turn.why === 'critique' && session.author && ` \u00b7 ${session.author}`}

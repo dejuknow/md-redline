@@ -31,6 +31,11 @@ export interface ReviewSession {
    * with it, or, on its own review, it has started waiting since it last posted.
    */
   agentWaiting?: boolean;
+  /**
+   * The agent's unanswered questions, for the files with no open tab. Absent
+   * from a server that predates it.
+   */
+  openQuestions?: Array<{ commentId: string; filePath: string }>;
   /** Absent until the reader has given the agent something here. */
   lastGiven?: LastGiven;
   /**
@@ -87,6 +92,7 @@ function sessionsEqual(a: ReviewSession[], b: ReviewSession[]): boolean {
       x.author !== y.author ||
       x.lastDeck?.sentAt !== y.lastDeck?.sentAt ||
       JSON.stringify(x.toldEdits) !== JSON.stringify(y.toldEdits) ||
+      JSON.stringify(x.openQuestions) !== JSON.stringify(y.openQuestions) ||
       x.filePaths.length !== y.filePaths.length ||
       x.sentCommentIds.length !== y.sentCommentIds.length ||
       (x.sentReplyIds ?? []).length !== (y.sentReplyIds ?? []).length
@@ -181,6 +187,14 @@ export function useReviewSession(openFilePaths: readonly string[]) {
   // NUL separates the paths because it is the one character a path cannot
   // contain; a newline can appear in a macOS or Linux filename.
   const openFilesKey = [...new Set(openFilePaths)].sort().join('\0');
+  // Once a file's tab closes, its questions are known from the list alone, and
+  // the last one may be from before the reader answered.
+  const knownFilesRef = useRef(openFilesKey);
+  useEffect(() => {
+    if (knownFilesRef.current === openFilesKey) return;
+    knownFilesRef.current = openFilesKey;
+    void fetchSessions();
+  }, [openFilesKey, fetchSessions]);
   // The sessions this tab shows and keeps alive: those covering a file open
   // here. The banner renders this list, so a tab never shows a review it is
   // letting expire.

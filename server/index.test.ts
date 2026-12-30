@@ -1596,7 +1596,7 @@ describe('/api/browse', () => {
         `/api/browse?dir=${encodeURIComponent(gone)}`,
       );
       expect(response.status).toBe(404);
-      expect(body).toEqual({ error: 'Directory not found or not accessible' });
+      expect(body).toEqual({ error: 'Directory not found or not accessible', missing: true });
       expect(logged).not.toHaveBeenCalled();
     } finally {
       logged.mockRestore();
