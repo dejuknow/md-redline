@@ -22,8 +22,10 @@ export interface MenuFileActions {
   rename: (path: string) => void;
   duplicate: (path: string) => void;
   trash: (path: string) => void;
-  /** False where the host has no safe Trash (Windows): no Move to Trash anywhere. */
+  /** False where the host has no Trash this app can use: no Move to Trash anywhere. */
   canTrash: boolean;
+  /** What the host calls it: "Trash", or "Recycle Bin" on Windows. */
+  trashName: string;
 }
 
 /** Add to Favorites / Remove from Favorites, once the favorites list has been read. */
@@ -473,7 +475,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
             ? [
                 { type: 'divider' as const },
                 {
-                  label: 'Move to Trash',
+                  label: `Move to ${fileActions.trashName}`,
                   danger: true,
                   onClick: () => fileActions.trash(info.path),
                 },
@@ -604,7 +606,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
                 ? [
                     { type: 'divider' as const },
                     {
-                      label: 'Move to Trash',
+                      label: `Move to ${fileActions.trashName}`,
                       danger: true,
                       onClick: () => fileActions.trash(info.filePath),
                     },

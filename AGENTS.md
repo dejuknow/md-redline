@@ -118,7 +118,8 @@ failure.
 - `server/document-lock.ts`: `createDocumentLock`, one change to a document at a time across every mdr server of this user (#332)
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/routes/file-actions.ts`: New file, Duplicate, Rename and Move to Trash (`/api/files/create|duplicate|rename|trash`): name rules, the no-overwrite rename, and moving comment drafts and baselines with the file
-- `server/trash.ts`: `trashFile`, the Move to Trash implementation per platform (macOS `/usr/bin/trash`, else a fixed `osascript` script; Linux `gio trash`; Windows refused), injectable like `/api/reveal`, plus the e2e folder stand-in
+- `server/trash.ts`: `trashFile`, the Move to Trash implementation per platform (macOS `/usr/bin/trash`, else a fixed `osascript` script; Linux `gio trash`; Windows the Recycle Bin, below), injectable like `/api/reveal`, plus the e2e folder stand-in
+- `server/recycle-bin.ts`: `recycleFile`, the Windows Recycle Bin or nothing: the PowerShell script that asks for it, and the second name the file keeps until it is seen in the bin
 - `server/trusted-folders.ts`: `createTrustedFolders`, the folders md-redline may open files in: what it was started with, plus the saved list Settings shows (see "Trusted folders")
 - `server/review-sessions.ts`: review session store (create, batch, finish, abort, heartbeat, sweep)
 - `server/routes/review-sessions.ts`: HTTP routes for review session endpoints
@@ -340,7 +341,7 @@ insertion knows about and detection does not, is what silently loses comments.
 - `POST /api/files/rename` — `{ path, name }`. Renames inside the same folder, never over an existing name. Answers `{ path, warnings? }`
 - `POST /api/files/trash` — `{ path }`. Moves the file to the system Trash (`server/trash.ts`), never deleting it for good. Answers `{ ok: true, warnings? }`
   - All four are POST with a JSON body, so the Host, Sec-Fetch-Site, CORS and content-type guards cover them with no exception. Every one is refused with 403 unless the `enableEditMode` preference is on (`Editing is off. Turn on "Editing (beta)" in md-redline settings.`), and 403 outside the trusted folders (`resolveAndValidate`; a missing folder is 404). Only Markdown files: 400 `NOT_MARKDOWN`. A name that is empty, `.`, `..`, over 255 bytes, holds a separator, a control character or any of `< > : " | ? *` (refused on every platform, since on NTFS `spec.md:x` would write into an existing file), or that the filesystem refuses (Windows device names), is 400 `BAD_NAME`. Rename, duplicate and trash `lstat` the path as given and refuse a link: 400 `SYMLINK` (`<name> is a link. Rename or delete it in your file manager.`). Anything else that is not a regular file, such as a folder named `notes.md`, is the same 400 `SYMLINK` code with `<name> is not a file.`
-  - Codes: 403 `EDITING_OFF` (the setting is off), 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (the file was replaced while it moved, or, for rename, duplicate and trash, the path no longer resolves to the file validated before the lock), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is any of `'drafts'`, `'baseline'` and `'favorites'` when the file moved but the comment drafts, the agent baseline or its favorite did not follow it or go with it (rename moves a favorite to the new path in place, trash removes it from Favorites); the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
+  - Codes: 403 `EDITING_OFF` (the setting is off), 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (the file was replaced while it moved, or, for rename, duplicate and trash, the path no longer resolves to the file validated before the lock), 500 `TRASH_FAILED` (the file stays, or on Windows the message names the file its text is in now), 501 `TRASH_UNAVAILABLE` (a system or a Windows drive with nowhere to put it, the file untouched). `warnings` is any of `'drafts'`, `'baseline'` and `'favorites'` when the file moved but the comment drafts, the agent baseline or its favorite did not follow it or go with it (rename moves a favorite to the new path in place, trash removes it from Favorites); the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
   - Duplicate and trash run under the source's file lock; rename holds the locks of both the source and the destination (taken in sorted lock-key order, so two renames in opposite directions never wait on each other), so a save to the new name waits until the rename has committed or rolled back. Every per-file lock (`withFileLock`, and `withWriteLock`, which these actions and every save take) and the `FileActionTracker`'s busy marks and generations are keyed by `fileLockKey` (`server/file-lock-key.ts`): on `darwin` and `win32` the full path is NFC-normalized and lowercased, since the default volumes there treat `B.md`, `b.md` and a decomposed spelling as one file and a request for a name that does not exist yet keeps the spelling it was given; elsewhere the key is the exact path. Folding only ever joins keys, so at worst two files on a case-sensitive volume wait for each other. Paths that share a key take one lock (a case-only rename locks once). The `IN_REVIEW` check compares by the same key. Under the lock each route resolves the requested path and its folder again (`resolveAndValidate`) and refuses when the real path changed (409 `CHANGED`) or now lies outside the trusted folders (403).
   - Rename and trash mark their paths (rename: both names) busy in a `FileActionTracker` for the action's length, and the tracker also stamps the path with a generation each time an action starts on it. `resolveReviewPaths` notes the tracker's clock before resolving each path, and the session write rechecks, with no await before it, that no path is busy and none had an action start since it was checked, so a review cannot be admitted onto a file mid-action, or onto one an action started and finished on while a later path was being validated (400 `<path> is being renamed or moved to the Trash.`).
 - `GET /api/files?dir=` — list markdown files in a directory
@@ -660,7 +661,7 @@ so the dev setup still sees a plain HTTP error.
   present only when the update checker knows a published version strictly
   newer than `version`; `updateCheckPending: true` is present only while the
   checker's registry fetch is in flight (see Update checks below)
-- `GET /api/platform` — `{ platform, canTrash, testTrash? }`. `canTrash` is true on macOS and Linux (and whenever the e2e trash folder is set, below) and false on Windows, so the page shows no Move to Trash there. `testTrash: true` appears only when the server runs with `MD_REDLINE_INTERNAL_TEST_TRASH_DIR`; the file-actions e2e spec refuses to run without it
+- `GET /api/platform` — `{ platform, canTrash, testTrash? }`. `canTrash` is true on macOS, Linux and Windows (and whenever the e2e trash folder is set, below); on any other system the page shows no Move to Trash. With `platform: 'win32'` the page says Recycle Bin wherever it says Trash elsewhere (`src/lib/trash-name.ts`), and so do the route's messages. `testTrash: true` appears only when the server runs with `MD_REDLINE_INTERNAL_TEST_TRASH_DIR`; the file-actions e2e spec refuses to run without it
 - `GET /api/preferences` / `PUT /api/preferences` — user preferences, persisted
   to `~/.md-redline.json`. The server whitelist (`SETTING_SANITIZERS` in
   `server/preferences.ts`) is a mapped type over the client `AppSettings`
@@ -6669,7 +6670,8 @@ Editing (beta) setting (`settings.enableEditMode`, the key kept its old name).
 While it is off no menu offers them and the server answers 403. The client
 reads it as `fileActionsOn` in `App.tsx`; `FileExplorer` gets a `fileActions`
 prop (`create`, `rename`, `trash?`) that is absent when the feature is off, and
-Move to Trash is also absent where `/api/platform` says `canTrash: false`.
+Move to Trash (Move to Recycle Bin on a Windows host) is also absent where
+`/api/platform` says `canTrash: false`.
 Markdown only, trusted folders only, never over an existing name, never deleted
 for good, and a rename never leaves its folder; there are no moves and no folder
 actions.
@@ -6857,10 +6859,14 @@ an exclusive copy (`open(dst, 'wx', mode)`, then `chmod` past the umask and
 `utimes` to the source's times, both best effort and only logged on failure),
 re-reads the source to confirm the bytes, then unlinks it.
 
+Folders are compared with `sameFolder`: at the top of a Windows network share
+`dirname` ends in a backslash and `realpath` does not.
+
 **Move to Trash.** `trashFile` takes its platform and `execFile` as arguments,
 so unit tests never touch a real Trash. macOS runs `/usr/bin/trash -s <path>`
 when it exists (macOS 15 and later) and otherwise `osascript -l JavaScript` with a
 fixed script that reads the path from `argv`; Linux runs `gio trash <path>`;
+Windows goes through `recycleFile` (below);
 paths are never interpolated into a script. After a reported success the route
 checks the file is really gone, and a file still there is a failure. The e2e
 server runs with `MD_REDLINE_INTERNAL_TEST_TRASH_DIR` (the path comes from the
@@ -6873,12 +6879,62 @@ two trashes of files with the same name never overwrite each other;
 `/api/platform` then answers `testTrash: true`, and the spec's `beforeAll`
 fails unless it does, so a run against a real-Trash server sends no trash request.
 
+**The Windows Recycle Bin (#372).** No Windows call promises the bin, so
+`recycleFile` (`server/recycle-bin.ts`) checks for itself. The file first gets a
+second name beside it, `.mdr-recycle-<hex>.tmp` (a hard link, or a copy on exFAT and
+FAT32). Then a fixed PowerShell script (paths and hash travel in its environment)
+deletes through `IFileOperation` with no windows. Its progress sink has the last word
+right before Windows deletes, and aborts:
+
+- when Windows does not say the item goes to the bin (a network, mapped or `subst`
+  drive, a bin that is turned off). The page then reads "The Recycle Bin can't take
+  <name>: its drive has none, or it is turned off or too small. The file was not
+  deleted." (501 `TRASH_UNAVAILABLE`);
+- when the path no longer holds the text it had when the reader asked (a SHA-256
+  taken before), since Windows deletes whatever is there by then and another program
+  may have saved a newer version (409 `CHANGED`, that version untouched).
+
+A file over the bin's limit gets past that: Windows announces it as recycled and
+then deletes it for good. `FOF_WANTNUKEWARNING` makes Windows ask before it does,
+as Explorer would. Nothing is deleted while the question is open, so a watcher thread
+ends the whole process when a dialog comes up (`asked`); were it to miss it, the
+script's 30 s limit would. The operation runs on a Windows desktop of its own, so no
+key or click of the reader's can answer. The answer to the page is the same as above,
+but only when the file at the path is still the very one: a process that ended early
+proves nothing, so otherwise the second name is put back as below.
+
+Windows' word that it recycled the file is still checked. The second name is removed
+only once the file Windows says it put in the bin has a whole record there
+(`$I<id>` beside `$R<id>`, what Explorer restores by) that names the path, or is this
+very file. When it is not, the file is put back from the second name, at its old path
+or, if something took that meanwhile, as `<stem> 2<ext>`, always in one step that
+fails when the name is taken, so nothing is written over. (One that another program
+renamed meanwhile, which the hard link's name count tells, stays under its new name.)
+The answer is then 500
+`TRASH_FAILED`, and names the file its text is in when that is not the old one (the
+second name itself when it could not be put back for 2 s). A script that is killed
+(30 s) or says nothing goes the same way, so the worst case is a file in both places.
+A server that dies in those moments leaves the second name behind. A save that lands
+after the script's last look goes to the bin in the file's place, as it would from
+Explorer, even one over the bin's limit (Windows has measured by then, and moves it).
+
+Windows programs (PowerShell for this and the pickers, Explorer for Reveal) are
+started by their full path (`server/windows-programs.ts`), since a bare name is
+looked for in the folder the server was started in first, and PowerShell without
+`PSModulePath`: a server started from PowerShell 7 has that one's modules in it,
+which Windows PowerShell finds first and can not load.
+
+Checked on Windows 11, over SSH and in a signed-in session: a local drive, virtual
+NTFS and exFAT disks, a bin turned off and one too small, a share by name, mapped and
+`subst`, a read-only file, one open in another program, one saved over and one saved
+into meanwhile, one swapped for a bigger one after the last look, and a path past 260 characters. Not checked with a real USB stick.
+`server/recycle-bin.test.ts` uses the real bin when it runs on Windows (so on CI),
+and takes out only what it put in. On CI it also sets the drive's bin to 1 MB for one
+test, to have Windows ask about a file over the limit.
+
 **Known limits.**
 
-- Windows: Move to Trash is refused (501 `TRASH_UNAVAILABLE`, no menu item, no
-  palette command). Every recycle API reachable from Node without a native
-  module can delete for good (a non-interactive process, a full or disabled bin),
-  so it waits for a verified recycle-only path. Linux without `gio`, volumes with
+- Linux without `gio`, volumes with
   no Trash folder and macOS before 15 without `osascript` fail with 500
   `TRASH_FAILED` and the file stays.
 - No moves between folders and no folder actions (create, rename, delete), and
@@ -7408,7 +7464,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 | `→` / `←` _(explorer row)_                    | Open a folder, or step to its first row / close it, or step to the folder above                               |
 | `Home` / `End` _(explorer row)_               | First / last row                                                                                              |
 | `F2` _(explorer row)_                         | Rename the file (Editing (beta) on)                                                                           |
-| `Delete` / `Cmd+Backspace` _(explorer row)_   | Move the file to the Trash, after a confirm (Editing (beta) on, where the host can trash)                     |
+| `Delete` / `Cmd+Backspace` _(explorer row)_   | Move the file to the Trash (Windows: Recycle Bin), after a confirm (Editing (beta) on)                        |
 | `Shift+F10` / Menu key _(explorer row)_       | Open the row's menu (file or folder), first item focused                                                      |
 | `Cmd+,`                                       | Open settings                                                                                                 |
 | `Cmd+[` / `]`, `Alt+←` / `→`                  | Back / forward through jumps; also the mouse Back and Forward buttons                                         |
