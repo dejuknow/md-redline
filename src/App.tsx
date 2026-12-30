@@ -8703,7 +8703,7 @@ export default function App() {
                   liveEditDisabledReason={
                     isLoading
                       ? 'Wait for the document to load'
-                      : error
+                      : error && !editMode
                         ? 'The document did not load'
                         : undefined
                   }

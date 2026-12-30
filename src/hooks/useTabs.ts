@@ -1272,8 +1272,8 @@ export function useTabs(options?: {
    * The file changed on disk but the server could not read it (it grew past the
    * size limit), so a tab showing its document is behind and says so with the
    * failed reload's notice. A read begun after `since` that gets the file clears
-   * it, as does Retry. A tab still loading, or whose load failed, has its own
-   * answer.
+   * it, as does Retry. What the tab learned after `since` stands. A tab still
+   * loading, or whose load failed, has its own answer.
    */
   const noteUnreadable = useCallback(
     (path: string, since = performance.now()) => {
@@ -1281,10 +1281,11 @@ export function useTabs(options?: {
       const tab = key ? tabDataRef.current.get(key) : undefined;
       if (!key || !tab?.lastSaved) return;
       if ((goodReadRef.current.get(tab.instanceId) ?? -Infinity) > since) return;
+      if (tab.error && (tab.errorAt ?? -Infinity) > since) return;
       updateTab(key, {
         error: 'Failed to reload file',
         errorKind: 'generic',
-        errorAt: performance.now(),
+        errorAt: since,
       });
     },
     [updateTab],

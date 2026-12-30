@@ -1607,6 +1607,28 @@ describe('useTabs: saves and the file on disk', () => {
     expect(result.current.getTabSnapshot(A)!.error).toBeNull();
   });
 
+  it('a late word that a file is too large gives way to what the tab learned since', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    const file = disk.get(A)!;
+    // The read that heard it began at `asked`; a later one is still on its way.
+    const asked = performance.now();
+    act(() => result.current.noteUnreadable(A, asked));
+    act(() => result.current.observeDisk(A, { ...file, ...stamp(file.content) }, asked + 0.001));
+    expect(result.current.getTabSnapshot(A)!.error).toBeNull();
+
+    const refusedAt = performance.now() + 1;
+    act(() =>
+      result.current.updateTab(A, {
+        error: 'Access denied',
+        errorKind: 'access-denied',
+        errorAt: refusedAt,
+      }),
+    );
+    act(() => result.current.noteUnreadable(A, refusedAt - 0.5));
+    expect(result.current.getTabSnapshot(A)!.error).toBe('Access denied');
+  });
+
   it('an older read bringing changed text takes it in but leaves a newer failure up', async () => {
     const { disk } = stubDisk('');
     const { result } = await openBoth();

@@ -242,9 +242,10 @@ test.describe('Page notice', () => {
     await expect(page.locator('[data-page-notices]')).toContainText('Failed to reload file', {
       timeout: 10_000,
     });
-    await page.keyboard.press('ControlOrMeta+Shift+E');
+    await page.getByTestId('live-edit-toggle').click();
     await expect(editor).toHaveCount(0);
     await expect(page.locator('h1').first()).toHaveText('Test Document');
+    await expect(page.getByTestId('live-edit-toggle')).toBeDisabled();
     await page.keyboard.press('ControlOrMeta+Shift+E');
     await page.waitForTimeout(300);
     await expect(editor).toHaveCount(0);

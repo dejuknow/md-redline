@@ -154,8 +154,10 @@ export async function releaseAskMarkers(
     // Threads another question holds, or is being asked on.
     const held = new Set<string>();
     try {
-      const { original, updated } = await deps.transformFile(filePath, (current) =>
-        transformCommentMarkers(current, (cm) => {
+      const { original, updated } = await deps.transformFile(filePath, (current) => {
+        // Run again when the file changed under it.
+        held.clear();
+        return transformCommentMarkers(current, (cm) => {
           const target = cm?.id ? targets.get(cm.id) : undefined;
           if (!cm || !target) return { type: 'keep' };
           // Another live question holds this marker now; its flags are its own.
@@ -171,8 +173,8 @@ export async function releaseAskMarkers(
           }
           const back = handedBack(cm, target);
           return back ? { type: 'replace', comment: back } : { type: 'keep' };
-        }),
-      );
+        });
+      });
       // Still owed after a failed write, and on a held thread: the question
       // there may yet be refused (`abandonClaims`), and a later one still has
       // to find out whose the thread is.
