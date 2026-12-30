@@ -157,6 +157,46 @@ test('a drag that ends where it began leaves the page as it was once the comment
   expect(await prose.evaluate((el) => el.innerHTML)).toBe(before);
 });
 
+test('a slow drag takes in each letter as the pointer comes to it', async ({ page }) => {
+  await openFixture(page);
+  await addComment(page, 'followed by regular text', 'Letter by letter');
+  await getCard(page, 'Letter by letter').click();
+  await expect(page.locator('[data-drag-handle]')).toHaveCount(2);
+  await stableHandlePositions(page);
+  const marks = page.locator('.prose mark.comment-highlight-active');
+  // Where each of the ten letters before the comment starts, nearest first.
+  const steps = await marks.first().evaluate((mark) => {
+    const block = mark.closest('p')!;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    const letters: { node: Node; at: number }[] = [];
+    for (let node = walker.nextNode(); node && !mark.contains(node); node = walker.nextNode()) {
+      for (let at = 0; at < node.textContent!.length; at++) letters.push({ node, at });
+    }
+    const lefts = letters.slice(-10).map(({ node, at }) => {
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      return { x: range.getBoundingClientRect().left, letter: node.textContent![at] };
+    });
+    return lefts.reverse();
+  });
+  expect(steps).toHaveLength(10);
+  const box = (await page.locator('[data-drag-handle]').first().boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  let taken = 'followed by regular text';
+  for (const { x, letter } of steps) {
+    taken = letter + taken;
+    await page.mouse.move(x + 1, y);
+    await expect.poll(async () => (await marks.allTextContents()).join('')).toBe(taken);
+  }
+  await page.mouse.up();
+  await expect(getCard(page, 'Letter by letter').locator('[data-anchor-quote]')).toContainText(
+    taken.trim(),
+  );
+});
+
 test.describe('Drag start handle backwards - regression', () => {
   test('dragging start handle left past bold formatting keeps highlight visible', async ({
     page,

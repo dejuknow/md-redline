@@ -3014,6 +3014,14 @@ above it and the review band below it) and looks up the caret again: beside a li
 line's start or end, past the top or bottom of the pane the first or last
 visible line.
 
+**The handles take no hits during a drag.** A handle follows its end of the
+anchor, so its pad (12px of text on either side) is always under the pointer,
+and the caret lookup found the handle there instead of a letter and dropped the
+move. A slow drag went in jumps of two or three letters and could not come back
+to the letter it began on. `body.anchor-dragging .drag-handle` has
+`pointer-events: none`; the moves are heard on the document. "a slow drag takes
+in each letter" in `e2e/drag-regression.spec.ts` pins it.
+
 A second finger cannot start a competing drag: the handle refuses a
 non-`isPrimary` pointer and the hook refuses to begin while one is in flight.
 Either alone is enough today, which is why `e2e/touch-drag-handles.spec.ts`

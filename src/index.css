@@ -1406,6 +1406,12 @@ body.anchor-dragging * {
   cursor: ew-resize !important;
   user-select: none !important;
 }
+/* A drag asks which letter is under the pointer, and the handle that follows
+   it covers a dozen pixels of text on either side. The drag still gets its
+   moves: they are heard on the document. */
+body.anchor-dragging .drag-handle {
+  pointer-events: none;
+}
 
 /* Textarea focus reset */
 textarea:focus {
