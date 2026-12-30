@@ -1315,16 +1315,19 @@ export function useTabs(options?: {
    * Reads `path` from disk as a version of the file, or null when the read
    * failed. What to do with it is the store's call (`observeDisk`). A file too
    * large to read is noted on its tab here: a page that was hidden when it grew
-   * got no word of it from the watcher.
+   * got no word of it from the watcher. Not when a version came in meanwhile:
+   * the watcher is on, and would say so if the file had grown after that.
    */
   const readVersion = useCallback(
     async (path: string, signal?: AbortSignal): Promise<DiskVersion | null> => {
       const startedAt = performance.now();
+      const newest = () => sync.headOf(findTabKey(tabDataRef.current, path) ?? path);
+      const atStart = newest();
       const { version, tooLarge } = await readDisk(path, signal);
-      if (tooLarge && !signal?.aborted) noteUnreadable(path, startedAt);
+      if (tooLarge && !signal?.aborted && newest() === atStart) noteUnreadable(path, startedAt);
       return version;
     },
-    [readDisk, noteUnreadable],
+    [sync, readDisk, noteUnreadable],
   );
 
   /** Hands a sighting of the file on disk to the store; see FileSync.observe. */

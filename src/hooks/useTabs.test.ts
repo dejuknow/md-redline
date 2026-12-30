@@ -1588,7 +1588,7 @@ describe('useTabs: saves and the file on disk', () => {
   });
 
   // The page was hidden when the file grew, so no watcher frame said so.
-  it('a background read of a file grown too large says so, unless a newer read got it', async () => {
+  it('a background read of a file grown too large says so, unless a newer version came in', async () => {
     const { disk, tooLarge, holdGet, releaseGet } = stubDisk('');
     const { result } = await openBoth();
     tooLarge.add(A);
@@ -1614,6 +1614,14 @@ describe('useTabs: saves and the file on disk', () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 5));
       releaseGet();
+      await old;
+    });
+    expect(result.current.getTabSnapshot(A)!.error).toBeNull();
+
+    // The same with the watcher's word for it, which carries no read's start.
+    await act(async () => {
+      const old = result.current.readVersion(A);
+      agentWrites(result, disk, '# A, small again\n');
       await old;
     });
     expect(result.current.getTabSnapshot(A)!.error).toBeNull();

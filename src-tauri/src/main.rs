@@ -1168,6 +1168,8 @@ static RECONCILING: AtomicBool = AtomicBool::new(true);
 /// The port the window's UI is served from, once the shell has picked one
 /// (0 until then). Only this loopback port loads inside the window.
 static UI_PORT: AtomicU16 = AtomicU16::new(0);
+/// The ports before it: the window's history can still hold pages of theirs.
+static PAST_UI_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 
 /// Clears RECONCILING when the reconcile ends, on every return path.
 struct ReconcileDone;
@@ -2268,15 +2270,19 @@ enum NavDecision {
 /// Back reaches it: the shell builds that page a new window, with NAVIGATED
 /// reset first. So it is refused then. WebView2 goes back by itself on
 /// Alt+Left and the mouse's Back button unless the page cancels them (#287).
+/// The same goes for the app on a port it had before (`past_ports`): a server
+/// that died can be followed by one on another port, in the same window.
 fn classify_navigation(
     url: &Url,
     ui_port: u16,
+    past_ports: &[u16],
     dev_url: Option<&Url>,
     navigated: bool,
 ) -> NavDecision {
     let host = url.host_str().unwrap_or("");
     let loopback = host == "127.0.0.1" || host == "localhost";
     let ours = ui_port != 0 && url.port_or_known_default() == Some(ui_port);
+    let past = url.port_or_known_default().is_some_and(|port| past_ports.contains(&port));
     let loading_page = match url.scheme() {
         "tauri" => true,
         "http" | "https" => {
@@ -2287,6 +2293,7 @@ fn classify_navigation(
     match url.scheme() {
         "http" | "https" if loopback && ours => NavDecision::Allow,
         _ if loading_page && navigated => NavDecision::Stay,
+        "http" | "https" if loopback && navigated && past => NavDecision::Stay,
         _ if loading_page => NavDecision::Allow,
         "http" | "https" | "mailto" | "tel" => NavDecision::External,
         _ => NavDecision::Allow,
@@ -2343,7 +2350,8 @@ fn build_main_window(app: &AppHandle, url: WebviewUrl) -> Option<WebviewWindow> 
     let win = builder
         .on_navigation(move |url| {
             let (port, navigated) = (UI_PORT.load(Ordering::SeqCst), NAVIGATED.load(Ordering::SeqCst));
-            match classify_navigation(url, port, dev_url.as_ref(), navigated) {
+            let past = PAST_UI_PORTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            match classify_navigation(url, port, &past, dev_url.as_ref(), navigated) {
                 NavDecision::Allow => true,
                 NavDecision::Stay => false,
                 NavDecision::External => {
@@ -2621,7 +2629,10 @@ fn deliver(app: &AppHandle, ui_port: u16, target: Option<Target>, grant: bool) {
     }
 
     // Before any navigation to it, so the navigation filter lets it through.
-    UI_PORT.store(ui_port, Ordering::SeqCst);
+    let before = UI_PORT.swap(ui_port, Ordering::SeqCst);
+    if before != 0 && before != ui_port {
+        PAST_UI_PORTS.lock().unwrap_or_else(|e| e.into_inner()).push(before);
+    }
     let url = build_ui_url(ui_port, &target);
     let has_target = target.is_some();
     let open_script = build_open_script(&target, &url);
@@ -2714,7 +2725,7 @@ mod tests {
     #[test]
     fn classify_navigation_keeps_the_app_in_and_sends_links_out() {
         let allow =
-            |u: &str| classify_navigation(&Url::parse(u).unwrap(), 6373, None, false) == NavDecision::Allow;
+            |u: &str| classify_navigation(&Url::parse(u).unwrap(), 6373, &[], None, false) == NavDecision::Allow;
         // In-app: the SPA and loading chrome.
         assert!(allow("http://127.0.0.1:6373/?file=%2Ftmp%2Fa.md"));
         assert!(allow("http://localhost:6373/"));
@@ -2735,7 +2746,7 @@ mod tests {
         assert!(!allow("http://localhost:5188/"));
         // A server adopted from the port file on a custom port, or the dev
         // client, is allowed once it is the UI port.
-        let on = |u: &str, port: u16| classify_navigation(&Url::parse(u).unwrap(), port, None, false);
+        let on = |u: &str, port: u16| classify_navigation(&Url::parse(u).unwrap(), port, &[], None, false);
         assert_eq!(on("http://127.0.0.1:7100/", 7100), NavDecision::Allow);
         assert_eq!(on("http://127.0.0.1:5188/?file=a.md", 5188), NavDecision::Allow);
         // Before a port is picked, no loopback page loads.
@@ -2748,7 +2759,7 @@ mod tests {
         // window's own page, not a link for the browser.
         let dev = Url::parse("http://localhost:1430/").unwrap();
         let nav =
-            |u: &str, port: u16| classify_navigation(&Url::parse(u).unwrap(), port, Some(&dev), false);
+            |u: &str, port: u16| classify_navigation(&Url::parse(u).unwrap(), port, &[], Some(&dev), false);
         assert_eq!(nav("http://localhost:1430/", 0), NavDecision::Allow);
         assert_eq!(nav("http://localhost:1430/index.html", 0), NavDecision::Allow);
         assert_eq!(nav("http://localhost:1430/", 6373), NavDecision::Allow);
@@ -2758,7 +2769,7 @@ mod tests {
         assert_eq!(nav("http://localhost:1431/", 0), NavDecision::External);
         assert_eq!(nav("http://127.0.0.1:1430/", 0), NavDecision::External);
         // A release build passes no dev URL: the page is external there.
-        assert_eq!(classify_navigation(&dev, 0, None, false), NavDecision::External);
+        assert_eq!(classify_navigation(&dev, 0, &[], None, false), NavDecision::External);
     }
 
     // #287: a Back on the first document must not leave the app.
@@ -2766,7 +2777,7 @@ mod tests {
     fn the_loading_page_is_refused_once_the_app_has_loaded() {
         let dev = Url::parse("http://localhost:1430/").unwrap();
         let nav = |u: &str, navigated: bool| {
-            classify_navigation(&Url::parse(u).unwrap(), 6373, Some(&dev), navigated)
+            classify_navigation(&Url::parse(u).unwrap(), 6373, &[6374], Some(&dev), navigated)
         };
         for page in [
             "tauri://localhost",
@@ -2778,6 +2789,8 @@ mod tests {
             assert_eq!(nav(page, false), NavDecision::Allow, "{page}");
             assert_eq!(nav(page, true), NavDecision::Stay, "{page}");
         }
+        // Nor to the app on a port it had before, or out to the browser there.
+        assert_eq!(nav("http://127.0.0.1:6374/?file=a.md", true), NavDecision::Stay);
         // Everything else is as before.
         assert_eq!(nav("http://127.0.0.1:6373/?file=a.md", true), NavDecision::Allow);
         assert_eq!(nav("about:blank", true), NavDecision::Allow);

@@ -854,6 +854,11 @@ export class FileSync {
     return !head || this.after(stamp, head);
   }
 
+  /** The newest stamp taken in for `path`: the same object until a newer one is. */
+  headOf(path: string): Readonly<{ seq: number; boot: string }> | null {
+    return this.records.get(path)?.head ?? null;
+  }
+
   // ---- internals ----------------------------------------------------------
 
   /** Takes `v`'s stamp if it is newer than any seen; false when it is older. */
