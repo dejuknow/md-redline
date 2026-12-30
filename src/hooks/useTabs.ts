@@ -1174,10 +1174,7 @@ export function useTabs(options?: {
     (
       path: string,
       content: string,
-      {
-        derived = false,
-        delay = 0,
-      }: { derived?: boolean; delay?: number; requireBase?: boolean } = {},
+      { derived = false, delay = 0 }: { derived?: boolean; delay?: number } = {},
     ) => {
       const key = findTabKey(tabDataRef.current, path) ?? path;
       sync.edit(key, content, { user: !derived, delay });
