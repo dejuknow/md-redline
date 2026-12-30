@@ -3555,9 +3555,12 @@ reader at the bottom and is not retried. With the find bar open, a restore
 yields to the viewer's scroll to the active match in the arriving document.
 
 Every restore uses `scrollTo({ behavior: 'instant' })`, overriding the
-`scroll-behavior: smooth` `.overflow-y-auto` gets from index.css: a restore
+`scroll-behavior: smooth` `[data-doc-scroller]` gets from index.css: a restore
 isn't navigation the reader asked for, and animating it reads as the document
-scrolling itself.
+scrolling itself. Only the document's scroller has that rule. Dialogs, menus, side
+panels and the comment list scroll at once: WebKit keeps the glide of a scroller
+removed mid-way running for good, syncing with the page on every frame (#432), and
+ending the glide as it is removed does not help.
 
 Reloading a `?review=` URL reopens the session's files instead of the saved tab
 session, so the active document is kept too (`src/lib/active-tab.ts`):
@@ -6215,7 +6218,7 @@ way, so if it comes back it is listed afresh rather than with its old rows.
 
 Rows added or removed above the view do not move the rows in view: before a
 swap the panel measures up to eight rows in view (`anchorRef`), and after it
-scrolls (instantly, since the list scrolls smoothly) so the first of them
+scrolls so the first of them
 still there is where it was. WebKit has no CSS scroll anchoring; Chromium's is
 switched off on the list (`overflow-anchor: none`) only while a measurement
 waits, so the two do not fight and real listings keep it. The measurement
