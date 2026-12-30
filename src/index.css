@@ -1847,6 +1847,7 @@ body {
   color: var(--theme-text);
 }
 .raw-source-editor .cm-gutters {
+  z-index: auto;
   background: transparent;
   border: none;
   color: inherit;

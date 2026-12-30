@@ -44,18 +44,6 @@ const VARIED_TEXT =
   ).join('\n') + '\n';
 const MARKER_1 = BASELINE.match(/<!-- @comment\{"id":"raw-edit-c1".*? -->/)![0];
 
-// As in edit-mode.spec.ts: Chromium's LCD anti-aliasing differs between a
-// composited layer and the page, which a pixel comparison would read as a
-// move, so it is off here, as on macOS.
-test.use({
-  launchOptions: async ({ browserName, launchOptions }, use) =>
-    use(
-      browserName === 'chromium'
-        ? { ...launchOptions, args: [...(launchOptions.args ?? []), '--disable-lcd-text'] }
-        : launchOptions,
-    ),
-});
-
 test.beforeEach(async ({ page }) => {
   writeFileSync(FIXTURE, BASELINE);
   writeFileSync(CRLF_FIXTURE, CRLF_TEXT);

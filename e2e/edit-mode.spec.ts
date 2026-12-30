@@ -46,22 +46,6 @@ const FIXTURE = resolve(__dirname, 'fixtures/edit-mode-doc.md');
 const IMAGES = resolve(__dirname, 'fixtures/edit-images/images.md');
 const SECOND = resolve(__dirname, 'fixtures/test-doc.md');
 
-// Chromium draws text with LCD (subpixel) anti-aliasing where it can, and
-// turns it off for text it composites on a layer of its own. The editor's
-// lines are positioned (the margin marks hang off them), so the caret's line
-// overlaps Chromium's composited caret and is layered: the same glyphs in the
-// same places, grey-edged instead of colour-fringed. That is not a move, and
-// this file compares the two views pixel by pixel, so it runs with LCD text
-// off, as on macOS.
-test.use({
-  launchOptions: async ({ browserName, launchOptions }, use) =>
-    use(
-      browserName === 'chromium'
-        ? { ...launchOptions, args: [...(launchOptions.args ?? []), '--disable-lcd-text'] }
-        : launchOptions,
-    ),
-});
-
 test.beforeEach(async ({ page }) => {
   writeFileSync(FIXTURE, EDIT_MODE_DOC_BASELINE);
   // Edit mode is a beta behind "Editing (beta)" in Settings.

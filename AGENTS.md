@@ -6111,7 +6111,8 @@ editor over the file's text (no rich-markdown layer) that is laid out and
 coloured as the raw view is. It takes RawView's colouring from the same
 `rawRegions` (a `Decoration.mark` per region, the same `.raw-*` classes),
 draws the line numbers with a `span.raw-line-number` gutter (`rawLineNumbers`
-in `rawMarkers.ts`, in place of `lineNumbers()`), wraps like RawView, and sets
+in `rawMarkers.ts`, in place of `lineNumbers()`; not a fixed gutter, so the
+numbers keep LCD text beside Chromium's caret, #368), wraps like RawView, and sets
 tab size 4, what RawView's cells inherit from Tailwind's preflight. Toggling
 Edit moves nothing: the row geometry matches RawView's to within 0.5px.
 `RawSheet.tsx` is the App-owned scroller and sheet both views render inside,
