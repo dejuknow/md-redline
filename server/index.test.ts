@@ -3854,6 +3854,42 @@ describe('persisted trustedRoots hydration', () => {
     await rm(realHome, { recursive: true, force: true });
   });
 
+  // Two servers can share one preferences file (another port, the desktop app).
+  it('keeps a folder another server saved while startup was cleaning the list', async () => {
+    const realHome = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-trusted-race-')));
+    const prefsFile = join(realHome, '.md-redline.json');
+    const ghostPath = '/tmp/md-redline-ghost-vault-does-not-exist-xyz';
+    await writeFile(prefsFile, JSON.stringify({ trustedRoots: [externalDir, ghostPath] }));
+
+    createApp({ cwd: cwdRoot, homeDir: realHome, platformName: 'linux' });
+    // The cleanup's write waits for its lock, so this lands before it.
+    writeFileSync(
+      prefsFile,
+      JSON.stringify({ trustedRoots: [externalDir, ghostPath, '/picked-elsewhere'] }),
+    );
+
+    const parsed = await waitForPrefs(realHome, (p) => !p.trustedRoots?.includes(ghostPath));
+    expect(parsed.trustedRoots).toEqual([externalDir, '/picked-elsewhere']);
+
+    await rm(realHome, { recursive: true, force: true });
+  });
+
+  it('does not trust the home directory over a list another process wrote first', async () => {
+    const realHome = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-seed-race-')));
+    const prefsFile = join(realHome, '.md-redline.json');
+
+    createApp({ cwd: cwdRoot, homeDir: realHome, platformName: 'linux', defaultTrustHome: true });
+    // `mdr --restrict`, say, before the seed's write has its lock.
+    const written = JSON.stringify({ trustedRoots: [] });
+    writeFileSync(prefsFile, written);
+
+    // The seed's write puts the file back in its own format, whatever it kept.
+    await vi.waitFor(async () => expect(await readFile(prefsFile, 'utf-8')).not.toBe(written));
+    expect(JSON.parse(await readFile(prefsFile, 'utf-8')).trustedRoots).toEqual([]);
+
+    await rm(realHome, { recursive: true, force: true });
+  });
+
   it('migrates recentFiles parent dirs into trustedRoots on first run', async () => {
     const localHome = await mkdtemp(join(tmpdir(), 'md-redline-migrate-home-'));
     const realHome = await realpath(localHome);
