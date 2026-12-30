@@ -1966,7 +1966,9 @@ the same remark parse as the code spans (#198, #200), so a glob like
 `hosts/*/bin/`, a stray `modify_` or a lone `~~` stays in the plain text the
 way it renders. The same parse supplies the marker of a list item, blockquote
 or heading that opens inside another list item on the same line (`1. - step`,
-`- > quote`), and the `1)` form, which the line-start branches miss.
+`- > quote`), and the `1)` form, which the line-start branches miss. Hashes
+that close a heading (`# Title ##`) go too, read off its line (#203); an anchor
+quoting them still matches, since `stripAnchorFormatting` also reads it without.
 When the anchor occurs more than once, `pickBestOccurrence` picks the
 occurrence whose surroundings best match the selection's `contextBefore` and
 `contextAfter`. The plain text keeps every HTML comment, but the rendered view
@@ -3319,7 +3321,8 @@ still points at whatever replaced it. `parseComments` uses that: for any comment
 whose `anchor` no longer resolves, it sets `anchorStale: true` and calls
 `recoverAnchorAtOffset`, which takes the first line following the marker,
 strips leading scaffolding (heading hashes, bullets, blockquote arrows,
-ordered-list numbering, table pipes) and inline formatting, and returns it as
+ordered-list numbering, table pipes) and inline formatting (with the emphasis
+and code spans the whole document pairs, #198, #201), and returns it as
 `recoveredAnchor` (8 to 120 chars, truncated back to a word boundary). Both
 fields are parse-time only and stripped by `serializeComment`.
 

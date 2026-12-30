@@ -4630,6 +4630,26 @@ describe('emphasis delimiters pair the way the renderer pairs them (#198)', () =
     );
   });
 
+  it('recovers a line that a code span runs into or out of (#201)', () => {
+    const md =
+      'first `code starts\nhere` and **bold words** then `tail` end `runs *on\nto*` here.\n';
+    expect(recoverAnchorAtOffset(md, md.indexOf('here'), 0)).toBe(
+      'here and bold words then tail end runs *on',
+    );
+    expect(recoverAnchorAtOffset(md, md.indexOf('to*'), 0)).toBe('to* here.');
+    const quoted = '> first ``code ` starts\n> right V<T> *x`` and *more* words\n';
+    expect(recoverAnchorAtOffset(quoted, quoted.indexOf('> right'), 0)).toBe(
+      'right V<T> *x and more words',
+    );
+    const piped = 'first `code starts\nleft | right` and more words\n';
+    expect(recoverAnchorAtOffset(piped, piped.indexOf('left'), 0)).toBe(
+      'left | right and more words',
+    );
+    // Opened by as many backticks as a fence.
+    const fenced = 'see ```foo\nbar baz``` more words\n';
+    expect(recoverAnchorAtOffset(fenced, fenced.indexOf('bar'), 0)).toBe('bar baz more words');
+  });
+
   it('matches an agent anchor quoting markdown that holds a glob', () => {
     const md = 'Use **hosts/*/bin/** now.';
     const comments = [{ id: 'a', anchor: 'Use **hosts/*/bin/** now.' }] as MdComment[];
@@ -4675,6 +4695,66 @@ describe('strikethrough and list markers match the renderer (#200)', () => {
     ['- >\n  > two', '\ntwo'],
   ])('drops every list marker in %j', (md, expected) => {
     expect(stripInlineFormatting(md).plain).toBe(expected);
+  });
+
+  it.each([
+    ['# Title ##', 'Title'],
+    ['# Title #  \n\nNext', 'Title\n\nNext'],
+    ['> ## Two ##', 'Two'],
+    ['- # Title #', 'Title'],
+    ['# **All bold** #', 'All bold'],
+    ['# ###', ''],
+    ['# a \\# b #\r\n\r\nNext', 'a # b\r\n\r\nNext'],
+    // Text the parse gives no position for.
+    ['# The [www.example.com] site ##', 'The [www.example.com] site'],
+    ['# a\\_b@example.com', 'a_b@example.com'],
+    ['#12 *fix*\n===', '#12 fix\n==='],
+    // Not a closing run: no space before it, escaped, too many in front, or no
+    // heading at all.
+    ['####### Release ##\n===', '####### Release ##\n==='],
+    ['# C#', 'C#'],
+    ['# Title \\##', 'Title ##'],
+    ['# Title #b', 'Title #b'],
+    ['Press #', 'Press #'],
+    ['```\n# Title ##\n```', '# Title ##\n'],
+  ])('drops the hashes that close a heading in %j (#203)', (md, expected) => {
+    expect(stripInlineFormatting(md).plain).toBe(expected);
+  });
+
+  it('keeps the anchor of a selection from a closed heading into the next block (#203)', () => {
+    const md = '# Release plan ##\n\nBody text here.\n';
+    const parsed = parseComments(
+      insertComment(md, 'Release plan\n\nBody', 'why?', 'User', undefined, undefined, 0),
+    );
+    expect(parsed.cleanMarkdown).toBe(md);
+    expect(parsed.comments[0].recoveredAnchor).toBeUndefined();
+    expect(detectMissingAnchors(md, parsed.comments).size).toBe(0);
+  });
+
+  it.each([
+    ['Release plan ##', 'Release plan'],
+    ['Release plan ##\n\nBody', 'Release plan\n\nBody'],
+    ['## Release plan ##', undefined],
+    ['## Release plan ##\n\nBody', undefined],
+  ])('keeps a quote of the source of a closed heading, %j, on it (#203)', (anchor, recovered) => {
+    const md = '## Release plan ##\n\nBody text here.\n';
+    const { comments } = parseComments(insertComment(md, anchor, 'why?', 'Agent'));
+    expect(comments[0].recoveredAnchor).toBe(recovered);
+    expect(detectMissingAnchors(md, comments).size).toBe(0);
+  });
+
+  it('keeps a quote of a short closed heading another comment is on too (#203)', () => {
+    const md = '# Goals ##\n\nBody text here.\n';
+    const one = insertComment(md, 'Goals', 'why?', 'User');
+    const { comments } = parseComments(insertComment(one, 'Goals ##', 'and?', 'Agent'));
+    expect(comments.map((c) => c.recoveredAnchor).sort()).toEqual(['Goals', undefined]);
+    expect(detectMissingAnchors(md, comments).size).toBe(0);
+  });
+
+  it('does not take the words of a quote ending in hashes for the quote (#203)', () => {
+    const md = 'Release plan is postponed.\n';
+    const comments = [{ id: 'a', anchor: 'Release plan ##' }] as MdComment[];
+    expect(detectMissingAnchors(md, comments)).toEqual(new Set(['a']));
   });
 
   it('accepts a selection across single-tilde strikethrough', () => {

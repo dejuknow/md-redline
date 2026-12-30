@@ -214,8 +214,9 @@ interface ParsedText {
   /**
    * Offsets of syntax the renderer does not show: the delimiters of emphasis,
    * strong emphasis and strikethrough, the characters of a thematic break,
-   * and the marker that opens a list item (with its padding and task
-   * checkbox), a blockquote or a heading. Every other `*`, `_` and `~` is text.
+   * the marker that opens a list item (with its padding and task checkbox), a
+   * blockquote or a heading, and the hashes that close a heading. Every other
+   * `*`, `_` and `~` is text.
    */
   formattingMarks: ReadonlySet<number>;
 }
@@ -261,6 +262,29 @@ function getParsedCode(markdown: string): ParsedCode {
 }
 
 /**
+ * The run of hashes that closes the heading starting at `at`, with the spaces
+ * around it (#203), or null when it has none or is the underlined kind. Read
+ * off the line: a bare address in a heading has no position in the parse, so
+ * where the text ends can't be told from the heading's children.
+ */
+function closingHashes(md: string, at: number): CodeBlockRange | null {
+  let open = at;
+  while (md[open] === '#') open++;
+  const level = open - at;
+  if (level === 0 || level > 6 || !/[ \t]/.test(md[open] ?? '')) return null;
+  const isSpace = (c: string) => c === ' ' || c === '\t';
+  let end = open;
+  while (end < md.length && md[end] !== '\n' && md[end] !== '\r') end++;
+  let start = end;
+  while (isSpace(md[start - 1])) start--;
+  const last = start;
+  while (md[start - 1] === '#') start--;
+  if (start === last || start <= open || !isSpace(md[start - 1])) return null;
+  while (start > open && isSpace(md[start - 1])) start--;
+  return { start, end };
+}
+
+/**
  * The syntax characters the renderer does not show (#198, #200). Emphasis and
  * strikethrough pair delimiter runs across a whole paragraph, by flanking, the
  * rule of three, and around code spans and link labels, so a character on its
@@ -277,8 +301,18 @@ function getParsedCode(markdown: string): ParsedCode {
 const LIST_SYNTAX_SCANNER_MISSES =
   /^\uFEFF?[ \t>]*(?:(?:[-+]|\d{1,9}[.)])(?:\t|[ \t]*$|[ \t]+(?:[-*+>#]|\d{1,9}[.)]))|\d{1,9}\))/m;
 
+// A line that may be a heading closed with hashes (`# Title ##`), which the
+// scanner's heading branch does not strip either.
+const MAYBE_CLOSED_HEADING = /[ \t]#+[ \t]*$/m;
+
 function getFormattingMarks(markdown: string): ReadonlySet<number> {
-  if (!/[*_~]/.test(markdown) && !LIST_SYNTAX_SCANNER_MISSES.test(markdown)) return NO_MARKS;
+  if (
+    !/[*_~]/.test(markdown) &&
+    !LIST_SYNTAX_SCANNER_MISSES.test(markdown) &&
+    !MAYBE_CLOSED_HEADING.test(markdown)
+  ) {
+    return NO_MARKS;
+  }
   return getParsedText(markdown).formattingMarks;
 }
 
@@ -329,6 +363,10 @@ function getParsedText(markdown: string): ParsedText {
         // the first child. A line break there stays: the text is on the next line.
         const first = node.children[0].position?.start.offset;
         if (first !== undefined) markRun(start, first, (c) => c !== '\n');
+      }
+      if (node.type === 'heading') {
+        const closing = closingHashes(markdown, start + bom);
+        if (closing) markRun(closing.start - bom, closing.end - bom, () => true);
       }
       if (
         (node.type === 'emphasis' || node.type === 'strong' || node.type === 'delete') &&
@@ -741,7 +779,11 @@ export function parseComments(rawMarkdown: string): ParseResult {
   for (const comment of comments) {
     const marker = markerOffsets.get(comment.id);
     if (marker === undefined) continue;
-    if (cleanMarkdown.includes(comment.anchor)) continue;
+    // A quote of `Title ##` out of `# Title ##` is in the source and nowhere on
+    // the page (#203): it is read as the page shows it, below.
+    if (cleanMarkdown.includes(comment.anchor) && !MAYBE_CLOSED_HEADING.test(comment.anchor)) {
+      continue;
+    }
     if (plainDoc === null) {
       plainDoc = stripInlineFormatting(cleanMarkdown).plain;
       mermaidDoc = extractMermaidText(cleanMarkdown);
@@ -757,11 +799,16 @@ export function parseComments(rawMarkdown: string): ParseResult {
     }
     if (anchorResolves(comment.anchor, plainDoc, mermaidDoc ?? '')) continue;
     comment.anchorStale = true;
+    const quotedAt = cleanMarkdown.indexOf(comment.anchor, marker.offset);
+    const quoted =
+      quotedAt !== -1 &&
+      stripRangeInDocument(cleanMarkdown, quotedAt, quotedAt + comment.anchor.length).trim();
     const recovered =
-      marker.offset === frontmatterEnd ||
+      quoted ||
+      (marker.offset === frontmatterEnd ||
       (marker.newlineBudget === 0 && sitsBeforeMovedCode(cleanMarkdown, marker.offset))
         ? null
-        : recoverAnchorAtOffset(cleanMarkdown, marker.offset, marker.newlineBudget);
+        : recoverAnchorAtOffset(cleanMarkdown, marker.offset, marker.newlineBudget));
     // A candidate that cannot be located is worse than none: it would suppress
     // the orphan badge (recoveredAnchor short-circuits detectMissingAnchors)
     // while the viewer highlights nothing, leaving the comment both unmarked
@@ -769,7 +816,7 @@ export function parseComments(rawMarkdown: string): ParseResult {
     if (
       recovered !== null &&
       recovered !== comment.anchor &&
-      !liveAnchors?.has(recovered) &&
+      (quoted || !liveAnchors?.has(recovered)) &&
       anchorResolves(recovered, plainDoc, mermaidDoc ?? '')
     ) {
       comment.recoveredAnchor = recovered;
@@ -872,10 +919,6 @@ const LEADING_SCAFFOLDING = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+|\|\s*)+/;
  */
 const NON_PROSE_LINE =
   /^(?:```|~~~|<!--|\[\^[^\]]*\]:|\|?\s*:?-{3,}:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$)/;
-/** Inline code spans, removed before looking for table cell separators: a pipe
- * inside backticks is a union type or a CLI flag the reader really does see,
- * not a cell boundary. */
-const INLINE_CODE_SPAN = /`[^`]*`/g;
 /**
  * An HTML entity in the source. Recovery is the only producer of anchors read
  * out of source text — every other anchor comes from DOM textContent — so it
@@ -920,13 +963,18 @@ export function recoverAnchorAtOffset(
   const line = cleanMarkdown.slice(start, lineEnd === -1 ? cleanMarkdown.length : lineEnd);
   const trimmed = line.trim();
   if (NON_PROSE_LINE.test(trimmed) || HTML_ENTITY.test(line)) return null;
-  if (trimmed.replace(INLINE_CODE_SPAN, '').includes('|')) return null;
+  // A pipe separates table cells, except in inline code: there it is a union
+  // type or a CLI flag the reader really does see.
+  for (let at = line.indexOf('|'); at !== -1; at = line.indexOf('|', at + 1)) {
+    if (!isInsideCodeBlock(start + at, getInlineCodeRanges(cleanMarkdown))) return null;
+  }
   const afterScaffolding = line.replace(LEADING_SCAFFOLDING, '');
   const body = afterScaffolding.trim();
   if (!body) return null;
 
-  // Emphasis pairs across lines (#198), so the line alone cannot tell a `**`
-  // that closes further down from text: take the pairing from the document.
+  // Emphasis (#198) and code spans (#201) pair across lines, so the line alone
+  // cannot tell a `**` or a backtick that pairs further up or down from text:
+  // take the pairing from the document.
   const bodyStart = start + line.length - afterScaffolding.length + afterScaffolding.search(/\S/);
   let candidate = stripRangeInDocument(cleanMarkdown, bodyStart, bodyStart + body.length).trim();
   if (candidate.length > MAX_RECOVERED_ANCHOR) {
@@ -2300,28 +2348,41 @@ export function stripAnchorFormatting(anchor: string): string[] {
 
 /**
  * Plain text of the source range [from, to) of a document, stripped on its own
- * but with the emphasis pairing the renderer found in the whole document: a
- * `**` that closes on a later line is still a delimiter.
+ * but with the pairing the renderer found in the whole document: a `**` that
+ * closes on a later line is still a delimiter, and a code span the range cuts
+ * is read whole.
  */
 function stripRangeInDocument(cleanMarkdown: string, from: number, to: number): string {
+  const spans = getInlineCodeRanges(cleanMarkdown).filter((s) => s.start < to && s.end > from);
+  // In document order, and none inside another.
+  const start = Math.min(from, spans[0]?.start ?? from);
+  const end = Math.max(to, spans[spans.length - 1]?.end ?? to);
   const marks = new Set<number>();
   for (const m of getFormattingMarks(cleanMarkdown)) {
-    if (m >= from && m < to) marks.add(m - from);
+    if (m >= start && m < end) marks.add(m - start);
   }
-  return computeStrippedText(cleanMarkdown.slice(from, to), marks).plain;
+  const { plain, toPlainOffset } = computeStrippedText(cleanMarkdown.slice(start, end), {
+    marks,
+    codeSpans: spans.map((s) => ({ ...s, start: s.start - start, end: s.end - start })),
+  });
+  return plain.slice(toPlainOffset(from - start), toPlainOffset(to - start));
 }
 
 /**
  * Which syntax characters the renderer hides: `'parse'` reads them off the
  * renderer's parse (see ParsedText.formattingMarks), `'guess'` judges each
- * `*`, `_` and `~~` on its own (looksLikeEmphasisMark), and a set gives the
- * hidden offsets outright, in the same terms as the parse.
+ * `*`, `_` and `~~` on its own (looksLikeEmphasisMark). A piece of a document
+ * can't be parsed on its own, so it brings the hidden offsets and the code
+ * spans the document's parse has there.
  */
-type EmphasisMarks = 'parse' | 'guess' | ReadonlySet<number>;
+type EmphasisMarks =
+  | 'parse'
+  | 'guess'
+  | { marks: ReadonlySet<number>; codeSpans: readonly ParsedInlineCode[] };
 
 function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): StrippedText {
   const formattingMarks =
-    emphasis === 'parse' ? getFormattingMarks(md) : emphasis === 'guess' ? null : emphasis;
+    emphasis === 'parse' ? getFormattingMarks(md) : emphasis === 'guess' ? null : emphasis.marks;
   const map: number[] = [];
   let plain = '';
   let i = 0;
@@ -2347,7 +2408,8 @@ function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): Str
   }
 
   const codeSpans = new Map<number, ParsedInlineCode>();
-  for (const r of getInlineCodeRanges(md)) codeSpans.set(r.start, r);
+  const parsedSpans = typeof emphasis === 'string' ? getInlineCodeRanges(md) : emphasis.codeSpans;
+  for (const r of parsedSpans) codeSpans.set(r.start, r);
 
   // Character references decode in prose only. Frontmatter and HTML comment
   // bodies are shown literally, so references there stay as written. The
