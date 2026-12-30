@@ -102,7 +102,7 @@ test('a file added to an open folder shows up within a second', async ({ page })
   await page.waitForTimeout(2_000);
   expect(listings).toEqual([]);
 
-  const took: number[] = [];
+  const took: Record<string, number> = {};
   for (const [i, dir] of [SUB, DIR, SUB, DIR].entries()) {
     const file = resolve(dir, `soon-${i}.md`);
     await page.evaluate((title) => {
@@ -117,12 +117,13 @@ test('a file added to an open folder shows up within a second', async ({ page })
     }, file);
     const at = Date.now();
     writeFileSync(file, '# Soon\n');
-    took.push(
-      (await page.evaluate(() => (window as unknown as { seen: Promise<number> }).seen)) - at,
-    );
+    const seen = await page.evaluate(() => (window as unknown as { seen: Promise<number> }).seen);
+    // The sooner of two in each, so that one hiccup of the machine is not a
+    // failure.
+    took[dir] = Math.min(took[dir] ?? Infinity, seen - at);
   }
-  // The middle ones, so that one hiccup of the machine is not a failure.
-  expect(took.sort((a, b) => a - b)[1]).toBeLessThan(1_000);
+  expect(took[SUB]).toBeLessThan(1_000);
+  expect(took[DIR]).toBeLessThan(1_000);
 });
 
 test('with no file open, the Explorer still follows its folder', async ({ page }) => {

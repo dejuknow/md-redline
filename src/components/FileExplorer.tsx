@@ -131,6 +131,8 @@ const QUIET_RELIST_MS = 2000;
 const QUIET_SAFETY_MS = 10_000;
 /** A quiet re-list that takes longer is given up, so the next folder gets its turn. */
 const QUIET_RELIST_TIMEOUT_MS = 5000;
+/** The server answers that sooner, with what it has (STAMP_WAIT_MS). */
+const QUIET_PROBE_TIMEOUT_MS = 1000;
 /** The most folders asked about at once, the server's own limit. */
 const MAX_STAMPED_DIRS = 500;
 
@@ -904,10 +906,11 @@ export function FileExplorer({
     // A real listing of it landing since (a new listing object on screen)
     // ends the wait.
     // A sweep is every QUIET_RELIST_MS, however often the stamps are asked.
+    // (Times here are of a clock that is never set back.)
     let sweepNo = 0;
-    let sweptAt = Date.now();
+    let sweptAt = performance.now();
     const failing = new Map<string, { fails: number; nextSweep: number; seen: unknown }>();
-    const onScreen = (dir: string): unknown =>
+    const onScreen = (dir: string): object | null | undefined =>
       dir === dataRef.current?.dir ? dataRef.current : quietRef.current.childListings[dir];
     const waiting = (dir: string) => {
       const f = failing.get(dir);
@@ -937,30 +940,34 @@ export function FileExplorer({
       quietRef.current.forEachShownExpanded((d) => dirs.push(d));
       return dirs;
     };
-    // The listing on screen as last confirmed: one that came again unchanged
+    // Each listing on screen as last confirmed: one that came again unchanged
     // is not swapped in, and brings a stamp of its own.
-    const confirmed = new Map<
-      string,
-      { seen: unknown; stamp: BrowseResult['stamp']; at: number }
-    >();
+    const confirmed = new WeakMap<object, { stamp: BrowseResult['stamp']; at: number }>();
+    const confirm = (seen: object | null | undefined, stamp: BrowseResult['stamp']) => {
+      const entry = { stamp, at: performance.now() };
+      if (seen) confirmed.set(seen, entry);
+      return entry;
+    };
     const listed = (dir: string) => {
       const seen = onScreen(dir);
-      const known = confirmed.get(dir);
-      if (known && known.seen === seen) return known;
+      const known = seen && confirmed.get(seen);
+      if (known) return known;
       const listing =
         dir === dataRef.current?.dir
           ? dataRef.current
           : okListing(quietRef.current.childListings[dir]);
-      const entry = { seen, stamp: listing?.stamp, at: Date.now() };
-      confirmed.set(dir, entry);
-      return entry;
+      return confirm(seen, listing?.stamp);
     };
     // Null for any failure: what is on screen stays.
-    const fetchQuiet = async <T,>(url: string, init?: RequestInit): Promise<T | null> => {
+    const fetchQuiet = async <T,>(
+      url: string,
+      wait: number,
+      init?: RequestInit,
+    ): Promise<T | null> => {
       const request = new AbortController();
       const stop = () => request.abort();
       sweep.signal.addEventListener('abort', stop);
-      const deadline = window.setTimeout(stop, QUIET_RELIST_TIMEOUT_MS);
+      const deadline = window.setTimeout(stop, wait);
       // A stalled request ends at the deadline even if the fetch never does.
       const aborted = new Promise<never>((_, reject) =>
         request.signal.addEventListener('abort', () => reject(new Error('aborted')), {
@@ -983,13 +990,17 @@ export function FileExplorer({
       }
     };
     const listQuiet = async (dir: string) => {
-      const result = await fetchQuiet<BrowseResponse>(`/api/browse?dir=${encodeURIComponent(dir)}`);
+      const result = await fetchQuiet<BrowseResponse>(
+        `/api/browse?dir=${encodeURIComponent(dir)}`,
+        QUIET_RELIST_TIMEOUT_MS,
+      );
       return result?.dir === dir ? result : null;
     };
     /** The stamps of `dirs` now, or null when the server does not say. */
     const askStamps = async (dirs: string[]) => {
       const answer = await fetchQuiet<{ stamps?: Record<string, string | null> }>(
         '/api/browse/stamps',
+        QUIET_PROBE_TIMEOUT_MS,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1051,18 +1062,23 @@ export function FileExplorer({
      * Lists again the folders whose stamp says they changed, on a sweep those
      * it can't tell about too, or `all`. False when the server gave no stamps.
      */
-    const relist = async (sweeping: boolean, all: boolean): Promise<boolean> => {
+    const relist = async (all: boolean): Promise<boolean> => {
       const dirs = shown();
       const stamped = all ? [] : dirs.filter((d) => listed(d).stamp !== undefined && !waiting(d));
+      const compared = new Map(stamped.map((d) => [d, onScreen(d)]));
       const stamps =
         stamped.length > 0 && !busy() ? await askStamps(stamped.slice(0, MAX_STAMPED_DIRS)) : null;
       const told = all || stamps !== null;
+      // (After the wait, which can outlast the time to the next sweep.)
+      const sweeping = all || performance.now() - sweptAt >= QUIET_RELIST_MS;
+      if (sweeping) sweepNo++;
       const due = (dir: string) => {
         if (all) return true;
         const { stamp, at } = listed(dir);
-        const now = stamps?.[dir];
+        // Says nothing about a listing that landed since it was asked.
+        const now = compared.get(dir) === onScreen(dir) ? stamps?.[dir] : undefined;
         if (stamp === undefined || now === undefined) return sweeping;
-        return stamp === null || now !== stamp || Date.now() - at >= QUIET_SAFETY_MS;
+        return stamp === null || now !== stamp || performance.now() - at >= QUIET_SAFETY_MS;
       };
       for (const dir of dirs) {
         if (busy()) return told;
@@ -1091,7 +1107,7 @@ export function FileExplorer({
           outcome(dir, result !== null);
           if (!result) continue;
           if (sameListing(now, result)) {
-            confirmed.set(dir, { seen: now, stamp: result.stamp, at: Date.now() });
+            confirm(now, result.stamp);
             continue;
           }
           captureAnchor(result);
@@ -1110,6 +1126,8 @@ export function FileExplorer({
         }
         const entry = quietRef.current.childListings[dir];
         if (!entry || entry.status === 'loading' || childRequestRef.current.has(dir)) continue;
+        // Closed while the stamps were asked: a slow one would hold up the rest.
+        if (!shown().includes(dir)) continue;
         const result = await listQuiet(dir);
         if (busy()) return told;
         // Still the same listing, and the folder still shown (not closed, nor
@@ -1126,7 +1144,7 @@ export function FileExplorer({
         outcome(dir, result !== null);
         if (!result) continue;
         if (entry.status === 'ok' && sameListing(entry.data, result)) {
-          confirmed.set(dir, { seen: entry, stamp: result.stamp, at: Date.now() });
+          confirm(entry, result.stamp);
           continue;
         }
         captureAnchor(result);
@@ -1156,18 +1174,17 @@ export function FileExplorer({
       return told;
     };
     const loop = async (all = false) => {
-      const began = Date.now();
-      const sweeping = all || began - sweptAt >= QUIET_RELIST_MS;
-      if (sweeping) sweepNo++;
+      const began = performance.now();
+      const last = sweepNo;
       let told = false;
       try {
-        told = await relist(sweeping, all);
+        told = await relist(all);
       } catch (err) {
         // Never the end of re-listing: the next sweep is still scheduled.
         console.error('[explorer] quiet re-list failed:', err);
       } finally {
-        const ended = Date.now();
-        if (sweeping) sweptAt = ended;
+        const ended = performance.now();
+        if (sweepNo !== last) sweptAt = ended;
         // A large folder that keeps changing is listed at every probe: rest for
         // a few times what that took.
         const rest = told

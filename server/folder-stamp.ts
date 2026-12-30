@@ -28,29 +28,35 @@ export function listingStamp(stats: BigIntStats, roots: number, now = Date.now()
 }
 
 /**
- * Reads the stamps of folders one at a time, for `waitMs` at most, and leaves
- * out those it did not get to. A read that takes longer (a network share that
- * stopped answering) can't be called off and holds one of the four threads all
- * file access shares, so no other is started until it ends.
+ * Reads the stamps of folders, for `waitMs` at most, and leaves out those it did
+ * not get to. One is read at a time, whoever asks: a read of a network share
+ * that stopped answering can't be called off, and holds one of the four threads
+ * all file access shares.
  */
 export function createStampReader(read: (dir: string) => Promise<string | null>, waitMs: number) {
-  let late = 0;
+  let out: Promise<unknown> | null = null;
   return async (dirs: string[]): Promise<Record<string, string | null>> => {
     const stamps: Record<string, string | null> = {};
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const enough = new Promise<undefined>((done) => {
-      timer = setTimeout(() => done(undefined), waitMs);
+    let over = false;
+    const enough = new Promise<void>((done) => {
+      timer = setTimeout(() => {
+        over = true;
+        done();
+      }, waitMs);
     });
     for (const dir of new Set(dirs)) {
-      if (late > 0) break;
-      const reading = read(dir).catch(() => null);
-      const stamp = await Promise.race([reading, enough]);
-      if (stamp === undefined) {
-        late++;
-        void reading.then(() => late--);
-        break;
-      }
-      stamps[dir] = stamp;
+      while (out && !over) await Promise.race([out, enough]);
+      if (over) break;
+      const reading = read(dir)
+        .catch(() => null)
+        .then((stamp) => {
+          out = null;
+          // Too late: the answer is on its way without it.
+          if (!over) stamps[dir] = stamp;
+        });
+      out = reading;
+      await Promise.race([reading, enough]);
     }
     clearTimeout(timer);
     return stamps;

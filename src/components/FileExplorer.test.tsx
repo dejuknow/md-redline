@@ -3857,9 +3857,13 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
 
   describe('with folder stamps (#445)', () => {
     /** A server that stamps its folders: `stamps` is each one's now, and
-     *  `failing` makes it refuse to say. */
+     *  `failing` makes it refuse to say, and `gate` holds its answer. */
     function stampedFetch(routes: Record<string, BrowseResult>) {
-      const server = { stamps: {} as Record<string, string | null>, failing: false };
+      const server = {
+        stamps: {} as Record<string, string | null>,
+        failing: false,
+        gate: null as Promise<void> | null,
+      };
       for (const dir of Object.keys(routes)) server.stamps[dir] = '1';
       const asked: string[] = [];
       vi.stubGlobal(
@@ -3872,11 +3876,12 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
             const stamps = Object.fromEntries(
               dirs.filter((d) => d in server.stamps).map((d) => [d, server.stamps[d]]),
             );
-            return Promise.resolve({
+            const answer = {
               ok: true,
               status: 200,
               text: () => Promise.resolve(JSON.stringify({ stamps })),
-            });
+            };
+            return server.gate ? server.gate.then(() => answer) : Promise.resolve(answer);
           }
           const dir = new URL(String(url), 'http://x').searchParams.get('dir') ?? '/docs';
           asked.push(dir);
@@ -3998,6 +4003,43 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
       expect(server.asked()).toEqual(['/docs']);
       await advance(400);
       expect(server.asked()).toEqual(['stamps /docs']);
+    });
+
+    it('lists about as often as before while the server never answers', async () => {
+      const { server } = await open({ '/docs': docs });
+      server.gate = new Promise(() => {});
+      await advance(3200);
+      expect(server.listed()).toEqual(['/docs']);
+      await advance(6400);
+      expect(server.listed()).toEqual(['/docs', '/docs']);
+    });
+
+    it('does not list a folder that was closed while it asked', async () => {
+      const routes: Record<string, BrowseResult> = { '/docs': docs, '/docs/sub': sub };
+      const { server } = await open(routes);
+      let answer = () => {};
+      server.gate = new Promise((done) => (answer = done));
+      server.stamps['/docs/sub'] = '2';
+      await advance(500);
+      expect(server.asked()).toEqual(['stamps /docs /docs/sub']);
+      click(folder('/docs/sub'));
+      server.gate = null;
+      answer();
+      await advance(0);
+      expect(server.asked()).toEqual([]);
+    });
+
+    it('goes on when the clock is set back', async () => {
+      const routes: Record<string, BrowseResult> = { '/docs': docs };
+      const { server } = await open(routes);
+      vi.setSystemTime(Date.now() - 3_600_000);
+      routes['/docs'] = withFile(docs, 'untold.md');
+      await advance(10_500);
+      expect(server.listed()).toEqual(['/docs']);
+      server.failing = true;
+      vi.setSystemTime(Date.now() - 3_600_000);
+      await advance(5000);
+      expect(server.listed().length).toBeGreaterThanOrEqual(2);
     });
 
     it('rests after a listing that took long', async () => {

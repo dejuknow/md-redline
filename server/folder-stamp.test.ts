@@ -45,7 +45,13 @@ describe('createStampReader', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('starts no other read while one hangs, then answers again', async () => {
+  it('answers all who ask at once', async () => {
+    const reader = createStampReader((dir) => Promise.resolve(dir + '!'), 300);
+    const all = { '/a': '/a!', '/b': '/b!' };
+    expect(await Promise.all([reader(['/a', '/b']), reader(['/a', '/b'])])).toEqual([all, all]);
+  });
+
+  it('starts no other read while one hangs, whoever asks, then answers again', async () => {
     let wake = () => {};
     const read = vi.fn((dir: string) =>
       dir === '/share'
@@ -53,12 +59,16 @@ describe('createStampReader', () => {
         : Promise.resolve('1'),
     );
     const reader = createStampReader(read, 300);
-    const answer = reader(['/a', '/share', '/b']);
+    // Several windows, all before the first one's time is up.
+    const answers = [reader(['/a', '/share', '/b'])];
+    await vi.advanceTimersByTimeAsync(100);
+    answers.push(reader(['/share', '/b']), reader(['/b', '/share']));
     await vi.advanceTimersByTimeAsync(300);
-    expect(await answer).toEqual({ '/a': '1' });
-    read.mockClear();
-    for (let i = 0; i < 5; i++) expect(await reader(['/a', '/share'])).toEqual({});
-    expect(read).not.toHaveBeenCalled();
+    expect(await Promise.all(answers)).toEqual([{ '/a': '1' }, {}, {}]);
+    const later = reader(['/a', '/share']);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await later).toEqual({});
+    expect(read.mock.calls).toEqual([['/a'], ['/share']]);
     wake();
     await vi.advanceTimersByTimeAsync(0);
     expect(await reader(['/a'])).toEqual({ '/a': '1' });

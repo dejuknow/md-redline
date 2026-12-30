@@ -1641,11 +1641,16 @@ describe('/api/browse', () => {
     });
 
     it('move on when a tool puts the folder back to an older time', async () => {
-      await expect.poll(() => listed(dir)).toEqual(expect.any(String));
-      const { atime, mtime } = await stat(dir);
+      // Whole seconds: a Date holds no finer time to put back.
+      const old = new Date('2026-01-02T03:04:05Z');
+      await utimes(dir, old, old);
       const before = await stampOf(dir);
+      const { mtimeNs } = await stat(dir, { bigint: true });
+      // Windows stamps two changes in one tick alike.
+      await new Promise((r) => setTimeout(r, 30));
       await writeFile(join(dir, 'copied.md'), '');
-      await utimes(dir, atime, mtime);
+      await utimes(dir, old, old);
+      expect((await stat(dir, { bigint: true })).mtimeNs).toBe(mtimeNs);
       expect(await stampOf(dir)).not.toBe(before);
     });
 
