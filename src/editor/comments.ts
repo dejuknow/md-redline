@@ -661,9 +661,9 @@ function markerId(text: string, m: Span): string | null {
  * the comment (the marker the cut kept behind goes); any other paste drops
  * its copy, so a comment is never duplicated. A pasted marker the document
  * never held came from another file, and is dropped too: the comment stays
- * where it was written. A drag that drops a marker into a code block leaves
- * the comment where the text was, and no copy in the code. Deleting a comment
- * from its card is a host sync and is left alone.
+ * where it was written. Text put into a code block, by a drag or a paste,
+ * leaves the comment where it was, and no copy in the code. Deleting a
+ * comment from its card is a host sync and is left alone.
  */
 const BLOCK_PREFIX =
   /^(?:#{1,6}[ \t]+|[ \t]*(?:>[ \t]?)*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|[ \t]*(?:>[ \t]?)+|[ \t]*\|[ \t]*)/;
@@ -885,14 +885,25 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
     );
   }
   for (const [at, insert] of restore) changes.push({ from: at, to: at, insert });
-  // A drag into a code block took the marker along, where the parser does not
-  // read it. The comment is back where the text was, so that copy goes.
-  if (lost.length > 0 && tr.isUserEvent('move.drop')) {
+  // Text put into a code block brings its marker along, where the parser does
+  // not read it. The comment is live elsewhere: a drag put it back where the
+  // text was, a cut kept it, and a copy never moved it. So that copy goes. An
+  // example in code, whose id is no live comment's, stays.
+  const pasted = tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop');
+  const live = tr.isUserEvent('move.drop')
+    ? new Set(lost)
+    : pasted && inserted.length > 0
+      ? new Set(parseComments(oldText).comments.map((c) => c.id))
+      : new Set<string>();
+  if (live.size > 0) {
     for (const r of inserted) {
       for (const m of markerPatternRanges(newText.slice(r.from, r.to))) {
         const span = { from: r.from + m.from, to: r.from + m.to };
         const id = markerId(newText, span);
-        if (id !== null && lost.includes(id)) changes.push({ ...span, insert: '' });
+        if (id === null || !live.has(id)) continue;
+        // One the parser does read is settled below.
+        if (now.get(id)?.some((n) => n.from === span.from)) continue;
+        changes.push({ ...span, insert: '' });
       }
     }
   }
@@ -901,7 +912,6 @@ const keepComments = EditorState.transactionFilter.of((tr) => {
   // A cut comment moves once; a second paste of the same text is a copy.
   const moved = new Set<string>();
   const isNew = (m: Span) => inserted.some((r) => m.from >= r.from && m.to <= r.to);
-  const pasted = tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop');
   for (const [id, spans] of now) {
     const fresh = spans.filter(isNew);
     if (fresh.length === 0) continue;

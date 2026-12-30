@@ -11,6 +11,8 @@ export interface CommentsButtonProps {
   openCount: number;
   /** Unsent drafts in the open file. Shown apart from the open count. */
   draftCount: number;
+  /** More saved drafts may still arrive: see deleteAllMessage. */
+  draftsLoading?: boolean;
   toggleLabel: string;
   onToggle: () => void;
   /** Null where the rail cannot show (the drawer takes its place): no layout choice then. */
@@ -46,6 +48,7 @@ export function CommentsButton({
   surfaceVisible,
   openCount,
   draftCount,
+  draftsLoading,
   toggleLabel,
   onToggle,
   density,
@@ -252,7 +255,7 @@ export function CommentsButton({
       <ConfirmDialog
         open={confirmDeleteAll}
         title="Delete all comments"
-        message={deleteAllMessage(draftCount)}
+        message={deleteAllMessage(draftCount, draftsLoading)}
         confirmLabel="Delete All"
         onConfirm={() => {
           setConfirmDeleteAll(false);

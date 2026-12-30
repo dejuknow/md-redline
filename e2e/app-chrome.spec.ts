@@ -565,6 +565,19 @@ test.describe('Review band and window chrome', () => {
     await expect(explorer).toBeVisible();
     await expect(commentsToggle).toHaveAttribute('aria-pressed', 'false');
     await expect(page.locator('[data-margin-notes]')).toHaveCount(0);
+
+    // A reload leaves the mode too, and must not find the panes closed (#521).
+    await page.keyboard.press(withMod('.'));
+    await expect(explorer).toHaveCount(0);
+    // The open tabs are saved a moment after they change; a reload before that
+    // would come back with no file.
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('md-redline-session') ?? ''))
+      .toContain(FIXTURE);
+    await page.reload();
+    await expect(explorer).toBeVisible();
+    await expect(exit).toHaveCount(0);
+    await expect(commentsToggle).toHaveAttribute('aria-pressed', 'false');
   });
 
   test('with the shell inset on the sidebar row, the Explorer and Outline switches drop to icons and fit', async ({
@@ -818,6 +831,26 @@ test.describe('Settings, empty rail and desktop shell hooks', () => {
     await page.getByTestId('settings-open-shortcuts').click();
     await expect(page.getByRole('heading', { name: 'Keyboard Shortcuts' })).toBeVisible();
     await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
+  });
+
+  // A scroller removed mid-glide leaves WebKit animating it for good (#432).
+  test('only the document scrolls smoothly', async ({ page }) => {
+    await openFixture(page);
+    const smooth = () =>
+      page
+        .locator('body *')
+        .evaluateAll((els) =>
+          els
+            .filter((el) => getComputedStyle(el).scrollBehavior === 'smooth')
+            .map((el) => el.hasAttribute('data-doc-scroller')),
+        );
+    expect(await smooth()).toEqual([true]);
+    await page
+      .locator('[data-sidebar-panel]')
+      .getByTitle(/^Settings/)
+      .click();
+    await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+    expect(await smooth()).toEqual([true]);
   });
 
   test('same-named tabs show the folder that tells them apart', async ({ page }) => {

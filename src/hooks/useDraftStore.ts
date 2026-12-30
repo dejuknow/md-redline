@@ -42,6 +42,8 @@ declare global {
 export interface DraftStore {
   draftsFor(file: string): StoredDraft[];
   countFor(file: string): number;
+  /** The drafts of `file` have not been read from disk yet: more may turn up. */
+  isLoading(file: string): boolean;
   get(id: string): StoredDraft | undefined;
   /**
    * Records a draft and schedules its write. `quiet` skips the re-render:
@@ -54,6 +56,12 @@ export interface DraftStore {
     opts?: { immediate?: boolean; quiet?: boolean },
   ): StoredDraft;
   remove(id: string): void;
+  /**
+   * For Delete all, after `remove` took what is here: the drafts of `file`
+   * still on their way from disk go too when they arrive. Nothing to do once
+   * the file's drafts have loaded.
+   */
+  removeUnloaded(file: string): void;
   restore(d: StoredDraft): void;
   flush(): void;
   /**
@@ -135,6 +143,8 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
    */
   const loading = useRef(new Map<string, number>());
   const loadSeq = useRef(0);
+  /** Files whose drafts were all removed before they had loaded, and when. */
+  const clearedUnloaded = useRef(new Map<string, number>());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alive = useRef(true);
@@ -433,6 +443,19 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
     [bump, enqueue],
   );
 
+  // A load that failed waits for its retry with neither mark.
+  const isLoading = useCallback(
+    (file: string) => loading.current.has(file) || !loaded.current.has(file),
+    [],
+  );
+
+  const removeUnloaded = useCallback(
+    (file: string) => {
+      if (isLoading(file)) clearedUnloaded.current.set(file, Date.now());
+    },
+    [isLoading],
+  );
+
   const restore = useCallback(
     (d: StoredDraft) => {
       const tomb = tombstones.current.get(d.id);
@@ -498,7 +521,15 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
           loading.current.delete(f);
           loaded.current.delete(f);
         }
+        // The mark of a file that had the new name before says nothing about
+        // this one's drafts.
+        const clearedAt = clearedUnloaded.current.get(file);
+        clearedUnloaded.current.delete(file);
+        clearedUnloaded.current.delete(renamedTo);
+        if (clearedAt !== undefined) clearedUnloaded.current.set(renamedTo, clearedAt);
         bump();
+      } else if (!isLoading(file)) {
+        clearedUnloaded.current.delete(file);
       }
       const now = Date.now();
       for (const [id, e] of [...entries.current]) {
@@ -507,7 +538,7 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
       schedule();
       if (renamedTo !== undefined && renamedTo !== file) loadFilesRef.current([renamedTo]);
     },
-    [bump, schedule, start],
+    [bump, isLoading, schedule, start],
   );
 
   const forgetFile = useCallback(
@@ -522,6 +553,7 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
       }
       loaded.current.delete(file);
       loading.current.delete(file);
+      clearedUnloaded.current.delete(file);
       refreshSaveError();
       schedule();
       bump();
@@ -562,14 +594,23 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
           return;
         }
         // Files the server skipped as rejected stay marked loaded: no retry.
-        let changed = false;
         for (const d of result.drafts) {
-          if (!dropped.has(d.file) && mergeRemote(d)) changed = true;
+          if (dropped.has(d.file)) continue;
+          const isNew = !drafts.current.has(d.id);
+          if (!mergeRemote(d)) continue;
+          // Delete all ran before this one arrived. One written since, in
+          // another window, was not there to be deleted.
+          const clearedAt = clearedUnloaded.current.get(d.file);
+          if (isNew && clearedAt !== undefined && d.updatedAt <= clearedAt) remove(d.id);
         }
-        if (changed) bump();
+        // While a rename is out, this answer may have been read after the
+        // server moved the drafts: release settles the mark then.
+        for (const f of live) if (!heldFiles.current.has(f)) clearedUnloaded.current.delete(f);
+        // Even with nothing new: isLoading has changed.
+        if (live.length > 0) bump();
       });
     },
-    [bump, mergeRemote],
+    [bump, mergeRemote, remove],
   );
   loadFilesRef.current = loadFiles;
   useEffect(() => {
@@ -608,9 +649,11 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
         for (const d of drafts.current.values()) if (d.file === file) n++;
         return n;
       },
+      isLoading,
       get: (id) => drafts.current.get(id),
       upsert,
       remove,
+      removeUnloaded,
       restore,
       flush,
       hold,
@@ -619,5 +662,18 @@ export function useDraftStore(openFiles: readonly string[]): DraftStore {
       forgetFile,
       saveError,
     };
-  }, [version, saveError, upsert, remove, restore, flush, hold, settle, release, forgetFile]);
+  }, [
+    version,
+    saveError,
+    upsert,
+    remove,
+    removeUnloaded,
+    isLoading,
+    restore,
+    flush,
+    hold,
+    settle,
+    release,
+    forgetFile,
+  ]);
 }

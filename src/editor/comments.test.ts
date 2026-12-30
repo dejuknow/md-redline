@@ -591,6 +591,58 @@ describe('an edit keeps its comments', () => {
     });
   });
 
+  describe('text with a comment pasted into a fenced code block (#505)', () => {
+    const doc = `one ${MARKER}two\n\n\`\`\`\ncode\n\`\`\`\n`;
+    const clip = `one ${MARKER}two`;
+    const put = (s: EditorState, text: string, userEvent: string) =>
+      s
+        .update({ changes: { from: s.doc.toString().indexOf('code'), insert: text }, userEvent })
+        .state.doc.toString();
+
+    for (const userEvent of ['input.paste', 'input.drop'])
+      it(`leaves the marker out of a copy (${userEvent})`, () => {
+        expect(put(state(doc), clip, userEvent)).toBe(doc.replace('code', 'one twocode'));
+      });
+
+    it('leaves the marker where the cut kept it, and pastes it into text later', () => {
+      let s = state(doc).update({
+        changes: { from: 0, to: clip.length },
+        userEvent: 'delete.cut',
+      }).state;
+      s = s.update({
+        changes: { from: s.doc.toString().indexOf('code'), insert: clip },
+        userEvent: 'input.paste',
+      }).state;
+      expect(s.doc.toString()).toBe(`${MARKER}\n\n\`\`\`\none twocode\n\`\`\`\n`);
+      s = s.update({
+        changes: { from: s.doc.length, insert: clip },
+        userEvent: 'input.paste',
+      }).state;
+      expect(s.doc.toString()).toBe(`\n\n\`\`\`\none twocode\n\`\`\`\n${clip}`);
+    });
+
+    it('keeps an example whose id is no comment of the document', () => {
+      expect(put(state(doc), `one ${MARKER2}two`, 'input.paste')).toBe(
+        doc.replace('code', `one ${MARKER2}twocode`),
+      );
+    });
+
+    it('keeps an example of a marker the parser reads no comment from', () => {
+      const broken = '<!-- @comment{"id":"sample"} -->';
+      const s = state(`Like ${broken} here.\n\n\`\`\`\ncode\n\`\`\`\n`);
+      expect(put(s, `${broken}`, 'input.paste')).toContain(`\n${broken}code\n`);
+    });
+
+    it('settles each marker once when the pasted text has a code block of its own', () => {
+      const text = `three ${MARKER}two\n\n\`\`\`\n${MARKER}example\n\`\`\`\n`;
+      const out = state(doc).update({
+        changes: { from: doc.length, insert: text },
+        userEvent: 'input.paste',
+      }).state;
+      expect(out.doc.toString()).toBe(`${doc}three two\n\n\`\`\`\nexample\n\`\`\`\n`);
+    });
+  });
+
   it('draws a rewritten comment on the text that replaced its words, and leaves its marker alone', () => {
     const doc = `one\n\n${MARKER}fresh words here`;
     const span = commentAnchorRanges(doc).get('c1')!;
@@ -793,19 +845,6 @@ describe('an edit keeps its comments', () => {
       userEvent: 'input.paste',
     }).state;
     expect(s.doc.toString()).toBe(DOC + example);
-  });
-
-  it('leaves a cut comment in place when its text is pasted into a code block', () => {
-    const doc = `one ${MARKER}two three\n\n\`\`\`\n\`\`\`\n`;
-    const at = doc.indexOf('two') + 3;
-    const clip = doc.slice(3, at);
-    let s = state(doc).update({ changes: { from: 3, to: at }, userEvent: 'delete.cut' }).state;
-    const inFence = s.doc.toString().lastIndexOf('```');
-    s = s.update({
-      changes: { from: inFence, insert: clip + '\n' },
-      userEvent: 'input.paste',
-    }).state;
-    expect(s.doc.toString()).toBe(`one${MARKER} three\n\n\`\`\`\n${clip}\n\`\`\`\n`);
   });
 
   it('puts a marker back after frontmatter, never before it', () => {

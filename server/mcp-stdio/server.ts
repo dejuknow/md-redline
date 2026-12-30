@@ -302,7 +302,7 @@ export const MDR_TOOLS = [
       'Call this BEFORE you edit markdown files the user will later review in mdr ' +
       '(md-redline). It saves a copy of each file as it is right now so the ' +
       "reviewer's diff can show exactly what you changed. Returns immediately. " +
-      'Include files you are about to create (their folder must already exist); ' +
+      'Include files you are about to create (their folder need not exist yet); ' +
       'they are saved as empty. Do not call ' +
       'it after you have already edited a file: the copy would already contain your ' +
       'changes. Workflow: mdr_baseline (before editing) -> edit the files -> ' +

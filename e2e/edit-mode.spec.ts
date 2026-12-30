@@ -573,6 +573,8 @@ test("a resolve and a delete refused the same way are made again on the agent's 
   const { release, state } = await holdFirstSave(page);
   await clickCardAction(page, 'Rename it?', 'Delete');
   await expect.poll(() => state.held).toBe(true);
+  // The notice that offers Undo lies over the other card.
+  await page.getByRole('button', { name: 'Dismiss notification' }).click();
   await clickCardAction(page, 'Which template?', 'Resolve');
   writeFileSync(FIXTURE, two.replace('## Overview', '## Overview by the agent'));
   release();

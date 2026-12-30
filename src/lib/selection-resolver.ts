@@ -20,7 +20,7 @@ import {
  * Clamping keeps what the reader actually selected inside the document and
  * drops the overshoot.
  */
-function clampToContainer(range: Range, containerEl: HTMLElement): Range | null {
+export function clampToContainer(range: Range, containerEl: HTMLElement): Range | null {
   const bounds = containerEl.ownerDocument.createRange();
   bounds.selectNodeContents(containerEl);
 

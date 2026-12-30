@@ -112,6 +112,7 @@ failure.
 - `src/lib/reader-edits.ts`: `textWithoutMarkers`, `textKeyOf` (that text named by hash) and `mergeReaderEdit`, what is remembered of the reader's own edits until an agent is told, by the server for a review and by the page for Hand off. Both name a text the same way, so the page can tell which edits a review passed on
 - `src/lib/handed-off.ts`: what the agent has been given from each file and what the reader changed since (`HandedOffRecord`), and what that leaves Hand off to offer (`handoffState`); `src/hooks/useHandedOff.ts` keeps it in localStorage (see "What it counts" under Handoff button)
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`), `claimBootTime` (a boot that sorts after the last server's, #400) and `VersionConflict`
+- `server/document-lock.ts`: `createDocumentLock`, one change to a document at a time across every mdr server of this user (#332)
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
 - `server/routes/file-actions.ts`: New file, Duplicate, Rename and Move to Trash (`/api/files/create|duplicate|rename|trash`): name rules, the no-overwrite rename, and moving comment drafts and baselines with the file
 - `server/trash.ts`: `trashFile`, the Move to Trash implementation per platform (macOS `/usr/bin/trash`, else a fixed `osascript` script; Linux `gio trash`; Windows refused), injectable like `/api/reveal`, plus the e2e folder stand-in
@@ -334,12 +335,12 @@ insertion knows about and detection does not, is what silently loses comments.
 - `POST /api/files/trash` — `{ path }`. Moves the file to the system Trash (`server/trash.ts`), never deleting it for good. Answers `{ ok: true, warnings? }`
   - All four are POST with a JSON body, so the Host, Sec-Fetch-Site, CORS and content-type guards cover them with no exception. Every one is refused with 403 unless the `enableEditMode` preference is on (`Editing is off. Turn on "Editing (beta)" in md-redline settings.`), and 403 outside the trusted folders (`resolveAndValidate`; a missing folder is 404). Only Markdown files: 400 `NOT_MARKDOWN`. A name that is empty, `.`, `..`, over 255 bytes, holds a separator, a control character or any of `< > : " | ? *` (refused on every platform, since on NTFS `spec.md:x` would write into an existing file), or that the filesystem refuses (Windows device names), is 400 `BAD_NAME`. Rename, duplicate and trash `lstat` the path as given and refuse a link: 400 `SYMLINK` (`<name> is a link. Rename or delete it in your file manager.`). Anything else that is not a regular file, such as a folder named `notes.md`, is the same 400 `SYMLINK` code with `<name> is not a file.`
   - Codes: 403 `EDITING_OFF` (the setting is off), 409 `EXISTS` (the name is taken), 409 `IN_REVIEW` (rename and trash only: an open review session of either origin has the file), 409 `CHANGED` (the file was replaced while it moved, or, for rename, duplicate and trash, the path no longer resolves to the file validated before the lock), 500 `TRASH_FAILED` (the file stays), 501 `TRASH_UNAVAILABLE` (Windows, the file untouched). `warnings` is any of `'drafts'`, `'baseline'` and `'favorites'` when the file moved but the comment drafts, the agent baseline or its favorite did not follow it or go with it (rename moves a favorite to the new path in place, trash removes it from Favorites); the move still counts as done. The exact copy lives in `COPY` in `server/routes/file-actions.ts`.
-  - Duplicate and trash run under the source's file lock; rename holds the locks of both the source and the destination (taken in sorted lock-key order, so two renames in opposite directions never wait on each other), so a save to the new name waits until the rename has committed or rolled back. Every per-file lock (`withFileLock` and the `PUT /api/file` queue) and the `FileActionTracker`'s busy marks and generations are keyed by `fileLockKey` (`server/file-lock-key.ts`): on `darwin` and `win32` the full path is NFC-normalized and lowercased, since the default volumes there treat `B.md`, `b.md` and a decomposed spelling as one file and a request for a name that does not exist yet keeps the spelling it was given; elsewhere the key is the exact path. Folding only ever joins keys, so at worst two files on a case-sensitive volume wait for each other. Paths that share a key take one lock (a case-only rename locks once). The `IN_REVIEW` check compares by the same key. Under the lock each route resolves the requested path and its folder again (`resolveAndValidate`) and refuses when the real path changed (409 `CHANGED`) or now lies outside the trusted folders (403).
+  - Duplicate and trash run under the source's file lock; rename holds the locks of both the source and the destination (taken in sorted lock-key order, so two renames in opposite directions never wait on each other), so a save to the new name waits until the rename has committed or rolled back. Every per-file lock (`withFileLock`, and `withWriteLock`, which these actions and every save take) and the `FileActionTracker`'s busy marks and generations are keyed by `fileLockKey` (`server/file-lock-key.ts`): on `darwin` and `win32` the full path is NFC-normalized and lowercased, since the default volumes there treat `B.md`, `b.md` and a decomposed spelling as one file and a request for a name that does not exist yet keeps the spelling it was given; elsewhere the key is the exact path. Folding only ever joins keys, so at worst two files on a case-sensitive volume wait for each other. Paths that share a key take one lock (a case-only rename locks once). The `IN_REVIEW` check compares by the same key. Under the lock each route resolves the requested path and its folder again (`resolveAndValidate`) and refuses when the real path changed (409 `CHANGED`) or now lies outside the trusted folders (403).
   - Rename and trash mark their paths (rename: both names) busy in a `FileActionTracker` for the action's length, and the tracker also stamps the path with a generation each time an action starts on it. `resolveReviewPaths` notes the tracker's clock before resolving each path, and the session write rechecks, with no await before it, that no path is busy and none had an action start since it was checked, so a review cannot be admitted onto a file mid-action, or onto one an action started and finished on while a later path was being validated (400 `<path> is being renamed or moved to the Trash.`).
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out). A missing folder is a 404 that logs nothing, since the explorer asks again every few seconds (#440)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
-- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET, PUT or refused PUT has handed a tab a version since, its text or that it is gone (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped). A file that cannot be watched when the stream opens (missing, or its folder missing under an allowed root, a `PathMissingError`) gets the same frame. The stream stays open after either: it looks for the file every second (`REWATCH_POLL_MS`) and, once it is back and still passes the same path check a read does (it may now lead outside the allowed roots, or to another file, through a symlink; until it passes, the looking goes on), watches it again and sends `connected`, which has the tab read it. A cancelled response body ends the looking as an aborted request does. One stream can watch several files (`?path=a&path=b`): losing one of them leaves the stream open for the rest. Each page opens one stream for all its tabs, active and background (`useFileWatcher`, #363), and none while the browser tab is hidden (unless agent notifications keep the desktop window's open): the server speaks HTTP/1.1, where a browser allows six connections per origin across all its tabs, and an open stream holds one for good
+- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET, PUT or refused PUT has handed a tab a version since, its text or that it is gone (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A file read as empty is read again 150 ms later (`UNSETTLED_REREAD_MS`) and sent only if it still is, since a plain write empties the file before it writes the text. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped). A file that cannot be watched when the stream opens (missing, or its folder missing under an allowed root, a `PathMissingError`) gets the same frame. The stream stays open after either: it looks for the file every second (`REWATCH_POLL_MS`) and, once it is back and still passes the same path check a read does (it may now lead outside the allowed roots, or to another file, through a symlink; until it passes, the looking goes on), watches it again and sends `connected`, which has the tab read it. A cancelled response body ends the looking as an aborted request does. One stream can watch several files (`?path=a&path=b`): losing one of them leaves the stream open for the rest. Each page opens one stream for all its tabs, active and background (`useFileWatcher`, #363), and none while the browser tab is hidden (unless agent notifications keep the desktop window's open): the server speaks HTTP/1.1, where a browser allows six connections per origin across all its tabs, and an open stream holds one for good
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
 - `POST /api/pick-file` — native file picker (macOS/Linux/Windows). On macOS it runs the same self-activating `MAC_PICKER_SCRIPT` as `/api/pick-folder` (see there). A cancel (including an empty pick on Windows, and only a `-128` / `User canceled` exit on macOS) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) or a macOS script that fails any other way is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing. A picked file's folder is trusted and saved the same way as a picked folder (see `/api/pick-folder`), awaited before the response; when that would be new access needing a slot in a full saved list the pick is a `409 { error: 'Too many trusted folders' }`, nothing is trusted or saved, and the opener shows the message
 - `POST /api/pick-folder` — native folder picker. `?purpose=open` titles the dialog `Choose a folder to show in md-redline`; any other value keeps `Allow md-redline to access this folder`. `?defaultPath=` sets the start folder. Outcomes: `200 { path }` (picked, browsable this session; persisted as a trusted root unless a persisted root already covers it, the in-memory start folder does not count), `200 { cancelled: true }` (macOS osascript `-128` / `User canceled`, zenity exit 1, Windows exit 0 with empty output), `500 { error: 'Could not open the folder picker' }` (spawn error, any other exit code, unsupported platform), `409 { error: 'Too many trusted folders' }` (the pick would be a new saved root and the saved list already holds `MAX_TRUSTED_ROOTS` (50); nothing trusted or persisted. A folder this session can already read, inside the start folder or a CLI target, is not refused: it is answered `200` but not saved, since the pick grants no new access), `400` for a missing or non-directory pick. The persist is awaited before the response, and the limit is checked inside the preferences write lock (`addTrustedRoot` answers `added`, `covered` or `full`), so two picks cannot both take the last slot. The limit bounds the saved list, not memory: startup trusts every saved folder that still exists, however many (an upgrade can carry more than 50), and the start folder and a CLI target take no slot. Startup's own write (dropping folders that are gone, or the first-launch list) works on the list as it stands under that lock too: it removes only what it found gone, and writes a first list only where there still is none, so a folder another server saved meanwhile stays. If the save itself fails, the folder is still trusted for the session. On macOS both pickers (this and `/api/pick-file`) run one fixed JavaScript for Automation script (`MAC_PICKER_SCRIPT`, `osascript -l JavaScript`) that takes the kind, prompt and start folder as argv and activates itself first, so the dialog opens in front with keyboard focus instead of behind the app that asked. On Windows the PowerShell script is a fixed string and the start folder travels in the child's `MDR_PICK_DEFAULT_PATH` environment variable (typographic quotes would otherwise break out of a quoted literal). Both Windows pickers set UTF-8 output first (`PS_UTF8_OUTPUT`; PowerShell otherwise prints a non-ASCII path in the console's legacy code page) and open over an invisible 1x1 owner form (`WIN_PICKER_OWNER`): the script joins the foreground window's input queue (`AttachThreadInput`) and brings the owner forward, because a dialog from the background server would otherwise open behind the browser or desktop window. If Windows refuses, the owner turns topmost so the dialog is at least visible; if the owner can't be built, the dialog opens unowned as before. Only one trailing newline of a picker's output is stripped, so spaces in a folder name survive
@@ -398,17 +399,17 @@ chooses, not about every byte that can reach disk during a request.
 
 - `POST /api/review-sessions` — create a session (`{ filePaths, enableResolve?, origin?: 'user' | 'agent', clientId? }`). `enableResolve` defaults to the READER's saved setting, falling back to `DEFAULT_ENABLE_RESOLVE` in `src/lib/settings.ts` (currently resolve mode) when none is saved; an explicit boolean from the caller still wins. The two used to be independent, which let the sidebar show Open/Resolved while the agent had been handed remove-mode instructions telling it to delete every marker it addressed, destroying any comment that was a question. `origin` defaults to `'user'`; the `mdr_comment` MCP tool passes `'agent'` to enable agent-specific banner states and GC behavior. `clientId` is an opaque caller identity that scopes dedupe: two different agents on the same files get distinct sessions, while the same agent batching successive calls reuses its own. Reuse needs an exact match on the requested file set, compared against both the session's current files and the files it started with, so a session widened by `mdr_add_files` is found again when its original files are asked for (#117). A larger session is never joined for a smaller request, since one Done would then end both reviews. The MCP client sends a process-scoped UUID, or `MD_REDLINE_CLIENT_ID` when set (`resolveClientId` in `server/mcp-stdio/client.ts`), for clients that start a fresh `mdr mcp` per tool call and would otherwise never match their own session. It must be at most 256 characters, checked when `mdr mcp` starts.
 - `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in; the page no longer reads it), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session. Whose turn the review is on comes from `agentWaiting`, `lastGiven` and `agentPosted` (see Review banner).
-- `GET /api/review-sessions/:id` — get session details
+- `GET /api/review-sessions/:id` — get session details; 404 from 5 minutes after the review ended, so a page reloaded on its link does not open its files again
 - `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) says how the comments the batch carries stand: the keys `standingKeys` (`src/lib/answered-comments.ts`) gives them, each comment's together with its wording first, which is how the server knows whose a reply is. Each starts with a tag for its file (a hash of the path), since a copy of a file holds the same comment ids. Each comment has one for its wording (its id plus a hash of its text), and one for the reviewer's last word on it when there is one: the last reply (`replyKey`: its id plus a hash of its text, so an edited one counts as new), or that a comment the agent had answered is to be looked at again (`againKey`, after an edit or Reopen). They are recorded in the session's `sentReplyIds` next to `sentCommentIds`, each once and newest last (one sent again moves to the end, so a comment put back to its old wording is known by the one that went out last), and never join `commentIds`, which the agent's prompt is built from verbatim; the prompt says which comments no earlier answer settles (`toRevisit`): the ones marked to be looked at again, and every one that changed since the agent was sent it from that file, since it can still answer the old wording after the new one went out. One that stands as it last went out (a window that had not heard of the send sent it again) is not named, so the agent leaves what it already answered. Only the server knows them all (another window may have sent some), so it works them out as a batch or a finish arrives, and rebuilds the page's `prompt` when there are any. The replies that answered an `mdr_ask` and the answers a critique's Send delivered are recorded there too. The banner uses `sentReplyIds` to stop offering what already went out.
 - `POST /api/review-sessions/:id/finish` — send final batch and close session (`{ prompt?, commentIds?, replyIds?, commentCounts?, leftUnsent? }`). `leftUnsent: true` says the reader ended the review with comments of theirs not sent (or with a file not loaded, so the page cannot tell); it goes out on the `/wait` result, and `mdr_request_review` tells the agent not to take the end as approval. A batch still queued is delivered with the finishing result, not dropped: the terminal prompt is rebuilt for the queued ids plus `commentIds`, with `commentCounts` taking precedence over the counts recorded at queue time, and replaces any `prompt` sent. With nothing queued the `prompt` passes through unchanged. `replyIds` is validated and recorded exactly as on `/batch`. Pending asks do not block finish: inline replies found in the markers are delivered to the agent first, and remaining unanswered asks close as `done_without_reply` with their markers preserved (flags cleared).
 - `POST /api/review-sessions/:id/files` — add files to an open session (`{ filePaths }`, #117). Paths go through the same checks as creating a session (`resolveReviewPaths`: canonical, allowed roots, markdown files (`.md`, `.markdown`) only), at most 64 per call and 256 per session (the total is checked in `ReviewSessionStore.addFiles` on the live list, so concurrent adds can't overshoot). Records each added file's time in `fileAddedAt`. Returns `{ sessionId, filePaths, added }`; 404 for an unknown session, 409 for one that has ended. A tab showing the session opens each newly added file in the background and toasts "{author} added b.md to this review" (`useOpenAddedReviewFiles`). A file counts as added when it appears after the tab first saw the session, or, for the review the page's `?review=` link opened, when its `fileAddedAt` is after the page loaded (covers a file added before the first poll; other reviews skip this, so a long-lived tab that only now shows a review doesn't open its older additions). Each opens at most once per page, so a file the reader closed is never reopened.
 - `POST /api/review-sessions/:id/abort` — cancel session
 - The three ways to end a review (`/finish`, `/abort`, `/agent-done`) answer `{ ok: true, session }`, the session as it closed. It has left `GET /api/review-sessions` by then, so this is how the page learns what the end itself delivered (inline answers, `toldEdits`). An end the server puts off while an ask is being written answers `{ ok: true }` alone, so what it goes on to deliver stays on offer in Hand off. A cancel takes the ids of a batch still queued back out of `sentCommentIds` and `sentReplyIds`, since it never went out; so does a restart that drops one because its files are no longer allowed.
 - `POST /api/review-sessions/:id/heartbeat` — keep session alive (each browser tab sends every 10s for sessions covering a file it has open)
-- **The reader's own edits.** The agent knows the text it wrote, so nothing else tells it that the reader changed a file by hand. A versioned save (`expectedRev` or `expectedAbsent` on `PUT /api/file`, which only the page sends) is compared with the text it replaced, comment markers, line endings and a final newline aside (`textKeyOf` in `src/lib/reader-edits.ts`); a difference is recorded on every open session covering the file (`recordReaderEdit`), and saved with the session. An edit undone again is dropped, unless something else wrote the file in between; a deleted file the reader put back counts as edited. The paths go out as `editedFiles`, absent when there are none, on `/wait` (batch, done, aborted), `/agent-wait` (done, aborted) and `/asks/:askId/wait` (reply, decided, no_reply). Telling the agent once is enough: a delivered batch, an answered ask and a sent critique clear the record as they settle, so a later result names only later edits, and changing the text back after that counts as one. An ask that ends unanswered names them but keeps the record, so the review's end does too. What the agent was told is on the session as `toldEdits` (`{ [filePath]: { text, at } }`: the text the reader had left, by `textKeyOf`, and a time that is later for every telling; not saved across a restart), which is how the page knows to stop offering those edits on Hand off. Nothing is listed when nobody heard: an ask the agent stopped waiting on, or the end of a review it opened without ever calling `mdr_wait`. An agent that waited before and is gone by the end cannot be told apart from one still working, so its edits count as told, as comments sent to it do. A late `/agent-wait` for a session already dropped from memory (5 minutes after it ended) no longer has them; `mdr_wait` tells the agent to read the file in any case. The MCP tools turn it into "The user also edited the text of ... directly during this review" (`editedNote` in `server/mcp-stdio/handler.ts`). Edits made in another editor, or before the review opened, are not known to be the reader's and are not reported.
-- `GET /api/review-sessions/:id/wait` — long-poll for the user-batch flow; agent blocks here until a batch or finish arrives. 409 on agent-origin sessions (use `/agent-wait`). Optional `?timeout=<seconds>` returns `{ status: 'pending' }` for re-polling clients.
-- `GET /api/review-sessions/:id/agent-wait` — long-poll for agent-origin sessions; resolves when the user clicks End review (`{ status: 'done' }`) or the session ends another way (`{ status: 'aborted', reason }`). Same `?timeout` contract as `/wait`. Backs the `mdr_wait` tool.
-- `POST /api/review-sessions/:id/agent-done` — the End review click. Delivers any inline replies sitting in the markers to a pending ask (partial delivery allowed), clears `expectsReply` on unanswered markers, then resolves the agent's `/agent-wait`. 409 on user-origin sessions.
+- **The reader's own edits.** The agent knows the text it wrote, so nothing else tells it that the reader changed a file by hand. A versioned save (`expectedRev` or `expectedAbsent` on `PUT /api/file`, which only the page sends) is compared with the text it replaced, comment markers, line endings and a final newline aside (`textKeyOf` in `src/lib/reader-edits.ts`); a difference is recorded on every open session covering the file (`recordReaderEdit`), and saved with the session. An edit undone again is dropped, unless something else wrote the file in between; a deleted file the reader put back counts as edited. The paths go out as `editedFiles`, absent when there are none, on `/wait` (batch, done, aborted), `/agent-wait` (done, aborted) and `/asks/:askId/wait` (reply, decided, no_reply). Telling the agent once is enough: a delivered batch, an answered ask and a sent critique clear the record as they settle, so a later result names only later edits, and changing the text back after that counts as one. An ask that ends unanswered names them but keeps the record, so the review's end does too. What the agent was told is on the session as `toldEdits` (`{ [filePath]: { text, at } }`: the text the reader had left, by `textKeyOf`, and a time that is later for every telling; not saved across a restart), which is how the page knows to stop offering those edits on Hand off. Nothing is listed when nobody heard: an ask the agent stopped waiting on, or the end of a review it opened without ever calling `mdr_wait`. An agent that waited before and is gone by the end cannot be told apart from one still working, so its edits count as told, as comments sent to it do. A late `/agent-wait` for a session already dropped from memory (a day after it ended) no longer has them, nor `leftUnsent`; `mdr_wait` tells the agent to read the file in any case. The MCP tools turn it into "The user also edited the text of ... directly during this review" (`editedNote` in `server/mcp-stdio/handler.ts`). Edits made in another editor, or before the review opened, are not known to be the reader's and are not reported.
+- `GET /api/review-sessions/:id/wait` — long-poll for the user-batch flow; agent blocks here until a batch or finish arrives. 409 on agent-origin sessions (use `/agent-wait`). Optional `?timeout=<seconds>` returns `{ status: 'pending' }` for re-polling clients. Optional `?poll=<id>` names the request (#506). A batch counts as sent the moment a waiting request is answered with it, and nothing says the answer arrived, so the session keeps the last batch with the ids of the requests it answered (`lastBatch`), and one of those ids asking again gets the same batch again: ahead of anything queued since (that waits for the next request), also when the reader has ended the review meanwhile (the next request hears of the end), but not after a cancel. The MCP client gives each wait an id and uses it again only when the wait failed, on its own retry or in the agent's next call (`unansweredPolls` in `server/mcp-stdio/client.ts`), so coming back for more is never taken for a lost answer. A client that sends no id gets each batch once, and so does an agent whose own process ended: a new one cannot be told apart from another agent. An ended review waits for its agent for a day (`ENDED_REVIEW_RETENTION_MS`, #527): the end can carry the reader's last comments, and an agent at work on an earlier batch only comes back for them when it is through.
+- `GET /api/review-sessions/:id/agent-wait` — long-poll for agent-origin sessions; resolves when the user clicks End review (`{ status: 'done' }`, with `leftUnsent: true` when `/agent-done` said so) or the session ends another way (`{ status: 'aborted', reason }`). Same `?timeout` contract as `/wait`. Backs the `mdr_wait` tool.
+- `POST /api/review-sessions/:id/agent-done` — the End review click. Delivers any inline replies sitting in the markers to a pending ask (partial delivery allowed), clears `expectsReply` on unanswered markers, then resolves the agent's `/agent-wait`. Optional body `{ leftUnsent: true }`: a file of the review did not save, so the agent, which reads what the reader did from the files, may miss some of it (#515); `mdr_wait` then says not to take a missing reply for agreement. 409 on user-origin sessions.
 - `POST /api/review-sessions/:id/agent-comments` — agent posts comments and/or replies.
   Body accepts:
   - `mode: 'ask' | 'review'` — explicit intent. Without it, mode is inferred from shape (`questions[]` alone → ask; `comments[]` alone → review); contradictory combinations are rejected with specific 400s.
@@ -474,7 +475,7 @@ changed in another window. Reopen the deck and send again.' }` with no `retry`. 
 
 **Baselines (agent before copies)**
 
-- `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet (its parent does) is captured as an empty copy, so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots or on a permission error; 404 for a missing parent directory under a root (`PathMissingError`); 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
+- `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet, in a folder that may not exist either, is captured as an empty copy under the real path it will have (`PathMissingError.canonicalPath`), so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots or on a permission error; 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
 - `GET /api/baselines` — metadata only, newest first. The browser polls this every 5s.
 - `GET /api/baselines/content?path=` — one full record `{ path, content, capturedAt, agentName?, bytes }`; 400 without a path or for non-`.md`, 403 outside the roots, 404 when nothing is held.
 
@@ -487,7 +488,7 @@ which delivers whatever replies exist.
 
 **Restart recovery**: review sessions survive a restart that comes back
 within a few minutes (#116). Each server saves its sessions (including each
-one's `lastHeartbeatAt` and its `sentReplyIds`; a save from before reply tracking restores with none), pending asks, recent ask results and queued batches
+one's `lastHeartbeatAt` and its `sentReplyIds`; a save from before reply tracking restores with none; and its `lastBatch`), pending asks, recent ask results and queued batches
 to `<home>/.md-redline/sessions-<port>.json` (`server/session-persistence.ts`;
 directory `0700`, file `0600`, chmod'd explicitly even when the directory
 already existed), debounced 250 ms after any change, on a 60-second timer
@@ -506,6 +507,9 @@ boot, leftover `sessions-<port>.json.*.tmp` files for that port are removed
 first (`cleanStaleTempFiles`: a write whose process died before its rename
 could run), then the saved file is restored only if it was saved within
 `RESTORE_WINDOW_MS` (5 minutes), so a reboot or a long outage starts clean.
+The file is written again every minute while the server holds any review, an
+ended one its agent may still come back to included, so it never looks older
+than the outage itself (`startPeriodicSave`).
 Restoring shifts every open session's heartbeat clock, and the silent-agent
 clock `gcSilentAgentSessions` checks it against, forward by the server's
 actual downtime (`now - savedAt`) rather than resetting them to `now`: the
@@ -772,7 +776,8 @@ server never read, then reported success. `server/fs-retry.ts` re-exports the
 first, `server/env.ts` the third; `server/preferences.ts` imports the second
 directly.
 
-The lock covers `.md-redline.json` only. Claude Desktop's MCP config gets the
+The lock covers `.md-redline.json`, and documents by way of
+`server/document-lock.ts`. Claude Desktop's MCP config gets the
 atomic write, which is what keeps a bounced or interrupted write from
 truncating every other MCP server out of it, but NOT the lock: Claude Desktop
 does not take ours, so a read-modify-write there still races that app. Nothing
@@ -954,6 +959,9 @@ returned sessionId back to continue) until the human sends batches or finishes. 
 batch returns `{ status: 'batch', prompt, commentIds }`; finish returns
 `{ status: 'done', prompt?, commentIds? }`. A batch queued while the agent was busy
 is folded into that finish result, so the agent still sees those comments.
+A call that loses its connection gets the answer it missed on the next call with the same
+sessionId (`?poll` on `/wait`), so a first call that ends that way names the sessionId in
+its error (`LOST_WHILE_WAITING`).
 
 **`mdr_ask`** — Called with
 `{ sessionId, questions: [{ filePath, anchor, text, author?, contextBefore?, contextAfter? }] }`
@@ -1688,9 +1696,9 @@ worktree a tab was left on), it throws `PathMissingError`
 (`server/path-missing.ts`), so the tab shows its load error rather than an
 Allow card no grant could satisfy. Anything else stays `Access denied: cannot
 resolve path` (403), as before. Statuses for `PathMissingError`: 404 from
-`/api/file` (read and write), `/api/asset`, `/api/files`, `/api/browse`,
-`/api/reveal`, `/api/baselines` and its content
-route; 400 with a `Not found:` message from the review-session and
+`/api/file` (read and write), `/api/asset`, `/api/files`, `/api/browse` and
+`/api/reveal`; `/api/baselines` takes it as a file the agent is about to create,
+in a folder it has yet to make; 400 with a `Not found:` message from the review-session and
 comment-draft routes, whose status rule maps anything but an `Access denied`
 error to 400 (they still answer 403 for a refused path; a 404 there would
 break `mdr_add_files`, which reads an unexpected 404 from
@@ -1834,8 +1842,8 @@ its End buttons wait while one is posting. Ending without sending leaves everyth
 file, and the agent is told that the reader may have kept comments back (`leftUnsent` on
 `/finish`, then on `/wait`), so it does not take the end for approval. The same goes for an
 end with a file that is not open here, or that did not save (**End anyway**). On a review
-the agent opened, whose agent reads the files anyway, `/agent-done` says nothing of the
-kind. A review the reader ends always goes through `/finish` or `/agent-done`; the page no
+the agent opened, whose agent reads the files anyway, only a file that did not save counts
+(`leftUnsent` on `/agent-done`, then on `/agent-wait`). A review the reader ends always goes through `/finish` or `/agent-done`; the page no
 longer calls `/abort`.
 
 The band shows one review. `pickHeaderSessions` picks it. A review of the file
@@ -1936,9 +1944,13 @@ behaves like the inline one-tap buttons (prefills the form). Clicking **Comment*
 or any template opens the full form (in the margin when it shows, see Comment
 box in the margin) with the template grid hidden; the footer's
 "Quick templates" toggle still opens the grid on demand. The pill follows its
-selection while the document scrolls (live DOM selection when available, a
-scroll-delta fallback for locked selections) and hides while the selected text is
-off-screen. Only the pill hides. A floating form does not follow its text, so
+selection while the document scrolls and while its text or its panel changes
+size (a diagram or an image landing above it, #417; a side panel opened): the
+live DOM selection when available, else the saved rect with each edge moved by as
+much as the painted selection's has (`composerAnchorViewportBox`), or by the
+scroll when nothing is painted. The viewer paints it by its offset in the page's
+text, and by the words around it (`selectionContextBefore`/`After`) once a drawn
+diagram has moved that offset. It hides while the selected text is off-screen. Only the pill hides. A floating form does not follow its text, so
 nothing would bring it back: it is clamped into the window instead, wherever
 its selection's saved rect is. A form in the margin scrolls with its passage
 instead, like a card. The **Quick comment** setting skips the pill entirely and opens the
@@ -2998,7 +3010,8 @@ closes itself if the comments and drafts disappear underneath it). Delete all,
 from here, the List footer or the palette, also deletes the file's drafts and
 closes the open comment box (`handleDeleteAll`: `draftSession.discardAll`, then
 `handleBulkDelete` only when the file has comments, so a drafts-only file is not
-written). Every entry point counts the draft typed in the open box
+written). Drafts still loading from disk go too, as they arrive
+(`removeUnloaded` in the draft store). Every entry point counts the draft typed in the open box
 (`draftSession.draftCount`; the List surface takes it as `fileDraftCount`), and
 the confirm says "all comments and drafts" when there are drafts. Each confirm
 closes itself when the file changes under it or nothing is left to delete. Like
@@ -3471,8 +3484,14 @@ labels in an order of its own, so there the stored context decides. Without
    each reading `stripAnchorFormatting` gives: the anchor as the renderer would
    show it, then with every `*`, `_` and `~~` that looks like formatting dropped, for
    a quote that stops inside emphasis (`**Status: draft`), then, for a quote of
-   table rows, as their cells with no pipes and no delimiter row.
-4. Mermaid node syntax (`E[label]` → `label`), with its own inner fallbacks.
+   table rows, as their cells with no pipes and no delimiter row, nearest the hint.
+4. Quoted blocks as the page draws them (`renderedAnchorTexts`): an anchor that
+   holds a table row, a rule or an image is rendered on its own (rows cut off
+   from their table get a blank head first) and its text matched with the
+   whitespace loosened, nearest the hint. Edit mode stores a selection across a
+   table as the source it covers, pipes and divider row included, and the page
+   has only the cells' text (#471).
+5. Mermaid node syntax (`E[label]` → `label`), with its own inner fallbacks.
 
 The whole-text tiers must stay ahead of the stripped one. `stripInlineFormatting`
 reads markdown source syntax, and an anchor captured from rendered text can carry
@@ -3626,9 +3645,12 @@ reader at the bottom and is not retried. With the find bar open, a restore
 yields to the viewer's scroll to the active match in the arriving document.
 
 Every restore uses `scrollTo({ behavior: 'instant' })`, overriding the
-`scroll-behavior: smooth` `.overflow-y-auto` gets from index.css: a restore
+`scroll-behavior: smooth` `[data-doc-scroller]` gets from index.css: a restore
 isn't navigation the reader asked for, and animating it reads as the document
-scrolling itself.
+scrolling itself. Only the document's scroller has that rule. Dialogs, menus, side
+panels and the comment list scroll at once: WebKit keeps the glide of a scroller
+removed mid-way running for good, syncing with the page on every frame (#432), and
+ending the glide as it is removed does not help.
 
 Reloading a `?review=` URL reopens the session's files instead of the saved tab
 session, so the active document is kept too (`src/lib/active-tab.ts`):
@@ -4002,6 +4024,14 @@ the prompt otherwise calls settled, so the record keeps that reply's key
 (`again`) and the prompt names the comment as not settled (`revisitIds`)
 until the agent has answered once more: Hand off's, the one a review's Send posts, and the
 one the server rebuilds for a batch that waited (from the `againKey`s it was sent with).
+A resolved comment stays finished, with one exception where the agent may resolve (#525):
+new words can reach the marker while the agent is on the old ones, and its resolve then
+lands on something it never read. The file does not say who resolved a comment, but the
+agent knows what it did, so the prompt has it reopen one it resolved before reading the
+newest words (`revisitRule`). One the reader resolves after sending it, while the batch
+waits, is done: the server sees that save and takes it off the batch's `revisitIds`
+(`dropResolvedFromQueue`). Known limits: with resolving off the agent removes the marker,
+new words and all, and words not sent yet can still go under its resolve (#531).
 
 The reader's edits are those their own saves put on disk (`FileSync`'s `wrote` hook),
 compared without comment markers, so commenting is not an edit, and one that is
@@ -5497,7 +5527,20 @@ landed after all (temp file gone, destination holding the staged bytes,
 `landed` in `bin/fs-atomic.js`, its probes retried like every other call)
 and stops there, so the version check never
 reads the write's own bytes as someone else's and the rewrite is not made
-twice. Known limit: an agent writing the file in the instant between
+twice.
+
+Every one of these writes runs in `withWriteLock`: the file's own queue
+(`withFileLock`, which knows this process only) and then the lock other mdr
+servers of the same user take too (`server/document-lock.ts`, #332). Without it
+two servers could both pass the check above and the later rename dropped the
+other's write: 167 of 480 comments posted through two servers at once. The lock
+is an `acquireFileLock` file named by a hash of the document's lock key, in
+`<home>/.md-redline/locks/` rather than beside the document, whose folder may be
+synced, watched or under version control. One a killed server left behind is
+taken over after a second (`STALE_MS`, against 30 for the preferences lock). A
+write that can't have it (the folder is not writable) goes ahead without, with a
+warning: the version check still stands. Rename, duplicate and trash take it
+too; reads take `withFileLock` alone. Known limit: an agent writing the file in the instant between
 a check and its rename is not caught (agents write files directly, not
 through the server). Once a file is gone, a
 watch stream looks for it to come back about once a second
@@ -6308,7 +6351,7 @@ way, so if it comes back it is listed afresh rather than with its old rows.
 
 Rows added or removed above the view do not move the rows in view: before a
 swap the panel measures up to eight rows in view (`anchorRef`), and after it
-scrolls (instantly, since the list scrolls smoothly) so the first of them
+scrolls so the first of them
 still there is where it was. WebKit has no CSS scroll anchoring; Chromium's is
 switched off on the list (`overflow-anchor: none`) only while a measurement
 waits, so the two do not fight and real listings keep it. The measurement
@@ -6457,7 +6500,10 @@ flash still waiting for its reveal when the panel hides is handed up at unmount
 (`onPendingRequests`, an `ExplorerPendingRequests` of path and reveal nonce, kept
 in `App`'s `explorerPendingRef` like the explorer memory) and taken back at the
 next mount (`pendingRequests`), so it is served when that reveal lands; a newer
-reveal drops it, and turning the setting off clears it. Duplicate from the palette or tab menu does the
+reveal drops it, and turning the setting off clears it. A New file still waiting
+for its folder's listing goes the same way (#453): it opens its field in that folder on
+return, in place when it came from a folder row, unless the app has pointed the panel
+elsewhere since (`create.placed`, a placement and reveal nonce). Duplicate from the palette or tab menu does the
 same reveal and flashes the copy's row (`dupFlashPath`); it never opens the copy.
 New file opens the new file in a new active tab with edit mode on.
 
@@ -6653,7 +6699,9 @@ snapshotted first), leaving just the document. An **Exit focus** button
 (`data-focus-chip`, title "Exit focus mode") appears at the right end of the
 tab strip (while a deck is open it reads "Leave critique": the deck's own bar shows
 progress); click it, or press `Cmd+.` again, to exit and restore the
-panes to their snapshotted state. The density
+panes to their snapshotted state. The saved pane layout keeps what was open before
+(`hidePanesForFocus` in `usePaneLayout`), so a reload or a quit, which leaves the mode,
+finds the panes as they were. The density
 strip and section breadcrumb both stay available in focus mode. Toggling the
 explorer or the rail individually while focus mode is active (`Cmd+B`,
 `Cmd+\`, the tab strip's comments toggle, or the command palette) exits focus mode
@@ -6661,12 +6709,6 @@ and restores the snapshot instead of performing their normal toggle, with one
 exception: on a window too narrow for the rail to fit at all, `Cmd+\` opens
 the comments drawer instead of exiting focus mode, since that check only
 looks at width and doesn't know about focus mode (see Comments rail above).
-
-Known edge: focus mode itself is session-only state and isn't persisted, but the
-pane visibility it changes is (via the pane layout `localStorage` key). Quitting
-while focus mode is active leaves both panes hidden the next time the app opens,
-with no Exit focus button present to explain why or restore them. Toggle the explorer
-(`Cmd+B`) and rail (`Cmd+\`) back on individually to recover.
 
 #### The deck
 

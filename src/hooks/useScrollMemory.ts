@@ -117,7 +117,7 @@ function restorePosition(
       ? viewportAnchorScrollTop(scroller, blocks, position.anchor)
       : undefined;
   // `behavior: 'instant'` overrides the `scroll-behavior: smooth` the viewer
-  // has (index.css, `.overflow-y-auto`). A restore is not navigation the
+  // has (index.css, `[data-doc-scroller]`). A restore is not navigation the
   // reader asked for; animating it reads as the document scrolling itself.
   scroller.scrollTo({
     // The top of the document is the top of the scroller, room and all: a

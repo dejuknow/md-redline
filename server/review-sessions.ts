@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto';
 import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
 import { isNewKey, nameWording, sentInSession, toRevisit } from '../src/lib/answered-comments';
-import type { CommentStatus } from '../src/types';
+import { parseComments } from '../src/lib/comment-parser';
+import { getEffectiveStatus, type CommentStatus, type MdComment } from '../src/types';
 import { fileLockKey } from './file-lock-key';
 import {
   mergeReaderEdit,
@@ -73,12 +74,18 @@ export const MAX_SESSION_AUTHOR_LEN = 64;
 const FIND_OPEN_FRESHNESS_MS = 5 * 60_000;
 
 /**
- * How long to keep a terminal (done / aborted) session in memory after
- * it resolves. Keeps in-flight /wait and /:id lookups working for the
- * resolution moment, then lets the session age out so a long-running dev
- * server doesn't accumulate sessions forever.
+ * How long a settled ask's result stays for a request that comes back for it,
+ * and how long the page can still ask for a review that has ended. Those come
+ * back within moments; the agent's own /wait has much longer, see below.
  */
 const TERMINAL_RETENTION_MS = 5 * 60_000;
+
+/**
+ * How long an ended review waits for its agent. The end can carry the
+ * reader's last comments, which the page shows as sent, and an agent at work
+ * on an earlier batch only comes back for them when it is through (#527).
+ */
+const ENDED_REVIEW_RETENTION_MS = 24 * 60 * 60_000;
 
 /**
  * How long to wait before auto-clearing waitingForAgent. If the agent
@@ -497,6 +504,13 @@ interface InternalSession extends Omit<
    * an unparked window opens every 90 seconds in normal operation.
    */
   parkedWaitCount: number;
+  /** The ids of those requests that came with one (`beginWaitPark`). */
+  parkedPolls: string[];
+  /**
+   * The last batch that went out, and the polls it answered. A poll that asks
+   * again never got that answer: the connection dropped on the way (#506).
+   */
+  lastBatch: { polls: string[]; result: ReviewResult } | null;
   /** Set when the session transitions to a terminal state. Used for retention cleanup. */
   terminalAt: Date | null;
   /** When waitingForAgent was last set to true. Used for auto-clear timeout. */
@@ -648,6 +662,8 @@ export interface PersistedSession {
   closedQuestions?: ClosedQuestion[];
   /** Optional: only written while the agent has not heard of the reader's edits. */
   readerEdits?: [string, ReaderEdit][];
+  /** Optional: only written once a batch answered a poll that has an id. */
+  lastBatch?: { polls: string[]; result: ReviewResult };
 }
 
 /**
@@ -784,6 +800,8 @@ export class ReviewSessionStore {
       resolver,
       waiter,
       parkedWaitCount: 0,
+      parkedPolls: [],
+      lastBatch: null,
       terminalAt: null,
       waitingForAgentSince: null,
       queuedBatch: null,
@@ -814,6 +832,11 @@ export class ReviewSessionStore {
   getSession(id: string): ReviewSession | undefined {
     const s = this.sessions.get(id);
     return s ? this.toPublic(s) : undefined;
+  }
+
+  /** Whether there is any review to keep, an ended one its agent may return to included. */
+  hasSessions(): boolean {
+    return this.sessions.size > 0;
   }
 
   listOpenSessions(): ReviewSession[] {
@@ -913,6 +936,13 @@ export class ReviewSessionStore {
       return path === undefined ? [] : [{ s, path }];
     });
     if (covering.length === 0) return;
+    if (previous !== null) {
+      this.dropResolvedFromQueue(
+        covering.map(({ s }) => s),
+        previous,
+        next,
+      );
+    }
     const previousRev = previous === null ? null : textKeyOf(previous);
     const nextRev = textKeyOf(next);
     if (previousRev === nextRev) return;
@@ -920,6 +950,32 @@ export class ReviewSessionStore {
       const merged = mergeReaderEdit(s.readerEdits.get(path), previousRev, nextRev);
       if (merged) s.readerEdits.set(path, merged);
       else s.readerEdits.delete(path);
+    }
+    this.onChange?.();
+  }
+
+  /**
+   * A comment the reader resolved while its new wording waits for the agent is
+   * done. Off the batch's `revisitIds`, the prompt leaves it alone like any
+   * resolved comment: the agent could take the resolve for one of its own (#525).
+   */
+  private dropResolvedFromQueue(covering: InternalSession[], previous: string, next: string): void {
+    const waiting = covering.flatMap(({ queuedBatch: q }) => (q?.revisitIds.length ? [q] : []));
+    if (waiting.length === 0) return;
+    const isResolved = (c: MdComment) => getEffectiveStatus(c) === 'resolved';
+    const before = new Set(
+      parseComments(previous)
+        .comments.filter(isResolved)
+        .map((c) => c.id),
+    );
+    const done = new Set(
+      parseComments(next)
+        .comments.filter((c) => isResolved(c) && !before.has(c.id))
+        .map((c) => c.id),
+    );
+    if (done.size === 0) return;
+    for (const batch of waiting) {
+      batch.revisitIds = batch.revisitIds.filter((id) => !done.has(id));
     }
     this.onChange?.();
   }
@@ -998,8 +1054,12 @@ export class ReviewSessionStore {
    * path (only via the legacy resolver, which finish/abort/setSessionDone
    * also settle for symmetry — but that's defensive). Throw to catch
    * mis-wiring at the source rather than silently hanging.
+   *
+   * `poll` names the request, the same way each time until it gets an answer.
+   * One that a batch already answered gets that batch again, whatever has been
+   * queued since or if the reader ended the review; a cancelled one stays so.
    */
-  waitForSession(id: string): Promise<ReviewResult> {
+  waitForSession(id: string, poll?: string): Promise<ReviewResult> {
     const s = this.sessions.get(id);
     if (!s) {
       throw new Error(`Session not found: ${id}`);
@@ -1008,6 +1068,11 @@ export class ReviewSessionStore {
       throw new Error(
         `waitForSession is only valid for user-origin sessions (got origin=${s.origin}); use waitForSessionDone for agent-origin`,
       );
+    }
+    if (poll !== undefined && s.lastBatch?.polls.includes(poll) && s.status !== 'aborted') {
+      if (s.status === 'open') this.batchIsOut(s);
+      this.onChange?.();
+      return Promise.resolve(s.lastBatch.result);
     }
     s.waitingForAgent = false;
     s.waitingForAgentSince = null;
@@ -1031,24 +1096,7 @@ export class ReviewSessionStore {
         true,
       );
       const resolvedWaiter = s.waiter;
-      s.resolver({
-        status: 'batch',
-        prompt,
-        commentIds: queued.commentIds,
-        ...this.editedFilesField(s),
-      });
-      this.noteEditsTold(s);
-      s.readerEdits.clear();
-      // Create a fresh waiter for the next poll cycle.
-      let resolver!: (result: ReviewResult) => void;
-      s.waiter = new Promise<ReviewResult>((resolve) => {
-        resolver = resolve;
-      });
-      s.resolver = resolver;
-      s.waitingForAgent = true;
-      s.waitingForAgentSince = new Date();
-      s.awaitingAgentReturn = true;
-      this.onChange?.();
+      this.deliver(s, prompt, queued.commentIds);
       return resolvedWaiter;
     }
 
@@ -1057,22 +1105,57 @@ export class ReviewSessionStore {
     return s.waiter;
   }
 
+  /** Answer the waiting polls with a batch, and give the next ones a new waiter. */
+  private deliver(s: InternalSession, prompt: string, commentIds: string[]): void {
+    const result: ReviewResult = {
+      status: 'batch',
+      prompt,
+      commentIds,
+      ...this.editedFilesField(s),
+    };
+    s.resolver(result);
+    s.lastBatch = s.parkedPolls.length > 0 ? { polls: [...s.parkedPolls], result } : null;
+    // Told once: the next batch names only what the reader edits after this.
+    this.noteEditsTold(s);
+    s.readerEdits.clear();
+
+    let resolver!: (result: ReviewResult) => void;
+    s.waiter = new Promise<ReviewResult>((resolve) => {
+      resolver = resolve;
+    });
+    s.resolver = resolver;
+    this.batchIsOut(s);
+    this.onChange?.();
+  }
+
+  private batchIsOut(s: InternalSession): void {
+    s.waitingForAgent = true;
+    s.waitingForAgentSince = new Date();
+    s.awaitingAgentReturn = true;
+  }
+
   /**
    * Bracket around awaiting the /wait waiter, maintained by the HTTP layer.
    * The store cannot observe whether anyone is awaiting a promise, so the
    * route reports it: beginWaitPark just before awaiting, endWaitPark when
    * the request stops listening (response sent, ?timeout elapsed, or the
    * connection aborted). sendBatch consults the count to decide between
-   * direct delivery and queueing.
+   * direct delivery and queueing. `poll` is the request's id, if it has one.
    */
-  beginWaitPark(id: string): void {
+  beginWaitPark(id: string, poll?: string): void {
     const s = this.sessions.get(id);
-    if (s) s.parkedWaitCount++;
+    if (!s) return;
+    s.parkedWaitCount++;
+    if (poll !== undefined) s.parkedPolls.push(poll);
   }
 
-  endWaitPark(id: string): void {
+  endWaitPark(id: string, poll?: string): void {
     const s = this.sessions.get(id);
-    if (s && s.parkedWaitCount > 0) s.parkedWaitCount--;
+    if (!s) return;
+    if (s.parkedWaitCount > 0) s.parkedWaitCount--;
+    // One of them only: a retry can park before the dead request has let go.
+    const at = poll === undefined ? -1 : s.parkedPolls.indexOf(poll);
+    if (at !== -1) s.parkedPolls.splice(at, 1);
   }
 
   hasParkedWaiter(id: string): boolean {
@@ -1089,8 +1172,11 @@ export class ReviewSessionStore {
    * sessions (they use finish/abort). Guarding here ensures a future caller
    * that wires this method up incorrectly can't silently deadlock the
    * legacy ReviewResult waiter for a user-origin session.
+   *
+   * `leftUnsent` says that some of what the reader wrote never reached the
+   * file, where this agent looks for it.
    */
-  setSessionDone(id: string): void {
+  setSessionDone(id: string, leftUnsent = false): void {
     const s = this.sessions.get(id);
     if (!s) throw new Error(`Session not found: ${id}`);
     if (s.origin !== 'agent') {
@@ -1099,7 +1185,7 @@ export class ReviewSessionStore {
       );
     }
     if (s.sessionDoneAt) return; // already done, idempotent
-    if (this.deferClose(id, 'done', () => this.setSessionDone(id))) return;
+    if (this.deferClose(id, 'done', () => this.setSessionDone(id, leftUnsent))) return;
     const now = new Date();
     s.sessionDoneAt = now;
     s.terminalReason = 'done';
@@ -1144,8 +1230,11 @@ export class ReviewSessionStore {
     // with finish()/abort(). The /wait HTTP route 409s on agent-origin so
     // no production consumer awaits this promise today, but an in-process
     // helper that calls waitForSession(agentSessionId) would otherwise hang
-    // until TERMINAL_RETENTION_MS GCs the session.
-    const result: ReviewResult = { status: 'done' };
+    // until ENDED_REVIEW_RETENTION_MS GCs the session.
+    const result: ReviewResult = {
+      status: 'done',
+      ...(leftUnsent ? { leftUnsent: true as const } : {}),
+    };
     s.terminalResult = result;
     s.resolver(result);
     this.noteEditsToldAtEnd(s);
@@ -1162,7 +1251,7 @@ export class ReviewSessionStore {
   /**
    * Bounded log of recently-completed session IDs and their terminal reason.
    * Used by `wasSessionDone` / `getTerminalReason` so a late `mdr_wait` poll
-   * after TERMINAL_RETENTION_MS still resolves correctly (with the right
+   * after ENDED_REVIEW_RETENTION_MS still resolves correctly (with the right
    * reason — not a blanket 'done') even after the session is GC'd from the
    * live map. Cap and FIFO eviction keep memory bounded over a long-lived
    * server.
@@ -1181,16 +1270,32 @@ export class ReviewSessionStore {
     this.recentlyDoneIds.set(id, reason);
   }
 
+  /** Whether a review ended with something of the reader's the agent cannot find. */
+  endedWithLeftUnsent(id: string): boolean {
+    const result = this.sessions.get(id)?.terminalResult;
+    return result?.status === 'done' && result.leftUnsent === true;
+  }
+
+  /**
+   * True once a review ended long enough ago to be over for the page. It is
+   * still kept for its agent, but a page that reloads on its link must not
+   * open its files again.
+   */
+  endedAWhileAgo(id: string): boolean {
+    const at = this.sessions.get(id)?.terminalAt;
+    return !!at && at.getTime() < Date.now() - TERMINAL_RETENTION_MS;
+  }
+
   /**
    * True if the given session id ever reached a terminal state (Done, finish,
    * abort, sweep), even if the session has since been GC'd past
-   * TERMINAL_RETENTION_MS.
+   * ENDED_REVIEW_RETENTION_MS.
    *
    * Note: the `recentlyDoneIds` map lives in process memory only — it does
    * NOT survive a server restart. After a restart, a late mdr_wait poll for
    * a session that completed before the restart will see 404. Acceptable for
    * a single-user dev tool; if you ever need durable wait semantics,
-   * persist this set or extend TERMINAL_RETENTION_MS.
+   * persist this set or extend ENDED_REVIEW_RETENTION_MS.
    */
   wasSessionDone(id: string): boolean {
     if (this.recentlyDoneIds.has(id)) return true;
@@ -1255,23 +1360,7 @@ export class ReviewSessionStore {
     this.recordSent(s, commentIds, replyIds);
     this.noteGiven(s, 'comments', commentIds.length);
 
-    // Resolve the current waiter
-    s.resolver({ status: 'batch', prompt: told, commentIds, ...this.editedFilesField(s) });
-    // Told once: the next batch names only what the reader edits after this.
-    this.noteEditsTold(s);
-    s.readerEdits.clear();
-
-    // Create a NEW waiter for the next batch/finish
-    let resolver!: (result: ReviewResult) => void;
-    s.waiter = new Promise<ReviewResult>((resolve) => {
-      resolver = resolve;
-    });
-    s.resolver = resolver;
-    s.waitingForAgent = true;
-    s.waitingForAgentSince = new Date();
-    s.awaitingAgentReturn = true;
-
-    this.onChange?.();
+    this.deliver(s, told, commentIds);
     return true;
   }
 
@@ -1583,7 +1672,7 @@ export class ReviewSessionStore {
    * known. Used by /agent-wait to distinguish "user clicked Done" from the
    * various abort paths so mdr_wait can report the right thing to the
    * agent. Falls back to `recentlyDoneIds` for sessions that have been GC'd
-   * past TERMINAL_RETENTION_MS. Returns null only if the session was never
+   * past ENDED_REVIEW_RETENTION_MS. Returns null only if the session was never
    * seen by this store (process restart, typo, etc.).
    */
   getTerminalReason(id: string): InternalSession['terminalReason'] {
@@ -2251,7 +2340,6 @@ export class ReviewSessionStore {
       if (now - settled.at > TERMINAL_RETENTION_MS) this.settledAsks.delete(askId);
     }
     const heartbeatCutoff = now - HEARTBEAT_TIMEOUT_MS;
-    const retentionCutoff = now - TERMINAL_RETENTION_MS;
     const agentTimeoutCutoff = now - WAITING_FOR_AGENT_TIMEOUT_MS;
     for (const [id, s] of this.sessions.entries()) {
       if (s.status === 'open') {
@@ -2289,7 +2377,7 @@ export class ReviewSessionStore {
         continue;
       }
       // Terminal session — age it out once retention window has elapsed.
-      if (s.terminalAt && s.terminalAt.getTime() < retentionCutoff) {
+      if (s.terminalAt && s.terminalAt.getTime() < now - ENDED_REVIEW_RETENTION_MS) {
         this.sessions.delete(id);
       }
     }
@@ -2332,7 +2420,7 @@ export class ReviewSessionStore {
    * freshly seen (#116 follow-up). recentlyDoneIds is also left out: it
    * exists only to answer a late mdr_wait after in-memory GC, which
    * restoreState already handles by keeping terminal sessions for
-   * TERMINAL_RETENTION_MS.
+   * ENDED_REVIEW_RETENTION_MS.
    */
   exportState(): PersistedStoreState {
     const sessions: PersistedSession[] = [];
@@ -2375,6 +2463,7 @@ export class ReviewSessionStore {
               ]),
             }
           : {}),
+        ...(s.lastBatch ? { lastBatch: { ...s.lastBatch, polls: [...s.lastBatch.polls] } } : {}),
         sessionDoneAt: s.sessionDoneAt ? s.sessionDoneAt.toISOString() : null,
         terminalReason: s.terminalReason,
         terminalAt: s.terminalAt ? s.terminalAt.toISOString() : null,
@@ -2433,7 +2522,7 @@ export class ReviewSessionStore {
    * reset to `now`: the outage itself must never count against a live tab or
    * agent, but whatever idling had already happened before the crash must
    * still count against the budget it already used. Any session whose
-   * terminal state is older than TERMINAL_RETENTION_MS is dropped rather
+   * terminal state is older than ENDED_REVIEW_RETENTION_MS is dropped rather
    * than restored, so a long-dead session doesn't reappear as if it just
    * ended. Never touches a markdown file and never fires onSessionAborted /
    * onAsksClosedOnDone: those callbacks exist to keep a file's markers in
@@ -2468,7 +2557,7 @@ export class ReviewSessionStore {
     // might), not a real clock skew case this needs to handle gracefully.
     const downtimeMs = Math.max(0, now.getTime() - savedAt);
 
-    const retentionCutoff = now.getTime() - TERMINAL_RETENTION_MS;
+    const retentionCutoff = now.getTime() - ENDED_REVIEW_RETENTION_MS;
     for (const persisted of state.sessions) {
       if (
         persisted.status !== 'open' &&
@@ -2555,6 +2644,12 @@ export class ReviewSessionStore {
         waiter,
         // Nobody can be parked on a promise that was just recreated.
         parkedWaitCount: 0,
+        parkedPolls: [],
+        // Whole, like a terminal result: it was given out before the restart,
+        // and its comments count as sent.
+        lastBatch: persisted.lastBatch
+          ? { ...persisted.lastBatch, polls: [...persisted.lastBatch.polls] }
+          : null,
         terminalAt: persisted.terminalAt ? new Date(persisted.terminalAt) : null,
         queuedBatch,
         agentCommentCount: persisted.agentCommentCount,
