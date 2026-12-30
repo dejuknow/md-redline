@@ -4057,6 +4057,12 @@ export default function App() {
     if (!container || container.querySelector(`[${MERMAID_PENDING_ATTR}]`)) return null;
     return getVisibleTextContent(container);
   }, []);
+  // A request to open the form goes with the selection it was made for, so
+  // the next one starts at the pill.
+  const leaveSelection = useCallback(() => {
+    clearSelection();
+    setAutoExpandForm(false);
+  }, [clearSelection]);
   const {
     selectionDoc,
     selectionUnderDiff,
@@ -4073,7 +4079,7 @@ export default function App() {
     underDiff: renderedDiffVisible,
     readPageText: readActivePageText,
     onSelectionMoved: (from, to) => selectionMovedRef.current(from, to),
-    clearSelection,
+    clearSelection: leaveSelection,
   });
 
   // Unsent comment drafts, any number per file, kept on disk. The session
