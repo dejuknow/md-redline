@@ -1,4 +1,5 @@
 import { findAnchorCopies, type CodeBlockRange, type StrippedText } from './comment-parser';
+import { myersLineDiff } from './diff';
 import { collectVisibleTextNodes } from './visible-text';
 
 /** A block of the rendered page: its part of the page's visible text, and of the
@@ -75,18 +76,43 @@ export function placeOnPage(
   };
 }
 
-/** How far each way a copy's text is compared. */
-const COMPARED = 400;
-const isLetter = /[\p{L}\p{N}]/u;
+/** More letters than this that only one side has, and the two are not compared. */
+const MOST_EDITS = 300;
+/** Only what the page and the markdown agree on: the page's text runs on where the
+ *  markdown has line breaks and pipes. */
 const lettersOf = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '');
 
 /**
- * Which of `copies` in the block is the one at the place: the one with most of the
- * same text around it as the markdown has there, reading out from the words, and
- * of those the nearest by the letters before or after it. Letters and digits only,
- * since the page's text runs on where the markdown has line breaks and pipes. The
- * page can also have less than the markdown (a hidden HTML comment) or more (a
- * footnote's number), so neither a count of the copies nor an offset is enough.
+ * Where the letter at `at` of `source` is in `page`, or null when they are too
+ * unlike to tell. The same text but for what only one of them has: a hidden HTML
+ * comment, a footnote's number.
+ */
+function letterOnPage(source: string, at: number, page: string): number | null {
+  const limit = Math.min(source.length, page.length);
+  let head = 0;
+  while (head < limit && source[head] === page[head]) head++;
+  if (at < head) return at;
+  let tail = 0;
+  while (tail < limit - head && source.at(-1 - tail) === page.at(-1 - tail)) tail++;
+  if (at >= source.length - tail) return at + page.length - source.length;
+  const diff = myersLineDiff(
+    source.slice(head, source.length - tail).split(''),
+    page.slice(head, page.length - tail).split(''),
+    MOST_EDITS,
+  );
+  if (!diff) return null;
+  let passed = head;
+  for (const { type, oldLineNo, newLineNo } of diff) {
+    if (type !== 'removed') passed = head + newLineNo!;
+    if (oldLineNo === at - head + 1) return type === 'same' ? passed - 1 : passed;
+  }
+  return passed;
+}
+
+/**
+ * Which of `copies` in the block is the one at the place: the one as far into the
+ * page's text as the place is into the markdown's. Neither a count of the copies
+ * nor an offset says that, since either side can have words the other has not.
  */
 export function copyAtPlace(
   fullText: string,
@@ -95,36 +121,25 @@ export function copyAtPlace(
 ): CodeBlockRange {
   if (copies.length === 1) return copies[0];
   const letters = lettersOf(fullText.slice(page.start, page.end));
-  const [head, tail] = [lettersOf(before), lettersOf(after)];
+  const head = lettersOf(before);
+  const source = head + lettersOf(after);
+  const at = letterOnPage(source, head.length, letters);
   let best = copies[0];
-  let [most, least] = [-1, Infinity];
-  // Letters of the block before the copy, counted on from the one before it.
+  let least = Infinity;
+  // Letters of the block before the copy, counted on from the copy before it.
   let count = 0;
   let pos = page.start;
   for (const copy of copies) {
-    for (; pos < copy.start; pos++) if (isLetter.test(fullText[pos])) count++;
-    let same = 0;
-    while (
-      same < COMPARED &&
-      same < head.length &&
-      same < count &&
-      head[head.length - 1 - same] === letters[count - 1 - same]
-    )
-      same++;
-    let on = 0;
-    while (
-      on < COMPARED &&
-      on < tail.length &&
-      count + on < letters.length &&
-      tail[on] === letters[count + on]
-    )
-      on++;
-    const off = Math.min(
-      Math.abs(count - head.length),
-      Math.abs(letters.length - count - tail.length),
-    );
-    if (same + on > most || (same + on === most && off < least))
-      [best, most, least] = [copy, same + on, off];
+    count += lettersOf(fullText.slice(pos, copy.start)).length;
+    pos = copy.start;
+    const off =
+      at !== null
+        ? Math.abs(count - at)
+        : Math.min(
+            Math.abs(count - head.length),
+            Math.abs(letters.length - count - (source.length - head.length)),
+          );
+    if (off < least) [best, least] = [copy, off];
   }
   return best;
 }

@@ -404,6 +404,15 @@ describe('a comment on text the source writes another way', () => {
       });
     }
   });
+  it('follows an edit beside its marker, whatever another paragraph has in common with it', () => {
+    const line = 'Use the staging server, then **retry** now.';
+    const at = mark('retry now').replace(
+      '"text"',
+      '"contextBefore":"staging server, then ","text"',
+    );
+    const doc = `${line}\n\n${line.replace('**retry', `${at}**retry`)}`;
+    expect(typed(doc, doc.lastIndexOf('try** now')).anchor).toBe('reXtry now');
+  });
   it('is in doubt between two copies neither of which its marker stands at', () => {
     const doc = `${mark('retry now')}See **retry** now. Or **retry** now.`;
     expect(typed(doc, doc.indexOf('try** now')).anchor).toBe('retry now');

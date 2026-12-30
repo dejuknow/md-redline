@@ -2025,15 +2025,48 @@ describe('a comment on words that are there more than once', () => {
     expect(marks.map((m) => m.textContent)).toEqual(['1. Current Strategy']);
   });
 
-  it('is on a numbered line of code in a list, not on the item that opens the same way', () => {
-    const doc = '10. retry\n\n    ```\n    10. retry\n    ```\n';
-    const at = 'retry\n'.length;
-    const raw = insertComment(doc, '10. retry', 'x', 'A', 'retry\n', '\n', at, 'c1');
-    expect(anchorRange(raw, 'c1')!.from).toBe(raw.lastIndexOf('10. retry'));
-    const marks = [...view(raw).container.querySelectorAll('mark[data-comment-ids]')];
-    expect(marks.map((m) => [m.closest('pre') !== null, m.textContent])).toEqual([
-      [true, '10. retry'],
+  const markedIn = (raw: string) =>
+    [...view(raw).container.querySelectorAll('mark[data-comment-ids]')].map((m) => [
+      m.closest('pre') ? 'code' : 'text',
+      m.textContent,
     ]);
+
+  it('is on a line of code in a list, not on the item that opens the same way', () => {
+    const doc = '10. retry\n\n    ```\n    10. retry\n    ```\n';
+    const raw = insertComment(doc, '10. retry', 'x', 'A', 'retry\n', '\n', 6, 'c1');
+    expect(raw).toMatch(/^<!--.*-->\n/);
+    expect(anchorRange(raw, 'c1')!.from).toBe(raw.lastIndexOf('10. retry'));
+    expect(markedIn(raw)).toEqual([['code', '10. retry']]);
+  });
+
+  it('is on the list item an agent quotes with its bullet, not on code that says as much', () => {
+    const at = { anchor: '- retry', contextBefore: undefined, contextAfter: undefined };
+    const raw = `${mark(at)}\n- retry\n\n  \`\`\`\n  retry()\n  \`\`\`\n`;
+    expect(anchorRange(raw, 'c1')!.from).toBe(raw.indexOf('\n- retry') + 1);
+    expect(markedIn(raw)).toEqual([['text', 'retry']]);
+  });
+
+  it('is on its own word beside a footnote number or a rare character', () => {
+    for (const [doc, before] of [
+      ['The Mlimit[^1] applies. Later the limit applies.\n\n[^1]: Note.', 'The '],
+      [
+        'The limit[^1] applies. Later the Mlimit applies.\n\n[^1]: Note.',
+        'The limit1 applies. Later the ',
+      ],
+      ['The limit here. \u{20BB7} says the Mlimit there.', 'The limit here. \u{20BB7} says the '],
+      ['A limit[^1], a Mlimit[^1], a limit[^1].\n\n[^1]: Note.', 'A limit1, a '],
+    ]) {
+      const { container } = view(doc.replace('M', mark({ anchor: 'limit' })));
+      const marks = [...container.querySelectorAll('mark[data-comment-ids]')];
+      const ahead = marks.map((m) => {
+        const range = document.createRange();
+        range.setStart(m.closest('p')!, 0);
+        range.setEndBefore(m);
+        return range.toString();
+      });
+      expect(ahead, doc).toEqual([before]);
+      cleanup();
+    }
   });
 
   it('is on its own words beside others that only the page or only the file has', () => {

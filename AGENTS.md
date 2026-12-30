@@ -3451,13 +3451,13 @@ it was saved, even though the viewer highlighted it correctly.
 visible text nodes. For a comment with `wordsAt` it looks in one block of the page
 first: the one written from there, by the `data-src-*` span it carries
 (`placeOnPage`, `src/lib/page-place.ts`), wherever the page puts it (a footnote
-goes to the end). In that block it takes the copy with the same text around it as
-the markdown has there now (`copyAtPlace`: letters and digits, reading out from the
-words), not the stored context, which an edit may have left behind, and not a count,
-since the page can have fewer words (a hidden HTML comment) or more (a footnote's
-number, cells run together). A diagram draws its labels in an order of its own, so
-there the stored context decides. Without `wordsAt`, a block, or the words in it,
-these tiers search the whole page, in order:
+goes to the end). In that block it takes the copy as far into the page's text as the
+words are into the markdown's (`copyAtPlace`, by a diff of the letters and digits of
+the two), not the one the stored context points at, which an edit may have left
+behind, and not by a count, since the page can have fewer words (a hidden HTML
+comment) or more (a footnote's number, cells run together). A diagram draws its
+labels in an order of its own, so there the stored context decides. Without
+`wordsAt`, a block, or the words in it, these tiers search the whole page, in order:
 
 1. Literal match (hint and context aware).
 2. Flexible-whitespace match on the original text, hint aware via

@@ -797,14 +797,13 @@ export function parseComments(rawMarkdown: string): ParseResult {
       ownLine &&
       marker.offset === frontmatterEnd &&
       cleanMarkdown.slice(0, frontmatterEnd).includes(comment.anchor);
-    // In front of a list or a quote with code in it, one is on words of the code
-    // (#136), whatever the list or quote opens with.
+    // In front of a list or a quote with code in it, one is on words of the code (#136).
     const onCode = () => ownLine && !parked && sitsBeforeMovedCode(cleanMarkdown, marker.offset);
     if (
       !parked &&
       sourceIsPage &&
       cleanMarkdown.startsWith(comment.anchor, marker.offset) &&
-      !(OPENS_BLOCK.test(comment.anchor) && onCode())
+      !(ownLine && copiedInCode(cleanMarkdown, comment.anchor, marker.offset))
     ) {
       comment.wordsAt = marker.offset;
       continue;
@@ -867,8 +866,12 @@ export function parseComments(rawMarkdown: string): ParseResult {
     const ahead = byHand || marker.offset === frontmatterEnd ? reach.start : marker.offset;
     const found = findWords({ ...reach, ahead });
     // Told once, here, so every view shows the comment on the same copy (#543).
-    if (found.at !== undefined) comment.wordsAt = found.at;
-    else if (!found.here) {
+    if (found.at !== undefined) {
+      comment.wordsAt = found.at;
+      // Not where the re-match above guessed: it only knows words found in the
+      // source as they are, not those over bold text or a link.
+      comment.cleanOffset = marker.offset;
+    } else if (!found.here) {
       comment.anchorStale = true;
       comment.anchorElsewhere = true;
       // Not where the re-match above may have guessed it to be.
@@ -931,6 +934,22 @@ export function parseComments(rawMarkdown: string): ParseResult {
   }
 
   return { cleanMarkdown, comments, cleanToRawOffset };
+}
+
+/** Whether the list or quote that opens with `words` at `offset`, its own bullet or
+ *  arrow included, has them in its code as well. */
+function copiedInCode(cleanMarkdown: string, words: string, offset: number): boolean {
+  // Before anything that takes a parse: hardly any anchor has a bullet.
+  if (!/^[ \t]*(?:[-*+>]|\d{1,9}[.)])/.test(words)) return false;
+  const { topLevel, blocks } = getParsedCode(cleanMarkdown);
+  const block = topLevel.find((b) => offset >= b.start && offset < b.end);
+  return blocks.some(
+    (c) =>
+      !!block &&
+      c.start > offset &&
+      c.start < block.end &&
+      cleanMarkdown.slice(c.start, c.end).includes(words),
+  );
 }
 
 /** A line that opens a block of its own: a list item, a heading, a table row or a
