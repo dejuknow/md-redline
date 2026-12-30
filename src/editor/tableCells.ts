@@ -5,6 +5,7 @@ import {
   tableAt,
   tableCellRange,
   rewriteTableAt,
+  showTableSource,
   tableSource,
   tableSourceField,
 } from './tableCommands';
@@ -20,6 +21,7 @@ import {
 } from './comments';
 import { arrowLine } from './blockGaps';
 import { measureOnLoad } from './inlineImages';
+import { stripInlineFormatting } from '../lib/comment-parser';
 
 /**
  * Editing a rendered table in place. The table stays a grid while editing:
@@ -919,12 +921,34 @@ export function installTableCells(
     }
   });
 
+  /** The source position of a place in a cell as it is shown. */
+  const sourceOf = (cell: HTMLElement, row: number, col: number, at: [Node, number]) => {
+    const range = tableCellRange(view.state, tablePos(), row, col);
+    if (!range) return null;
+    const shown = cell.ownerDocument.createRange();
+    shown.selectNodeContents(cell);
+    if (cell.contains(at[0])) shown.setEnd(at[0], at[1]);
+    const { text, after } = cellText(view.state.sliceDoc(range.from, range.to));
+    // Not the start of a line, where `1. ` would be a list's and not shown.
+    const lead = '. ';
+    const offset = stripInlineFormatting(lead + text).toCleanOffset(
+      lead.length + shown.toString().length,
+    );
+    return range.from + after[Math.min(offset - lead.length, text.length)];
+  };
+
   /**
    * A press on a cell that is not open. A click opens it (and, on a
    * highlight, makes that comment the active one); a drag selects text
    * across the grid for a comment, the way it does in the rendered view.
    * The browser's own selection is held off (it would move the editor's
    * caret into the table), so the drag's range is set by hand.
+   *
+   * A drag that leaves the grid goes on as the editor's own selection, since
+   * the browser's can't be trusted to reach from a widget into the text
+   * (Chromium cuts it at the grid's edge). The table shows its source from
+   * there on, as it does for a drag that comes in from the text, and keeps it
+   * when the drag comes back into the cell it began in.
    */
   const press = (cell: HTMLElement, e: MouseEvent): boolean => {
     // A secondary press is the menu's (see contextmenu below), not a drag.
@@ -942,7 +966,17 @@ export function installTableCells(
     const start = caretFromPoint(e.clientX, e.clientY);
     const x0 = e.clientX;
     const y0 = e.clientY;
+    const select = (anchor: number, at: MouseEvent) => {
+      const head = view.posAtCoords({ x: at.clientX, y: at.clientY }, false);
+      const table = tableAt(view.state, anchor);
+      view.dispatch({
+        selection: { anchor, head },
+        effects: table ? showTableSource.of(table.from) : [],
+        userEvent: 'select.pointer',
+      });
+    };
     let dragging = false;
+    let left = false;
     const move = (ev: MouseEvent) => {
       if (!dragging) {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
@@ -954,6 +988,17 @@ export function installTableCells(
       const end = caretFromPoint(ev.clientX, ev.clientY);
       if (!start || !end) return;
       ev.preventDefault();
+      if (!left && !dom.contains(end[0]) && view.contentDOM.contains(end[0])) {
+        const anchor = sourceOf(cell, row, col, start);
+        if (anchor === null) return;
+        left = true;
+        view.focus();
+        select(anchor, ev);
+      } else if (left) {
+        // The editor's own anchor, which an agent's edit meanwhile has moved.
+        select(view.state.selection.main.anchor, ev);
+      }
+      if (left) return;
       dom.ownerDocument.getSelection()?.setBaseAndExtent(start[0], start[1], end[0], end[1]);
     };
     const up = () => {

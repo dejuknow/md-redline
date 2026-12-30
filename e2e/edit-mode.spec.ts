@@ -1912,6 +1912,69 @@ test('a drag across a table cell comments on it, with the highlight beside its c
     .toBeLessThan(24);
 });
 
+/** A small table with a line of text on each side, open in edit mode. */
+async function openTableNotes(page: Page) {
+  writeFileSync(
+    FIXTURE,
+    '# Notes\n\nBefore words.\n\n| Col | Two |\n| --- | --- |\n| 1. A **bold** cell | b1  |\n\nAfter words.\n',
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(page.locator('.prose table')).toBeVisible();
+  await pencil(page).click();
+  await expect(page.locator('[data-live-editor] .cm-md-block-table')).toBeVisible();
+}
+
+async function dragTo(page: Page, end: { x: number; y: number }) {
+  await page.mouse.move(end.x, end.y - 4, { steps: 5 });
+  await page.mouse.move(end.x, end.y, { steps: 3 });
+}
+
+for (const [from, to, anchor, read] of [
+  ['bold', 'After', 'bold** cell | b1  |\n\nAfter', 'bold cell b1 After'],
+  ['cell', 'Before', 'Before words.\n\n| Col | Two |\n', 'Before words. Col Two 1. A bold cell'],
+] as const) {
+  test(`a drag from a table cell to the text, "${to}", comments on all of it (#536)`, async ({
+    page,
+  }) => {
+    await openTableNotes(page);
+    const a = await textEndsInEditor(page, from);
+    const b = await textEndsInEditor(page, to);
+    const start = to === 'After' ? a.from : a.to;
+    // Mouse positions are whole pixels, and the last letter is a thin one.
+    await page.mouse.move(Math.ceil(start.x), start.y);
+    await page.mouse.down();
+    await dragTo(page, to === 'After' ? b.to : b.from);
+    await page.mouse.up();
+    await page.getByTestId('pending-selection-commit').click();
+    await page.getByPlaceholder('Add your comment...').fill('Both?');
+    await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+    const words = () => parseComments(readFileSync(FIXTURE, 'utf-8')).comments[0]?.anchor ?? '';
+    await expect.poll(words).toContain(anchor);
+    // Back in the reading view the highlight covers the cells' words too.
+    await page.reload();
+    await expect(page.locator('.prose mark').first()).toBeVisible();
+    const marks = (await page.locator('.prose mark').allTextContents()).join('');
+    expect(marks.replace(/\s/g, '')).toBe(read.replace(/\s/g, ''));
+  });
+}
+
+test('a drag out of a table cell and back into it still selects its words (#536)', async ({
+  page,
+}) => {
+  await openTableNotes(page);
+  const start = (await textEndsInEditor(page, 'bold')).from;
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await dragTo(page, (await textEndsInEditor(page, 'After')).to);
+  // The table is its source by now, so the words have moved.
+  await expect(page.locator('[data-live-editor] .cm-md-block-table')).toHaveCount(0);
+  await dragTo(page, (await textEndsInEditor(page, 'cell')).to);
+  await page.mouse.up();
+  await expect(page.locator('[data-cell-editing]')).toHaveCount(0);
+  expect(await page.evaluate(() => getSelection()!.toString())).toBe('bold** cell');
+  await expect(page.getByTestId('pending-selection-commit')).toBeVisible();
+});
+
 test('a cell holding a comment edits in place and the comment stays on its words', async ({
   page,
 }) => {

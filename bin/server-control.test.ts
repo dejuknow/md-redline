@@ -21,9 +21,8 @@ describe('buildKillCommand', () => {
     expect(cmd).toContain('xargs kill');
   });
 
-  it('uses loopback-scoped netstat LISTENING filter on Windows', () => {
-    const cmd = buildKillCommand(3001, 'win32');
-    expect(cmd).toBe('netstat -ano | findstr 127.0.0.1:3001 | findstr LISTENING');
+  it('lists the TCP sockets on Windows, for killPort to pick from', () => {
+    expect(buildKillCommand(3001, 'win32')).toBe('netstat -ano -p TCP');
   });
 
   it('returns null for non-integer, zero, negative, or out-of-range ports', () => {
@@ -78,6 +77,39 @@ describe('killPort', () => {
     );
     // Deduped — only two unique PIDs despite three lines.
     expect(taskkillCalls).toHaveLength(2);
+  });
+
+  it('on Windows stops only the listener on exactly that address and port', () => {
+    const killed = (port: number, rows: string[]) => {
+      const head = ['', 'Active Connections', '', '  Proto  Local Address  Foreign Address  State'];
+      const exec = vi.fn((cmd: string) =>
+        cmd.startsWith('netstat') ? [...head, ...rows, ''].join('\r\n') : '',
+      );
+      const ok = killPort(port, { platform: 'win32', exec });
+      const pids = exec.mock.calls.flatMap(
+        ([cmd]) => cmd.match(/^taskkill \/PID (\d+)/)?.[1] ?? [],
+      );
+      expect(ok).toBe(pids.length > 0);
+      return pids;
+    };
+    const rows = [
+      '  TCP    127.0.0.1:6373         0.0.0.0:0              LISTENING       101',
+      '  TCP    127.0.0.1:63730        0.0.0.0:0              LISTENING       102',
+      '  TCP    0.0.0.0:6373           0.0.0.0:0              LISTENING       103',
+      '  TCP    127.0.0.1:50000        127.0.0.1:6373         ESTABLISHED     104',
+      '  TCP    127.0.0.1:6373         127.0.0.1:50000        ESTABLISHED     101',
+      '  TCP    127.0.0.1:6373         127.0.0.1:50001        TIME_WAIT       0',
+    ];
+    expect(killed(6373, rows)).toEqual(['101']);
+    expect(killed(63730, rows)).toEqual(['102']);
+    expect(killed(637, rows)).toEqual([]);
+    // Windows writes the state in its own language.
+    expect(
+      killed(
+        6373,
+        rows.map((r) => r.replace('LISTENING', 'ABHÖREN  ')),
+      ),
+    ).toEqual(['101']);
   });
 });
 

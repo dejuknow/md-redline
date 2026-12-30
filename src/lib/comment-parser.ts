@@ -2597,14 +2597,42 @@ function looksLikeEmphasisMark(md: string, i: number): boolean {
  * first is how the renderer shows the anchor; the second drops every `*`, `_`
  * and `~~` that looks like formatting, for a quote that starts or stops inside
  * emphasis or strikethrough (`**Status: draft`), which no parse of the quote
- * alone can pair.
- * Either may equal the anchor itself.
+ * alone can pair. A quote of table rows is read once more as their cells: on
+ * the page there are no pipes and no delimiter row.
+ * Any of them may equal the anchor itself.
  */
 export function stripAnchorFormatting(anchor: string): string[] {
-  const rendered = stripInlineFormatting(anchor).plain;
-  if (!/[*_~]/.test(anchor)) return [rendered];
-  const guessed = computeStrippedText(anchor, 'guess').plain;
-  return guessed === rendered ? [rendered] : [rendered, guessed];
+  const strips = [(md: string) => stripInlineFormatting(md).plain];
+  if (/[*_~]/.test(anchor)) strips.push((md) => computeStrippedText(md, 'guess').plain);
+  const readings = strips.map((strip) => strip(anchor));
+  if (anchor.includes('|')) readings.push(...strips.map((strip) => readRows(anchor, strip)));
+  return [...new Set(readings)];
+}
+
+const DELIMITER_ROW = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+
+/** The plain text of a quote that may hold table rows: each row as its cells,
+ *  the pipes between them gone and one escaped inside a cell plain. */
+function readRows(quote: string, strip: (md: string) => string): string {
+  const out: string[] = [];
+  let prose: string[] = [];
+  const endProse = () => {
+    if (prose.length > 0) out.push(strip(prose.join('\n')));
+    prose = [];
+  };
+  for (const line of quote.split('\n')) {
+    if (!line.includes('|')) {
+      prose.push(line);
+      continue;
+    }
+    endProse();
+    if (DELIMITER_ROW.test(line)) continue;
+    const cells = line.replace(/\\.|\|/g, (m) => (m === '|' ? ' ' : m === '\\|' ? '|' : m));
+    // Not the start of a line, where a cell's `1. ` would be a list's.
+    out.push(strip(`. ${cells.trim()}`).slice(2));
+  }
+  endProse();
+  return out.join('\n');
 }
 
 /**

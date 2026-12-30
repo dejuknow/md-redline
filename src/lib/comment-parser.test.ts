@@ -15,6 +15,7 @@ import {
   removeReply,
   serializeComment,
   detectMissingAnchors,
+  stripAnchorFormatting,
   stripInlineFormatting,
   pickBestOccurrence,
   resolveComment,
@@ -4934,6 +4935,25 @@ describe('emphasis delimiters pair the way the renderer pairs them (#198)', () =
     const md = '**Status: draft and pending review**';
     const comments = [{ id: 'a', anchor: '**Status: draft' }] as MdComment[];
     expect(detectMissingAnchors(md, comments).has('a')).toBe(false);
+  });
+});
+
+describe('an anchor that quotes table rows reads as their cells (#536)', () => {
+  it.each([
+    ['| a1  | b1  |', ['a1', 'b1']],
+    ['Col | Two |\n| --- | :-: |\n| a1', ['Col', 'Two', 'a1']],
+    ['b1 |\n\nAfter **words**', ['b1', 'After', 'words']],
+    ['`x \\| y` | z', ['x', '|', 'y', 'z']],
+    ['bold** cell | b1 |\n\nAfter', ['bold', 'cell', 'b1', 'After']],
+    ['Text\n\n| 1. One | # Two |', ['Text', '1.', 'One', '#', 'Two']],
+  ])('%j', (anchor, words) => {
+    expect(stripAnchorFormatting(anchor).map((t) => t.split(/\s+/).filter(Boolean))).toContainEqual(
+      words,
+    );
+  });
+  it('leaves an anchor with no cells alone', () => {
+    expect(stripAnchorFormatting('a - b')).toEqual(['a - b']);
+    expect(stripAnchorFormatting('one\n---\ntwo').join()).not.toContain('|');
   });
 });
 
