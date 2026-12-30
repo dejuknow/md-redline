@@ -68,10 +68,9 @@ export interface FileSyncHooks {
   /** A write failed for a reason other than a conflict. */
   failed?(path: string, message: string): void;
   /**
-   * Something from another server process was dropped, since it was asked for
-   * too early to tell whether that process is the one serving (see
-   * `FileSync.mark`). Whoever can asks for every file again: what comes of
-   * that can be told.
+   * Something came from a server process new to the page, asked for too early to
+   * tell whether that is the one serving (see `FileSync.mark`). Whoever can asks
+   * for every file again: what comes of that can be told.
    */
   unplaced?(): void;
 }
@@ -178,12 +177,16 @@ export class FileSync {
   private fenced = new Set<string>();
   /**
    * The server processes trusted so far, by `boot`, in the order they took
-   * over; the last is the one trusted now. One server serves every file, so
-   * this is the store's, not a file's: a tab closed and reopened across a
-   * restart still drops a late answer from the old process.
+   * over. One server serves every file, so this is the store's, not a file's: a
+   * tab closed and reopened across a restart still drops a late answer from the
+   * old process.
    */
   private boots: string[] = [];
-  /** Counts the times a process took over: see `mark`. */
+  /** Those heard from that could not be placed in that order (see `mark`). */
+  private unplaced = new Set<string>();
+  /** The process taken to be the one serving; null until one shows it is (see `mark`). */
+  private trusted: string | null = null;
+  /** Counts the times `trusted` changed: see `mark`. */
   private turns = 0;
   private readonly put: FileSyncOptions['put'];
   private readonly hooks: FileSyncHooks;
@@ -200,9 +203,10 @@ export class FileSync {
    * One process holds the port at a time. So when another process than the
    * trusted one answers something asked after the trusted one was first heard
    * from, it took over since, and is trusted from then on. An answer to
-   * something asked before that proves nothing: it can be an old process's,
-   * out late. It is dropped, and `unplaced` has every file asked for again,
-   * which settles it.
+   * something asked before that proves nothing when its process is new to the
+   * page: it can be one that has come and gone, or one that took over since. So
+   * none is trusted from then on, whatever is still on its way is dropped, and
+   * `unplaced` has every file asked for again: who answers that is serving.
    */
   mark(): Mark {
     return this.turns as Mark;
@@ -349,7 +353,7 @@ export class FileSync {
     this.notify(path);
     // Seen by a read that answered before this load did: newer, so placed
     // now, unless its process has given way since.
-    if (early && early.boot === this.boots.at(-1) && this.after(early, version)) {
+    if (early && early.boot === this.trusted && this.after(early, version)) {
       this.observe(path, early, this.mark());
     }
   }
@@ -572,38 +576,46 @@ export class FileSync {
         boot: result.boot,
         mtime: result.mtime,
       };
-      // The base moves to this write unless a newer version already came in.
-      // A recreate's base is the deletion it was chosen over, stamped like
-      // any version: a write that landed before that deletion (its answer
-      // late) does not take its place, or the recreate would never go.
       const fresh = this.take(r, v, asked);
-      // From a process not heard from before, and asked for too early to tell
-      // whether it still serves. The text did reach the disk, so for now it is
-      // this file's newest: if it is not, the next write goes over a version
-      // the server no longer has and is refused, and what `unplaced` asks for
-      // again brings the newer one. Only a recreate chosen since stands.
-      const guessed =
-        !fresh && !this.boots.includes(v.boot) && (r.base === sentOver || !r.base?.recreate);
-      if (fresh || guessed || !r.base || this.after(v, r.base)) r.base = v;
-      r.goneSeen = null;
-      // The newest version settles first: a version held from before this
-      // write landed is no longer the disk's, so it is dropped before the
-      // reader's text is compared with anything.
-      if (r.held && r.base && (guessed || this.after(r.base, r.held))) r.held = null;
-      this.reconcileText(r);
-      if (live && r.open) this.hooks.saved?.(path);
-      const newest = r.latest;
-      if (live && !fresh && !guessed && newest && newest !== v && this.after(newest, v)) {
-        // The file changed again after this write landed, and that sighting
-        // came in before this answer (it was passed over then, since it
-        // matched the old base or this write was still out). Placed now
-        // against this write: a later version is news, held if the reader
-        // has typed since.
-        this.decide(path, r, newest);
-      } else if (live && r.held && r.userGen === r.savedGen) {
-        // A version held while this write was out may now be plain news: no
-        // edit of the reader's is off disk any more.
-        this.releaseHeld(path, r);
+      if (!fresh && !this.boots.includes(v.boot)) {
+        // From a process that cannot be placed (see `mark`). The text did
+        // reach the disk, so it takes the place of the version it was written
+        // over: a further write then goes out over it, and is refused if the
+        // file has moved on. What else is known of the file may be older or
+        // newer, so it is read again to settle that.
+        if (r.base === sentOver) {
+          r.base = v;
+          r.held = null;
+        }
+        if (!r.held) this.reconcileText(r);
+        this.hooks.unplaced?.();
+        if (live && r.open) this.hooks.saved?.(path);
+      } else {
+        // The base moves to this write unless a newer version already came in.
+        // A recreate's base is the deletion it was chosen over, stamped like
+        // any version: a write that landed before that deletion (its answer
+        // late) does not take its place, or the recreate would never go.
+        if (fresh || !r.base || this.after(v, r.base)) r.base = v;
+        r.goneSeen = null;
+        // The newest version settles first: a version held from before this
+        // write landed is no longer the disk's, so it is dropped before the
+        // reader's text is compared with anything.
+        if (r.held && r.base && this.after(r.base, r.held)) r.held = null;
+        this.reconcileText(r);
+        if (live && r.open) this.hooks.saved?.(path);
+        const newest = r.latest;
+        if (live && !fresh && newest && this.after(newest, v)) {
+          // The file changed again after this write landed, and that sighting
+          // came in before this answer (it was passed over then, since it
+          // matched the old base or this write was still out). Placed now
+          // against this write: a later version is news, held if the reader
+          // has typed since.
+          this.decide(path, r, newest);
+        } else if (live && r.held && r.userGen === r.savedGen) {
+          // A version held while this write was out may now be plain news: no
+          // edit of the reader's is off disk any more.
+          this.releaseHeld(path, r);
+        }
       }
     } else if ('conflict' in result) {
       // The newest version settles first here too: the refusal's version is
@@ -855,8 +867,8 @@ export class FileSync {
 
   /**
    * Whether `a` was stamped after `b`: a later seq, or a process that took
-   * over later. One never trusted (a first load can bring one, see `mark`)
-   * comes before all that were, so the trusted one's versions replace it.
+   * over later. One that could not be placed (a first load can bring one, see
+   * `mark`) comes before all that could, so their versions replace its own.
    */
   private after(a: { seq: number; boot: string }, b: { seq: number; boot: string }): boolean {
     if (a.boot === b.boot) return a.seq > b.seq;
@@ -864,31 +876,40 @@ export class FileSync {
   }
 
   /**
-   * Whether `boot` is the process serving now, as far as the page can tell: the one trusted
-   * already, or one that took over from it (see `mark`), trusted from here on.
+   * Whether `boot` is the process serving now, as far as the page can tell: the
+   * one trusted already, or one shown to be by when it was asked (see `mark`).
    */
   private trusts(boot: string, asked: Mark): boolean {
-    if (this.boots.at(-1) === boot) return true;
-    if (asked !== this.turns) {
-      this.hooks.unplaced?.();
-      return false;
+    if (this.trusted === boot) return true;
+    if (asked === this.turns) {
+      this.unplaced.delete(boot);
+      this.boots = [...this.boots.filter((b) => b !== boot), boot];
+      this.trusted = boot;
+      this.turns++;
+      return true;
     }
-    this.boots = [...this.boots.filter((b) => b !== boot), boot];
-    this.turns++;
-    return true;
+    // One heard from before says nothing new: it was replaced, or every file
+    // has been asked for again since it was first heard from.
+    if (!this.boots.includes(boot) && !this.unplaced.has(boot)) {
+      this.unplaced.add(boot);
+      this.trusted = null;
+      this.turns++;
+      this.hooks.unplaced?.();
+    }
+    return false;
   }
 
   /**
    * A held version once no edit of the reader's is off disk: decided again as
-   * news (a deletion then only noted), unless it came from a server process
-   * since replaced, when it is dropped and the newer process's versions
+   * news (a deletion then only noted), unless it came from a server process no
+   * longer trusted, when it is dropped and the versions of the one serving
    * decide.
    */
   private releaseHeld(path: string, r: FileRecord): void {
     const held = r.held;
     if (!held) return;
     r.held = null;
-    if (held.boot !== this.boots.at(-1)) {
+    if (held.boot !== this.trusted) {
       this.notify(path);
       return;
     }

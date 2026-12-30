@@ -5559,8 +5559,8 @@ export default function App() {
   const suppressedGoneRef = useRef(new Map<string, { gone: GoneVersion; asked: Mark }>());
   // A frame carries no read start, so it cannot clear a failed reload: it may
   // predate the failure. It does say the server reads the file again, so it
-  // starts one read of our own (one at a time per file), which can.
-  const verifyingRef = useRef(new Set<string>());
+  // starts one read of our own (one at a time per failure), which can.
+  const verifyingRef = useRef(new Map<string, number>());
   const readIntoSyncRef = useRef<(path: string) => Promise<unknown>>(async () => {});
   // A watcher frame: a version of the file for the store to place.
   const onWatchedChange = useCallback(
@@ -5575,17 +5575,16 @@ export default function App() {
       if (!version) return;
       observeDisk(event.path, version, event.asked);
       const tab = getTabSnapshot(event.path);
-      if (
-        tab &&
-        isReloadError(tab) &&
-        tab.errorAt !== undefined &&
-        !verifyingRef.current.has(event.path)
-      ) {
-        verifyingRef.current.add(event.path);
+      const failedAt = tab && isReloadError(tab) ? tab.errorAt : undefined;
+      const verifying = verifyingRef.current;
+      if (failedAt !== undefined && verifying.get(event.path) !== failedAt) {
+        verifying.set(event.path, failedAt);
         readIntoSyncRef
           .current(event.path)
           .catch(() => {})
-          .finally(() => verifyingRef.current.delete(event.path));
+          .finally(() => {
+            if (verifying.get(event.path) === failedAt) verifying.delete(event.path);
+          });
       }
     },
     [getTabSnapshot, observeDisk],

@@ -5372,14 +5372,17 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   with each answer as `asked`. Only one process holds the port at a time, so
   another process answering something asked after the trusted one was first
   heard from took over since, and is trusted from then on. An answer to
-  something asked before that proves nothing (it may be the old process's, out
-  late): it is dropped, and the watch stream is opened again
-  (`FileSyncHooks.unplaced`), which reads every file and reports the missing
-  ones, now with a fresh mark. A first load's text is
-  shown all the same, and gives way to anything the trusted process says. A
-  save answered that way did reach the disk, so its text becomes the base: if
-  the file has moved on since, the next save is refused rather than sent over
-  it, and the read brings the newer version.
+  something asked before that proves nothing when its process is new to the
+  page (it may have come and gone, or be the one serving now): none is trusted
+  from then on, everything still on its way is dropped, and the watch stream
+  is opened again (`FileSyncHooks.unplaced`), which reads every file and
+  reports the missing ones, now with a fresh mark. A first load's text is
+  shown all the same, and gives way to anything the next trusted process says.
+  A save answered that way did reach the disk, so its text becomes the base:
+  if the file has moved on since, the next save is refused rather than sent
+  over it, and the read brings the newer version.
+  `src/lib/fileSync.random.test.ts` plays 20,000 random orders of all this and
+  names the seed of one that loses typing or ends out of step.
   `Mark` is a type of its own, so a read's start time can't be passed for one.
   `boot` still leads with the start time, which nothing here reads: a page
   opened before an upgrade orders processes by it.

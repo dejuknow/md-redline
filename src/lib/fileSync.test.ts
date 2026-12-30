@@ -1095,11 +1095,13 @@ describe('FileSync: settling the newest version first (third review)', () => {
     expect(sync.textOf(P)).toBe('A');
   });
 
-  it('a first load from an older process takes a newer sighting buffered for it', () => {
-    const { sync } = setup();
+  it('a first load and an earlier sighting from two processes are settled by the next read', () => {
+    const { sync, unplaced } = setup();
     const atFirst = sync.mark();
     sync.observe(P, v('B', '2-new')); // the first evidence of the restart
     sync.load(P, v('A', '1-old'), atFirst);
+    expect(unplaced).toHaveBeenCalledTimes(1);
+    expect(sync.observe(P, v('B', '2-new'))).toBe('install');
     expect(sync.textOf(P)).toBe('B');
   });
 });
@@ -1337,26 +1339,29 @@ describe.each(['boot0', 'boot2'])('FileSync: a server restarted as %s', (NEXT) =
     expect(sync.textOf(P)).toBe('mine');
   });
 
-  // Two servers took over while a save was out, and the newer one took it: the
-  // page hears from the one in between first.
+  // Two servers took over while a save was out: the page hears from one of them
+  // through another file, then the answer to the save from the other.
   describe('when the answer to a save is from a process that cannot be placed', () => {
-    const answeredAfterOneBetween = async (meanwhile?: (sync: Sync) => void) => {
+    const saveAcrossTwoRestarts = async () => {
       const all = setup();
       const { sync, calls } = all;
       sync.load(P, v('X'));
-      const beforeRestarts = sync.mark();
+      const before = sync.mark();
       sync.edit(P, 'Y', { user: true, delay: 0 });
       await tick();
-      meanwhile?.(sync);
-      sync.observe('/docs/q.md', v('q', 'between'), beforeRestarts);
-      const landed = v('Y', NEXT);
-      await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: NEXT });
-      await tick();
-      return all;
+      const other = () => sync.observe('/docs/q.md', v('q', 'other'), before);
+      const answer = async () => {
+        const landed = v('Y', NEXT);
+        await calls[0].answer({ ok: true, rev: landed.rev, seq: landed.seq, boot: NEXT });
+      };
+      return { ...all, before, other, answer };
     };
 
     it('does not send it again over text put back since', async () => {
-      const { sync, calls, installs, unplaced } = await answeredAfterOneBetween();
+      const { sync, calls, installs, unplaced, other, answer } = await saveAcrossTwoRestarts();
+      other();
+      await answer();
+      await tick();
       expect(calls).toHaveLength(1);
       expect(sync.isDirty(P)).toBe(false);
       expect(unplaced).toHaveBeenCalled();
@@ -1364,27 +1369,96 @@ describe.each(['boot0', 'boot2'])('FileSync: a server restarted as %s', (NEXT) =
       expect(installs.at(-1)).toMatchObject({ content: 'X' });
     });
 
+    it('nor when that process was heard from before, just as late', async () => {
+      const { sync, calls, before, other, answer } = await saveAcrossTwoRestarts();
+      other();
+      sync.observe('/docs/q.md', v('q', NEXT), before);
+      await answer();
+      await tick();
+      expect(calls).toHaveLength(1);
+      expect(sync.isDirty(P)).toBe(false);
+    });
+
     it('sends typing that ends on a version held before the save landed', async () => {
-      const { sync, calls } = await answeredAfterOneBetween((s) => {
-        expect(s.observe(P, v('H'))).toBe('hold');
-        s.edit(P, 'H', { user: true, delay: 0 });
-      });
+      const { sync, calls, other, answer } = await saveAcrossTwoRestarts();
+      expect(sync.observe(P, v('H'))).toBe('hold');
+      sync.edit(P, 'H', { user: true, delay: 0 });
+      other();
+      await answer();
+      await tick();
       expect(calls[1]).toMatchObject({ content: 'H', expectedRev: 'rev:Y' });
       expect(sync.observe(P, v('Y', NEXT))).toBe('ignore');
       expect(sync.textOf(P)).toBe('H');
       expect(sync.saveState(P)).toBe('saving');
     });
 
-    it('shows a version that came after the save once it is read again', async () => {
-      const { sync, calls, holds } = await answeredAfterOneBetween((s) =>
-        s.edit(P, 'Y2', { user: true, delay: 0 }),
-      );
-      expect(calls[1]).toMatchObject({ content: 'Y2', expectedRev: 'rev:Y' });
-      await calls[1].answer({ ok: false, conflict: v('Z', NEXT) });
-      expect(holds).toHaveLength(1);
-      expect(sync.heldOf(P)).toMatchObject({ content: 'Z' });
-      expect(sync.textOf(P)).toBe('Y2');
+    it.each(['before', 'after'])(
+      'sends typing that ends on text the other one read, heard %s the answer',
+      async (when) => {
+        const { sync, calls, before, other, answer } = await saveAcrossTwoRestarts();
+        sync.edit(P, 'X', { user: true, delay: 300 });
+        other();
+        const read = () => sync.observe(P, v('X', 'other'), before);
+        if (when === 'before') read();
+        await answer();
+        if (when === 'after') read();
+        await tick(300);
+        expect(calls[1]).toMatchObject({ content: 'X', expectedRev: 'rev:Y' });
+        expect(sync.observe(P, v('Y', NEXT))).toBe('ignore');
+        expect(sync.textOf(P)).toBe('X');
+      },
+    );
+
+    it('has the file read again when it ends a conflict the other one brought', async () => {
+      const { sync, before, unplaced, other, answer } = await saveAcrossTwoRestarts();
+      other();
+      sync.observe('/docs/q.md', v('q', NEXT), before);
+      expect(sync.observe(P, v('Z', 'other'))).toBe('hold');
+      unplaced.mockClear();
+      await answer();
+      expect(unplaced).toHaveBeenCalled();
+      expect(sync.observe(P, v('Z', 'other'))).toBe('install');
     });
+
+    it('sends nothing of its own over a newer version taken in since', async () => {
+      const { sync, calls, other, answer } = await saveAcrossTwoRestarts();
+      other();
+      expect(sync.observe(P, v('Y', 'other'))).toBe('ignore'); // the save, seen landing
+      expect(sync.observe(P, v('Z', 'other'))).toBe('install');
+      await answer();
+      await tick();
+      expect(calls).toHaveLength(1);
+      expect(sync.textOf(P)).toBe('Z');
+      expect(sync.isDirty(P)).toBe(false);
+      expect(sync.observe(P, v('Y', 'other'))).toBe('install');
+    });
+
+    it('sends typing that ends on a version the other one brought, for the server to refuse', async () => {
+      const { sync, calls, other, answer } = await saveAcrossTwoRestarts();
+      other();
+      sync.edit(P, 'H', { user: true, delay: 0 });
+      expect(sync.observe(P, v('H2', 'other'))).toBe('hold');
+      sync.edit(P, 'H2', { user: true, delay: 0 });
+      await answer();
+      await tick();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toMatchObject({ content: 'H2', expectedRev: 'rev:Y' });
+    });
+  });
+
+  it('asks again once for a process it cannot place, however much comes from it', () => {
+    const { sync, unplaced } = setup();
+    sync.load(P, v('A'));
+    const before = sync.mark();
+    sync.observe('/docs/q.md', v('q', 'other'));
+    for (const text of ['B', 'C', 'D']) {
+      expect(sync.observe(P, v(text, NEXT), before)).toBe('ignore');
+    }
+    expect(unplaced).toHaveBeenCalledTimes(1);
+    // The replaced one's late words are no news either.
+    expect(sync.observe(P, v('late'), before)).toBe('ignore');
+    expect(unplaced).toHaveBeenCalledTimes(1);
+    expect(sync.observe(P, v('B', NEXT))).toBe('install');
   });
 
   it('drops a read asked of a process in between that answers after it, and asks again', () => {
