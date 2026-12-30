@@ -10,14 +10,12 @@ export interface PageBlock {
   diagram: boolean;
 }
 
-/** Where some words are on the page: a block, and which of the copies in it. */
+/** Some words of the markdown to be found on the page: the block they are in, and
+ *  its text in the markdown up to them and from them on. */
 export interface PagePlace {
-  page: CodeBlockRange;
-  /** -1 when there is no telling. */
-  index: number;
-  of: number;
-  /** About where in the page's text, going by the markdown. */
-  hint: number;
+  block: PageBlock;
+  before: string;
+  after: string;
 }
 
 /** Every block of the page that says where in the markdown it is from. */
@@ -54,17 +52,12 @@ export function copiesIn(text: string, words: string, range: CodeBlockRange): Co
     .sort((a, b) => a.start - b.start);
 }
 
-/**
- * Where on the page the copy of `words` at `offset` of the markdown is, or null
- * when no block of the page is from there. A block says which part of the page
- * it is, wherever the page puts it (a footnote goes to the end). Inside one, the
- * page's text runs on where the markdown has line breaks and pipes, so an offset
- * only says about where; the second of three copies is the second of three in both.
- */
+/** The block of the page written from `offset` of the markdown, or null when no
+ *  block says it is. A block says so wherever the page puts it (a footnote goes to
+ *  the end). */
 export function placeOnPage(
   blocks: readonly PageBlock[],
   { plain, toPlainOffset }: StrippedText,
-  words: string,
   offset: number,
 ): PagePlace | null {
   let block: PageBlock | undefined;
@@ -74,16 +67,64 @@ export function placeOnPage(
     if (!block || size < block.source.end - block.source.start) block = b;
   }
   if (!block) return null;
-  const start = toPlainOffset(offset);
-  const inPlain = {
-    start: toPlainOffset(block.source.start),
-    end: toPlainOffset(block.source.end),
-  };
-  const copies = copiesIn(plain, words, inPlain);
+  const at = toPlainOffset(offset);
   return {
-    page: block.page,
-    index: block.diagram ? -1 : copies.findIndex((c) => c.start === start),
-    of: copies.length,
-    hint: Math.min(block.page.start + start - inPlain.start, block.page.end),
+    block,
+    before: plain.slice(toPlainOffset(block.source.start), at),
+    after: plain.slice(at, toPlainOffset(block.source.end)),
   };
+}
+
+/** How far each way a copy's text is compared. */
+const COMPARED = 400;
+const isLetter = /[\p{L}\p{N}]/u;
+const lettersOf = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '');
+
+/**
+ * Which of `copies` in the block is the one at the place: the one with most of the
+ * same text around it as the markdown has there, reading out from the words, and
+ * of those the nearest by the letters before or after it. Letters and digits only,
+ * since the page's text runs on where the markdown has line breaks and pipes. The
+ * page can also have less than the markdown (a hidden HTML comment) or more (a
+ * footnote's number), so neither a count of the copies nor an offset is enough.
+ */
+export function copyAtPlace(
+  fullText: string,
+  copies: readonly CodeBlockRange[],
+  { block: { page }, before, after }: PagePlace,
+): CodeBlockRange {
+  if (copies.length === 1) return copies[0];
+  const letters = lettersOf(fullText.slice(page.start, page.end));
+  const [head, tail] = [lettersOf(before), lettersOf(after)];
+  let best = copies[0];
+  let [most, least] = [-1, Infinity];
+  // Letters of the block before the copy, counted on from the one before it.
+  let count = 0;
+  let pos = page.start;
+  for (const copy of copies) {
+    for (; pos < copy.start; pos++) if (isLetter.test(fullText[pos])) count++;
+    let same = 0;
+    while (
+      same < COMPARED &&
+      same < head.length &&
+      same < count &&
+      head[head.length - 1 - same] === letters[count - 1 - same]
+    )
+      same++;
+    let on = 0;
+    while (
+      on < COMPARED &&
+      on < tail.length &&
+      count + on < letters.length &&
+      tail[on] === letters[count + on]
+    )
+      on++;
+    const off = Math.min(
+      Math.abs(count - head.length),
+      Math.abs(letters.length - count - tail.length),
+    );
+    if (same + on > most || (same + on === most && off < least))
+      [best, most, least] = [copy, same + on, off];
+  }
+  return best;
 }

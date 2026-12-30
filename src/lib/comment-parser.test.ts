@@ -911,6 +911,26 @@ describe('orderCommentsByAnchor', () => {
       'third',
     ]);
   });
+  it('goes by the words of a comment that moved without its marker', () => {
+    const at = 'Default timeout for interactive sessions is 15 minutes in production and staging.';
+    let raw = insertComment(
+      `${at}\n\nThe middle one.\n`,
+      '15 minutes',
+      'moved',
+      'User',
+      'interactive sessions is ',
+      ' in production',
+    );
+    raw = insertComment(raw, 'middle', 'stayed', 'User');
+    const marker = /<!-- @comment.*?-->/.exec(raw)![0];
+    const moved = `${marker}See the handbook.\n\n${raw.split('\n\n')[1]}\n${at}\n`;
+    const { comments, cleanMarkdown } = parseComments(moved);
+    expect(comments.map((c) => c.text)).toEqual(['moved', 'stayed']);
+    expect(orderCommentsByAnchor(cleanMarkdown, comments).map((c) => c.text)).toEqual([
+      'stayed',
+      'moved',
+    ]);
+  });
 });
 
 describe('a comment whose words are gone stays with its marker (#350)', () => {

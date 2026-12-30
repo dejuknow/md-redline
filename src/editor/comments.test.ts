@@ -316,6 +316,10 @@ describe('a comment on text the source writes another way', () => {
       });
     }
   });
+  it('is in doubt between two copies neither of which its marker stands at', () => {
+    const doc = `${mark('retry now')}See **retry** now. Or **retry** now.`;
+    expect(typed(doc, doc.indexOf('try** now')).anchor).toBe('retry now');
+  });
   it('is in doubt between a copy that wraps and one that does not', () => {
     const doc = `A ${mark('words that wrap')}words that\nwrap here. Later words **that** wrap.`;
     expect(typed(doc, doc.indexOf('at** wrap')).anchor).toBe('words that wrap');

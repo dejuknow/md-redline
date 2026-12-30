@@ -15,6 +15,7 @@ import { getEffectiveStatus, hasNoPlace } from '../types';
 import { stripAnchorFormatting, stripInlineFormatting } from '../lib/comment-parser';
 import {
   copiesIn,
+  copyAtPlace,
   pageBlocks,
   placeOnPage,
   type PageBlock,
@@ -919,7 +920,7 @@ export const MarkdownViewer = memo(
           false,
           wordsAt === undefined
             ? undefined
-            : () => placeOnPage((blocks ??= pageBlocks(container)), strippedDoc, anchor, wordsAt),
+            : () => placeOnPage((blocks ??= pageBlocks(container)), strippedDoc, wordsAt),
         );
         if (!painted && !allResolved) {
           for (const id of ids) unpaintedOpenIds.add(id);
@@ -1553,27 +1554,30 @@ function matchTextAt(
     : findMatchRange(fullText, text, hintOffset, contextBefore, contextAfter, place);
 }
 
-/**
- * The words where `place` says they are on the page: the copy it names, or the
- * likeliest in its block when the page has more or fewer of them there than the
- * markdown (words hidden on the page, or made by cells running together).
- */
+/** The words in the block of the page that `place` says they are in. */
 function matchInPlace(
   fullText: string,
   text: string,
-  { page, index, of, hint }: PagePlace,
+  place: PagePlace,
   contextBefore: string | undefined,
   contextAfter: string | undefined,
 ): { start: number; end: number } | null {
+  const { page, diagram } = place.block;
   const copies = copiesIn(fullText, text, page);
   if (copies.length === 0) return null;
-  if (copies.length === of && index !== -1) return copies[index];
+  if (!diagram) return copyAtPlace(fullText, copies, place);
+  // A diagram draws its labels in an order of its own: only what was around the
+  // words on the page tells which it is.
   const starts = copies.map((c) => c.start);
-  const start =
-    contextBefore || contextAfter
-      ? pickLiteralOccurrence(starts, fullText, text, hint, contextBefore, contextAfter)
-      : pickClosestOccurrence(starts, hint);
-  return copies[starts.indexOf(start)];
+  const start = pickLiteralOccurrence(
+    starts,
+    fullText,
+    text,
+    page.start,
+    contextBefore,
+    contextAfter,
+  );
+  return copies[starts.indexOf(start)] ?? copies[0];
 }
 
 /**

@@ -2025,6 +2025,38 @@ describe('a comment on words that are there more than once', () => {
     expect(marks.map((m) => m.textContent)).toEqual(['1. Current Strategy']);
   });
 
+  it('is on a numbered line of code in a list, not on the item that opens the same way', () => {
+    const doc = '10. retry\n\n    ```\n    10. retry\n    ```\n';
+    const at = 'retry\n'.length;
+    const raw = insertComment(doc, '10. retry', 'x', 'A', 'retry\n', '\n', at, 'c1');
+    expect(anchorRange(raw, 'c1')!.from).toBe(raw.lastIndexOf('10. retry'));
+    const marks = [...view(raw).container.querySelectorAll('mark[data-comment-ids]')];
+    expect(marks.map((m) => [m.closest('pre') !== null, m.textContent])).toEqual([
+      [true, '10. retry'],
+    ]);
+  });
+
+  it('is on its own words beside others that only the page or only the file has', () => {
+    const doc = (m: string) =>
+      `tar<!-- gap -->get decoy. Real ${m}target is correct. <!-- target --> end.`;
+    const raw = doc(
+      mark({ anchor: 'target', contextBefore: 'decoy. Real ', contextAfter: ' is correct. ' }),
+    );
+    const { cleanMarkdown } = parseComments(raw);
+    const html = renderMarkdown(cleanMarkdown, undefined, { renderHtmlComments: false });
+    const marks = [...view(raw, { html }).container.querySelectorAll('mark[data-comment-ids]')];
+    expect(marks.map((m) => m.previousSibling?.textContent?.slice(-5))).toEqual(['Real ']);
+    expect(anchorRange(raw, 'c1')!.from).toBe(raw.lastIndexOf('target is'));
+  });
+
+  it('is found in a paragraph that says one word ten thousand times', () => {
+    const raw = `${mark({ anchor: '**x**', contextBefore: undefined, contextAfter: undefined })}\n${'x '.repeat(10_000)}\n`;
+    const start = performance.now();
+    const marks = [...view(raw).container.querySelectorAll('mark[data-comment-ids]')];
+    expect(marks.map((m) => m.previousSibling?.textContent ?? '')).toEqual(['']);
+    expect(performance.now() - start).toBeLessThan(1500);
+  });
+
   it('is on the frontmatter it was put on, not on the text that opens with the same words', () => {
     const doc = '---\nlimit: 15 minutes\n---\n15 minutes is the limit.\n';
     for (const [hint, text, line] of [

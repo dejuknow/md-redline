@@ -137,17 +137,21 @@ function locateAnchors(text: string): {
     // unless its marker stands at the others; so are ones over several lines.
     if (at !== hint) {
       const shown = findRenderedAnchor(cleanMarkdown, anchor, hint);
+      // Where the marker itself says, not where the parser took its words to be.
+      const marker = c.cleanOffset ?? 0;
+      const near = marker === hint ? shown : findRenderedAnchor(cleanMarkdown, anchor, marker);
+      const told = near && near.start === shown?.start ? near : null;
       const lines = /[\n\t]/.test(anchor);
-      const atMarker =
-        !!shown?.atMarker && (c.wordsAt !== undefined || !beforeContainer(cleanMarkdown, hint));
-      if (shown && (atMarker || (!span && !lines))) {
+      const atMarker = !!told?.atMarker && !beforeContainer(cleanMarkdown, marker);
+      const known = c.wordsAt !== undefined && !!shown?.atMarker;
+      if (shown && (known || atMarker || (!span && !lines))) {
         span = shown;
         // An edit writes back what the page reads there, so only where that is
         // the anchor, and the place is not in doubt.
         const same = () =>
           renderedText(cleanMarkdown, shown.start, shown.end).trim() ===
           anchor.replace(/\s+/g, ' ').trim();
-        if (!lines && (atMarker || shown.only) && same()) rendered.add(c.id);
+        if (!lines && (atMarker || told?.only) && same()) rendered.add(c.id);
         else frozen.add(c.id);
       }
     }

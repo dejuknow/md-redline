@@ -3366,8 +3366,11 @@ became of the text around it; else, of those where the marker is, or else of tho
 the words may have moved to, the one with most of the stored context, then the
 nearest. A marker in front of a block that holds code stands for words in the code
 (#136), and one on its own line behind the frontmatter may be for a value in it.
-`cleanOffset` stays the marker's place. `wordsAt` is missing when the parser can't
-tell: a diagram's labels, words that are gone, and recovered text.
+`cleanOffset` stays the marker's place, and only that says whether the editor may
+write a commented word's edit back to the stored anchor (`anchorSync`): where the
+words are can be the parser's best guess. `orderCommentsByAnchor` goes by `wordsAt`.
+It is missing when the parser can't tell: a diagram's labels, words that are gone,
+and recovered text.
 
 Five guards keep recovery from attaching a comment to text that is not its own,
 each of which produced a wrong anchor before it existed:
@@ -3447,11 +3450,13 @@ it was saved, even though the viewer highlighted it correctly.
 visible text nodes. For a comment with `wordsAt` it looks in one block of the page
 first: the one written from there, by the `data-src-*` span it carries
 (`placeOnPage`, `src/lib/page-place.ts`), wherever the page puts it (a footnote
-goes to the end). In that block the comment is on the same copy, counted from the
-first, as in the markdown; with more or fewer copies there than the markdown has
-(cells run together on the page), hint and context decide between them. Without
-`wordsAt`, a block, or the words in it, these tiers search the whole page, in
-order:
+goes to the end). In that block it takes the copy with the same text around it as
+the markdown has there now (`copyAtPlace`: letters and digits, reading out from the
+words), not the stored context, which an edit may have left behind, and not a count,
+since the page can have fewer words (a hidden HTML comment) or more (a footnote's
+number, cells run together). A diagram draws its labels in an order of its own, so
+there the stored context decides. Without `wordsAt`, a block, or the words in it,
+these tiers search the whole page, in order:
 
 1. Literal match (hint and context aware).
 2. Flexible-whitespace match on the original text, hint aware via

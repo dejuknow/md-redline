@@ -797,7 +797,15 @@ export function parseComments(rawMarkdown: string): ParseResult {
       ownLine &&
       marker.offset === frontmatterEnd &&
       cleanMarkdown.slice(0, frontmatterEnd).includes(comment.anchor);
-    if (!parked && sourceIsPage && cleanMarkdown.startsWith(comment.anchor, marker.offset)) {
+    // In front of a list or a quote with code in it, one is on words of the code
+    // (#136), whatever the list or quote opens with.
+    const onCode = () => ownLine && !parked && sitsBeforeMovedCode(cleanMarkdown, marker.offset);
+    if (
+      !parked &&
+      sourceIsPage &&
+      cleanMarkdown.startsWith(comment.anchor, marker.offset) &&
+      !(OPENS_BLOCK.test(comment.anchor) && onCode())
+    ) {
       comment.wordsAt = marker.offset;
       continue;
     }
@@ -829,8 +837,7 @@ export function parseComments(rawMarkdown: string): ParseResult {
       at <= lines.end &&
       !IN_LINK_TARGET.test(cleanMarkdown.slice(lines.start, at))
     ) {
-      // In front of code, what comes first is not the words it is on (#136).
-      const code = ownLine && sitsBeforeMovedCode(cleanMarkdown, marker.offset);
+      const code = onCode();
       if (!code && at >= marker.offset && !lettersOf(cleanMarkdown.slice(marker.offset, at))) {
         comment.wordsAt = at;
       } else {
@@ -3265,15 +3272,21 @@ function findParts(text: string, parts: string[], from: number): CodeBlockRange 
 /** Every place in the plain text where anchorResolves finds the anchor. */
 export function findAnchorCopies(plain: string, anchor: string): CodeBlockRange[] {
   const copies = new Map<number, CodeBlockRange>();
-  const inOther = (c: CodeBlockRange) =>
-    [...copies.values()].some((o) => o.start <= c.start && c.end <= o.end);
   for (const reading of new Set([anchor, ...stripAnchorFormatting(anchor)])) {
+    // `1. Goals` without its number is no second copy of it.
+    const others = [...copies.values()].sort((a, b) => a.start - b.start);
+    let next = 0;
+    let reaches = 0;
+    const inOther = (c: CodeBlockRange) => {
+      for (; next < others.length && others[next].start <= c.start; next++)
+        reaches = Math.max(reaches, others[next].end);
+      return c.end <= reaches;
+    };
     const parts = reading.split(/\s+/).filter(Boolean);
     if (parts.length === 0) continue;
     let copy = findParts(plain, parts, 0);
     while (copy) {
-      // `1. Goals` without its number is no second copy of it.
-      if (reading === anchor || !inOther(copy)) copies.set(copy.start, copy);
+      if (!inOther(copy)) copies.set(copy.start, copy);
       copy = findParts(plain, parts, copy.start + 1);
     }
   }
@@ -3373,6 +3386,7 @@ export function orderCommentsByAnchor(cleanMarkdown: string, comments: MdComment
   // anchor, so this is its own offset or very near it.
   const { topLevel } = getParsedCode(cleanMarkdown);
   const sortKey = (comment: MdComment): number => {
+    if (comment.wordsAt !== undefined) return comment.wordsAt;
     const offset = comment.cleanOffset ?? 0;
     const block = topLevel.find((b) => offset >= b.start && offset < b.end);
     if (!block) return offset;
