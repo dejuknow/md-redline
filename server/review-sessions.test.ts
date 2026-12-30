@@ -629,6 +629,28 @@ describe('ReviewSessionStore', () => {
       expect(((await done) as { prompt: string }).prompt).toContain('does not settle `c2`, though');
     });
 
+    // The agent could take the reader's resolve for one it set itself (#525).
+    it('no longer names one the reader resolved while it waited', async () => {
+      const mark = (id: string, status: string) =>
+        `<!-- @comment{"id":"${id}","anchor":"Q2","text":"t","author":"a","status":"${status}"} -->`;
+      const file = (c1: string, c2: string) => `${mark('c1', c1)}${mark('c2', c2)}Q2\n`;
+      const queued = async (previous: string, next: string) => {
+        const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: true });
+        store.beginWaitPark(session.id);
+        store.waitForSession(session.id);
+        store.sendBatch(session.id, 'batch1', ['c1', 'c2'], ['text~a~c1', 'text~a~c2']);
+        store.queueBatch(session.id, ['c1', 'c2'], new Map(), ['text~b~c1', 'text~b~c2']);
+        store.recordReaderEdit('/tmp/a.md', previous, next);
+        return ((await store.waitForSession(session.id)) as { prompt: string }).prompt;
+      };
+      const saved = await queued(file('open', 'open'), file('resolved', 'open'));
+      expect(saved).toContain('IDs: `c1`, `c2`');
+      expect(saved).toContain('does not settle `c2`, though');
+      // A resolve that was on disk already is the agent's.
+      const agents = await queued(file('resolved', 'open'), file('resolved', 'open') + 'More\n');
+      expect(agents).toContain('does not settle `c1`, `c2`, though');
+    });
+
     // Another window sent c1 since this page last heard, and the agent answered.
     it('a batch or an end that goes straight out says so too', async () => {
       const filePaths = ['/tmp/a.md', '/tmp/b.md'];

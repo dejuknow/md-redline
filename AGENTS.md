@@ -3951,6 +3951,14 @@ the prompt otherwise calls settled, so the record keeps that reply's key
 (`again`) and the prompt names the comment as not settled (`revisitIds`)
 until the agent has answered once more: Hand off's, the one a review's Send posts, and the
 one the server rebuilds for a batch that waited (from the `againKey`s it was sent with).
+A resolved comment stays finished, with one exception where the agent may resolve (#525):
+new words can reach the marker while the agent is on the old ones, and its resolve then
+lands on something it never read. The file does not say who resolved a comment, but the
+agent knows what it did, so the prompt has it reopen one it resolved before reading the
+newest words (`revisitRule`). One the reader resolves after sending it, while the batch
+waits, is done: the server sees that save and takes it off the batch's `revisitIds`
+(`dropResolvedFromQueue`). Known limits: with resolving off the agent removes the marker,
+new words and all, and words not sent yet can still go under its resolve (#531).
 
 The reader's edits are those their own saves put on disk (`FileSync`'s `wrote` hook),
 compared without comment markers, so commenting is not an edit, and one that is
