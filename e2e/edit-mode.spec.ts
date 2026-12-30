@@ -1912,6 +1912,49 @@ test('a drag across a table cell comments on it, with the highlight beside its c
     .toBeLessThan(24);
 });
 
+for (const [from, to, anchor, read] of [
+  ['cell', 'After', 'cell | b1  |\n\nAfter', ['cell', 'b1', 'After']],
+  [
+    'cell',
+    'Before',
+    'Before words.\n\n| Col | Two |\n',
+    ['Before words.', 'Col', 'Two', 'A bold cell'],
+  ],
+] as const) {
+  test(`a drag from a table cell to the text, "${to}", comments on all of it (#536)`, async ({
+    page,
+  }) => {
+    writeFileSync(
+      FIXTURE,
+      '# Notes\n\nBefore words.\n\n| Col | Two |\n| --- | --- |\n| A **bold** cell | b1  |\n\nAfter words.\n',
+    );
+    await page.goto(`/?file=${FIXTURE}`);
+    await expect(page.locator('.prose table')).toBeVisible();
+    await pencil(page).click();
+    await expect(page.locator('[data-live-editor] .cm-md-block-table')).toBeVisible();
+    const a = await textEndsInEditor(page, from);
+    const b = await textEndsInEditor(page, to);
+    const down = to === 'After';
+    const start = down ? a.from : a.to;
+    const end = down ? b.to : b.from;
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move((start.x + end.x) / 2, (start.y + end.y) / 2, { steps: 5 });
+    await page.mouse.move(end.x, end.y, { steps: 5 });
+    await page.mouse.up();
+    await page.getByTestId('pending-selection-commit').click();
+    await page.getByPlaceholder('Add your comment...').fill('Both?');
+    await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+    const words = () => parseComments(readFileSync(FIXTURE, 'utf-8')).comments[0]?.anchor ?? '';
+    await expect.poll(words).toContain(anchor);
+    // Back in the reading view the highlight covers the cells' words too.
+    await page.reload();
+    await expect(page.locator('.prose mark').first()).toBeVisible();
+    const marks = (await page.locator('.prose mark').allTextContents()).join('');
+    expect(marks.replace(/\s/g, '')).toBe(read.join('').replace(/\s/g, ''));
+  });
+}
+
 test('a cell holding a comment edits in place and the comment stays on its words', async ({
   page,
 }) => {

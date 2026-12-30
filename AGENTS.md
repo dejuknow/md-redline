@@ -3411,7 +3411,8 @@ visible text nodes, in order:
 3. Stripped-formatting match (`**bold**` → `bold`), literal then flexible, for
    each reading `stripAnchorFormatting` gives: the anchor as the renderer would
    show it, then with every `*`, `_` and `~~` that looks like formatting dropped, for
-   a quote that stops inside emphasis (`**Status: draft`).
+   a quote that stops inside emphasis (`**Status: draft`), then, for a quote of
+   table rows, as their cells with no pipes and no delimiter row.
 4. Mermaid node syntax (`E[label]` → `label`), with its own inner fallbacks.
 
 The whole-text tiers must stay ahead of the stripped one. `stripInlineFormatting`
@@ -4720,7 +4721,12 @@ Commenting works in a table's grid as in the text around it. A drag across
 cells that are not open selects their text (the press is held off from the
 browser so the editor's caret stays put, and the range is set by hand from
 the pointer), while a plain click opens the cell; a selection inside an open
-cell works too. The grid paints each comment's anchor itself
+cell works too. A drag that leaves the grid goes on as the editor's own
+selection, from the pressed place in the cell's source to the pointer
+(`sourceOf` in `tableCells.ts`), since Chromium cuts the browser's selection at
+the widget's edge; the table shows its source from there on, as it does for a
+drag that comes in from the text (#536). The comment's words then hold the
+rows' pipes, which `stripAnchorFormatting` reads as cells. The grid paints each comment's anchor itself
 (`mark[data-grid-comment]` with the editor's highlight classes, from
 `commentAnchorsIn`), since the editor's decorations cannot reach into a
 widget: an open cell by offset, a rendered cell by the anchored words
@@ -7443,7 +7449,7 @@ Key exports from `src/lib/comment-parser.ts`:
 - `displayAnchor(comment)` / `anchorSearchText(comment)` (`types.ts`) — the anchor as the reviewer sees it (recovered when stale) and the lowercased search haystack covering both. Anything read, copied, searched, or navigated by should go through these
 - `moveComment(rawMarkdown, id, newAnchor, hintOffset?)` — re-anchor an existing comment to `newAnchor`; preserves id, author, timestamp, replies, and status; refreshes context
 - `stripInlineFormatting(md)` — plain text with offset mapping. Decodes HTML character references like the renderer; code spans are copied verbatim, and an escaped character maps to its backslash so a marker lands before the whole escape; only the `*`, `_` and `~` the renderer pairs into emphasis or strikethrough are dropped, so an unpaired one (a glob, a trailing `*`, a lone `~~`) stays, and nested list markers are dropped as the renderer drops them
-- `stripAnchorFormatting(anchor)` — the plain readings of an anchor that may quote markdown: as rendered, then (when different) with every `*`, `_` and `~~` that looks like formatting dropped, for a quote that starts or stops inside emphasis or strikethrough. `detectMissingAnchors` and the viewer's stripped tier try each
+- `stripAnchorFormatting(anchor)` — the plain readings of an anchor that may quote markdown: as rendered, then (when different) with every `*`, `_` and `~~` that looks like formatting dropped, for a quote that starts or stops inside emphasis or strikethrough, then (for a quote of table rows) as the rows' cells, with no pipes and no delimiter row. `detectMissingAnchors` and the viewer's stripped tier try each
 - `findRenderedAnchor(cleanMarkdown, anchor, hint)`: where edit mode paints a comment whose anchor the source writes another way (over bold text, a link, code, a character reference or a wrapped line): the anchor found in the stripped text of the blocks at `hint`, as source offsets, never inside an HTML comment. `locateAnchors` (`src/editor/comments.ts`) takes it when it stands right at the marker, or when the source has the anchor's own words nowhere. An edit there writes back the page's text (`renderedText`), not the source's, but only where the place is not in doubt and that text is the anchor; otherwise the marker is left alone, as for an anchor across list items.
 - `resolveAnchorOffset(cleanMarkdown, anchor, opts?)`: the anchor search half of `insertComment`: the clean-markdown offset where the marker goes, or `null`. `opts` takes `contextBefore`, `contextAfter`, `hintOffset`, and `hiddenRanges` (source ranges of the HTML comments the rendered view hides, see above). The last fallback needs every segment of a multi-line anchor
 - `canPlaceAnchor(cleanMarkdown, sel, hiddenRanges?)`: whether `resolveAnchorOffset` finds a place for a selection (`{ text, contextBefore?, contextAfter?, offset? }`); the UI's up-front check

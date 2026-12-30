@@ -20,6 +20,7 @@ import {
 } from './comments';
 import { arrowLine } from './blockGaps';
 import { measureOnLoad } from './inlineImages';
+import { stripInlineFormatting } from '../lib/comment-parser';
 
 /**
  * Editing a rendered table in place. The table stays a grid while editing:
@@ -919,12 +920,29 @@ export function installTableCells(
     }
   });
 
+  /** The source position of a place in a cell as it is shown. */
+  const sourceOf = (cell: HTMLElement, row: number, col: number, at: [Node, number]) => {
+    const range = tableCellRange(view.state, tablePos(), row, col);
+    if (!range) return null;
+    const shown = cell.ownerDocument.createRange();
+    shown.selectNodeContents(cell);
+    if (cell.contains(at[0])) shown.setEnd(at[0], at[1]);
+    const { text, after } = cellText(view.state.sliceDoc(range.from, range.to));
+    const offset = stripInlineFormatting(text).toCleanOffset(shown.toString().length);
+    return range.from + after[Math.min(offset, text.length)];
+  };
+
   /**
    * A press on a cell that is not open. A click opens it (and, on a
    * highlight, makes that comment the active one); a drag selects text
    * across the grid for a comment, the way it does in the rendered view.
    * The browser's own selection is held off (it would move the editor's
    * caret into the table), so the drag's range is set by hand.
+   *
+   * A drag that leaves the grid goes on as the editor's own selection, since
+   * the browser's can't be trusted to reach from a widget into the text
+   * (Chromium cuts it at the grid's edge). The table shows its source from
+   * there on, as it does for a drag that comes in from the text.
    */
   const press = (cell: HTMLElement, e: MouseEvent): boolean => {
     // A secondary press is the menu's (see contextmenu below), not a drag.
@@ -943,6 +961,7 @@ export function installTableCells(
     const x0 = e.clientX;
     const y0 = e.clientY;
     let dragging = false;
+    let anchor: number | null = null;
     const move = (ev: MouseEvent) => {
       if (!dragging) {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
@@ -954,6 +973,15 @@ export function installTableCells(
       const end = caretFromPoint(ev.clientX, ev.clientY);
       if (!start || !end) return;
       ev.preventDefault();
+      if (anchor === null && !dom.contains(end[0]) && view.contentDOM.contains(end[0])) {
+        anchor = sourceOf(cell, row, col, start);
+        view.focus();
+      }
+      if (anchor !== null) {
+        const head = view.posAtCoords({ x: ev.clientX, y: ev.clientY }, false);
+        view.dispatch({ selection: { anchor, head }, userEvent: 'select.pointer' });
+        return;
+      }
       dom.ownerDocument.getSelection()?.setBaseAndExtent(start[0], start[1], end[0], end[1]);
     };
     const up = () => {

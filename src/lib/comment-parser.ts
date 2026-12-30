@@ -2288,14 +2288,30 @@ function looksLikeEmphasisMark(md: string, i: number): boolean {
  * first is how the renderer shows the anchor; the second drops every `*`, `_`
  * and `~~` that looks like formatting, for a quote that starts or stops inside
  * emphasis or strikethrough (`**Status: draft`), which no parse of the quote
- * alone can pair.
- * Either may equal the anchor itself.
+ * alone can pair. A quote of table rows is read once more as their cells: on
+ * the page there are no pipes and no delimiter row.
+ * Any of them may equal the anchor itself.
  */
 export function stripAnchorFormatting(anchor: string): string[] {
-  const rendered = stripInlineFormatting(anchor).plain;
-  if (!/[*_~]/.test(anchor)) return [rendered];
-  const guessed = computeStrippedText(anchor, 'guess').plain;
-  return guessed === rendered ? [rendered] : [rendered, guessed];
+  const readings = [stripInlineFormatting(anchor).plain];
+  if (/[*_~]/.test(anchor)) readings.push(computeStrippedText(anchor, 'guess').plain);
+  const cells = cellsOfQuotedRows(anchor);
+  if (cells !== anchor) readings.push(stripInlineFormatting(cells).plain);
+  return [...new Set(readings)];
+}
+
+const DELIMITER_ROW = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+
+/** `anchor` with the pipes between cells and the delimiter rows taken out, and
+ *  a pipe written escaped inside a cell plain, as GFM reads it. */
+function cellsOfQuotedRows(anchor: string): string {
+  if (!anchor.includes('|')) return anchor;
+  return anchor
+    .split('\n')
+    .filter((line) => !(line.includes('|') && DELIMITER_ROW.test(line)))
+    .join('\n')
+    .replace(/\\.|\|/g, (m) => (m === '|' ? ' ' : m === '\\|' ? '|' : m))
+    .trim();
 }
 
 /**
