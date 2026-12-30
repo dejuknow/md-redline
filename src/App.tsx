@@ -590,6 +590,7 @@ export default function App() {
     getTabSnapshot,
     reloadFile,
     retryReload,
+    noteUnreadable,
     takeDisk,
     readVersion,
     observeDisk,
@@ -5660,6 +5661,7 @@ export default function App() {
     onChange: onWatchedChange,
     onConnected: onWatcherConnected,
     onGone: onWatchedGone,
+    onTooLarge: noteUnreadable,
     keepWhileHidden: agentNotificationsOn,
     // The server leaves a file it refused out of the stream, and a grant
     // reloads that file under the same path, which leaves the set unchanged.

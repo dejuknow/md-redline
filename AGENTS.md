@@ -5484,12 +5484,15 @@ newer. The same goes for the first start after upgrading from a version that
 kept no record, and for a server that dies while an entry that outlasted the
 deadline is still being created. A start whose entry outlasts the deadline
 and turns out taken by another server shares that server's time, so their
-order comes down to the random suffix. A GET
-still reading a file through an open descriptor can stamp its text after a
-watcher stamped the file gone. A file replaced by one over the size limit
-sends a `too_large` frame that the tab does not act on, so it keeps the old
-text without a notice. A watch that comes back checks the path and then
-attaches as two steps, so a symlink swapped in between is not caught.
+order comes down to the random suffix. A file
+replaced by one over the size limit sends a `too_large` frame: the tab keeps
+its text and shows the failed reload's notice (`useTabs.noteUnreadable`), and
+the next version that fits goes out even when it is the text sent last, so the
+notice goes. A GET looks for the file once more after stamping what it read, so
+text read through an open descriptor is never stamped newer than the deletion.
+A watch that comes back checks the path and then attaches as two steps, so a
+symlink swapped in between is not caught. That is accepted: whoever can swap it
+runs as the same user and can already read the file.
 
 **Diff overlay while editing.** The diff toggle works in edit mode and does
 not leave it. The reading view redraws the document as removed and added

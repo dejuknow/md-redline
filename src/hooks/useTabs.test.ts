@@ -1557,6 +1557,25 @@ describe('useTabs: saves and the file on disk', () => {
     expect(tab.rawMarkdown).toBe('# A\n');
   });
 
+  // #357: the watcher said the file changed but is too large to read.
+  it('a file the server could not read shows as a failed reload until a later read gets it', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    act(() => {
+      result.current.noteUnreadable(A);
+      result.current.noteUnreadable('/no/such/tab.md');
+    });
+    const failed = result.current.getTabSnapshot(A)!;
+    expect(failed).toMatchObject({ error: 'Failed to reload file', errorKind: 'generic' });
+    expect(failed.rawMarkdown).toBe('# A\n');
+    expect(result.current.getTabSnapshot('/no/such/tab.md')).toBeUndefined();
+    const file = disk.get(A)!;
+    act(() => {
+      result.current.observeDisk(A, { ...file, ...stamp(file.content) }, performance.now() + 1);
+    });
+    expect(result.current.getTabSnapshot(A)!.error).toBeNull();
+  });
+
   it('an older read bringing changed text takes it in but leaves a newer failure up', async () => {
     const { disk } = stubDisk('');
     const { result } = await openBoth();

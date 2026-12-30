@@ -207,6 +207,27 @@ test.describe('Page notice', () => {
     await expect(notice).toHaveCount(0);
   });
 
+  test('a file that grew too large to read says so, and the notice goes once it fits (#357)', async ({
+    page,
+  }) => {
+    writeFileSync(FIXTURE, TEST_DOC_BASELINE);
+    await resetTestAppState(page);
+    await page.goto(`/?file=${encodeURIComponent(FIXTURE)}`);
+    await expect(page.locator('h1').first()).toBeVisible({ timeout: 10_000 });
+    const notice = page.locator('[data-page-notices]');
+    await expect(notice).toHaveCount(0);
+
+    // Past the server's 25 MB limit: it sends no text, only that there is some.
+    writeFileSync(FIXTURE, 'x'.repeat(26 * 1024 * 1024));
+    await expect(notice).toContainText('Showing the last version loaded.', { timeout: 10_000 });
+    await expect(page.locator('h1').first()).toHaveText('Test Document');
+
+    // The same text as before: nothing new to show, but the notice is over.
+    writeFileSync(FIXTURE, TEST_DOC_BASELINE);
+    await expect(notice).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.locator('h1').first()).toHaveText('Test Document');
+  });
+
   test('a file deleted under a short card floats its notice over the deck without moving it', async ({
     page,
     request,

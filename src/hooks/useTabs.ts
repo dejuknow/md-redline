@@ -1503,6 +1503,27 @@ export function useTabs(options?: {
     [readDisk, observeDisk, updateTab],
   );
 
+  /**
+   * The file changed on disk but the server could not read it (it grew past the
+   * size limit), so a tab showing its document is behind and says so with the
+   * failed reload's notice. A read begun after this that gets the file clears
+   * it, as does Retry. A tab still loading, or whose load failed, has its own
+   * answer.
+   */
+  const noteUnreadable = useCallback(
+    (path: string) => {
+      const key = findTabKey(tabDataRef.current, path);
+      const tab = key ? tabDataRef.current.get(key) : undefined;
+      if (!key || !tab?.lastSaved) return;
+      updateTab(key, {
+        error: 'Failed to reload file',
+        errorKind: 'generic',
+        errorAt: performance.now(),
+      });
+    },
+    [updateTab],
+  );
+
   /** Retry from a failed reload's page notice. */
   const retryReload = useCallback(async () => {
     if (!activeFilePath) return;
@@ -1571,6 +1592,7 @@ export function useTabs(options?: {
     getTabSnapshot,
     reloadFile,
     retryReload,
+    noteUnreadable,
     takeDisk,
     readVersion,
     observeDisk,

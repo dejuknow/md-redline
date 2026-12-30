@@ -1239,7 +1239,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // between readFile and stat yields mismatched content/mtime. Read
       // under the file's lock so the version stamp orders it against saves
       // and watcher frames (see createVersionClock).
-      const read = await withFileLock(resolved, async () => {
+      const readThroughDescriptor = async () => {
         const fd = await open(resolved, 'r');
         try {
           const fileStat = await fd.stat();
@@ -1254,6 +1254,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
         } finally {
           await fd.close();
         }
+      };
+      const read = await withFileLock(resolved, async () => {
+        const version = await readThroughDescriptor();
+        // An open descriptor goes on reading a file that was deleted
+        // meanwhile, and that text would be stamped newer than the watcher's
+        // word that the file is gone. So look for it once more after the
+        // stamp: a deletion noticed from here on is stamped later. Any other
+        // failure says nothing about the file, which was just read.
+        await stat(resolved).catch((err) => {
+          if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') throw err;
+        });
+        return version;
       });
       if ('tooLarge' in read) {
         return c.json(
@@ -1894,9 +1906,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
         if (disposed) return;
         if (content === null) {
           // Don't load gigabyte-scale files into memory on every fs
-          // event. Surface the same "file_gone" channel so the client
-          // shows an error rather than silently stalling.
+          // event. Say so on the "file_gone" channel instead: the tab keeps
+          // its text and shows that the reload failed.
           noteWatch(resolved, 'too-large');
+          // The next version that fits is news to that tab even when it is
+          // the text sent last: it is what takes the notice down.
+          servedSince = true;
           const frame = sseFrame('error', JSON.stringify({ path: resolved, reason: 'too_large' }));
           for (const client of clients) {
             client.write(frame).catch(() => {
