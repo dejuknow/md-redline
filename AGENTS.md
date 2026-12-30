@@ -6392,7 +6392,10 @@ flash still waiting for its reveal when the panel hides is handed up at unmount
 (`onPendingRequests`, an `ExplorerPendingRequests` of path and reveal nonce, kept
 in `App`'s `explorerPendingRef` like the explorer memory) and taken back at the
 next mount (`pendingRequests`), so it is served when that reveal lands; a newer
-reveal drops it, and turning the setting off clears it. Duplicate from the palette or tab menu does the
+reveal drops it, and turning the setting off clears it. A New file still waiting
+for its folder's listing goes the same way (#453): it opens its field in that folder on
+return, in place when it came from a folder row, unless the app has pointed the panel
+elsewhere since (`create.placed`, a placement and reveal nonce). Duplicate from the palette or tab menu does the
 same reveal and flashes the copy's row (`dupFlashPath`); it never opens the copy.
 New file opens the new file in a new active tab with edit mode on.
 
