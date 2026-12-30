@@ -1999,10 +1999,12 @@ export default function App() {
   }, [editMode]);
   const diffShowing = Boolean(diffEnabled && currentSnapshot);
   const canEdit = editAvailable && !isLoading && !error;
+  // A failed reload keeps a tab from starting to edit, never from stopping.
+  const canToggleEdit = editMode ? !isLoading : canEdit;
   const toggleEditMode = useCallback(() => {
-    if (!canEdit) return;
+    if (!canToggleEdit) return;
     setEditMode(!editMode);
-  }, [canEdit, editMode, setEditMode]);
+  }, [canToggleEdit, editMode, setEditMode]);
 
   // Track whether the diff has unseen external changes (badge indicator on diff button)
   const [diffPending, setDiffPending] = useState(false);
@@ -4978,17 +4980,17 @@ export default function App() {
   const handleSameDocumentLinkInBackground = useCallback(
     (fragment = '') => {
       const blocks = getViewerBlocks();
-      if (
+      // The rendered diff has no heading match: a click there goes by id alone.
+      const page = blocks ?? proseRef.current;
+      const headed =
         blocks &&
-        !isTopFragment(fragment) &&
-        !findLinkJumpBlock(
+        findLinkJumpBlock(
           blocks,
           { fragment },
           rawMarkdownRef.current ?? '',
           cleanMarkdownRef.current,
-        ) &&
-        !findFragmentTarget(blocks, fragment)
-      ) {
+        );
+      if (page && !isTopFragment(fragment) && !headed && !findFragmentTarget(page, fragment)) {
         return;
       }
       showToast('That link points to this document. Click it to go there.', 'info');
@@ -5001,8 +5003,9 @@ export default function App() {
   // open keeps the reader's own place in it.
   const handleLocalLinkOpenInBackground = useCallback(
     (path: string, target: LocalLinkTarget) => {
+      const fragment = target.line === undefined ? target.fragment : undefined;
       if (path === activeFilePath) {
-        handleSameDocumentLinkInBackground(target.line === undefined ? target.fragment : undefined);
+        handleSameDocumentLinkInBackground(fragment);
         return;
       }
       const alreadyOpen = tabs.some((t) => t.filePath === path);
@@ -5013,7 +5016,7 @@ export default function App() {
         // A link through a symlink to the document on screen: only the load
         // shows it, and by then no tab came of the click.
         if (loaded && loaded !== path && loaded === activeFilePathRef.current) {
-          handleSameDocumentLinkInBackground();
+          handleSameDocumentLinkInBackground(fragment);
         }
       });
     },
@@ -7221,7 +7224,7 @@ export default function App() {
         e.shiftKey &&
         !e.altKey &&
         e.key.toLowerCase() === 'e' &&
-        canEdit &&
+        canToggleEdit &&
         activeModal !== 'commandPalette'
       ) {
         const inEditor = Boolean((e.target as HTMLElement | null)?.closest?.('[data-live-editor]'));
@@ -7368,7 +7371,7 @@ export default function App() {
     toggleCommentsSurface,
     toggleFocusMode,
     toggleEditMode,
-    canEdit,
+    canToggleEdit,
     setActiveCommentId,
     viewerCtxMenu.isOpen,
     focusDeckOpen,

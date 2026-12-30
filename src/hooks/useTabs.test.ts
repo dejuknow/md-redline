@@ -710,6 +710,8 @@ describe('useTabs: saves and the file on disk', () => {
     let failPuts = false;
     // Paths whose folder the server no longer reads: it answers 403.
     const refused = new Set<string>();
+    // Paths that grew past what the server reads: it answers 413.
+    const tooLarge = new Set<string>();
     // Other spellings of a path, which the server answers under the real one.
     const aliases = new Map<string, string>();
     const json = (status: number, body: unknown) =>
@@ -756,12 +758,14 @@ describe('useTabs: saves and the file on disk', () => {
         if (refused.has(path)) {
           return json(403, { error: `Access denied: ${path} is outside the allowed folders` });
         }
+        if (tooLarge.has(path)) return json(413, { error: 'File too large' });
         if (!answer) return json(404, { error: 'File not found', code: 'NOT_FOUND' });
         return json(200, answer);
       }),
     );
     return {
       disk,
+      tooLarge,
       puts,
       gets,
       aliases,
@@ -1572,6 +1576,33 @@ describe('useTabs: saves and the file on disk', () => {
     const file = disk.get(A)!;
     act(() => {
       result.current.observeDisk(A, { ...file, ...stamp(file.content) }, performance.now() + 1);
+    });
+    expect(result.current.getTabSnapshot(A)!.error).toBeNull();
+  });
+
+  // The page was hidden when the file grew, so no watcher frame said so.
+  it('a background read of a file grown too large says so, unless a newer read got it', async () => {
+    const { disk, tooLarge, holdGet, releaseGet } = stubDisk('');
+    const { result } = await openBoth();
+    tooLarge.add(A);
+    await act(async () => {
+      expect(await result.current.readVersion(A)).toBeNull();
+    });
+    expect(result.current.getTabSnapshot(A)).toMatchObject({
+      error: 'Failed to reload file',
+      rawMarkdown: '# A\n',
+    });
+
+    // Small again: a read gets it while an older one, still on its way, says 413.
+    const file = disk.get(A)!;
+    holdGet(A);
+    await act(async () => {
+      const old = result.current.readVersion(A);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      result.current.observeDisk(A, { ...file, ...stamp(file.content) }, performance.now());
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      releaseGet();
+      await old;
     });
     expect(result.current.getTabSnapshot(A)!.error).toBeNull();
   });

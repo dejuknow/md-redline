@@ -228,6 +228,28 @@ test.describe('Page notice', () => {
     await expect(page.locator('h1').first()).toHaveText('Test Document');
   });
 
+  test('edit mode can be left while a failed reload shows, and not entered', async ({ page }) => {
+    writeFileSync(FIXTURE, TEST_DOC_BASELINE);
+    await resetTestAppState(page);
+    setPersistedSettings({ enableEditMode: true });
+    await page.goto(`/?file=${encodeURIComponent(FIXTURE)}`);
+    await expect(page.locator('h1').first()).toBeVisible({ timeout: 10_000 });
+    const editor = page.locator('.cm-editor .cm-content');
+    await page.keyboard.press('ControlOrMeta+Shift+E');
+    await expect(editor).toBeVisible();
+
+    writeFileSync(FIXTURE, 'x'.repeat(26 * 1024 * 1024));
+    await expect(page.locator('[data-page-notices]')).toContainText('Failed to reload file', {
+      timeout: 10_000,
+    });
+    await page.keyboard.press('ControlOrMeta+Shift+E');
+    await expect(editor).toHaveCount(0);
+    await expect(page.locator('h1').first()).toHaveText('Test Document');
+    await page.keyboard.press('ControlOrMeta+Shift+E');
+    await page.waitForTimeout(300);
+    await expect(editor).toHaveCount(0);
+  });
+
   test('a file deleted under a short card floats its notice over the deck without moving it', async ({
     page,
     request,

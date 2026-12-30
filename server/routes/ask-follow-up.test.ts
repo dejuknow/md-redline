@@ -1142,6 +1142,46 @@ describe('asking on a thread again before its last question handed it back', () 
     expect(after.expectsReply).toBeUndefined();
   });
 
+  it('hands the thread back when the clean-up ran while a refused question held it', async () => {
+    const { s, other, id, finish } = await stuckHandBack((d) => d.discussId, 'reply');
+    const last = join(dirname(s.filePath), 'last.md');
+    await writeFile(last, '# Last\n\nMore words here.\n', 'utf8');
+    await s.app.request(`/api/review-sessions/${other}/files`, json({ filePaths: [last] }));
+    // Undoing the write to the other file is held up. By then the thread is
+    // claimed, and nothing was written to it.
+    let reached!: () => void;
+    const undoing = new Promise<void>((resolve) => (reached = resolve));
+    let go!: () => void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    let writes = 0;
+    const holdUndo = async (path: string) => {
+      if (path !== last || ++writes !== 2) return;
+      reached();
+      await gate;
+    };
+    writeHook.before = holdUndo;
+    const asking = s.ask(
+      [
+        { filePath: last, anchor: 'More words', text: 'Which ones?', author: 'Claude' },
+        { filePath: s.filePath, commentId: id, text: 'Second question?', author: 'Claude' },
+        { filePath: s.filePath, commentId: 'gone', text: 'And this?', author: 'Claude' },
+      ],
+      other,
+    );
+    await undoing;
+    // The first question's clean-up gets its turn, and leaves the thread alone.
+    await finish();
+    await s.drainFileLock();
+    expect((await s.marker(id))!.sessionId).toBe(other);
+    go();
+    expect((await asking).status).toBe(400);
+    const after = (await s.marker(id))!;
+    expect(after.replies!.some((r) => r.text === 'Second question?')).toBe(false);
+    expect(after.sessionId).toBe(s.sessionId);
+    expect(after.expectsReply).toBeUndefined();
+    expect(s.reviewSessions.owedHandBack(s.filePath, id)).toBeUndefined();
+  });
+
   it('remembers nothing once the thread is handed back', async () => {
     const { s, other, id, finish } = await stuckHandBack((d) => d.discussId, 'reply');
     expect(s.reviewSessions.owedHandBack(s.filePath, id)).toMatchObject({

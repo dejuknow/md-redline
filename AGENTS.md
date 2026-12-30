@@ -1004,7 +1004,8 @@ reader reply after it, the thread is resolved again. The agent hears its answer 
 write, which can wait behind the ask's other files, so until it lands the store keeps what the
 thread is owed (`owedHandBack`, not saved across a restart), and a question asked on the thread
 in between reads it as already handed back: it records the first owner, and the old status, not
-the asker's (#330). The save that answers such a question
+the asker's (#330). A hand-back that finds the thread claimed by another ask leaves it alone, and
+an ask that is then refused does it instead (`abandonClaims`). The save that answers such a question
 returns the mtime of the save itself, not of the hand-back write after it, so an editor save
 queued on the old text gets a 409 rather than undoing the hand-back. Every server-side rewrite
 (`transformFile`) also moves the file's mtime past the conflict check's 1 ms same-version window
@@ -5501,8 +5502,9 @@ deadline is still being created. A start whose entry outlasts the deadline
 and turns out taken by another server shares that server's time, so their
 order comes down to the random suffix. A file
 replaced by one over the size limit sends a `too_large` frame: the tab keeps
-its text and shows the failed reload's notice (`useTabs.noteUnreadable`), and
-the next version that fits goes out even when it is the text sent last, so the
+its text and shows the failed reload's notice (`useTabs.noteUnreadable`; the
+app's own background reads do the same on a 413, for a page that was hidden
+when the file grew), and the next version that fits goes out even when it is the text sent last, so the
 notice goes. A GET looks for the file once more after stamping what it read, so
 text read through an open descriptor is never stamped newer than the deletion.
 A watch that comes back checks the path and then attaches as two steps, so a

@@ -101,6 +101,8 @@ export const RETRY_READ_TIMEOUT_MS = 15_000;
 interface DiskRead {
   version: DiskVersion | null;
   accessDenied?: string;
+  /** The file is there but past the size the server reads. */
+  tooLarge?: boolean;
 }
 
 /** A fresh TabState.instanceId. */
@@ -1261,19 +1263,47 @@ export function useTabs(options?: {
       const refusal = new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
       return res.status === 403 && isAccessDeniedError(refusal)
         ? { version: null, accessDenied: refusal.message }
-        : { version: null };
+        : { version: null, tooLarge: res.status === 413 };
     }
     return { version: versionOf(data) };
   }, []);
 
   /**
+   * The file changed on disk but the server could not read it (it grew past the
+   * size limit), so a tab showing its document is behind and says so with the
+   * failed reload's notice. A read begun after `since` that gets the file clears
+   * it, as does Retry. A tab still loading, or whose load failed, has its own
+   * answer.
+   */
+  const noteUnreadable = useCallback(
+    (path: string, since = performance.now()) => {
+      const key = findTabKey(tabDataRef.current, path);
+      const tab = key ? tabDataRef.current.get(key) : undefined;
+      if (!key || !tab?.lastSaved) return;
+      if ((goodReadRef.current.get(tab.instanceId) ?? -Infinity) > since) return;
+      updateTab(key, {
+        error: 'Failed to reload file',
+        errorKind: 'generic',
+        errorAt: performance.now(),
+      });
+    },
+    [updateTab],
+  );
+
+  /**
    * Reads `path` from disk as a version of the file, or null when the read
-   * failed. What to do with it is the store's call (`observeDisk`).
+   * failed. What to do with it is the store's call (`observeDisk`). A file too
+   * large to read is noted on its tab here: a page that was hidden when it grew
+   * got no word of it from the watcher.
    */
   const readVersion = useCallback(
-    async (path: string, signal?: AbortSignal): Promise<DiskVersion | null> =>
-      (await readDisk(path, signal)).version,
-    [readDisk],
+    async (path: string, signal?: AbortSignal): Promise<DiskVersion | null> => {
+      const startedAt = performance.now();
+      const { version, tooLarge } = await readDisk(path, signal);
+      if (tooLarge && !signal?.aborted) noteUnreadable(path, startedAt);
+      return version;
+    },
+    [readDisk, noteUnreadable],
   );
 
   /** Hands a sighting of the file on disk to the store; see FileSync.observe. */
@@ -1504,27 +1534,6 @@ export function useTabs(options?: {
       observeDisk(key, version, startedAt);
     },
     [readDisk, observeDisk, updateTab],
-  );
-
-  /**
-   * The file changed on disk but the server could not read it (it grew past the
-   * size limit), so a tab showing its document is behind and says so with the
-   * failed reload's notice. A read begun after this that gets the file clears
-   * it, as does Retry. A tab still loading, or whose load failed, has its own
-   * answer.
-   */
-  const noteUnreadable = useCallback(
-    (path: string) => {
-      const key = findTabKey(tabDataRef.current, path);
-      const tab = key ? tabDataRef.current.get(key) : undefined;
-      if (!key || !tab?.lastSaved) return;
-      updateTab(key, {
-        error: 'Failed to reload file',
-        errorKind: 'generic',
-        errorAt: performance.now(),
-      });
-    },
-    [updateTab],
   );
 
   /** Retry from a failed reload's page notice. */

@@ -151,13 +151,18 @@ export async function releaseAskMarkers(
     }
   }
   for (const [filePath, targets] of byFile) {
+    // Threads another question holds, or is being asked on.
+    const held = new Set<string>();
     try {
       const { original, updated } = await deps.transformFile(filePath, (current) =>
         transformCommentMarkers(current, (cm) => {
           const target = cm?.id ? targets.get(cm.id) : undefined;
           if (!cm || !target) return { type: 'keep' };
           // Another live question holds this marker now; its flags are its own.
-          if (deps.reviewSessions.isThreadAsked(filePath, cm.id)) return { type: 'keep' };
+          if (deps.reviewSessions.isThreadAsked(filePath, cm.id)) {
+            held.add(cm.id);
+            return { type: 'keep' };
+          }
           if (target.afterReplyId === undefined) {
             if (!cm.expectsReply) return { type: 'keep' };
             const cleared = { ...cm };
@@ -168,9 +173,11 @@ export async function releaseAskMarkers(
           return back ? { type: 'replace', comment: back } : { type: 'keep' };
         }),
       );
-      // Not on a failed write: a later question on the thread then still finds
-      // out whose it is.
+      // Still owed after a failed write, and on a held thread: the question
+      // there may yet be refused (`abandonClaims`), and a later one still has
+      // to find out whose the thread is.
       for (const [commentId, target] of targets) {
+        if (held.has(commentId)) continue;
         deps.reviewSessions.settleHandBack(filePath, commentId, target.afterReplyId);
       }
       if (updated !== null && updated !== original) deps.notifyFileChanged(filePath);
@@ -1216,6 +1223,19 @@ export function registerReviewSessionRoutes(
     const releaseClaims = () => {
       for (const release of threadClaims.splice(0)) release();
     };
+    // The same when no ask came of them. A hand-back that ran while a thread
+    // was claimed left it alone, so it is done here.
+    const abandonClaims = async () => {
+      releaseClaims();
+      for (const { filePath, commentId } of resolvedFollowUps) {
+        const owed = reviewSessions.owedHandBack(filePath, commentId);
+        if (!owed) continue;
+        const { sessionId, ...question } = owed;
+        await closeEndedQuestions([
+          { sessionId, questions: [{ ...question, filePath, commentId }] },
+        ]);
+      }
+    };
     // Set inside a file transform; read once the transform returns.
     const followUpFailure: { current: { status: 400 | 409; error: string } | null } = {
       current: null,
@@ -1480,7 +1500,7 @@ export function registerReviewSessionRoutes(
         const failure = followUpFailure.current;
         if (failure) {
           await rollbackCompletedWrites();
-          releaseClaims();
+          await abandonClaims();
           return c.json({ error: failure.error }, failure.status);
         }
 
@@ -1493,7 +1513,7 @@ export function registerReviewSessionRoutes(
           // the first file that fails"; the agent retries with anchors
           // re-derived against the current file contents.
           await rollbackCompletedWrites();
-          releaseClaims();
+          await abandonClaims();
           return c.json(
             {
               error: 'one or more anchors or reply targets could not be located',
@@ -1517,7 +1537,7 @@ export function registerReviewSessionRoutes(
       }
     } catch (err) {
       await rollbackCompletedWrites();
-      releaseClaims();
+      await abandonClaims();
       const msg = err instanceof Error ? err.message : 'agent batch write failed';
       return c.json({ error: `agent batch write failed and was rolled back: ${msg}` }, 500);
     }
@@ -1671,7 +1691,7 @@ export function registerReviewSessionRoutes(
       askId = reviewSessions.addAsk(id, askQuestions).askId;
     } catch (err) {
       await rollbackCompletedWrites();
-      releaseClaims();
+      await abandonClaims();
       if (agentPosts > 0) {
         reviewSessions.unrecordAgentComments(id, agentPosts);
       }

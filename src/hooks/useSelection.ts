@@ -284,7 +284,7 @@ export function useSelection(
 
     const beginPress = (e: MouseEvent) => {
       pressSeq += 1;
-      if (e.button === 0) selecting = lastPointerType === 'mouse';
+      if (e.button === 0) selecting = lastPointerType === 'mouse' && !isSecondaryClick(e);
       // Rebuilt from the buttons the browser says are down, so a release the
       // page never saw (WebKit can drop one while its own menu has the mouse)
       // cannot leave a button counted as held for every later click.
