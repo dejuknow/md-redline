@@ -31,6 +31,7 @@ import { smoothScrollTo } from './lib/smooth-scroll';
 import { composerAnchorViewportTop } from './lib/anchor-measure';
 import { usePaintedDrafts } from './hooks/usePaintedDrafts';
 import { countUnpostedDrafts, hashDocKey, isDraftId } from './lib/comment-drafts';
+import { moveCritiqueNotes } from './lib/critique-notes';
 import {
   builtOn,
   carryCommentWork,
@@ -6394,6 +6395,7 @@ export default function App() {
         restoreReference(getReference(from), to);
         restoreReference(null, from);
         renameHandedOff(from, to);
+        moveCritiqueNotes(from, to);
         moveBaselinePath(from, to);
         return tabMoved ? 'moved' : keepTab ? 'kept' : 'closed';
       } finally {
@@ -6446,6 +6448,7 @@ export default function App() {
       forgetScrollPositions(path);
       restoreReference(null, path);
       forgetHandedOff(path);
+      moveCritiqueNotes(path, null);
       forgetBaselinePath(path);
     },
     [

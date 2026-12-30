@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { FocusDeck, useFocusDocFraction } from './FocusDeck';
 import { renderHook, act } from '@testing-library/react';
 import type { MdComment, DecisionSpec } from '../types';
+import { critiqueNote, keepCritiqueNotes } from '../lib/critique-notes';
 
 afterEach(() => cleanup());
 
@@ -445,6 +446,102 @@ describe('FocusDeck summary label', () => {
 });
 
 describe('FocusDeck send integrity', () => {
+  describe('a note typed before the answer', () => {
+    beforeEach(() => localStorage.clear());
+    const field = () => screen.getByLabelText('Add a note for the agent');
+    const type = (value: string) => fireEvent.change(field(), { target: { value } });
+    const [open1, open2] = [decision('d1', 'blocks'), decision('d2', 'shapes')];
+    const answered = decision('d1', 'blocks', { option: 1, label: 'Raise' }, {}, 'two weeks');
+
+    it('is there again when the ended deck is resumed, and goes with the answer', () => {
+      const live = render(<FocusDeck {...props({ deck: deckOf([open1, open2]) })} />);
+      type('two weeks');
+      live.unmount();
+
+      const p = props({ deck: resumedDeckOf([open1, open2].map(ended)) });
+      render(<FocusDeck {...p} />);
+      expect(field()).toHaveValue('two weeks');
+      fireEvent.keyDown(document, { key: '2' });
+      expect(p.onPick).toHaveBeenCalledWith('d1', 1, 'Raise', 'two weeks');
+    });
+
+    // The answer shows before it is saved, and a save can be refused.
+    it('outlasts an answer that never reached the file', () => {
+      const p = props({ deck: deckOf([open1]) });
+      const first = render(<FocusDeck {...p} />);
+      type('two weeks');
+      first.rerender(<FocusDeck {...p} deck={deckOf([answered])} />);
+      first.unmount();
+      render(<FocusDeck {...p} />);
+      expect(field()).toHaveValue('two weeks');
+    });
+
+    it('stays when its answer is taken back, and goes when it is emptied', () => {
+      const p = props({ deck: deckOf([answered]) });
+      const first = render(<FocusDeck {...p} />);
+      fireEvent.click(screen.getByRole('radio', { checked: true }));
+      expect(p.onClear).toHaveBeenCalledWith('d1');
+      first.unmount();
+
+      const second = render(<FocusDeck {...p} deck={deckOf([open1])} />);
+      expect(field()).toHaveValue('two weeks');
+      type('');
+      second.unmount();
+      render(<FocusDeck {...p} deck={deckOf([open1])} />);
+      expect(field()).toHaveValue('');
+    });
+
+    it('is forgotten once its answer was sent; one left for later is not', async () => {
+      keepCritiqueNotes(
+        '/spec.md',
+        new Map([
+          ['d1', 'two weeks'],
+          ['d2', 'ask Sam'],
+        ]),
+      );
+      const onSend = vi.fn(async () => ({ ok: true as const, decided: 1, skipped: 1 }));
+      const p = props({ deck: deckOf([answered, open2]), onSend, initialSummary: true });
+      render(<FocusDeck {...p} />);
+      fireEvent.click(screen.getByRole('button', { name: /^Send 1 decision/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+      await waitFor(() => expect(p.onSent).toHaveBeenCalled());
+      expect(critiqueNote('/spec.md', 'd1')).toBeUndefined();
+      expect(critiqueNote('/spec.md', 'd2')).toBe('ask Sam');
+    });
+
+    it('gives way to what another window has typed since', () => {
+      const p = props({ deck: deckOf([open1, open2]) });
+      const here = render(<FocusDeck {...p} />);
+      type('two weeks');
+      const newer = 'two weeks, three for admins';
+      keepCritiqueNotes('/spec.md', new Map([['d1', newer]]));
+      here.rerender(<FocusDeck {...p} deck={deckOf([open1, { ...open2, text: 'reworded' }])} />);
+      expect(critiqueNote('/spec.md', 'd1')).toBe(newer);
+      fireEvent.keyDown(document, { key: 'n' });
+      fireEvent.keyDown(document, { key: 'p' });
+      expect(field()).toHaveValue(newer);
+    });
+
+    it('is forgotten once a resumed deck was copied', async () => {
+      keepCritiqueNotes('/spec.md', new Map([['d1', 'two weeks']]));
+      const onCopy = vi.fn(async () => 1);
+      const deck = resumedDeckOf([ended(answered)]);
+      render(<FocusDeck {...props({ deck, onCopy, initialSummary: true })} />);
+      fireEvent.click(screen.getByRole('button', { name: /^Copy 1 decision/ }));
+      await waitFor(() => expect(critiqueNote('/spec.md', 'd1')).toBeUndefined());
+    });
+
+    it('is written with an own answer whose words never reached the file', () => {
+      keepCritiqueNotes('/spec.md', new Map([['d1', 'call it the seat plan']]));
+      const p = props({ deck: deckOf([decision('d1', 'blocks', { own: true }, {}, '')]) });
+      render(<FocusDeck {...p} />);
+      const own = screen.getByRole('textbox');
+      expect(own).toHaveValue('call it the seat plan');
+      fireEvent.blur(own);
+      expect(p.onOwn).toHaveBeenCalledWith('d1', 'call it the seat plan');
+    });
+  });
+
   it('freezes picks, notes and navigation while sending', async () => {
     let finish!: (r: { ok: false; error: string }) => void;
     const onSend = vi.fn(

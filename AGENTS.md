@@ -6634,6 +6634,12 @@ and survives a reload). A pointer-draggable divider (`data-focus-divider`)
 sits between them. One `FocusDeck` stays mounted for the lifetime of the
 open deck across every layout (narrow, Full document, and back), so the
 card cursor, the skip list, and note drafts survive switching between them.
+A note on a card with no answer yet also outlasts the deck (closed, the review
+ended, a reload): it is kept by file and comment id in the `md-redline-critique-notes`
+localStorage key (`src/lib/critique-notes.ts`, newest 200) as it is typed, and goes
+once the deck's Send or Copy took its answer or the reader empties it. Not when the card
+gets an answer: that shows before it is saved, and the save can be refused. It follows
+its file through Rename and goes with it to the Trash.
 
 **Card anatomy** (`data-decision-card`): a header reading `Decision N of M ·
 §<heading text>` (the section the anchor falls under) plus a stakes badge
