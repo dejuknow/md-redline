@@ -99,6 +99,9 @@ failure.
   times, once the run ends: expect the run to show as failed and then start
   again. Rerun them yourself only after the fourth, or when a job that ran
   failed too and turned out to be a known flake.
+- **A push replaces the PR's earlier run.** The `concurrency` group in `ci.yml`
+  cancels it, so its machines go to the newest commit. Runs on main are never
+  cancelled.
 
 ## High-value files
 
