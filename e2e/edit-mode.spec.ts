@@ -586,6 +586,15 @@ test("a resolve and a delete refused the same way are made again on the agent's 
   await expect(getCard(page, 'Rename it?')).toHaveCount(0);
 });
 
+/** A reply leaves the page at its comment, which may be too far down for the
+ *  editor to draw the document's first lines. */
+async function toTopOfPage(page: Page) {
+  await page
+    .locator('[data-doc-page]')
+    .locator('..')
+    .evaluate((el) => (el.scrollTop = 0));
+}
+
 test('a reply put back while the file is open for editing leaves the editor on the same text', async ({
   page,
 }) => {
@@ -599,12 +608,7 @@ test('a reply put back while the file is open for editing leaves the editor on t
   writeFileSync(FIXTURE, NOTED_BY_AGENT);
   release();
   await expect(getCard(page, 'Which template?')).toContainText('The welcome one.');
-  // The reply left the page at its comment, which may be too far down for the
-  // editor to draw the heading.
-  await page
-    .locator('[data-doc-page]')
-    .locator('..')
-    .evaluate((el) => (el.scrollTop = 0));
+  await toTopOfPage(page);
   const line = editor(page).locator('.cm-line', { hasText: 'Overview by the agent' }).first();
   await expect(line).toBeVisible();
   await expect.poll(() => notedOnDisk()?.replies?.length).toBe(2);
@@ -645,9 +649,10 @@ test("edit mode opened while the agent's version is being read gets the reply pu
   await pencil(page).click();
   await expect(editor(page)).toBeVisible();
   answerRead();
+  await expect.poll(() => notedOnDisk()?.replies?.length).toBe(2);
+  await toTopOfPage(page);
   const line = editor(page).locator('.cm-line', { hasText: 'Overview by the agent' }).first();
   await expect(line).toBeVisible();
-  await expect.poll(() => notedOnDisk()?.replies?.length).toBe(2);
   await line.click();
   await page.keyboard.press('End');
   await page.keyboard.type(' and me');
