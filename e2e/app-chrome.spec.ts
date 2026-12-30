@@ -569,6 +569,11 @@ test.describe('Review band and window chrome', () => {
     // A reload leaves the mode too, and must not find the panes closed (#521).
     await page.keyboard.press(withMod('.'));
     await expect(explorer).toHaveCount(0);
+    // The open tabs are saved a moment after they change; a reload before that
+    // would come back with no file.
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('md-redline-session') ?? ''))
+      .toContain(FIXTURE);
     await page.reload();
     await expect(explorer).toBeVisible();
     await expect(exit).toHaveCount(0);
