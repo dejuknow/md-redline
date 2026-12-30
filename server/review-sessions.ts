@@ -358,6 +358,16 @@ export type ClosedQuestion = Pick<
   'commentId' | 'filePath' | 'afterReplyId' | 'prevSessionId' | 'reopenedFrom'
 >;
 
+/**
+ * What handing a thread back takes once a question asked on it has ended: the
+ * session that asked, its token, and what the question changed. See
+ * AskQuestion.
+ */
+export type OwedHandBack = { sessionId: string } & Pick<
+  AskQuestion,
+  'afterReplyId' | 'prevSessionId' | 'reopenedFrom'
+>;
+
 export interface ReviewSession {
   id: string;
   filePaths: string[];
@@ -1715,6 +1725,7 @@ export class ReviewSessionStore {
     const resolver = (result: AskResult) => {
       const named = this.withEditedFiles(sessionId, result);
       this.rememberSettledAsk(askId, sessionId, named);
+      this.oweHandBacks(sessionId, questions, result);
       settle(named);
     };
     this.pendingAsks.set(askId, {
@@ -1822,6 +1833,44 @@ export class ReviewSessionStore {
       released = true;
       this.threadClaims.delete(key);
     };
+  }
+
+  /**
+   * Threads whose question has ended while their marker still names the asking
+   * session: the agent hears its answer first, and the write that hands the
+   * thread back comes after (`releaseAskMarkers`). A question asked again in
+   * between has to see the owner the thread is going back to, not the asker.
+   */
+  private owedHandBacks = new Map<string, OwedHandBack>();
+
+  private oweHandBacks(
+    sessionId: string,
+    questions: readonly AskQuestion[],
+    result: AskResult,
+  ): void {
+    questions.forEach((q, i) => {
+      if (q.afterReplyId === undefined) return;
+      const answered =
+        result.status === 'reply' && result.replies.some((r) => r.questionIndex === i);
+      this.owedHandBacks.set(`${q.filePath}\0${q.commentId}`, {
+        sessionId,
+        afterReplyId: q.afterReplyId,
+        prevSessionId: q.prevSessionId,
+        // A thread the reader answered stays open.
+        reopenedFrom: answered ? undefined : q.reopenedFrom,
+      });
+    });
+  }
+
+  /** The hand-back a thread is still waiting for, if any. */
+  owedHandBack(filePath: string, commentId: string): OwedHandBack | undefined {
+    return this.owedHandBacks.get(`${filePath}\0${commentId}`);
+  }
+
+  /** The hand-back of the question with this token was written, or no longer applies. */
+  settleHandBack(filePath: string, commentId: string, afterReplyId: string | undefined): void {
+    const key = `${filePath}\0${commentId}`;
+    if (this.owedHandBacks.get(key)?.afterReplyId === afterReplyId) this.owedHandBacks.delete(key);
   }
 
   /** True while a reservation holds the session's ask slot. */
@@ -2705,6 +2754,7 @@ export class ReviewSessionStore {
       const resolver = (result: AskResult) => {
         const named = this.withEditedFiles(ask.sessionId, result);
         this.rememberSettledAsk(ask.askId, ask.sessionId, named);
+        this.oweHandBacks(ask.sessionId, ask.questions, result);
         settle(named);
       };
       this.pendingAsks.set(ask.askId, {

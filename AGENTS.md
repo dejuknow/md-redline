@@ -996,7 +996,11 @@ thread and its replies and only drops `expectsReply` and puts back the `sessionI
 had before (dropping it when there was none), and only while the marker's `sessionId` and token
 still match the ask. A question that reopened a resolved thread records the old status
 (`reopenedFrom`, persisted with the ask and with a restore's closed questions); ended with no
-reader reply after it, the thread is resolved again. The save that answers such a question
+reader reply after it, the thread is resolved again. The agent hears its answer before that
+write, which can wait behind the ask's other files, so until it lands the store keeps what the
+thread is owed (`owedHandBack`, not saved across a restart), and a question asked on the thread
+in between reads it as already handed back: it records the first owner, and the old status, not
+the asker's (#330). The save that answers such a question
 returns the mtime of the save itself, not of the hand-back write after it, so an editor save
 queued on the old text gets a 409 rather than undoing the hand-back. Every server-side rewrite
 (`transformFile`) also moves the file's mtime past the conflict check's 1 ms same-version window

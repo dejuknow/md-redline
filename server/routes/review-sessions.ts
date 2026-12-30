@@ -4,8 +4,8 @@ import { extname } from 'path';
 import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import type {
   AskQuestion,
+  OwedHandBack,
   PendingAsk,
-  ReopenedFrom,
   ReviewSessionStore,
   SessionOrigin,
 } from '../review-sessions';
@@ -99,6 +99,31 @@ export interface AskMarkerDeps {
 }
 
 /**
+ * The marker of a thread a question was asked on, as it should be once that
+ * question has ended: no pending flag, back with the session that owned it
+ * before, and resolved again if the question reopened it and no reader reply
+ * follows. Null when the marker is no longer that question's (another session
+ * has it, or the question reply is gone).
+ */
+function handedBack(cm: MdComment, owed: OwedHandBack): MdComment | null {
+  if (cm.sessionId !== owed.sessionId) return null;
+  if (!(cm.replies ?? []).some((r) => r.id === owed.afterReplyId)) return null;
+  const cleared = { ...cm };
+  delete cleared.expectsReply;
+  if (owed.prevSessionId !== undefined) cleared.sessionId = owed.prevSessionId;
+  else delete cleared.sessionId;
+  const answered = (answerReplies(cm, owed) ?? []).some((r) => r.text.trim().length > 0);
+  if (owed.reopenedFrom && !answered) {
+    const { status, resolved } = owed.reopenedFrom;
+    if (status !== undefined) cleared.status = status;
+    else delete cleared.status;
+    if (resolved !== undefined) cleared.resolved = resolved;
+    else delete cleared.resolved;
+  }
+  return cleared;
+}
+
+/**
  * Take the pending flags off the markers of asks that ended, keeping every
  * marker and every reply. A question's own marker loses `expectsReply`. A
  * question asked on an existing thread loses `expectsReply` and `sessionId`,
@@ -112,16 +137,10 @@ export async function releaseAskMarkers(
   deps: AskMarkerDeps,
   asks: ReadonlyArray<{ sessionId: string; questions: readonly ReleasableQuestion[] }>,
 ): Promise<void> {
-  type Target = {
-    sessionId: string;
-    afterReplyId?: string;
-    prevSessionId?: string;
-    reopenedFrom?: ReopenedFrom;
-  };
-  const byFile = new Map<string, Map<string, Target>>();
+  const byFile = new Map<string, Map<string, OwedHandBack>>();
   for (const ask of asks) {
     for (const q of ask.questions) {
-      const targets = byFile.get(q.filePath) ?? new Map<string, Target>();
+      const targets = byFile.get(q.filePath) ?? new Map<string, OwedHandBack>();
       targets.set(q.commentId, {
         sessionId: ask.sessionId,
         afterReplyId: q.afterReplyId,
@@ -137,33 +156,23 @@ export async function releaseAskMarkers(
         transformCommentMarkers(current, (cm) => {
           const target = cm?.id ? targets.get(cm.id) : undefined;
           if (!cm || !target) return { type: 'keep' };
-          const cleared = { ...cm };
           // Another live question holds this marker now; its flags are its own.
           if (deps.reviewSessions.isThreadAsked(filePath, cm.id)) return { type: 'keep' };
           if (target.afterReplyId === undefined) {
             if (!cm.expectsReply) return { type: 'keep' };
+            const cleared = { ...cm };
             delete cleared.expectsReply;
             return { type: 'replace', comment: cleared };
           }
-          if (cm.sessionId !== target.sessionId) return { type: 'keep' };
-          if (!(cm.replies ?? []).some((r) => r.id === target.afterReplyId))
-            return { type: 'keep' };
-          delete cleared.expectsReply;
-          // Give the thread back to the session that owned it before the question.
-          if (target.prevSessionId !== undefined) cleared.sessionId = target.prevSessionId;
-          else delete cleared.sessionId;
-          // Unanswered, a thread the question reopened goes back to resolved.
-          const answered = (answerReplies(cm, target) ?? []).some((r) => r.text.trim().length > 0);
-          if (target.reopenedFrom && !answered) {
-            const { status, resolved } = target.reopenedFrom;
-            if (status !== undefined) cleared.status = status;
-            else delete cleared.status;
-            if (resolved !== undefined) cleared.resolved = resolved;
-            else delete cleared.resolved;
-          }
-          return { type: 'replace', comment: cleared };
+          const back = handedBack(cm, target);
+          return back ? { type: 'replace', comment: back } : { type: 'keep' };
         }),
       );
+      // Not on a failed write: a later question on the thread then still finds
+      // out whose it is.
+      for (const [commentId, target] of targets) {
+        deps.reviewSessions.settleHandBack(filePath, commentId, target.afterReplyId);
+      }
       if (updated !== null && updated !== original) deps.notifyFileChanged(filePath);
     } catch (err) {
       console.warn(`[review-session] ask marker cleanup failed for ${filePath}:`, err);
@@ -1357,13 +1366,20 @@ export function registerReviewSessionRoutes(
             }
             threadClaims.push(release);
             runClaims.push(release);
+            // The last question on this thread may have ended without its
+            // hand-back written yet: read the thread as that write leaves it.
+            // The write then finds this question and stays away.
+            const owed = reviewSessions.owedHandBack(filePath, f.commentId);
+            const asLeft = (cm: MdComment) => (owed && handedBack(cm, owed)) ?? cm;
+            const thread = asLeft(target);
             // A thread another open session owns is not this session's to take
-            // over. One whose session has ended, or is unknown, is askable. Checked after the claim so a pending question there still
+            // over. One whose session has ended, or is unknown, is askable.
+            // Checked after the claim so a pending question there still
             // reads as a 409.
             if (
-              target.sessionId !== undefined &&
-              target.sessionId !== id &&
-              reviewSessions.getSession(target.sessionId)?.status === 'open'
+              thread.sessionId !== undefined &&
+              thread.sessionId !== id &&
+              reviewSessions.getSession(thread.sessionId)?.status === 'open'
             ) {
               followUpFailure.current = {
                 status: 400,
@@ -1371,17 +1387,17 @@ export function registerReviewSessionRoutes(
               };
               return null;
             }
-            f.anchor = target.anchor;
+            f.anchor = thread.anchor;
             f.prev = {
-              expectsReply: target.expectsReply,
-              sessionId: target.sessionId,
-              status: target.status,
-              resolved: target.resolved,
+              expectsReply: thread.expectsReply,
+              sessionId: thread.sessionId,
+              status: thread.status,
+              resolved: thread.resolved,
             };
             next = transformCommentMarkers(next, (cm) => {
               if (!cm || cm.id !== f.commentId) return { type: 'keep' };
               const asked: MdComment = {
-                ...cm,
+                ...asLeft(cm),
                 replies: [
                   ...(cm.replies ?? []),
                   {
@@ -1396,7 +1412,7 @@ export function registerReviewSessionRoutes(
                 sessionId: id,
               };
               // A resolved thread has no reply field; reopen it.
-              if (getEffectiveStatus(cm) === 'resolved') {
+              if (getEffectiveStatus(thread) === 'resolved') {
                 asked.status = 'open';
                 delete asked.resolved;
                 f.reopened = true;
