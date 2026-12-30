@@ -4650,6 +4650,8 @@ describe('an anchor that quotes table rows reads as their cells (#536)', () => {
     ['Col | Two |\n| --- | :-: |\n| a1', ['Col', 'Two', 'a1']],
     ['b1 |\n\nAfter **words**', ['b1', 'After', 'words']],
     ['`x \\| y` | z', ['x', '|', 'y', 'z']],
+    ['bold** cell | b1 |\n\nAfter', ['bold', 'cell', 'b1', 'After']],
+    ['Text\n\n| 1. One | # Two |', ['Text', '1.', 'One', '#', 'Two']],
   ])('%j', (anchor, words) => {
     expect(stripAnchorFormatting(anchor).map((t) => t.split(/\s+/).filter(Boolean))).toContainEqual(
       words,

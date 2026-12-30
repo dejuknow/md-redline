@@ -429,48 +429,75 @@ export function markerText(data: Record<string, unknown>): string {
   return `${MARKER_HEAD}${escapeMarkerJson(JSON.stringify(data))}${MARKER_TAIL}`;
 }
 
+/** A comment whose words are being typed over: its marker from before the
+ *  typing, and whether what was typed has all been taken back. */
+interface TypedOver {
+  was: Record<string, unknown>;
+  empty: boolean;
+}
+
 /**
  * The comments whose text, or the last part of it, the reader is typing over,
  * and where that typing stands. The first key replaces it and leaves one letter;
  * the ones that go on from there belong to the comment as well (#542), until
  * the caret goes elsewhere or a new line starts.
  */
-const typedOver = StateField.define<{ ids: ReadonlySet<string>; at: number } | null>({
+const typedOver = StateField.define<{ ids: ReadonlyMap<string, TypedOver>; at: number } | null>({
   create: () => null,
   update(value, tr) {
     const { main, ranges } = tr.newSelection;
     if (!tr.docChanged) return value && main.empty && main.head === value.at ? value : null;
     if (ranges.length > 1 || !main.empty || tr.isUserEvent('undo') || tr.isUserEvent('redo'))
       return null;
-    if (value && continuesTyping(tr)) return { ids: value.ids, at: main.head };
+    const layer = tr.startState.field(layerField, false);
+    if (!layer) return null;
+    const ids = new Map<string, TypedOver>();
+    const changes = editsOutsideMarkers(tr, layer);
+    if (value && continuesTyping(tr)) {
+      for (const [id, { was, empty }] of value.ids) {
+        const span = layer.anchors.get(id);
+        const gone = changes.some((c) => span && c.fromA <= span.from && c.toA >= span.to);
+        ids.set(id, { was, empty: !changes.some((c) => c.toB > c.fromB) && (empty || gone) });
+      }
+      return { ids, at: main.head };
+    }
     if (!tr.isUserEvent('input.type')) return null;
-    const ids = new Set<string>();
-    for (const [id, span] of tr.startState.field(layerField, false)?.anchors ?? []) {
-      tr.changes.iterChanges((fromA, toA, fromB, toB) => {
+    for (const [id, span] of layer.anchors) {
+      if (layer.frozen.has(id)) continue;
+      const over = changes.some(({ fromA, toA, fromB, toB }) => {
         const all = fromA <= span.from && toA >= span.to;
         const last = fromA < span.to && toA === span.to;
-        if ((all || last) && toB > fromB) ids.add(id);
+        return (all || last) && toB > fromB;
       });
+      if (!over) continue;
+      const text = tr.startState.doc.toString();
+      const was = layer.markers.map((m) => markerData(text, m)).find((data) => data?.id === id);
+      if (was) ids.set(id, { was, empty: false });
     }
     return ids.size > 0 ? { ids, at: main.head } : null;
   },
 });
+
+/** A transaction's changes, without what anchorSync writes into a comment's
+ *  marker along with them. */
+function editsOutsideMarkers(tr: Transaction, layer: Layer) {
+  const out: Array<{ fromA: number; toA: number; fromB: number; toB: number; lines: number }> = [];
+  tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    const inMarker = layer.markers.some((m) => m.from <= fromA && toA <= m.to);
+    if (!inMarker || fromA === toA) out.push({ fromA, toA, fromB, toB, lines: inserted.lines });
+  }, true);
+  return out;
+}
 
 /** Whether a change goes on with that typing: more letters where it stands, or
  *  the last ones taken back. */
 function continuesTyping(tr: Transaction): boolean {
   const at = tr.startState.field(typedOver, false)?.at;
   if (at === undefined) return false;
-  const typing = tr.isUserEvent('input.type');
-  if (!typing && !tr.isUserEvent('delete.backward')) return false;
-  const markers = tr.startState.field(layerField).markers;
-  let ok = true;
-  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-    // What anchorSync writes into the comment's marker along with a key.
-    if (markers.some((m) => m.from <= fromA && toA <= m.to)) return;
-    if (toA !== at || inserted.lines > 1) ok = false;
-  });
-  return ok;
+  if (!tr.isUserEvent('input.type') && !tr.isUserEvent('delete.backward')) return false;
+  return editsOutsideMarkers(tr, tr.startState.field(layerField)).every(
+    (c) => c.toA === at && c.lines === 1,
+  );
 }
 
 /**
@@ -482,19 +509,23 @@ function continuesTyping(tr: Transaction): boolean {
  * Insertions exactly at either edge stay outside the anchor: continuing a
  * sentence after a commented phrase does not grow the comment. Typing over
  * the end of the phrase is the exception (`typedOver`). An anchor deleted entirely
- * is left alone for the parser's recovery to handle.
+ * is left alone for the parser's recovery to handle; one typed over and then
+ * taken back has the words from before the typing again, which it had lost.
  */
 const anchorSync = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || tr.annotation(externalSync) || tr.annotation(anchorRewrite)) return tr;
   const layer = tr.startState.field(layerField, false);
-  if (!layer || layer.anchors.size === 0) return tr;
-  const goesOn = continuesTyping(tr) ? tr.startState.field(typedOver, false)?.ids : undefined;
+  const over = continuesTyping(tr) ? tr.startState.field(typedOver, false) : null;
+  if (!layer || (layer.anchors.size === 0 && !over)) return tr;
   const touched: Array<[string, Span]> = [];
+  for (const [id, { empty }] of over?.ids ?? []) {
+    if (empty) touched.push([id, { from: over!.at, to: over!.at }]);
+  }
   for (const [id, span] of layer.anchors) {
     // An edit to recovered text leaves the stored anchor alone, so the card
     // still says what the comment was on and still offers to keep the new
     // text; one across list items keeps the text the reader selected.
-    if (layer.frozen.has(id)) continue;
+    if (layer.frozen.has(id) || over?.ids.get(id)?.empty) continue;
     let hit = false;
     tr.changes.iterChangedRanges((fromA, toA) => {
       if (fromA <= span.to && toA >= span.from) hit = true;
@@ -515,14 +546,21 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
   cleanDoc += newText.slice(last);
   const changes: { from: number; to: number; insert: string }[] = [];
   for (const [id, span] of touched) {
-    const from = tr.changes.mapPos(span.from, 1);
-    const to = tr.changes.mapPos(span.to, goesOn?.has(id) ? 1 : -1);
-    if (to <= from) continue;
+    const typing = over?.ids.get(id);
+    const from = tr.changes.mapPos(span.from, typing?.empty ? -1 : 1);
+    const to = tr.changes.mapPos(span.to, typing ? 1 : -1);
+    if (to <= from && (!typing || typing.empty)) continue;
     // The live marker, never a copy of it in a code block's example.
     const marker = markers.find((m) => markerData(newText, m)?.id === id);
     if (!marker) continue;
     const data = markerData(newText, marker);
     if (!data) continue;
+    if (to <= from) {
+      const { anchor, contextBefore, contextAfter } = typing!.was;
+      const was = { ...data, anchor, contextBefore, contextAfter };
+      changes.push({ from: marker.from, to: marker.to, insert: markerText(was) });
+      continue;
+    }
     const cleanFrom = rawToCleanOffset(from, markers);
     const cleanTo = rawToCleanOffset(to, markers);
     const anchor = layer.rendered.has(id)

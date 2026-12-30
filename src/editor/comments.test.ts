@@ -305,6 +305,27 @@ describe('a comment on text the source writes another way', () => {
       expect(parseComments(s.doc.toString()).cleanMarkdown).toBe('Sessions last an hour.');
       expect(on(over(doc, '15 minutes', 'ax<n hour'))).toEqual(['an hour', 'an hour']);
     });
+    it('goes on when the first letters are taken back', () => {
+      expect(on(over(doc, '15 minutes', 's<an hour'))).toEqual(['an hour', 'an hour']);
+      expect(on(over(doc, '15 minutes', 'st<<an hour'))).toEqual(['an hour', 'an hour']);
+      expect(on(over(doc, 'minutes', 'd<hours'))).toEqual(['15 hours', '15 hours']);
+      const other = mark('15 minutes').replace('"c1"', '"c2"');
+      const both = over(
+        doc.replace('15 minutes.', `${other}15 minutes.`),
+        '15 minutes',
+        's<an hour',
+      );
+      const { comments, cleanMarkdown } = parseComments(both.doc.toString());
+      expect(comments.map((c) => c.anchor)).toEqual(['an hour', 'an hour']);
+      expect(cleanMarkdown).toBe('Sessions last an hour.');
+    });
+    it('has the old words again when all that was typed is taken back', () => {
+      const s = over(doc, '15 minutes', 's<');
+      expect(on(s)[0]).toBe('15 minutes');
+      expect(s.doc.toString()).toBe(`${doc.slice(0, doc.lastIndexOf('15 minutes'))}.`);
+      const moved = press(s.update({ selection: { anchor: 0 } }).state, 'x');
+      expect(on(moved)[0]).toBe('15 minutes');
+    });
     it('stops where the caret goes elsewhere or a new line starts', () => {
       let s = over(doc, '15 minutes', 'an hour');
       const at = s.selection.main.head;
