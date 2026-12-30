@@ -837,7 +837,11 @@ opens or stops a client whose header matches the server it chose
 (`findClientPort(apiPort)`), and never looks for one in production, where the
 server serves its own page (#58). Before that, `mdr file.md` opened whichever
 dev client answered first, which could show another instance's files, and
-`--stop` swept another instance's dev server. The CLI (`bin/cli.js`)
+`--stop` swept another instance's dev server. In a checkout with no `dist/`,
+`mdr` starts `npm run dev`, whose server and client each work out the API port;
+when the default is taken the CLI names the next free one for both
+(`devPortEnv`, #219), since the client would otherwise go on proxying to
+whatever holds the default. The CLI (`bin/cli.js`)
 probes, kills, and opens browser URLs with `127.0.0.1`, never `localhost`:
 `localhost` resolves to `::1` first, so when another app holds the same port
 number on IPv6 (Next.js/Nest commonly squat 3000-3010), a localhost probe
