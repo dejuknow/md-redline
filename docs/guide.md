@@ -240,9 +240,11 @@ Critique (beta) cards are the same markers with a `decision` object added: why t
 
 By default, md-redline can read any markdown file in your home directory. The first time you run `mdr` (or the first time after upgrading from a version without the trusted-roots feature), your home folder is added to a trusted-roots list at `~/.md-redline.json`. Files outside your home directory (`/tmp`, mounted volumes, system paths) require an explicit permission grant via the OS folder picker the first time you open them. Granted folders are remembered across restarts.
 
+**Settings > General > Trusted folders** lists them. Remove one with its × and md-redline asks again before it opens anything there, right away and without a restart. Other folders in the list are not affected, even one inside the folder you remove or one that contains it. Your home folder is in the list too: remove it to go folder by folder from then on. md-redline always trusts the folder you started it from, and the folder of any file or directory you named on the command line, until it stops; those are not in the list. If you run several md-redline servers on different ports, the others follow a change within a few seconds.
+
 To use the strict per-folder model instead, run `mdr --restrict` before your first `mdr`. This creates a `~/.md-redline.json` with no default trust, and you'll grant each folder explicitly the first time you open a file in it.
 
-If you have already run `mdr`, the file exists and `mdr --restrict` refuses to overwrite it, since it holds your trust settings. Switch by hand instead: run `mdr --stop`, set `"trustedRoots": []` in `~/.md-redline.json` (or in `$MD_REDLINE_HOME/.md-redline.json` if you set that variable), then open a file again. md-redline still trusts the folder you start it from and the folder of whatever file or directory you open from the command line.
+If you have already run `mdr`, the file exists and `mdr --restrict` refuses to overwrite it, since it holds your trust settings. Remove the folders in Settings instead.
 
 File saves use atomic write-then-rename and mtime-based conflict detection to prevent data loss from concurrent edits. Mermaid SVG output is sanitized via DOMPurify before rendering. Only run md-redline in environments you trust.
 
@@ -292,9 +294,10 @@ So if you set it:
   only works in a secure context, so over plain HTTP that button fails on the very
   tablet you set this up for.
 
-A reachable client **cannot** widen its own filesystem access: trusted roots grow
-only when you pick a file or folder in the native dialog, so the readable set
-stays whatever you approved locally.
+A reachable client **cannot** widen its own filesystem access: trusted folders are
+added only when you pick a file or folder in the native dialog, so the readable set
+never grows past what you approved locally. It can see the list and remove folders
+from it.
 
 <details>
 <summary>Proxy configuration details and how the request checks work</summary>

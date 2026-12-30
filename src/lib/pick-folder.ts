@@ -1,9 +1,14 @@
 import { isMarkdownHostPath } from './markdown-path';
 
 export type FolderPickResult =
-  | { kind: 'picked'; path: string }
+  /** `saved: false`: trusted, but only until md-redline stops (#420). */
+  | { kind: 'picked'; path: string; saved: boolean }
   | { kind: 'cancelled' }
   | { kind: 'failed'; message?: string };
+
+/** Said when a folder could be opened but not kept in the trusted folders (#420). */
+export const FOLDER_NOT_SAVED =
+  'md-redline can open this folder for now, but could not save that. It will ask again after a restart.';
 
 /**
  * Opens the native folder picker. `open` titles the dialog for showing a
@@ -25,7 +30,10 @@ export async function requestFolderPick(
     });
     const data = await res
       .json()
-      .then((body) => body as { path?: unknown; cancelled?: unknown; error?: unknown } | null)
+      .then(
+        (body) =>
+          body as { path?: unknown; saved?: unknown; cancelled?: unknown; error?: unknown } | null,
+      )
       .catch(() => null);
     if (!res.ok) {
       // Only the server's full-list refusal carries copy worth showing; every
@@ -36,7 +44,9 @@ export async function requestFolderPick(
       };
     }
     if (data?.cancelled === true) return { kind: 'cancelled' };
-    if (typeof data?.path === 'string' && data.path) return { kind: 'picked', path: data.path };
+    if (typeof data?.path === 'string' && data.path) {
+      return { kind: 'picked', path: data.path, saved: data.saved !== false };
+    }
     return { kind: 'failed' };
   } catch {
     return { kind: 'failed' };

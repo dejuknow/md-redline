@@ -8,6 +8,7 @@ import {
   upsertDraft,
 } from '../comment-drafts';
 import type { StoredDraft } from '../draft-texts';
+import { isFullPath } from '../trusted-folders';
 
 const DRAFT_ID_PREFIX = 'draft:';
 
@@ -31,6 +32,7 @@ function forPage(d: StoredDraft): StoredDraft {
 }
 
 type Resolved = { ok: true; path: string } | { ok: false; status: 400 | 403; error: string };
+type Writable = { ok: true; path: string; refused?: true } | Extract<Resolved, { ok: false }>;
 
 /**
  * `/api/comment-drafts`: unposted comment drafts, kept in `~/.md-redline/drafts.json`
@@ -50,6 +52,18 @@ export function registerCommentDraftRoutes(app: Hono, deps: CommentDraftRoutesDe
   }
 
   const mayOpen = async (file: string) => (await resolvePath(file)).ok;
+
+  /**
+   * The file a draft is written or deleted for. One whose folder is not trusted
+   * goes by the name the page has: its folder was removed while the file was open
+   * (#412), and the words typed since are the reader's own. They go in md-redline's
+   * folder, not the file's, and are not read back until that one is trusted again.
+   */
+  async function writablePath(input: string): Promise<Writable> {
+    const r = await resolvePath(input);
+    if (r.ok || r.status !== 403) return r;
+    return isFullPath(input) ? { ok: true, path: input, refused: true } : r;
+  }
 
   app.get('/api/comment-drafts', async (c) => {
     const paths = c.req.queries('path') ?? [];
@@ -82,7 +96,7 @@ export function registerCommentDraftRoutes(app: Hono, deps: CommentDraftRoutesDe
     }
     const basedOn = readBasedOn(body);
     if (basedOn === null) return c.json({ error: 'basedOn must be a list of comment ids' }, 400);
-    const r = await resolvePath(draft.file);
+    const r = await writablePath(draft.file);
     if (!r.ok) return c.json({ error: r.error }, r.status);
     try {
       const { applied, current, other } = await upsertDraft(
@@ -90,9 +104,11 @@ export function registerCommentDraftRoutes(app: Hono, deps: CommentDraftRoutesDe
         { ...draft, file: r.path },
         { basedOn, mayOpen },
       );
+      // Another text of a refused file is not this page's to read.
+      const shown = r.refused && current?.commentId !== draft.commentId ? null : current;
       return c.json({
         applied,
-        draft: current && forPage(current),
+        draft: shown && forPage(shown),
         other: other !== undefined,
       });
     } catch (err) {
@@ -117,7 +133,7 @@ export function registerCommentDraftRoutes(app: Hono, deps: CommentDraftRoutesDe
     }
     const basedOn = readBasedOn(body);
     if (basedOn === null) return c.json({ error: 'basedOn must be a list of comment ids' }, 400);
-    const r = await resolvePath(b.file);
+    const r = await writablePath(b.file);
     if (!r.ok) return c.json({ error: r.error }, r.status);
     try {
       const { rev, other } = await deleteDraft(homeDir, c.req.param('id'), r.path, b.rev, {

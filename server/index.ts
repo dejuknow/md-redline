@@ -11,12 +11,8 @@ import { platform, tmpdir } from 'os';
 import { execFile } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { createRequire } from 'module';
-import {
-  addTrustedRoot,
-  readPreferences,
-  readPreferencesSyncResult,
-  writePreferences,
-} from './preferences';
+import { readPreferences, writePreferences } from './preferences';
+import { createTrustedFolders, MAX_TRUSTED_FOLDERS } from './trusted-folders';
 import { atomicWriteFile } from './fs-retry';
 import { createVersionClock, revOf, VersionConflict } from './file-version';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
@@ -105,6 +101,8 @@ export interface CreateAppOptions {
   platformName?: NodeJS.Platform;
   staticDir?: string;
   defaultTrustHome?: boolean;
+  /** Take in what another server of this user does to the trusted folders. */
+  followTrustedFolders?: boolean;
   /** Whether the folder the server starts in is trusted. Default true: `mdr`
    * run from a project folder trusts that folder. The desktop app turns it
    * off (MD_REDLINE_INTERNAL_NO_CWD_TRUST=1), because it starts the server
@@ -147,35 +145,11 @@ export interface CreateAppOptions {
 
 function canonicalize(p: string): string {
   try {
-    return realpathSync(p);
+    // As every request is resolved: the JS one keeps a Windows short name.
+    return realpathSync.native(p);
   } catch {
     return resolve(p);
   }
-}
-
-// A backslash separates folders only on Windows. On macOS and Linux it is an
-// ordinary character in a name, so `/work/docs\archive` is a sibling of
-// `/work/docs`, not inside it.
-function normalizePathForComparison(
-  path: string,
-  caseInsensitive: boolean,
-  windowsSeparators: boolean,
-): string {
-  const normalized = path.replace(windowsSeparators ? /[\\/]+/g : /\/+/g, '/').replace(/\/+$/, '');
-  const comparable = normalized || '/';
-  return caseInsensitive ? comparable.toLowerCase() : comparable;
-}
-
-export function isPathInsideRoot(
-  path: string,
-  root: string,
-  caseInsensitive = false,
-  windowsSeparators = process.platform === 'win32',
-): boolean {
-  const normalizedPath = normalizePathForComparison(path, caseInsensitive, windowsSeparators);
-  const normalizedRoot = normalizePathForComparison(root, caseInsensitive, windowsSeparators);
-  if (normalizedRoot === '/') return true;
-  return normalizedPath === normalizedRoot || normalizedPath.startsWith(`${normalizedRoot}/`);
 }
 
 // OS housekeeping files that are never worth listing in the explorer.
@@ -248,11 +222,15 @@ function sseFrame(event: string, data: string): Uint8Array {
 
 const sseEncoder = new TextEncoder();
 
-// The most folders a picker may save to trustedRoots. It bounds the SAVED list,
-// not the in-memory one: startup restores every saved folder, so a grant that
-// fits here is never dropped at a restart. The start folder and a CLI target
-// are trusted for the session only and take no slot.
-const MAX_TRUSTED_ROOTS = 50;
+// The client tells a refused folder by the words before the colon.
+const OUTSIDE_TRUSTED = 'Access denied: path outside allowed directories';
+
+/** Tells a watch stream that a file of it is in no trusted folder. */
+const refusedFrame = (path: string) =>
+  sseFrame('error', JSON.stringify({ path, reason: 'access_denied' }));
+const TRUSTED_FULL =
+  `md-redline already trusts ${MAX_TRUSTED_FOLDERS} folders. ` +
+  'Remove one in Settings to add another.';
 const ALLOW_FOLDER_TITLE = 'Allow md-redline to access this folder';
 const OPEN_FOLDER_TITLE = 'Choose a folder to show in md-redline';
 
@@ -470,146 +448,39 @@ export function createAppFull(options: CreateAppOptions = {}) {
     if (initialArg) initialFile = initialArg;
   }
 
-  const allowedRoots = options.trustCwd === false ? [] : [canonicalize(cwd)];
+  const startFolders = options.trustCwd === false ? [] : [canonicalize(cwd)];
   // When opening a single file, grant access to its parent directory so
   // the user can navigate to sibling files via the explorer.
-  if (initialFile) {
-    const fileDir = canonicalize(dirname(initialFile));
-    if (!allowedRoots.some((root) => isPathInsideRoot(fileDir, root, caseInsensitivePaths))) {
-      allowedRoots.push(fileDir);
-    }
-  }
-  if (initialDir) {
-    const dir = canonicalize(initialDir);
-    if (!allowedRoots.some((root) => isPathInsideRoot(dir, root, caseInsensitivePaths))) {
-      allowedRoots.push(dir);
-    }
-  }
+  if (initialFile) startFolders.push(canonicalize(dirname(initialFile)));
+  if (initialDir) startFolders.push(canonicalize(initialDir));
 
-  // Hydrate allowedRoots from persisted trustedRoots in preferences. This
-  // restores folders the user previously consented to via /api/pick-file
-  // across server restarts. Stale entries are pruned from disk.
-  const { prefs: persistedPrefs, unreadable: prefsUnreadable } = readPreferencesSyncResult(homeDir);
-  let persistedRoots = persistedPrefs.trustedRoots;
-  let migratedFromRecent = false;
-
-  // First-launch seed: when trustedRoots has never been written, the
-  // production server seeds the user's home directory by default so the
-  // tool works like a normal editor for the typical single-user case. The
-  // recentFiles migration ALSO runs in this branch so existing users
-  // upgrading from a version without trustedRoots get their previously-
-  // opened files trusted automatically. Triggered by `trustedRoots ===
-  // undefined`; once we write the field (even as []), this never re-runs.
-  if (persistedRoots === undefined) {
-    const seen = new Set<string>();
-    const derived: string[] = [];
-
-    if (options.defaultTrustHome) {
-      let canonHome: string;
-      try {
-        canonHome = realpathSync(homeDir);
-      } catch {
-        canonHome = homeDir;
+  const trustedFolders = createTrustedFolders({
+    homeDir,
+    startFolders,
+    trustHome: options.defaultTrustHome === true,
+    caseInsensitive: caseInsensitivePaths,
+    // A file in a folder no longer allowed is not followed any further, and the
+    // pages that have it open are told so: the folder may have been removed in
+    // another window. Their streams stay open, and follow the file again once it
+    // is allowed (see rewatchers).
+    onChange: () => {
+      for (const [path, entry] of [...fileWatchers]) {
+        if (trustedFolders.isAllowed(path)) continue;
+        for (const client of entry.clients) client.write(refusedFrame(path)).catch(() => {});
+        entry.cleanup();
       }
-      if (!seen.has(canonHome)) {
-        seen.add(canonHome);
-        derived.push(canonHome);
-      }
-    }
-
-    if (persistedPrefs.recentFiles?.length) {
-      for (const recent of persistedPrefs.recentFiles) {
-        let canon: string;
-        try {
-          canon = realpathSync(dirname(recent.path));
-        } catch {
-          continue;
-        }
-        if (seen.has(canon)) continue;
-        seen.add(canon);
-        derived.push(canon);
-      }
-    }
-
-    if (derived.length > 0) {
-      persistedRoots = derived;
-      migratedFromRecent = true;
-    }
-  }
-  persistedRoots = persistedRoots ?? [];
-
-  // Where each saved root resolved to, or null for one that did not resolve.
-  const resolvedRoots = new Map<string, string | null>();
-  for (const persisted of persistedRoots) {
-    let canon: string;
-    try {
-      canon = realpathSync(persisted);
-    } catch {
-      resolvedRoots.set(persisted, null);
-      continue;
-    }
-    resolvedRoots.set(persisted, canon);
-    if (allowedRoots.some((root) => isPathInsideRoot(canon, root, caseInsensitivePaths))) {
-      continue;
-    }
-    allowedRoots.push(canon);
-  }
-
-  const prunedSomething = [...resolvedRoots].some(([saved, canon]) => canon !== saved);
-  // Never persist roots derived from a prefs file we could not read. An
-  // unreadable file looks exactly like "trustedRoots was never written", which
-  // sends us down the first-launch seed above; writing that back replaces
-  // every folder the user had granted with just the home directory. The seed
-  // still applies in memory so the app stays usable for this session, it just
-  // does not become the new truth on disk.
-  if (prefsUnreadable) {
-    console.error('Not persisting derived trustedRoots: preferences were unreadable at startup.');
-  } else if (migratedFromRecent || prunedSomething) {
-    // Applied to the list as it stands under the write lock, not to the copy
-    // read above: another server sharing this file may have saved a folder
-    // since, or written the first list (an empty one from `mdr --restrict`).
-    const tidy = (list: string[]) => [
-      ...new Set(
-        list.flatMap((saved) => {
-          const canon = resolvedRoots.get(saved);
-          return canon === undefined ? [saved] : canon === null ? [] : [canon];
-        }),
-      ),
-    ];
-    void writePreferences(homeDir, ({ trustedRoots: now }) => {
-      if (now === undefined)
-        return migratedFromRecent ? { trustedRoots: tidy(persistedRoots) } : {};
-      return migratedFromRecent ? {} : { trustedRoots: tidy(now) };
-    }).catch((err) => {
-      console.error('Failed to persist trustedRoots:', err);
-    });
-  }
+    },
+  });
+  const { isAllowed } = trustedFolders;
+  if (options.followTrustedFolders) trustedFolders.follow();
 
   /**
-   * Saves `dir` as a trusted root, unless a saved root already covers it, and
-   * trusts it for this session. False when the saved list is full and `dir`
-   * would be new access: nothing is trusted, so the caller refuses the pick
-   * rather than grant access that a restart would take away. A folder this
-   * session can already read (inside the start folder or a CLI target) still
-   * goes through when the list is full, unsaved, since refusing it would take
-   * nothing away. If the save itself fails the folder is trusted for this
-   * session anyway, as before.
+   * For work already past its own check: a folder can be removed while it waits
+   * for its turn or for the disk. Right before the file is replaced, and before
+   * its text is given out.
    */
-  async function grantTrustedRoot(dir: string): Promise<boolean> {
-    const readable = allowedRoots.some((root) => isPathInsideRoot(dir, root, caseInsensitivePaths));
-    try {
-      const outcome = await addTrustedRoot(
-        homeDir,
-        dir,
-        (root) => isPathInsideRoot(dir, root, caseInsensitivePaths),
-        MAX_TRUSTED_ROOTS,
-      );
-      if (outcome === 'full') return readable;
-    } catch (err) {
-      console.error('Failed to persist new trustedRoot:', err);
-    }
-    if (!readable) allowedRoots.push(dir);
-    return true;
+  function assertAllowed(realPath: string): void {
+    if (!isAllowed(realPath)) throw new Error(OUTSIDE_TRUSTED);
   }
 
   /**
@@ -663,22 +534,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // that resolves outside the roots, a permission error, a dangling
         // symlink) stays refused as before.
         const missingAt = await canonicalMissingPath(resolved);
-        if (
-          missingAt !== null &&
-          allowedRoots.some((root) => isPathInsideRoot(missingAt, root, caseInsensitivePaths))
-        ) {
+        if (missingAt !== null && isAllowed(missingAt)) {
           throw new PathMissingError(resolved, missingAt);
         }
         throw new Error('Access denied: cannot resolve path');
       }
     }
-    const allowed = allowedRoots.some((root) => isPathInsideRoot(real, root, caseInsensitivePaths));
-    if (!allowed) {
+    if (!isAllowed(real)) {
       // The 'Access denied' prefix is part of the client contract: the
       // frontend's isAccessDeniedError helper (src/hooks/useTabs.ts) keys
       // off it to render the trust button. Don't change without updating
       // both call sites.
-      throw new Error('Access denied: path outside allowed directories');
+      throw new Error(OUTSIDE_TRUSTED);
     }
     return real;
   }
@@ -830,6 +697,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
                   if (revOf(await fsPromises.readFile(real)) !== readRev) {
                     throw new VersionConflict(null);
                   }
+                  assertAllowed(real);
                 },
               });
               return { original, updated };
@@ -901,9 +769,17 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return result;
   }
 
-  /** withFileLock for whatever changes the file: other mdr servers wait for it too. */
+  /**
+   * withFileLock for whatever changes the file: other mdr servers wait for it too.
+   * Its folder may have been removed from the trusted ones during the wait.
+   */
   function withWriteLock<T>(resolved: string, fn: () => Promise<T>): Promise<T> {
-    return withFileLock(resolved, () => documentLock(lockKey(resolved), fn));
+    return withFileLock(resolved, () =>
+      documentLock(lockKey(resolved), async () => {
+        assertAllowed(resolved);
+        return fn();
+      }),
+    );
   }
 
   /**
@@ -1024,6 +900,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           beforeRename: async () => {
             const now = await fsPromises.readFile(resolved);
             if (revOf(now) !== current.rev) throw new VersionConflict(null);
+            assertAllowed(resolved);
           },
         });
       } catch (err) {
@@ -1080,6 +957,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
               if (revOf(await readFile(real)) !== readRev) {
                 throw new VersionConflict(null);
               }
+              assertAllowed(real);
             },
           });
         } catch (err) {
@@ -1124,8 +1002,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   registerBaselineRoutes(app, baselines, {
     resolveAndValidate,
-    isTrustedPath: (path) =>
-      allowedRoots.some((root) => isPathInsideRoot(path, root, caseInsensitivePaths)),
+    isTrustedPath: isAllowed,
   });
   registerCommentDraftRoutes(app, { homeDir, resolveAndValidate });
   registerFavoriteFileRoutes(app, { homeDir, resolveAndValidate });
@@ -1218,10 +1095,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     // Only allow granting access to paths within existing allowed roots.
     // This prevents a cross-origin attacker from escalating to arbitrary
     // filesystem paths via a rogue localhost process.
-    const withinExisting = allowedRoots.some((root) =>
-      isPathInsideRoot(canon, root, caseInsensitivePaths),
-    );
-    if (!withinExisting) {
+    if (!isAllowed(canon)) {
       return c.json({ error: 'Cannot grant access outside allowed directories' }, 403);
     }
     return c.json({ granted: canon });
@@ -1244,9 +1118,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
     // updateCheck is the server-owned registry cache; clients cannot write it.
     delete body.updateCheck;
     // trustedRoots is the filesystem access boundary and is only ever widened
-    // through an explicit local consent flow (/api/pick-file, /api/pick-folder,
-    // /api/grant-access). A bulk preferences write must never touch it: the
-    // persisted value hydrates straight into allowedRoots on the next launch,
+    // through an explicit local consent flow (/api/pick-file, /api/pick-folder),
+    // and narrowed by /api/trusted-folders/remove. A bulk preferences write must
+    // never touch it: the next launch trusts what it finds there,
     // so accepting it here would let any client that can reach this endpoint
     // grant itself arbitrary roots and read them back after a restart. Whether
     // anything other than this machine can reach the endpoint is a property of
@@ -1259,6 +1133,23 @@ export function createAppFull(options: CreateAppOptions = {}) {
       console.error('PUT /api/preferences failed:', err);
       return c.json({ error: 'Failed to save preferences' }, 500);
     }
+  });
+
+  /** The folders the reader allowed, for Settings (#412). */
+  app.get('/api/trusted-folders', async (c) => {
+    return c.json({ folders: await trustedFolders.list() });
+  });
+
+  app.post('/api/trusted-folders/remove', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { path?: unknown } | null;
+    if (typeof body?.path !== 'string') return c.json({ error: 'Missing path' }, 400);
+    try {
+      await trustedFolders.remove(body.path);
+    } catch (err) {
+      console.error('POST /api/trusted-folders/remove failed:', err);
+      return c.json({ error: 'Could not remove the folder' }, 500);
+    }
+    return c.json({ folders: await trustedFolders.list() });
   });
 
   app.get('/api/file', async (c) => {
@@ -1292,6 +1183,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         }
       };
       const read = await withFileLock(resolved, async () => {
+        assertAllowed(resolved);
         const version = await readThroughDescriptor();
         // An open descriptor goes on reading a file that was deleted
         // meanwhile, and that text would be stamped newer than the watcher's
@@ -1324,6 +1216,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const swept = await sweepStrandedAskMarkers(resolved, content);
       // The tab now holds text the watcher may not have sent; see noteServed.
       fileWatchers.get(resolved)?.noteServed(swept ? swept.content : content);
+      assertAllowed(resolved);
       if (swept) return c.json({ ...swept, path: resolved, boot });
       return c.json({ content, path: resolved, mtime, rev, seq, boot });
     } catch (err) {
@@ -1412,44 +1305,46 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // file: it must still be missing, not created by someone else.
         const expectedRev = typeof body.expectedRev === 'string' ? body.expectedRev : null;
         const expectAbsent = expectedRev == null && body.expectedAbsent === true;
-        const beforeRename =
-          expectedRev == null && !expectAbsent
-            ? undefined
-            : async () => {
-                let bytes: Buffer;
-                let mtime: number;
-                try {
-                  const fd = await open(resolved, 'r');
-                  try {
-                    mtime = (await fd.stat()).mtimeMs;
-                    bytes = await fd.readFile();
-                  } finally {
-                    await fd.close();
-                  }
-                } catch (err) {
-                  if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-                    if (expectAbsent) {
-                      replaced = null;
-                      return;
-                    }
-                    throw new VersionConflict(null);
-                  }
-                  throw err;
-                }
-                const rev = revOf(bytes);
-                // Already this text, so this save changes nothing. On a retry
-                // someone else wrote it while the rename bounced (one that
-                // landed never gets back here), so it is no edit of the reader's.
-                if (rev === writtenRev) {
-                  replaced = undefined;
-                  return;
-                }
-                if (!expectAbsent && rev === expectedRev) {
-                  replaced = bytes.toString('utf-8');
-                  return;
-                }
-                throw new VersionConflict({ content: bytes.toString('utf-8'), rev, mtime });
-              };
+        const beforeRename = async () => {
+          await checkVersion();
+          assertAllowed(resolved);
+        };
+        const checkVersion = async () => {
+          if (expectedRev == null && !expectAbsent) return;
+          let bytes: Buffer;
+          let mtime: number;
+          try {
+            const fd = await open(resolved, 'r');
+            try {
+              mtime = (await fd.stat()).mtimeMs;
+              bytes = await fd.readFile();
+            } finally {
+              await fd.close();
+            }
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+              if (expectAbsent) {
+                replaced = null;
+                return;
+              }
+              throw new VersionConflict(null);
+            }
+            throw err;
+          }
+          const rev = revOf(bytes);
+          // Already this text, so this save changes nothing. On a retry
+          // someone else wrote it while the rename bounced (one that
+          // landed never gets back here), so it is no edit of the reader's.
+          if (rev === writtenRev) {
+            replaced = undefined;
+            return;
+          }
+          if (!expectAbsent && rev === expectedRev) {
+            replaced = bytes.toString('utf-8');
+            return;
+          }
+          throw new VersionConflict({ content: bytes.toString('utf-8'), rev, mtime });
+        };
         try {
           await atomicWriteFile(resolved, body.content, { beforeRename });
         } catch (err) {
@@ -1495,7 +1390,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
           `[SAVE OK] ${resolved} — ${commentCount} comment(s), ${body.content.length} bytes`,
         );
       });
-      if (conflictResponse) return conflictResponse;
+      if (conflictResponse) {
+        assertAllowed(resolved);
+        return conflictResponse;
+      }
       // If this save answered every question of a pending agent ask (the
       // user replied via the sidebar, which stores replies inside the
       // markers), resolve the ask now so the agent unblocks immediately
@@ -1633,7 +1531,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (!stats.isDirectory()) {
         return c.json({ error: 'Not a directory' }, 400);
       }
-      const stamp = listingStamp(stats, allowedRoots.length);
+      const stamp = listingStamp(stats, trustedFolders.accessKey());
 
       const entries = await readdir(resolved, { withFileTypes: true });
 
@@ -1716,7 +1614,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
   const readStamps = createStampReader(async (dir) => {
     if ((await resolveAndValidate(dir)) !== dir) return null;
     const stats = await stat(dir, { bigint: true });
-    return stats.isDirectory() ? folderStamp(stats, allowedRoots.length) : null;
+    return stats.isDirectory() ? folderStamp(stats, trustedFolders.accessKey()) : null;
   }, STAMP_WAIT_MS);
   app.post('/api/browse/stamps', async (c) => {
     const body = (await c.req.json().catch(() => null)) as { dirs?: unknown } | null;
@@ -1795,10 +1693,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // Can't canonicalize: grant the raw resolved dir.
         grantDir = pickedDir;
       }
-      if (!(await grantTrustedRoot(grantDir))) {
-        return c.json({ error: 'Too many trusted folders' }, 409);
-      }
-      return c.json({ path });
+      const granted = await trustedFolders.grant(grantDir);
+      if (granted === 'full') return c.json({ error: TRUSTED_FULL }, 409);
+      return c.json({ path, ...(granted === 'unsaved' ? { saved: false } : {}) });
     } catch (err) {
       // A picker that never started (missing zenity or PowerShell, no
       // permission, unsupported platform) is a failure the user must see, and
@@ -1881,12 +1778,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: 'Picked path does not exist' }, 400);
       }
 
-      // Grant and save it, unless a saved root covers it. A folder that needs
-      // a new saved slot when the list is full is refused.
-      if (!(await grantTrustedRoot(realDir))) {
-        return c.json({ error: 'Too many trusted folders' }, 409);
-      }
-      return c.json({ path: realDir });
+      const granted = await trustedFolders.grant(realDir);
+      if (granted === 'full') return c.json({ error: TRUSTED_FULL }, 409);
+      return c.json({ path: realDir, ...(granted === 'unsaved' ? { saved: false } : {}) });
     } catch (err) {
       const e = err as { code?: unknown } | null;
       if (platformName === 'darwin') {
@@ -1961,10 +1855,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (disposed) return;
       try {
         // Under the file's lock, stamped there: see createVersionClock.
-        const { content, mtime, rev, settled, seq } = await withFileLock(resolved, async () => ({
-          ...(await readWatchedVersion()),
-          seq: versionClock.next(),
-        }));
+        const { content, mtime, rev, settled, seq } = await withFileLock(resolved, async () => {
+          // The path may lead out of the trusted folders by now, through a
+          // folder put back as a link.
+          if (!isAllowed(await realpath(resolved))) throw new Error(OUTSIDE_TRUSTED);
+          return { ...(await readWatchedVersion()), seq: versionClock.next() };
+        });
         if (disposed) return;
         if (content === null) {
           // Don't load gigabyte-scale files into memory on every fs
@@ -2140,6 +2036,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
     // Under an allowed root but with its folder gone: watched for coming
     // back, like a missing file.
     const missingPaths: string[] = [];
+    // In no trusted folder: the page is told, and hears of it again once its folder
+    // is allowed, here or in another window.
+    const refusedPaths: string[] = [];
     for (const p of paths) {
       try {
         const resolved = await resolveAndValidate(p);
@@ -2154,16 +2053,16 @@ export function createAppFull(options: CreateAppOptions = {}) {
           missingPaths.push(err.path);
           continue;
         }
-        if (paths.length === 1) {
-          if (err instanceof Error && err.message.startsWith('Access denied')) {
-            return c.json({ error: err.message }, 403);
-          }
-          return c.json({ error: 'File not found' }, 404);
+        const named = resolve(cwd, expandHomePath(p, homeDir));
+        if (err instanceof Error && err.message.startsWith('Access denied') && isMdFile(named)) {
+          refusedPaths.push(named);
+          continue;
         }
+        if (paths.length === 1) return c.json({ error: 'File not found' }, 404);
       }
     }
 
-    if (resolvedPaths.length === 0 && missingPaths.length === 0) {
+    if (resolvedPaths.length + missingPaths.length + refusedPaths.length === 0) {
       return c.json({ error: 'No valid markdown files to watch' }, 400);
     }
 
@@ -2195,6 +2094,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const look = async () => {
         if (closed) return;
         try {
+          // Not a look at the disk while its folder is not allowed.
+          if (!isAllowed(resolved)) throw new Error(OUTSIDE_TRUSTED);
           await stat(resolved);
         } catch {
           setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
@@ -2232,10 +2133,17 @@ export function createAppFull(options: CreateAppOptions = {}) {
     for (const resolved of resolvedPaths) {
       // Nothing to watch (the file is missing, say): the stream goes on for
       // the other files, and this one is reported gone below.
-      if (!subscribe(resolved)) unwatchable.push(resolved);
+      // Its folder may have been removed since the check above.
+      if (!isAllowed(resolved)) refusedPaths.push(resolved);
+      else if (!subscribe(resolved)) unwatchable.push(resolved);
     }
 
-    const watched = resolvedPaths.filter((p) => !unwatchable.includes(p));
+    for (const path of refusedPaths) {
+      writer.write(refusedFrame(path)).catch(() => {});
+      rewatch(path);
+    }
+
+    const watched = resolvedPaths.filter((p) => !unwatchable.includes(p) && !waiting.has(p));
     for (const resolved of watched) {
       writer.write(sseFrame('connected', JSON.stringify({ path: resolved }))).catch(() => {});
     }
@@ -2539,9 +2447,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           const unresolvable =
             err instanceof PathMissingError ||
             (err instanceof Error && err.message.includes('cannot resolve path'));
-          const underRoot = allowedRoots.some((root) =>
-            isPathInsideRoot(p, root, caseInsensitivePaths),
-          );
+          const underRoot = isAllowed(p);
           if (!unresolvable || !underRoot) refused.add(p);
         }
       }),
@@ -2657,6 +2563,7 @@ const { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSes
   createAppFull({
     staticDir: detectStaticDir(),
     defaultTrustHome: true,
+    followTrustedFolders: isMainModule,
     trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
     testTrashDir: process.env.MD_REDLINE_INTERNAL_TEST_TRASH_DIR || undefined,
     getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,

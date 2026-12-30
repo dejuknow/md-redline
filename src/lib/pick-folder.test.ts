@@ -14,7 +14,16 @@ afterEach(() => vi.unstubAllGlobals());
 describe('requestFolderPick', () => {
   it('reports a picked folder', async () => {
     stub(200, { path: '/x/y' });
-    expect(await requestFolderPick('open')).toEqual({ kind: 'picked', path: '/x/y' });
+    expect(await requestFolderPick('open')).toEqual({ kind: 'picked', path: '/x/y', saved: true });
+  });
+
+  it('says when the folder is trusted only until md-redline stops', async () => {
+    stub(200, { path: '/x/y', saved: false });
+    expect(await requestFolderPick('allow')).toEqual({
+      kind: 'picked',
+      path: '/x/y',
+      saved: false,
+    });
   });
 
   it('reports a cancel only for { cancelled: true }', async () => {

@@ -7,12 +7,12 @@ const SAME_TICK_MS = 100;
  * Tells one state of a folder's listing from the next without reading it: its
  * times move when an entry is added, removed or renamed, and not when a file in
  * it is written. Both times, since a tool that copies a folder's times with it
- * (`rsync -a`, `tar`) puts the first one back and cannot the second. `roots`
- * is how many folders the server may read, since a listing names the ones above
+ * (`rsync -a`, `tar`) puts the first one back and cannot the second. `access`
+ * stands for the folders the server may open, since a listing names the ones above
  * it that it may.
  */
-export function folderStamp(stats: BigIntStats, roots: number): string {
-  return `${stats.mtimeNs}:${stats.ctimeNs}:${roots}`;
+export function folderStamp(stats: BigIntStats, access: string): string {
+  return `${stats.mtimeNs}:${stats.ctimeNs}:${access}`;
 }
 
 /**
@@ -20,11 +20,11 @@ export function folderStamp(stats: BigIntStats, roots: number): string {
  * the folder is changing: a clock tick is 15 ms on Windows, so another entry
  * could come after the listing and leave the stamp as it was.
  */
-export function listingStamp(stats: BigIntStats, roots: number, now = Date.now()): string | null {
+export function listingStamp(stats: BigIntStats, access: string, now = Date.now()): string | null {
   const recent = [stats.mtimeMs, stats.ctimeMs].some(
     (at) => Math.abs(now - Number(at)) < SAME_TICK_MS,
   );
-  return recent ? null : folderStamp(stats, roots);
+  return recent ? null : folderStamp(stats, access);
 }
 
 /**

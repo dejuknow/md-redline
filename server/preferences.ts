@@ -42,7 +42,7 @@ export interface Preferences {
   updateDismissedVersion?: string;
 }
 
-function prefsPath(homeDir: string): string {
+export function prefsPath(homeDir: string): string {
   return join(homeDir, PREFS_FILENAME);
 }
 
@@ -385,44 +385,4 @@ export async function writePreferences(
     });
   });
   return result;
-}
-
-/**
- * Atomically append a path to the trustedRoots list, deduping against the
- * current contents and, when `covers` is given, skipping a path an existing
- * root already covers. With `limit`, a path that would need a new entry in a
- * list already holding `limit` entries is refused and nothing is written, so
- * the saved list never outgrows what the server will restore. The check runs
- * inside the write lock, so two concurrent calls cannot both take the last
- * free slot. Answers 'added', 'covered' (already there or covered) or 'full'.
- */
-export async function addTrustedRoot(
-  homeDir: string,
-  path: string,
-  covers?: (root: string) => boolean,
-  limit?: number,
-): Promise<'added' | 'covered' | 'full'> {
-  let result: 'added' | 'covered' | 'full' | undefined;
-  try {
-    await writePreferences(homeDir, (current) => {
-      const list = current.trustedRoots ?? [];
-      if (list.includes(path) || (covers && list.some(covers))) {
-        result = 'covered';
-        return {};
-      }
-      if (limit !== undefined && list.length >= limit) {
-        result = 'full';
-        return {};
-      }
-      result = 'added';
-      return { trustedRoots: [...list, path] };
-    });
-  } catch (err) {
-    // 'covered' and 'full' wrote nothing new, so a failed rewrite of the
-    // unchanged file does not change the answer. Only a failed append, or a
-    // failure before the list was read, is the caller's to handle.
-    if (result === 'covered' || result === 'full') return result;
-    throw err;
-  }
-  return result ?? 'covered';
 }

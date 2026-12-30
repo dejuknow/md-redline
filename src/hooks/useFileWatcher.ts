@@ -53,6 +53,22 @@ export const goneOf = (e: Event, fallbackPath?: string) => noticeOf(e, 'file_gon
 export const tooLargeOf = (e: Event, fallbackPath?: string) =>
   noticeOf(e, 'too_large', fallbackPath);
 
+/**
+ * The file's folder was removed from the trusted ones, here or in another window.
+ * Not stamped: it says nothing about the file.
+ */
+export function refusedOf(e: Event, fallbackPath?: string): string | null {
+  if (!(e instanceof MessageEvent) || typeof e.data !== 'string') return null;
+  try {
+    const d = JSON.parse(e.data) as { path?: unknown; reason?: unknown };
+    if (d.reason !== 'access_denied') return null;
+    // A lone path as the tab names it, as for "connected".
+    return fallbackPath ?? (typeof d.path === 'string' ? d.path : null);
+  } catch {
+    return null;
+  }
+}
+
 interface Options {
   /**
    * Every file the page shows or keeps open: the active tab and the ones
@@ -90,6 +106,8 @@ interface Options {
   onGone?: (event: WatchedNotice) => void;
   /** The file changed on disk but is now too large for the server to read. */
   onTooLarge?: (event: WatchedNotice) => void;
+  /** Its folder is not a trusted one any more, so nothing more is heard of `path`. */
+  onRefused?: (path: string) => void;
   /**
    * Bumped to open the stream again for the same files: one the server left
    * out (refused) may be watchable now, or a server took over and its answers
@@ -122,6 +140,7 @@ export function useFileWatcher({
   onConnected,
   onGone,
   onTooLarge,
+  onRefused,
   resubscribe = 0,
 }: Options) {
   const callbackRef = useRef(onChange);
@@ -134,6 +153,8 @@ export function useFileWatcher({
   goneRef.current = onGone;
   const tooLargeRef = useRef(onTooLarge);
   tooLargeRef.current = onTooLarge;
+  const refusedRef = useRef(onRefused);
+  refusedRef.current = onRefused;
 
   const visible = usePageVisible();
   const connected = visible || keepWhileHidden;
@@ -194,6 +215,8 @@ export function useFileWatcher({
       if (gone) goneRef.current?.({ ...gone, asked });
       const tooLarge = tooLargeOf(e, only);
       if (tooLarge) tooLargeRef.current?.({ ...tooLarge, asked });
+      const refused = refusedOf(e, only);
+      if (refused) refusedRef.current?.(refused);
     });
 
     return () => {

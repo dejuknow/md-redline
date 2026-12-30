@@ -2,7 +2,7 @@
 import { renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Mark } from '../lib/fileSync';
-import { goneOf, tooLargeOf, useFileWatcher, watchKey } from './useFileWatcher';
+import { goneOf, refusedOf, tooLargeOf, useFileWatcher, watchKey } from './useFileWatcher';
 
 const frame = (data: unknown) =>
   new MessageEvent('error', { data: typeof data === 'string' ? data : JSON.stringify(data) });
@@ -45,6 +45,21 @@ describe('tooLargeOf', () => {
     expect(tooLargeOf(gone)).toBeNull();
     expect(tooLargeOf(frame('not json'), '/w.md')).toBeNull();
     expect(tooLargeOf(frame({ reason: 'too_large', seq: 4, boot: 'b' }))).toBeNull();
+  });
+});
+
+describe('refusedOf', () => {
+  it('names the file whose folder is no longer allowed, a lone one as the tab does', () => {
+    const refusal = frame({ path: '/private/a.md', reason: 'access_denied' });
+    expect(refusedOf(refusal)).toBe('/private/a.md');
+    expect(refusedOf(refusal, '/a.md')).toBe('/a.md');
+  });
+
+  it('ignores connection errors, other reasons and junk', () => {
+    expect(refusedOf(new Event('error'), '/a.md')).toBeNull();
+    expect(refusedOf(frame({ path: '/a.md', reason: 'file_gone' }))).toBeNull();
+    expect(refusedOf(frame({ reason: 'access_denied' }))).toBeNull();
+    expect(refusedOf(frame('not json'), '/a.md')).toBeNull();
   });
 });
 

@@ -353,6 +353,10 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
         const { status, error, code } = err.fail;
         return c.json(code ? { error, code } : { error }, status);
       }
+      // Its folder was removed from the trusted ones while this waited its turn.
+      if (err instanceof Error && err.message.startsWith('Access denied')) {
+        return c.json({ error: err.message }, 403);
+      }
       console.error(`POST /api/files/${label} failed:`, err);
       return c.json({ error: 'The file action failed.' }, 500);
     }

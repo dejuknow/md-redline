@@ -14,6 +14,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { FORMATTED_DOC_BASELINE } from './helpers/fixture-baselines';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
+import { openSettings } from './helpers/settings';
 import { withMod } from './helpers/shortcuts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -466,7 +467,7 @@ test.describe('Drag handles reposition on container resize', () => {
 
     // Serif to sans is a bigger metric change than any weight swap, and it
     // lands on a different element and attribute than the theme does.
-    await page.locator('button[title*="Settings"]').click();
+    await openSettings(page, 'Reading');
     await page.getByRole('button', { name: 'Sans', exact: true }).click();
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-prose-font="sans"]')).toBeVisible();

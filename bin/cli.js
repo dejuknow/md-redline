@@ -554,7 +554,7 @@ async function enableRestrictedMode() {
       await retryTransient(() => stat(prefsPath));
       console.error(`Refusing to overwrite existing ${prefsPath}.`);
       console.error('Restricted mode would clobber your trust settings.');
-      console.error('Edit the file manually to set trustedRoots: [].');
+      console.error('Remove the folders in Settings > General > Trusted folders instead.');
       process.exitCode = 1;
       return;
     } catch (err) {

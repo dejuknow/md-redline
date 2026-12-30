@@ -1512,10 +1512,11 @@ export function useTabs(options?: {
    * something is. The error stays up until the read answers, so the notice
    * does not blink out and back on a retry that fails again. The tab keeps its
    * text even when FileSync does not track it (rare): the read then only tells
-   * whether the server reads the file again.
+   * whether the server reads the file again. `noteRefusal`: a tab with nothing
+   * wrong so far also says when its folder is refused.
    */
   const rereadTab = useCallback(
-    async (path: string) => {
+    async (path: string, { noteRefusal = false } = {}) => {
       const key = findTabKey(tabDataRef.current, path) ?? path;
       const instanceId = tabDataRef.current.get(key)?.instanceId;
       const genOf = () =>
@@ -1544,7 +1545,7 @@ export function useTabs(options?: {
         const outrun = (goodReadRef.current.get(tab.instanceId) ?? -Infinity) > startedAt;
         if (
           !outrun &&
-          isReloadError(tab) &&
+          (isReloadError(tab) || (noteRefusal && accessDenied)) &&
           tab.errorKind !== errorKind &&
           (tab.errorAt ?? -Infinity) < startedAt
         ) {
@@ -1576,16 +1577,42 @@ export function useTabs(options?: {
     ]);
   }, [activeFilePath, refetchTab, rereadTab]);
 
-  /** Every tab waiting on a folder, once one has been allowed. */
-  const retryAllAccessDenied = useCallback(async () => {
-    for (const path of findAccessDeniedTabs(tabDataRef.current)) {
-      // One that loaded before the folder went away keeps its text and edits.
-      if (tabDataRef.current.get(path)?.lastSaved) await rereadTab(path);
-      // Clear the error so the tab re-enters the loading state. Not through
-      // openTab, which short-circuits when the tab already exists.
-      else await refetchTab(path, { keepError: false });
-    }
-  }, [refetchTab, rereadTab]);
+  /** Every tab waiting on a folder, or just the one of `only`, once one has been allowed. */
+  const retryAccessDenied = useCallback(
+    async (only?: string) => {
+      for (const path of findAccessDeniedTabs(tabDataRef.current)) {
+        if (only !== undefined && path !== only) continue;
+        // One that loaded before the folder went away keeps its text and edits.
+        if (tabDataRef.current.get(path)?.lastSaved) {
+          await rereadTab(path);
+          // Edits that could not be written while the folder was refused. Not beside
+          // a version from disk: those wait for the reader's choice.
+          const waiting = getSaveFailure(path);
+          const stillRefused = tabDataRef.current.get(path)?.errorKind === 'access-denied';
+          if (waiting && !waiting.held && !stillRefused) retrySave(path);
+        }
+        // Clear the error so the tab re-enters the loading state. Not through
+        // openTab, which short-circuits when the tab already exists.
+        else await refetchTab(path, { keepError: false });
+      }
+    },
+    [refetchTab, rereadTab, getSaveFailure, retrySave],
+  );
+
+  /**
+   * After a trusted folder was removed (#412): every tab showing a document, or
+   * just the one of `only`, reads its file again, so one in that folder says it lost
+   * access. Texts and edits stay.
+   */
+  const recheckAccess = useCallback(
+    async (only?: string) => {
+      const loaded = [...tabDataRef.current].filter(
+        ([path, tab]) => tab.lastSaved && (only === undefined || path === only),
+      );
+      await Promise.all(loaded.map(([path]) => rereadTab(path, { noteRefusal: true })));
+    },
+    [rereadTab],
+  );
 
   /** Try a tab whose first load failed again, keeping its error up meanwhile. */
   const retryLoad = useCallback(
@@ -1634,7 +1661,8 @@ export function useTabs(options?: {
     readVersion,
     observeDisk,
     fileSync: sync,
-    retryAllAccessDenied,
+    retryAccessDenied,
+    recheckAccess,
     retryLoad,
   };
 }
