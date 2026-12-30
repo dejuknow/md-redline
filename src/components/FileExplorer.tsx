@@ -180,12 +180,19 @@ export interface ExplorerMemory {
 }
 
 /**
- * A rename or flash the panel took from the app and was still holding for
- * its reveal when it unmounted. `nonce` is that reveal; a later one drops it.
+ * What the panel took from the app and was still holding when it unmounted: a
+ * rename or flash waiting for its reveal (`nonce`; a later one drops it), and a
+ * New file waiting for its folder's listing, dropped once the app has moved the
+ * panel on from where it was then.
  */
 export interface ExplorerPendingRequests {
   rename: { path: string; nonce: number } | null;
   flash: { path: string; nonce: number } | null;
+  create: {
+    dir: string;
+    inPlace: boolean;
+    placed: Pick<ExplorerMemory, 'placement' | 'revealNonce'>;
+  } | null;
 }
 
 export interface ExplorerContextMenuInfo {
@@ -397,7 +404,7 @@ interface Props {
   treeMemory?: () => ExplorerTreeMemory | null;
   /** Reports each change to the expanded folders. */
   onTreeChange?: (tree: ExplorerTreeMemory) => void;
-  /** A rename or flash still waiting when the panel last unmounted. */
+  /** A rename, flash or New file still waiting when the panel last unmounted. */
   pendingRequests?: () => ExplorerPendingRequests | null;
   /** Reports what is still waiting at unmount, and null once taken back. */
   onPendingRequests?: (pending: ExplorerPendingRequests | null) => void;
@@ -499,6 +506,8 @@ export function FileExplorer({
     dir: string;
     afterGen: number;
     failsAfter: number;
+    /** Where the app had put the panel when it was asked for. */
+    placed: { placement: number; revealNonce: number };
   } | null>(null);
   // A create asked from a folder row: the folder opens in place and the field
   // opens in it once its listing lands, dropped if it fails, the row goes, or
@@ -509,6 +518,7 @@ export function FileExplorer({
     dir: string;
     opened: boolean;
     seen: ChildListing | undefined;
+    placed: { placement: number; revealNonce: number };
   } | null>(null);
   const failedListingsRef = useRef(0);
   const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -1321,9 +1331,10 @@ export function FileExplorer({
   const pendingFlashRef = useRef<PendingRequest | null>(null);
   // The app drops a request once this panel has taken it, and the panel
   // unmounts whenever it is hidden, so a request still waiting for its
-  // reveal is handed up at unmount and taken back at the next mount. The counts it was
-  // measured against start again with this mount. Declared before the
-  // effects that read these refs, so they see it at mount.
+  // reveal, or a New file for its folder, is handed up at unmount and taken
+  // back at the next mount. The counts it was measured against start again
+  // with this mount. Declared before the effects that read these refs, so they
+  // see it at mount, and after the one that lists the panel's folder.
   const pendingRequestsRef = useRef(pendingRequests);
   pendingRequestsRef.current = pendingRequests;
   const onPendingRequestsRef = useRef(onPendingRequests);
@@ -1335,10 +1346,32 @@ export function FileExplorer({
         r && { ...r, failsAfter: failedListingsRef.current, afterGen: genOf(dataRef.current) };
       pendingRenameRef.current = resume(kept.rename);
       pendingFlashRef.current = resume(kept.flash);
+      const { create } = kept;
+      const now = placedRef.current;
+      if (
+        create?.placed.placement === now.placement &&
+        create.placed.revealNonce === now.revealNonce
+      ) {
+        const { dir, placed } = create;
+        if (create.inPlace) {
+          // The folders left open come back open (`treeMemory`).
+          pendingCreateInPlaceRef.current = { dir, opened: true, seen: undefined, placed };
+        } else {
+          pendingCreateDirRef.current = {
+            dir,
+            afterGen: genOf(dataRef.current),
+            failsAfter: failedListingsRef.current,
+            placed,
+          };
+          if (inflightRef.current?.dir !== dir) browse(dir);
+        }
+      }
       onPendingRequestsRef.current?.(null);
     }
     const renameRef = pendingRenameRef;
     const flashRef = pendingFlashRef;
+    const createRef = pendingCreateDirRef;
+    const createInPlaceRef = pendingCreateInPlaceRef;
     return () => {
       // Only one whose reveal is still on its way: one waiting for the next
       // listing goes with the panel, as before.
@@ -1346,9 +1379,15 @@ export function FileExplorer({
         r && r.nonce !== consumedRevealRef.current ? { path: r.path, nonce: r.nonce } : null;
       const rename = keep(renameRef.current);
       const flash = keep(flashRef.current);
-      onPendingRequestsRef.current?.(rename || flash ? { rename, flash } : null);
+      const waiting = createInPlaceRef.current ?? createRef.current;
+      const create = waiting && {
+        dir: waiting.dir,
+        inPlace: waiting === createInPlaceRef.current,
+        placed: waiting.placed,
+      };
+      onPendingRequestsRef.current?.(rename || flash || create ? { rename, flash, create } : null);
     };
-  }, []);
+  }, [browse]);
 
   /** A reveal ended: serve or drop the requests that waited for it. */
   const settleRequests = useCallback((nonce: number, found: BrowseResult | null) => {
@@ -1584,13 +1623,19 @@ export function FileExplorer({
       // A closed folder opens; an open one that failed to list is asked again.
       if (!open) toggleExpanded(dir);
       else if (entry?.status === 'error') relistChild(dir);
-      pendingCreateInPlaceRef.current = { dir, opened: open, seen: entry };
+      pendingCreateInPlaceRef.current = {
+        dir,
+        opened: open,
+        seen: entry,
+        placed: placedRef.current,
+      };
       return;
     }
     pendingCreateDirRef.current = {
       dir: createRequest.dir,
       afterGen: genOf(dataRef.current),
       failsAfter: failedListingsRef.current,
+      placed: placedRef.current,
     };
     browse(createRequest.dir);
   }, [createRequest, browse, toggleExpanded, relistChild]);
@@ -1687,7 +1732,12 @@ export function FileExplorer({
   // An in-place create opens its field once a fresh listing of its folder lands.
   useEffect(() => {
     const inPlace = pendingCreateInPlaceRef.current;
-    if (inPlace !== null) {
+    // Taken back after the panel was hidden: the folders above it list first.
+    const above = data && foldersBelow(data.dir, getParentDir(inPlace?.dir ?? ''));
+    const waits =
+      (!data && !error) ||
+      above?.some((d) => expanded.has(d) && (childListings[d]?.status ?? 'loading') === 'loading');
+    if (inPlace !== null && !waits) {
       const entry = childListings[inPlace.dir];
       const open = expanded.has(inPlace.dir);
       if (open) inPlace.opened = true;

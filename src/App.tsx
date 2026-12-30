@@ -1060,8 +1060,8 @@ export default function App() {
   const rememberExplorerTree = useCallback((tree: ExplorerTreeMemory) => {
     explorerTreeRef.current = tree;
   }, []);
-  // A rename or flash the explorer took and was still holding for its
-  // reveal when it was hidden, for the same reason.
+  // A rename, flash or New file the explorer took and was still holding for
+  // its listing when it was hidden, for the same reason.
   const explorerPendingRef = useRef<ExplorerPendingRequests | null>(null);
   const getExplorerPending = useCallback(() => explorerPendingRef.current, []);
   const rememberExplorerPending = useCallback((pending: ExplorerPendingRequests | null) => {

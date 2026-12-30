@@ -5,6 +5,7 @@ import { Profiler } from 'react';
 import {
   FileExplorer,
   type ExplorerContextMenuInfo,
+  type ExplorerMemory,
   type ExplorerPendingRequests,
 } from './FileExplorer';
 
@@ -2036,6 +2037,136 @@ describe('FileExplorer: folders expanded in place', () => {
         second.unmount();
         setup({ ...run.props, ...reveal, revealConsumedNonce: 1 });
         await screen.findByText('y.md');
+        await settle();
+        expect(screen.queryByLabelText('File name')).toBeNull();
+      });
+    });
+
+    describe('a New file waiting on its folder when the panel hides (#453)', () => {
+      // What App keeps above the panel: where it was, its open folders, and
+      // what was still waiting.
+      function hideWhileListing(held: string) {
+        const answer = deferred();
+        let holding = true;
+        const fetchMock = routeFetch({
+          '/docs': docs,
+          '/docs/sub': () =>
+            holding && held === '/docs/sub' ? answer.promise : Promise.resolve(ok(sub)),
+          '/docs/sub/deep': () =>
+            holding && held === '/docs/sub/deep' ? answer.promise : Promise.resolve(ok(deep)),
+        });
+        let pending: ExplorerPendingRequests | null = null;
+        let memory: ExplorerMemory | null = null;
+        let tree = { expanded: [] as string[], otherOpen: [] as string[] };
+        const props: Props = {
+          fileActions: { create: vi.fn(), rename: vi.fn() },
+          placement: 0,
+          revealNonce: 0,
+          pendingRequests: () => pending,
+          onPendingRequests: (p) => (pending = p),
+          memory: () => memory,
+          onRemember: (m) => (memory = m),
+          treeMemory: () => tree,
+          onTreeChange: (t) => (tree = t),
+        };
+        return { fetchMock, props, pending: () => pending, release: () => (holding = false) };
+      }
+      const field = () => screen.findByLabelText('File name');
+
+      it('opens the field in the folder it was asked for when the panel comes back', async () => {
+        const run = hideWhileListing('/docs/sub');
+        const first = setup(run.props);
+        await screen.findByText('a.md');
+        const asked = { initialDir: '/docs/sub', placement: 1, revealNonce: 1 };
+        first.update({ ...asked, createRequest: { dir: '/docs/sub', nonce: 1 } });
+        first.unmount();
+        run.release();
+        setup({ ...run.props, ...asked });
+        await field();
+        expect(screen.getByTitle('Go up to docs')).toBeTruthy();
+        expect(run.pending()).toBeNull();
+      });
+
+      it('goes to that folder when the app had not moved the panel there', async () => {
+        const run = hideWhileListing('/docs/sub');
+        const first = setup(run.props);
+        await screen.findByText('a.md');
+        first.update({ createRequest: { dir: '/docs/sub', nonce: 1 } });
+        first.unmount();
+        run.release();
+        setup(run.props);
+        await field();
+        expect(screen.getByTitle('Go up to docs')).toBeTruthy();
+      });
+
+      it('opens it in place again when it came from a folder row', async () => {
+        const run = hideWhileListing('/docs/sub');
+        const first = setup(run.props);
+        await screen.findByText('a.md');
+        first.update({ createRequest: { dir: '/docs/sub', nonce: 1, inPlace: true } });
+        await waitFor(() => expect(calls(run.fetchMock, '/docs/sub')).toBe(1));
+        first.unmount();
+        run.release();
+        setup(run.props);
+        await field();
+        expect(folder('/docs/sub').getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getByText('a.md')).toBeTruthy();
+      });
+
+      it('waits for the folders above it to list again first', async () => {
+        const run = hideWhileListing('/docs/sub/deep');
+        const first = setup(run.props);
+        await screen.findByText('a.md');
+        fireEvent.click(folder('/docs/sub'), { detail: 1 });
+        await screen.findByText('x.md');
+        first.update({ createRequest: { dir: '/docs/sub/deep', nonce: 1, inPlace: true } });
+        await waitFor(() => expect(calls(run.fetchMock, '/docs/sub/deep')).toBe(1));
+        first.unmount();
+        run.release();
+        setup(run.props);
+        await field();
+        expect(folder('/docs/sub/deep').getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getByText('a.md')).toBeTruthy();
+      });
+
+      it.each([
+        ['a folder of its own', false],
+        ['a folder row', true],
+      ])('is dropped when the app has moved the panel on since, from %s', async (_, inPlace) => {
+        const run = hideWhileListing('/docs/sub');
+        const first = setup(run.props);
+        await screen.findByText('a.md');
+        first.update({ createRequest: { dir: '/docs/sub', nonce: 1, inPlace } });
+        first.unmount();
+        run.release();
+        setup({ ...run.props, placement: 1 });
+        await screen.findByText('a.md');
+        await settle();
+        expect(screen.queryByLabelText('File name')).toBeNull();
+      });
+
+      it('is dropped when the setting is turned off while it waits', async () => {
+        const run = hideWhileListing('/docs/sub');
+        const first = setup(run.props);
+        await screen.findByText('a.md');
+        first.update({ createRequest: { dir: '/docs/sub', nonce: 1 } });
+        first.update({ fileActions: undefined });
+        first.unmount();
+        expect(run.pending()).toBeNull();
+      });
+
+      it('is served once: hiding again after it opened does not bring it back', async () => {
+        const run = hideWhileListing('/docs/sub');
+        const first = setup(run.props);
+        await screen.findByText('a.md');
+        first.update({ createRequest: { dir: '/docs/sub', nonce: 1, inPlace: true } });
+        first.unmount();
+        run.release();
+        const second = setup(run.props);
+        await field();
+        second.unmount();
+        setup(run.props);
+        await screen.findByText('x.md');
         await settle();
         expect(screen.queryByLabelText('File name')).toBeNull();
       });
