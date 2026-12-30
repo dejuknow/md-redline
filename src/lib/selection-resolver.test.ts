@@ -303,7 +303,7 @@ describe('resolveSelection', () => {
     expect(read(words[2], 1, words[2], 4)?.slice(0, 2)).toEqual(['and', undefined]);
   });
 
-  it('says when it takes in text the diff shows as deleted (#211)', () => {
+  it('says how much of it the diff shows as deleted (#211)', () => {
     document.body.innerHTML =
       '<div id="root"><p>First words</p><div class="rendered-diff-removed" data-diff-part="removed"><p>old words</p></div><p>last words</p></div>';
     const container = document.getElementById('root')!;
@@ -315,8 +315,10 @@ describe('resolveSelection', () => {
       mockSelection({ text: range.toString(), range });
       return resolveSelection(container)!.deleted;
     };
-    expect(deleted(old, 4, old, 9)).toBe(true);
-    expect(deleted(first, 6, last, 4)).toBe(true);
+    expect(deleted(old, 4, old, 9)).toBe('all');
+    expect(deleted(first, 6, last, 4)).toBe('part');
+    // Dragged from the end of the block above: only layout around it, no words.
+    expect(deleted(first, 11, old, 9)).toBe('all');
     expect(deleted(first, 0, first, 5)).toBeUndefined();
     expect(deleted(last, 0, last, 4)).toBeUndefined();
     // A triple-click ends at the start of the block below, taking none of it.

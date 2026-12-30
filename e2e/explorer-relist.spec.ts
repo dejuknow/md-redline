@@ -2,8 +2,8 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { MOD_LABEL } from './helpers/shortcuts';
-import { resetTestAppState } from './helpers/test-state';
+import { MOD_LABEL, withMod } from './helpers/shortcuts';
+import { resetTestAppState, setPersistedSettings } from './helpers/test-state';
 
 // The Explorer lists the folders on screen again when they change on disk
 // (#440, #445), so files an agent writes show up without a refresh.
@@ -221,4 +221,46 @@ test('rows in view stay put when the first of them is deleted as files are added
     [resolve(DIR, 'a-second.md'), first, second],
   );
   expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
+});
+
+// #446
+test('a deleted folder on screen says so and keeps the path, and shows again when it is back', async ({
+  page,
+}) => {
+  await openSpecWithExplorer(page);
+  const panel = page.locator('[data-sidebar-panel]');
+  await panel.locator(`[data-folder-path="${SUB}"]`).dblclick();
+  await expect(panel.getByRole('tree', { name: 'Files in sub' })).toBeVisible();
+
+  rmSync(SUB, { recursive: true });
+  await expect(panel.getByRole('status')).toHaveText('Directory not found', SEEN);
+  await expect(panel.getByRole('tree')).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'New file' })).toHaveCount(0);
+
+  mkdirSync(SUB);
+  writeFileSync(resolve(SUB, 'back.md'), '# Back\n');
+  await expect(row(page, resolve(SUB, 'back.md'))).toBeVisible(SEEN);
+
+  rmSync(SUB, { recursive: true });
+  await expect(panel.getByRole('status')).toHaveText('Directory not found', SEEN);
+  // The way out is the path above it.
+  await panel.getByRole('button', { name: 'relist-440', exact: true }).click();
+  await expect(row(page, SPEC)).toBeVisible(SEEN);
+});
+
+test('New file from the palette skips the deleted folder on screen', async ({ page }) => {
+  setPersistedSettings({ enableEditMode: true });
+  await openSpecWithExplorer(page);
+  const panel = page.locator('[data-sidebar-panel]');
+  await panel.locator(`[data-folder-path="${SUB}"]`).dblclick();
+  await expect(panel.getByRole('tree', { name: 'Files in sub' })).toBeVisible();
+  rmSync(SUB, { recursive: true });
+  await expect(panel.getByRole('status')).toHaveText('Directory not found', SEEN);
+
+  await page.keyboard.press(withMod('k'));
+  await page.getByPlaceholder('Type a command...').fill('new file');
+  await page.keyboard.press('Enter');
+  // In the open file's folder instead.
+  await expect(panel.getByRole('tree', { name: 'Files in relist-440' })).toBeVisible(SEEN);
+  await expect(panel.getByRole('textbox')).toBeFocused();
 });

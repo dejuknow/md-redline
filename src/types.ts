@@ -168,8 +168,8 @@ export interface SelectionInfo {
   contextAfter: string;
   /** Character offset of the selection start within the container's text content. */
   offset: number;
-  /** Has text in it that the diff shows as deleted, which the file no longer has. */
-  deleted?: boolean;
+  /** The words, or some of them, are what the diff shows as deleted: the file no longer has them. */
+  deleted?: 'all' | 'part';
 }
 
 /** A comment the reader has started writing and not posted. */

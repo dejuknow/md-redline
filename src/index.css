@@ -300,7 +300,7 @@ body {
   --theme-accent-hover: #714b2f;
   --theme-accent-bg: rgba(139, 94, 60, 0.1);
   --theme-accent-bg-strong: rgba(139, 94, 60, 0.18);
-  --theme-accent-text: #8b5e3c;
+  --theme-accent-text: #855a3a;
   --theme-accent-border: rgba(139, 94, 60, 0.35);
   --theme-accent-ring: rgba(139, 94, 60, 0.25);
   --theme-on-accent: #faf6f1;
@@ -573,7 +573,7 @@ body {
   --theme-accent-hover: #0550ae;
   --theme-accent-bg: rgba(9, 105, 218, 0.08);
   --theme-accent-bg-strong: rgba(9, 105, 218, 0.15);
-  --theme-accent-text: #0969da;
+  --theme-accent-text: #0967d6;
   --theme-accent-border: rgba(9, 105, 218, 0.35);
   --theme-accent-ring: rgba(9, 105, 218, 0.25);
   --theme-on-accent: #ffffff;

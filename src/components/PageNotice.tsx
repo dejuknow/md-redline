@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { TabState } from '../hooks/useTabs';
 import { setPageCover } from '../lib/pageCover';
 
 /** A file usually loads in a few milliseconds; "Loading..." shown for that
@@ -65,7 +66,7 @@ export interface PageNoticeProps {
   /** A deleted file: close the tab, dropping any edits. */
   onDiscard?(): void;
   error: string | null;
-  errorKind: 'access-denied' | 'generic' | null;
+  errorKind: TabState['errorKind'];
   /**
    * True when the document area is showing the permission card, which is the
    * usual access-denied case. The notice then says nothing about it. It still
@@ -80,7 +81,7 @@ export interface PageNoticeProps {
    */
   loadErrorShown?: boolean;
   onTrustFolder(): void;
-  /** Reads the file again: offered on an error with the document still on screen. */
+  /** Reads the file again: offered on an error with the document still on screen, one a read can end. */
   onRetry?(): void;
   /**
    * A Retry is out for this error: the button reads Retrying... and does
@@ -397,7 +398,7 @@ export function PageNotice(props: PageNoticeProps) {
           unsavedEdits ? 'Your unsaved edits are still here.' : 'Showing the last version loaded.'
         }
       >
-        {onRetry && (
+        {onRetry && props.errorKind !== 'too-large' && (
           <button
             type="button"
             onClick={retry}

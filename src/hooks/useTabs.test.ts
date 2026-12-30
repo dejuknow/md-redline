@@ -26,6 +26,8 @@ function makeTab(path: string, overrides: Partial<TabState> = {}): TabState {
   };
 }
 
+const TOO_LARGE = 'This file is now too large to show';
+
 describe('applyLoadedTabState', () => {
   it('migrates a requested tab to the canonical loaded path', () => {
     const requestedPath = '/tmp/link.md';
@@ -1563,7 +1565,7 @@ describe('useTabs: saves and the file on disk', () => {
   });
 
   // #357: the watcher said the file changed but is too large to read.
-  it('a file the server could not read shows as a failed reload until a later read gets it', async () => {
+  it('a file too large to read says so until a later read gets it', async () => {
     const { disk } = stubDisk('');
     const { result } = await openBoth();
     const word = { seq: ++testSeq, boot: 'b', asked: result.current.fileSync.mark() };
@@ -1572,7 +1574,7 @@ describe('useTabs: saves and the file on disk', () => {
       result.current.noteTooLarge({ path: '/no/such/tab.md', ...word });
     });
     const failed = result.current.getTabSnapshot(A)!;
-    expect(failed).toMatchObject({ error: 'Failed to reload file', errorKind: 'generic' });
+    expect(failed).toMatchObject({ error: TOO_LARGE, errorKind: 'too-large' });
     expect(failed.rawMarkdown).toBe('# A\n');
     expect(result.current.getTabSnapshot('/no/such/tab.md')).toBeUndefined();
     const file = disk.get(A)!;
@@ -1596,7 +1598,7 @@ describe('useTabs: saves and the file on disk', () => {
       expect(await result.current.readVersion(A)).toBeNull();
     });
     expect(result.current.getTabSnapshot(A)).toMatchObject({
-      error: 'Failed to reload file',
+      error: TOO_LARGE,
       rawMarkdown: '# A\n',
     });
 
@@ -1643,9 +1645,28 @@ describe('useTabs: saves and the file on disk', () => {
       expect(result.current.getTabSnapshot(A)!.error).toBeNull();
       const word = { path: A, seq: ++testSeq, boot, asked: fileSync.mark() };
       act(() => noteTooLarge(word));
-      expect(result.current.getTabSnapshot(A)!.error).toBe('Failed to reload file');
+      expect(result.current.getTabSnapshot(A)!.error).toBe(TOO_LARGE);
     },
   );
+
+  it('Reload and Retry say a file is too large too, and clear it once it fits', async () => {
+    const { tooLarge } = stubDisk('');
+    const { result } = await openBoth();
+    const tab = () => result.current.getTabSnapshot(A)!;
+    tooLarge.add(A);
+    await act(() => result.current.takeDisk(A));
+    expect(tab()).toMatchObject({ error: TOO_LARGE, errorKind: 'too-large', rawMarkdown: '# A\n' });
+
+    act(() =>
+      result.current.updateTab(A, { error: 'Failed to reload file', errorKind: 'generic' }),
+    );
+    await act(() => result.current.retryReload());
+    expect(tab()).toMatchObject({ error: TOO_LARGE, errorKind: 'too-large' });
+
+    tooLarge.delete(A);
+    await act(() => result.current.retryReload());
+    expect(tab()).toMatchObject({ error: null, errorKind: null });
+  });
 
   it('a read that says a file is too large leaves a newer failure up', async () => {
     const { tooLarge, holdGet, releaseGet } = stubDisk('');

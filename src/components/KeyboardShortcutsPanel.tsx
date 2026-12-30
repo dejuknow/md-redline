@@ -137,6 +137,10 @@ const sections: Section[] = [
     title: 'File',
     shortcuts: [
       { keys: `${mod}O`, label: 'Open file' },
+      {
+        keys: isApplePlatform() ? '\u21e7\u232b' : 'Shift+Delete',
+        label: 'Remove a recent file (in Open file)',
+      },
       { keys: `${mod},`, label: 'Open settings' },
       { keys: '?', label: 'This help panel' },
     ],

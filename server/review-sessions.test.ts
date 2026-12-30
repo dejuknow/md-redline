@@ -419,6 +419,40 @@ describe('ReviewSessionStore', () => {
       });
     });
 
+    // #524
+    it('a session lists the open questions, not a deck, until they are answered', () => {
+      const store = new ReviewSessionStore();
+      const session = store.createSession({
+        filePaths: ['/tmp/a.md', '/tmp/b.md'],
+        enableResolve: false,
+        origin: 'agent',
+      });
+      const shown = () => store.listOpenSessions().find((s) => s.id === session.id)?.openQuestions;
+      expect(shown()).toEqual([]);
+      store.recordAgentComments(session.id, 1);
+
+      const { askId } = store.addAsk(session.id, [
+        { commentId: 'c1', filePath: '/tmp/a.md', anchor: 'a', text: 'q1' },
+        { commentId: 'c2', filePath: '/tmp/b.md', anchor: 'b', text: 'q2' },
+      ]);
+      expect(shown()).toEqual([
+        { commentId: 'c1', filePath: '/tmp/a.md' },
+        { commentId: 'c2', filePath: '/tmp/b.md' },
+      ]);
+      store.resolveReplies(session.id, askId, [
+        { commentId: 'c1', text: 'x' },
+        { commentId: 'c2', text: 'y' },
+      ]);
+      expect(shown()).toEqual([]);
+
+      store.addAsk(
+        session.id,
+        [{ commentId: 'd1', filePath: '/tmp/a.md', anchor: 'a', text: 'q' }],
+        'focus',
+      );
+      expect(shown()).toEqual([]);
+    });
+
     it('addAsk rejects a second ask while another is pending for the same session', () => {
       const store = new ReviewSessionStore();
       const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });

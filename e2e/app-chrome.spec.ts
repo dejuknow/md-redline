@@ -9,6 +9,7 @@ import { resetTestAppState } from './helpers/test-state';
 import { switchView } from './helpers/strip';
 import { expectPendingSelection } from './helpers/pending-selection';
 import { removeDir } from './helpers/remove-dir';
+import { setSavedTabs } from './helpers/session';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_ROOT = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -123,12 +124,7 @@ test.describe('Document panel strip', () => {
 
   test('selecting an overflow tab from the tab list works in a 720px window', async ({ page }) => {
     await page.setViewportSize({ width: 720, height: 800 });
-    await page.evaluate((tabs) => {
-      localStorage.setItem(
-        'md-redline-session',
-        JSON.stringify({ openTabs: tabs, activeFilePath: tabs[tabs.length - 1] }),
-      );
-    }, OVERFLOW_FIXTURES);
+    await setSavedTabs(page, OVERFLOW_FIXTURES, OVERFLOW_FIXTURES.at(-1)!);
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Overflow Tab 8' })).toBeVisible({
       timeout: 10_000,
@@ -162,15 +158,7 @@ test.describe('Document panel strip', () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.evaluate(
-      (tabs) => {
-        localStorage.setItem(
-          'md-redline-session',
-          JSON.stringify({ openTabs: tabs, activeFilePath: tabs[1] }),
-        );
-      },
-      OVERFLOW_FIXTURES.slice(0, 3),
-    );
+    await setSavedTabs(page, OVERFLOW_FIXTURES.slice(0, 3), OVERFLOW_FIXTURES[1]);
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Overflow Tab 2' })).toBeVisible({
       timeout: 10_000,
@@ -569,11 +557,6 @@ test.describe('Review band and window chrome', () => {
     // A reload leaves the mode too, and must not find the panes closed (#521).
     await page.keyboard.press(withMod('.'));
     await expect(explorer).toHaveCount(0);
-    // The open tabs are saved a moment after they change; a reload before that
-    // would come back with no file.
-    await expect
-      .poll(() => page.evaluate(() => localStorage.getItem('md-redline-session') ?? ''))
-      .toContain(FIXTURE);
     await page.reload();
     await expect(explorer).toBeVisible();
     await expect(exit).toHaveCount(0);
@@ -967,12 +950,7 @@ test.describe('Settings, empty rail and desktop shell hooks', () => {
 
   test('many tabs shrink before the strip scrolls', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.evaluate((tabs) => {
-      localStorage.setItem(
-        'md-redline-session',
-        JSON.stringify({ openTabs: tabs.slice(0, 5), activeFilePath: tabs[0] }),
-      );
-    }, OVERFLOW_FIXTURES);
+    await setSavedTabs(page, OVERFLOW_FIXTURES.slice(0, 5), OVERFLOW_FIXTURES[0]);
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Overflow Tab 1' })).toBeVisible({
       timeout: 10_000,

@@ -6,6 +6,7 @@ import { removeDir } from './helpers/remove-dir';
 import { withMod } from './helpers/shortcuts';
 import { commentsDrawer, openCommentsDrawer, selectText } from './helpers/comments';
 import { clearPersistedPreferences, setPersistedSettings } from './helpers/test-state';
+import { setSavedTabs } from './helpers/session';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, 'fixtures', 'focus-tmp');
@@ -1227,14 +1228,7 @@ test.describe('Focus', () => {
       await expect.poll(() => readFileSync(file, 'utf8')).not.toContain('"expectsReply":true');
 
       // Reload on spec.md, with other.md restored in a second tab.
-      await page.evaluate(
-        ([a, b]) =>
-          localStorage.setItem(
-            'md-redline-session',
-            JSON.stringify({ openTabs: [a, b], activeFilePath: a }),
-          ),
-        [file, other],
-      );
+      await setSavedTabs(page, [file, other], file);
       await page.goto(`/?file=${encodeURIComponent(file)}`);
       await expect(railCard(page, 'Rename the doc?')).toBeVisible({ timeout: 15_000 });
       await expect(tab(page, 'other.md')).toBeVisible();

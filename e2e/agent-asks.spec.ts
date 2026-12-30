@@ -190,6 +190,89 @@ test.describe('Agent asks', () => {
     await expect(page.getByRole('button', { name: /send \d+ comment/i })).toHaveCount(0);
   });
 
+  // #524
+  test('a question in a file that is not open names the file, and Go to question opens it', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('closed-file');
+    const spec = resolve(fixtureDir, 'spec.md');
+    const rollout = resolve(fixtureDir, 'rollout.md');
+    writeFileSync(spec, '# Spec\n\nThe quick brown fox.\n', 'utf8');
+    writeFileSync(rollout, '# Rollout\n\nShip to ten percent first.\n', 'utf8');
+
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [spec, rollout], origin: 'agent' },
+    });
+    expect(create.status()).toBe(201);
+    const { sessionId } = (await create.json()) as { sessionId: string };
+
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    const banner = page.getByTestId('review-banner');
+    await expect(banner).toBeVisible({ timeout: 12_000 });
+    const closeRollout = page.getByRole('button', { name: 'Close rollout.md', exact: true });
+    await expect(closeRollout).toBeVisible({ timeout: 10_000 });
+    await closeRollout.click();
+    await expect(page.getByRole('heading', { name: 'Spec' })).toBeVisible();
+
+    const ask = await request.post(`${baseURL}/api/review-sessions/${sessionId}/agent-comments`, {
+      data: { questions: [{ filePath: rollout, anchor: 'ten percent', text: 'Why ten?' }] },
+    });
+    expect(ask.status()).toBe(201);
+
+    await expect(banner).toContainText('Your turn. The agent asked you a question in rollout.md', {
+      timeout: 12_000,
+    });
+    await banner.getByRole('button', { name: 'Go to question' }).click();
+    await expect(page.getByRole('heading', { name: 'Rollout' })).toBeVisible({ timeout: 10_000 });
+    const card = page.locator('[data-comment-card-id]');
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText('Why ten?');
+    // Only the selected card offers the reply field.
+    await expect(card.getByRole('button', { name: 'Write a reply...' })).toBeVisible();
+    // Its file is the one on screen now, so the row no longer names it.
+    await expect(banner).toContainText('Your turn. The agent asked you a question');
+    await expect(banner).not.toContainText('rollout.md');
+  });
+
+  test('Go to question waits for a file whose tab is still loading', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('loading-file');
+    const spec = resolve(fixtureDir, 'spec.md');
+    const rollout = resolve(fixtureDir, 'rollout.md');
+    writeFileSync(spec, '# Spec\n\nThe quick brown fox.\n', 'utf8');
+    writeFileSync(rollout, '# Rollout\n\nShip to ten percent first.\n', 'utf8');
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [spec, rollout], origin: 'agent' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    const ask = await request.post(`${baseURL}/api/review-sessions/${sessionId}/agent-comments`, {
+      data: { questions: [{ filePath: rollout, anchor: 'ten percent', text: 'Why ten?' }] },
+    });
+    expect(ask.status()).toBe(201);
+
+    let answer = () => {};
+    const held = new Promise<void>((done) => (answer = done));
+    await page.route(/\/api\/file\?.*rollout\.md/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    await page.getByRole('button', { name: 'Close rollout.md', exact: true }).waitFor();
+    const banner = page.getByTestId('review-banner');
+    await expect(banner).toContainText('asked you a question in rollout.md', { timeout: 12_000 });
+    await banner.getByRole('button', { name: 'Go to question' }).click();
+    await page.waitForTimeout(600);
+    answer();
+    const card = page.locator('[data-comment-card-id]');
+    await expect(card).toContainText('Why ten?', { timeout: 10_000 });
+    await expect(card.getByRole('button', { name: 'Write a reply...' })).toBeVisible();
+  });
+
   test('End review with a pending question confirms, closes the ask, and preserves the marker', async ({
     page,
     request,

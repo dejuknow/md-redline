@@ -8,6 +8,7 @@ import { TEST_DOC_2_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baseli
 import { resetTestAppState } from './helpers/test-state';
 import { switchView } from './helpers/strip';
 import { toggleSetting } from './helpers/settings';
+import { setSavedTabs } from './helpers/session';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_ROOT = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -344,13 +345,7 @@ test.describe('Multi-tab support', () => {
     // about the open-file button pinned to the right edge. Both left the tab
     // clipped in half.
     await page.setViewportSize({ width: 900, height: 900 });
-    await page.goto('/');
-    await page.evaluate((tabs) => {
-      localStorage.setItem(
-        'md-redline-session',
-        JSON.stringify({ openTabs: tabs, activeFilePath: tabs[tabs.length - 1] }),
-      );
-    }, OVERFLOW_FIXTURES);
+    await setSavedTabs(page, OVERFLOW_FIXTURES, OVERFLOW_FIXTURES.at(-1)!);
 
     await page.goto(`/?file=${FIXTURE_1}`);
     await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
@@ -547,19 +542,7 @@ test.describe('Session persistence', () => {
   });
 
   test('URL file parameter opens on top of restored tabs', async ({ page }) => {
-    await page.goto('/');
-    await page.evaluate(
-      ([fixture1, fixture2]) => {
-        localStorage.setItem(
-          'md-redline-session',
-          JSON.stringify({
-            openTabs: [fixture1, fixture2],
-            activeFilePath: fixture2,
-          }),
-        );
-      },
-      [FIXTURE_1, FIXTURE_2],
-    );
+    await setSavedTabs(page, [FIXTURE_1, FIXTURE_2], FIXTURE_2);
 
     await page.goto(`/?file=${FIXTURE_1}`);
 
@@ -574,19 +557,7 @@ test.describe('Session persistence', () => {
   });
 
   test('URL dir parameter re-roots the explorer and keeps restored tabs', async ({ page }) => {
-    await page.goto('/');
-    await page.evaluate(
-      ([fixture1, fixture2]) => {
-        localStorage.setItem(
-          'md-redline-session',
-          JSON.stringify({
-            openTabs: [fixture1, fixture2],
-            activeFilePath: fixture2,
-          }),
-        );
-      },
-      [FIXTURE_1, FIXTURE_2],
-    );
+    await setSavedTabs(page, [FIXTURE_1, FIXTURE_2], FIXTURE_2);
 
     await page.goto(`/?dir=${fixtureDir}`);
 
@@ -607,16 +578,7 @@ test.describe('Session persistence', () => {
     const savedOrder = [() => FIXTURE_1, () => FIXTURE_2, () => OVERFLOW_FIXTURES[0]].map((f) =>
       f(),
     );
-    await page.goto('/');
-    await page.evaluate(([fixture1, fixture2, overflow1]) => {
-      localStorage.setItem(
-        'md-redline-session',
-        JSON.stringify({
-          openTabs: [fixture1, fixture2, overflow1],
-          activeFilePath: overflow1,
-        }),
-      );
-    }, savedOrder);
+    await setSavedTabs(page, savedOrder, OVERFLOW_FIXTURES[0]);
 
     // Reopen the MIDDLE saved tab via URL, as the desktop shell's first
     // navigation does. It must activate in place, not jump to the end.
@@ -638,19 +600,7 @@ test.describe('Session persistence', () => {
     // "background-open the rest, open the active tab last" pattern passes
     // every other test (they all seed the active tab as the last element)
     // but reorders this arrangement to [test-doc, overflow-tab-1, test-doc-2].
-    await page.goto('/');
-    await page.evaluate(
-      ([fixture1, fixture2, overflow1]) => {
-        localStorage.setItem(
-          'md-redline-session',
-          JSON.stringify({
-            openTabs: [fixture1, fixture2, overflow1],
-            activeFilePath: fixture2,
-          }),
-        );
-      },
-      [FIXTURE_1, FIXTURE_2, OVERFLOW_FIXTURES[0]],
-    );
+    await setSavedTabs(page, [FIXTURE_1, FIXTURE_2, OVERFLOW_FIXTURES[0]], FIXTURE_2);
 
     await page.goto('/');
 

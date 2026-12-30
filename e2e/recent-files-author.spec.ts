@@ -182,7 +182,7 @@ test.describe('Recent files', () => {
     await expect(page.getByRole('heading', { name: 'Second Test Document' })).toBeVisible({
       timeout: 10_000,
     });
-    // Close the tabs rather than reload: a reload can bring them back.
+    // Close the tabs rather than reload: a reload brings back the open ones.
     await page.getByRole('button', { name: 'Close test-doc-2.md', exact: true }).click();
     await page.getByRole('button', { name: 'Close test-doc.md', exact: true }).click();
     const empty = page.getByTestId('no-file-open');
@@ -191,6 +191,25 @@ test.describe('Recent files', () => {
     await expect(empty.getByRole('button', { name: /^test-doc\.md/ })).toBeVisible();
     return empty;
   }
+
+  // The tabs are saved a moment after they change; leaving sooner saves them then.
+  test('a tab closed right before a reload stays closed', async ({ page }) => {
+    await openFixture(page, FIXTURE_1);
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('md-redline-session') ?? ''))
+      .toContain('test-doc.md');
+    const reloaded = page.waitForEvent('load');
+    // From inside the page: from out here that moment could pass first.
+    await page.evaluate(() => {
+      document.querySelector<HTMLElement>('[aria-label="Close test-doc.md"]')!.click();
+      setTimeout(() => location.reload(), 0);
+    });
+    await reloaded;
+    await expect(
+      page.getByTestId('no-file-open').getByRole('button', { name: /^test-doc\.md/ }),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('button', { name: 'Close test-doc.md' })).toHaveCount(0);
+  });
 
   test('the empty page removes one recent file, and the opener agrees', async ({ page }) => {
     const empty = await emptyPageWithTwoRecents(page);
@@ -203,6 +222,51 @@ test.describe('Recent files', () => {
     const opener = fileOpener(page);
     await expect(opener.getByText('test-doc-2.md').first()).toBeVisible();
     await expect(opener.getByText('test-doc.md', { exact: true })).toHaveCount(0);
+  });
+
+  // #315, #317
+  test('Shift+Delete in the opener removes the selected recent file, and Undo brings it back', async ({
+    page,
+  }) => {
+    const empty = await emptyPageWithTwoRecents(page);
+    await page.locator('button[title="Open file"]').first().click();
+    const opener = fileOpener(page);
+    const input = page.getByPlaceholder('File path or name...');
+    const selected = opener.locator('[data-selected="true"]');
+    // Not while there is a query: the keys edit it.
+    await input.fill('test-doc');
+    await input.press('Shift+Delete');
+    await expect(opener.getByText('test-doc.md', { exact: true })).toHaveCount(1);
+    await input.fill('');
+
+    while (!(await selected.count()) || !(await selected.textContent())?.includes('test-doc.md')) {
+      await input.press('ArrowDown');
+    }
+    await input.press('Shift+Delete');
+    await expect(opener.getByText('test-doc.md', { exact: true })).toHaveCount(0);
+    await expect(input).toBeFocused();
+
+    // The notice is above the dialog, and its button leaves the dialog open.
+    const toast = page.getByRole('status').filter({ hasText: 'Removed from Recent.' });
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await expect(opener.getByText('test-doc.md', { exact: true })).toHaveCount(1);
+    await expect(input).toBeFocused();
+
+    await input.press('Escape');
+    await expect(empty.getByRole('button', { name: /^test-doc\.md/ })).toBeVisible();
+  });
+
+  test('removing a recent file on the empty page offers Undo', async ({ page }) => {
+    const empty = await emptyPageWithTwoRecents(page);
+    await empty.getByRole('button', { name: /^test-doc\.md/ }).hover();
+    await empty.getByRole('button', { name: 'Remove test-doc.md from Recent' }).click();
+    const rows = empty.getByRole('button', { name: /^test-doc(-2)?\.md/ });
+    await expect(rows).toHaveCount(1);
+    const toast = page.getByRole('status').filter({ hasText: 'Removed from Recent.' });
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    // Back in its old place, under the newer one.
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText('test-doc.md');
   });
 
   test('removing a recent file from the keyboard moves focus to the next row', async ({ page }) => {

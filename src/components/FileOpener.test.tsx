@@ -365,6 +365,44 @@ describe('FileOpener remove', () => {
     expect(onOpenFile).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [true, 'a Mac, where its Delete key does too'],
+    [false, 'any other machine'],
+  ])('Shift+Delete removes the selected recent file (Apple: %s, %s)', (apple) => {
+    platform.apple = apple;
+    const { onRemoveRecent, onOpenFile, utils, press } = setup();
+    const input = utils.getByPlaceholderText('File path or name...');
+    const shiftPress = (key: string, repeat = false) =>
+      fireEvent.keyDown(input, { key, shiftKey: true, repeat });
+    // The Open file row: nothing to remove.
+    shiftPress('Delete');
+    expect(onRemoveRecent).not.toHaveBeenCalled();
+    press('ArrowDown');
+    press('ArrowDown');
+    shiftPress('Delete');
+    expect(onRemoveRecent).toHaveBeenLastCalledWith('/docs/alpha-plan.md');
+    // Held down, or without Shift: one file, and no more.
+    shiftPress('Delete', true);
+    press('Delete');
+    expect(onRemoveRecent).toHaveBeenCalledTimes(1);
+    shiftPress('Backspace');
+    expect(onRemoveRecent).toHaveBeenCalledTimes(apple ? 2 : 1);
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('Shift+Delete goes on editing a search, and leaves a favorite alone', () => {
+    const { onRemoveRecent, utils, press, type } = setup(undefined, undefined, [
+      { path: '/docs/gamma-spec.md', name: 'gamma-spec.md' },
+    ]);
+    const input = utils.getByPlaceholderText('File path or name...');
+    press('ArrowDown');
+    press('ArrowDown');
+    fireEvent.keyDown(input, { key: 'Delete', shiftKey: true });
+    type('alpha-plan');
+    expect(fireEvent.keyDown(input, { key: 'Delete', shiftKey: true })).toBe(true);
+    expect(onRemoveRecent).not.toHaveBeenCalled();
+  });
+
   it('keeps the selection on its file when a row above it goes', () => {
     const { onRemoveRecent, utils, press, selectedText } = setup();
     press('ArrowDown');

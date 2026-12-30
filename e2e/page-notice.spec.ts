@@ -239,9 +239,10 @@ test.describe('Page notice', () => {
     await expect(editor).toBeVisible();
 
     writeFileSync(FIXTURE, 'x'.repeat(26 * 1024 * 1024));
-    await expect(page.locator('[data-page-notices]')).toContainText('Failed to reload file', {
-      timeout: 10_000,
-    });
+    const notice = page.locator('[data-page-notices]');
+    await expect(notice).toContainText('This file is now too large to show', { timeout: 10_000 });
+    // Reading it again gives the same answer.
+    await expect(notice.getByRole('button', { name: 'Retry' })).toHaveCount(0);
     await page.getByTestId('live-edit-toggle').click();
     await expect(editor).toHaveCount(0);
     await expect(page.locator('h1').first()).toHaveText('Test Document');
