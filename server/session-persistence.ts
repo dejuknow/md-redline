@@ -427,44 +427,75 @@ export async function loadPersistedState(
   };
 }
 
+/** How long a server that may be gone gets to answer for one of its sessions. */
+const ANSWER_WAIT_MS = 500;
+
 /**
- * The ids of the sessions any server's saved file lists as open, for telling a
- * session another server on this machine owns from one that is gone (#333).
- * Every server with an open review saves its file at least once a minute
- * (startPeriodicSave) and before it writes a question, so a file older than
- * the restore window belongs to a server that stopped, and its sessions can't
- * come back. A file that can't be read vouches for nothing. Questions a listed
- * session closed itself (closedQuestions) are not told apart: one asked again
- * is saved as closed until the ask is registered.
+ * Whether the mdr server on `port` says the session is open. Asked only of a
+ * server whose saved file is old: it stopped, or the computer slept and it has
+ * not saved again yet (#540).
  */
-export async function savedOpenSessionIds(homeDir: string, now: Date): Promise<Set<string>> {
+async function answersForSession(port: string, id: string): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `http://127.0.0.1:${port}/api/review-sessions/${encodeURIComponent(id)}`,
+      { signal: AbortSignal.timeout(ANSWER_WAIT_MS), redirect: 'error' },
+    );
+    if (!res.ok) return false;
+    const session: unknown = await res.json();
+    return isRecord(session) && session.id === id && session.status === 'open';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Which of `ids` are sessions a server on this machine has open, for telling a
+ * session another server owns from one that is gone (#333). Every server with
+ * an open review saves its file at least once a minute (startPeriodicSave) and
+ * before it writes a question, so the sessions in a file older than the restore
+ * window are over, unless the server itself still answers for them. A file that
+ * can't be read vouches for nothing. Questions a listed session closed itself
+ * (closedQuestions) are not told apart: one asked again is saved as closed
+ * until the ask is registered.
+ */
+export async function sessionsOpenElsewhere(
+  homeDir: string,
+  ids: readonly string[],
+  now: Date,
+): Promise<Set<string>> {
+  const open = new Set<string>();
+  if (ids.length === 0) return open;
   const dir = join(homeDir, '.md-redline');
   const names = await readdir(dir).catch(() => [] as string[]);
-  const ids = new Set<string>();
   await Promise.all(
-    names
-      .filter((name) => /^sessions-\d+\.json$/.test(name))
-      .map(async (name) => {
-        try {
-          // Most of these are left over from servers long gone: their age says
-          // so without reading them.
-          const info = await retryTransient(() => stat(join(dir, name)));
-          if (!info.isFile() || now.getTime() - info.mtimeMs > RESTORE_WINDOW_MS) return;
-          const saved: unknown = JSON.parse(
-            await retryTransient(() => readFile(join(dir, name), 'utf8')),
-          );
-          if (!isPersistedFileShape(saved) || saved.version !== PERSISTENCE_VERSION) return;
-          const age = now.getTime() - saved.savedAt;
-          if (age > RESTORE_WINDOW_MS || age < -FUTURE_SLOP_MS) return;
-          for (const session of saved.sessions) {
-            if (session.status === 'open') ids.add(session.id);
-          }
-        } catch {
-          // Gone, unreadable or half a file.
-        }
-      }),
+    names.map(async (name) => {
+      const port = /^sessions-(\d+)\.json$/.exec(name)?.[1];
+      if (!port) return;
+      try {
+        const info = await retryTransient(() => stat(join(dir, name)));
+        if (!info.isFile()) return;
+        const raw = await retryTransient(() => readFile(join(dir, name), 'utf8'));
+        // Most of these are left over from servers long gone.
+        if (!ids.some((id) => raw.includes(id))) return;
+        const saved: unknown = JSON.parse(raw);
+        if (!isPersistedFileShape(saved) || saved.version !== PERSISTENCE_VERSION) return;
+        const age = now.getTime() - saved.savedAt;
+        if (age < -FUTURE_SLOP_MS) return;
+        const listed = saved.sessions
+          .filter((session) => session.status === 'open' && ids.includes(session.id))
+          .map((session) => session.id);
+        await Promise.all(
+          listed.map(async (id) => {
+            if (age <= RESTORE_WINDOW_MS || (await answersForSession(port, id))) open.add(id);
+          }),
+        );
+      } catch {
+        // Gone, unreadable or half a file.
+      }
+    }),
   );
-  return ids;
+  return open;
 }
 
 function toPersistedFile(state: PersistedStoreState, savedAt: number): PersistedFile {

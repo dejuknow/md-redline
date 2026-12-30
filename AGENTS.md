@@ -1013,9 +1013,13 @@ queued on the old text gets a 409 rather than undoing the hand-back. Every serve
 the save still reads as a newer version. The read-time stranded-marker sweep skips a thread with a
 live question on it, so an older ask a restore closed there never clears a newer question's flag.
 It also leaves a question whose session another server on this machine has open, told by that
-server's saved sessions file (`savedOpenSessionIds`): a server with an open review saves its file
+server's saved sessions file (`sessionsOpenElsewhere`): a server with an open review saves its file
 at least once a minute and right before it writes a question (`persistBeforeAsking`), so one older
-than the restore window belongs to a server that is gone (#333).
+than the restore window belongs to a server that is gone (#333), unless a server on the port in
+the file's name still answers for the session: after a sleep every file is old until the next save
+(#540). The agent routes ask the same under the file lock, so a question on such a thread is
+refused as it is on this server's own (409 with one waiting there, 400 when that review only owns
+the thread), and an agent's plain reply leaves the waiting question pending.
 While a close is held (a deck being sent), a conditional close (silence, heartbeat expiry) is
 re-checked at replay and is replaced by any explicit close that follows, such as End review. The same release runs when the ask is answered through the inline-reply
 sweep, whether from `PUT /api/file` or the restore sweep. A failed registration

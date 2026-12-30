@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import type { PersistedSession, PersistedStoreState } from './review-sessions';
@@ -10,7 +12,7 @@ import {
   holdRequestsUntilOpen,
   loadPersistedState,
   RESTORE_WINDOW_MS,
-  savedOpenSessionIds,
+  sessionsOpenElsewhere,
   sessionsFilePath,
   startPeriodicSave,
 } from './session-persistence';
@@ -624,7 +626,7 @@ describe('what a queued batch was saved with', () => {
   });
 });
 
-describe('savedOpenSessionIds (#333)', () => {
+describe('sessionsOpenElsewhere (#333)', () => {
   const save = async (port: number, state: Partial<PersistedStoreState>, savedAt = Date.now()) => {
     const path = sessionsFilePath(testDir, port);
     await mkdir(join(testDir, '.md-redline'), { recursive: true });
@@ -632,25 +634,53 @@ describe('savedOpenSessionIds (#333)', () => {
     return path;
   };
 
-  it('lists the open sessions of every server that is still saving', async () => {
-    await save(1, { sessions: [makeSession({ id: 'one' }), makeTerminalSession({ id: 'ended' })] });
-    await save(2, { sessions: [makeSession({ id: 'two' })] });
-    await save(3, { sessions: [makeSession({ id: 'old' })] }, Date.now() - RESTORE_WINDOW_MS - 1);
-    await writeFile(sessionsFilePath(testDir, 4), '{"version":1,', 'utf8');
-    await mkdir(sessionsFilePath(testDir, 5));
-    const open = await savedOpenSessionIds(testDir, new Date());
-    expect([...open].sort()).toEqual(['one', 'two']);
-  });
+  const ask = (...ids: string[]) => sessionsOpenElsewhere(testDir, ids, new Date());
+  const longAgo = () => Date.now() - RESTORE_WINDOW_MS - 1;
 
-  it('goes by the age of the file before reading it', async () => {
-    const path = await save(1, { sessions: [makeSession({ id: 'one' })] });
-    const old = new Date(Date.now() - RESTORE_WINDOW_MS - 60_000);
-    await utimes(path, old, old);
-    expect((await savedOpenSessionIds(testDir, new Date())).size).toBe(0);
+  it('finds the open sessions of every server that is still saving', async () => {
+    await save(1, { sessions: [makeSession({ id: 'one' }), makeTerminalSession({ id: 'ended' })] });
+    await save(2, { sessions: [makeSession({ id: 'two' }), makeSession({ id: 'not-asked' })] });
+    await writeFile(sessionsFilePath(testDir, 4), '{"version":1,"one"', 'utf8');
+    await mkdir(sessionsFilePath(testDir, 5));
+    expect([...(await ask('one', 'two', 'ended', 'none'))].sort()).toEqual(['one', 'two']);
   });
 
   it('is empty where nothing was ever saved', async () => {
-    expect((await savedOpenSessionIds(join(testDir, 'none'), new Date())).size).toBe(0);
+    expect((await sessionsOpenElsewhere(join(testDir, 'none'), ['one'], new Date())).size).toBe(0);
+  });
+
+  // #540: the computer slept, and the running server has not saved again yet.
+  it('asks the server itself when its file is old', async () => {
+    const asked: string[] = [];
+    const server = createServer((req, res) => {
+      asked.push(req.url!);
+      const id = req.url!.split('/').at(-1)!;
+      if (id === 'purged') {
+        res.writeHead(404).end('{}');
+        return;
+      }
+      if (id === 'silent') return;
+      const status = id === 'ended-since' ? 'done' : 'open';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id, status }));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const sessions = ['awake', 'ended-since', 'purged', 'silent', 'not-asked'].map((id) =>
+        makeSession({ id }),
+      );
+      await save(port, { sessions }, longAgo());
+      expect([...(await ask('awake', 'ended-since', 'purged', 'silent'))]).toEqual(['awake']);
+      expect(asked.sort()).toEqual(
+        ['awake', 'ended-since', 'purged', 'silent'].map((id) => `/api/review-sessions/${id}`),
+      );
+    } finally {
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    }
+    // Nobody answers there any more.
+    expect((await ask('awake')).size).toBe(0);
   });
 });
 

@@ -287,6 +287,8 @@ export interface ReviewSessionRoutesDeps {
   fileActionClock?: () => number;
   /** `fileActionClock`'s value when an action last started on this path, 0 for never. */
   fileActionGeneration?: (resolvedPath: string) => number;
+  /** Which of these sessions, unknown to this server, another one has open (#540). */
+  openElsewhere: (sessionIds: readonly unknown[]) => Promise<ReadonlySet<string>>;
   /**
    * Resolve mode for a session whose creator did not specify one. Reads the
    * reader's saved preference, so the mode the agent is instructed in matches
@@ -1320,7 +1322,7 @@ export function registerReviewSessionRoutes(
         // again (the release is idempotent, so threadClaims may keep them).
         const runClaims: Array<() => void> = [];
 
-        const { original, updated } = await transformFile(filePath, (current) => {
+        const { original, updated } = await transformFile(filePath, async (current) => {
           // transformFile runs this again when the file changed under it, so
           // each run starts from nothing an earlier run recorded.
           localFailedComments.length = 0;
@@ -1338,6 +1340,11 @@ export function registerReviewSessionRoutes(
             preExpectsReply.set(c.id, !!c.expectsReply);
             preSessionId.set(c.id, c.sessionId);
           }
+          // Under the lock, so what it says holds for the write.
+          const elsewhere = await deps.openElsewhere(
+            [...fileFollowUps, ...fileReplies].map((t) => preSessionId.get(t.commentId)),
+          );
+          const isElsewhere = (sid: string | undefined) => sid !== undefined && elsewhere.has(sid);
           let next = current;
           for (const q of fileComments) {
             const before = next;
@@ -1379,7 +1386,10 @@ export function registerReviewSessionRoutes(
               };
               return null;
             }
-            const release = reviewSessions.claimThread(filePath, f.commentId);
+            const askedElsewhere = target.expectsReply === true && isElsewhere(target.sessionId);
+            const release = askedElsewhere
+              ? null
+              : reviewSessions.claimThread(filePath, f.commentId);
             if (!release) {
               followUpFailure.current = {
                 status: 409,
@@ -1402,7 +1412,8 @@ export function registerReviewSessionRoutes(
             if (
               thread.sessionId !== undefined &&
               thread.sessionId !== id &&
-              reviewSessions.getSession(thread.sessionId)?.status === 'open'
+              (reviewSessions.getSession(thread.sessionId)?.status === 'open' ||
+                isElsewhere(thread.sessionId))
             ) {
               followUpFailure.current = {
                 status: 400,
@@ -1469,7 +1480,8 @@ export function registerReviewSessionRoutes(
                 // Nor does it answer this session's question on the thread.
                 if (
                   (preSessionId.get(r.commentId) !== id &&
-                    reviewSessions.isThreadAsked(filePath, r.commentId)) ||
+                    (reviewSessions.isThreadAsked(filePath, r.commentId) ||
+                      isElsewhere(preSessionId.get(r.commentId)))) ||
                   reviewSessions
                     .getPendingAsks(id)
                     .some((a) =>

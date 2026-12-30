@@ -60,7 +60,7 @@ import {
   createSessionSaver,
   holdRequestsUntilOpen,
   loadPersistedState,
-  savedOpenSessionIds,
+  sessionsOpenElsewhere,
   sessionsFilePath,
   startPeriodicSave,
 } from './session-persistence';
@@ -942,6 +942,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return reviewSessions.isQuestionClosed(session.id, commentId);
   }
 
+  /** Which of these sessions this server does not know another one has open. */
+  function openElsewhere(sessionIds: readonly unknown[]): Promise<ReadonlySet<string>> {
+    const unknown = sessionIds.filter(
+      (id): id is string => typeof id === 'string' && !reviewSessions.getSession(id),
+    );
+    return sessionsOpenElsewhere(homeDir, [...new Set(unknown)], new Date());
+  }
+
   async function sweepStrandedAskMarkers(
     resolved: string,
     content: string,
@@ -956,7 +964,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       asked.filter((cm) => isStrandedAskMarker(resolved, cm.sessionId, cm.id, elsewhere));
     // The other servers' files are read only when something looks stranded.
     if (strandedBy(new Set()).length === 0) return null;
-    const ownedElsewhere = await savedOpenSessionIds(homeDir, new Date());
+    const ownedElsewhere = await openElsewhere(asked.map((cm) => cm.sessionId));
     const stranded = strandedBy(ownedElsewhere);
     if (stranded.length === 0) return null;
     return withWriteLock(resolved, async () => {
@@ -1081,6 +1089,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     isFileActionPending: (p) => fileActions.isBusy(p),
     fileActionClock: () => fileActions.clock(),
     fileActionGeneration: (p) => fileActions.generation(p),
+    openElsewhere,
     // The reader's saved setting, so an agent that does not name a mode is
     // instructed in the one the reader is actually looking at. Falls back to
     // the shipped default if preferences cannot be read; a session still has
