@@ -4725,8 +4725,10 @@ cell works too. A drag that leaves the grid goes on as the editor's own
 selection, from the pressed place in the cell's source to the pointer
 (`sourceOf` in `tableCells.ts`), since Chromium cuts the browser's selection at
 the widget's edge; the table shows its source from there on, as it does for a
-drag that comes in from the text (#536). The comment's words then hold the
-rows' pipes, which `stripAnchorFormatting` reads as cells. The grid paints each comment's anchor itself
+drag that comes in from the text, and keeps it when the drag comes back into
+one cell (`showTableSource`), which would otherwise open that cell and lose
+the selection (#536). The comment's words then hold the rows' pipes, which
+`stripAnchorFormatting` reads as cells. The grid paints each comment's anchor itself
 (`mark[data-grid-comment]` with the editor's highlight classes, from
 `commentAnchorsIn`), since the editor's decorations cannot reach into a
 widget: an open cell by offset, a rendered cell by the anchored words
@@ -5079,7 +5081,9 @@ detaching or being recovered. Text typed at an anchor's end is outside it,
 with one exception (`typedOver`): typing that replaces the anchor's words, or
 its last ones, goes on being the anchor until the caret moves, a line starts,
 or an undo, so "15 minutes" typed over as "an hour" keeps the whole phrase
-and not its first letter. The rewrite carries the `anchorRewrite`
+and not its first letter. A first letter taken back does not end it: until the
+next one the marker says "15 minutes" again, as when the words are deleted.
+The rewrite carries the `anchorRewrite`
 annotation, which the change filter lets through; it is otherwise a normal
 change, saved and undone together with the edit. Undo and Redo put markers
 back as they were when the edit was made, with every filter off, so a reply
