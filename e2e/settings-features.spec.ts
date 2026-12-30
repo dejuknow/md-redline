@@ -7,6 +7,7 @@ import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { withMod } from './helpers/shortcuts';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
 import { setRailDensity } from './helpers/strip';
+import { toggleSetting } from './helpers/settings';
 
 /** A click on the bare window frame under the page: outside the prose and any form. */
 async function clickFrame(page: Page) {
@@ -85,20 +86,6 @@ async function addComment(page: Page, anchorText: string, commentText: string) {
  */
 async function switchToListDensity(page: Page) {
   await setRailDensity(page, 'list');
-}
-
-/** Enable a boolean setting via the Settings panel toggle */
-async function toggleSetting(page: Page, settingName: string) {
-  // Open settings via the toolbar gear button
-  await page.locator('button[title*="Settings"]').click();
-  const panel = page.locator('.fixed.inset-0');
-  await expect(panel.getByText('Settings').first()).toBeVisible({ timeout: 5000 });
-  // Find the toggle switch associated with the setting label
-  const settingLabel = panel.locator('label', { hasText: settingName });
-  await settingLabel.locator('button[role="switch"]').click();
-  // Close settings
-  await page.keyboard.press('Escape');
-  await expect(panel).not.toBeVisible();
 }
 
 // ---------------------------------------------------------------------------

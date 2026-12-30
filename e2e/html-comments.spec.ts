@@ -4,6 +4,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { addComment } from './helpers/comments';
 import { resetTestAppState } from './helpers/test-state';
+import { toggleSetting } from './helpers/settings';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -40,19 +41,6 @@ test.beforeEach(async ({ page }, testInfo) => {
 test.afterEach(async () => {
   if (fixtureDir) rmSync(fixtureDir, { recursive: true, force: true });
 });
-
-/** Flip the "Render HTML comments" switch in the Settings panel. */
-async function toggleRenderHtmlComments(page: Page) {
-  await page.locator('button[title*="Settings"]').click();
-  const panel = page.locator('.fixed.inset-0');
-  await expect(panel.getByText('Settings').first()).toBeVisible({ timeout: 5000 });
-  await panel
-    .locator('label', { hasText: 'Render HTML comments' })
-    .locator('button[role="switch"]')
-    .click();
-  await page.keyboard.press('Escape');
-  await expect(panel).not.toBeVisible();
-}
 
 async function openFixture(page: Page) {
   await page.goto(`/?file=${fixturePath}`);
@@ -147,10 +135,10 @@ test.describe('HTML comments in the rendered view', () => {
     await openFixture(page);
     await expect(page.locator('.doc-html-comment').first()).toBeVisible();
 
-    await toggleRenderHtmlComments(page);
+    await toggleSetting(page, 'Render HTML comments');
     await expect(page.locator('.doc-html-comment')).toHaveCount(0);
 
-    await toggleRenderHtmlComments(page);
+    await toggleSetting(page, 'Render HTML comments');
     await expect(page.locator('.doc-html-comment').first()).toBeVisible();
   });
 

@@ -10,6 +10,7 @@ import {
   expectPendingSelection,
   pendingSelectionText,
 } from './helpers/pending-selection';
+import { toggleSetting } from './helpers/settings';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -379,15 +380,6 @@ test.describe('A form the keyboard opened', () => {
     await expect(input).toHaveCount(0);
   });
 });
-
-async function toggleSetting(page: Page, settingName: string) {
-  await page.locator('button[title*="Settings"]').click();
-  const panel = page.locator('.fixed.inset-0');
-  await expect(panel.getByText('Settings').first()).toBeVisible({ timeout: 5000 });
-  await panel.locator('label', { hasText: settingName }).locator('button[role="switch"]').click();
-  await page.keyboard.press('Escape');
-  await expect(panel).not.toBeVisible();
-}
 
 test.describe('A selection the file changes around', () => {
   test('keeps its pill when an edit lands elsewhere, and posts on its words', async ({ page }) => {
