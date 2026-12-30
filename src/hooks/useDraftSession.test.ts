@@ -46,7 +46,13 @@ function createFakeStore(initial: StoredDraft[] = []) {
   const log: string[] = [];
   const upsert = vi.fn<DraftStore['upsert']>((d, opts) => {
     const prior = map.get(d.id);
-    const stored: StoredDraft = { ...d, rev: (prior?.rev ?? 0) + 1, updatedAt: Date.now() };
+    const stored: StoredDraft = {
+      ...d,
+      // Like the real store: other words are another comment.
+      commentId: prior && prior.text !== d.text ? `${d.commentId}'` : d.commentId,
+      rev: (prior?.rev ?? 0) + 1,
+      updatedAt: Date.now(),
+    };
     map.set(d.id, stored);
     log.push(`upsert:${d.id}:${opts?.immediate ? 'now' : 'later'}`);
     // Like the real store: a quiet write is recorded but does not re-render.
@@ -59,6 +65,8 @@ function createFakeStore(initial: StoredDraft[] = []) {
     notify();
   });
   const removeUnloaded = vi.fn<DraftStore['removeUnloaded']>();
+  const refresh = vi.fn();
+  const flush = vi.fn(() => void log.push('flush'));
   const snapshot = (): DraftStore => ({
     draftsFor: (file) =>
       [...map.values()].filter((d) => d.file === file).sort((a, b) => a.createdAt - b.createdAt),
@@ -67,7 +75,8 @@ function createFakeStore(initial: StoredDraft[] = []) {
     upsert,
     remove,
     restore: vi.fn(),
-    flush: vi.fn(),
+    refresh,
+    flush,
     hold: vi.fn(),
     settle: vi.fn(async () => {}),
     release: vi.fn(),
@@ -82,6 +91,12 @@ function createFakeStore(initial: StoredDraft[] = []) {
     upsert,
     remove,
     removeUnloaded,
+    refresh,
+    /** What another window did to the drafts, read again from disk. */
+    elsewhere: (change: (drafts: typeof map) => void) => {
+      change(map);
+      notify();
+    },
     subscribe: (l: () => void) => {
       listeners.add(l);
       return () => listeners.delete(l);
@@ -277,7 +292,6 @@ describe('useDraftSession', () => {
       h.type(sel, 'half a thought, finished');
       expect(h.fake.upsert).toHaveBeenCalledTimes(2);
       expect(h.fake.map.get(id)!.text).toBe('half a thought, finished');
-      expect(h.fake.map.get(id)!.commentId).toBe(created.commentId);
     });
 
     it('fingerprints a new draft with the markdown and view its selection was made on', () => {
@@ -1318,6 +1332,132 @@ describe('useDraftSession', () => {
       });
       expect(ok).toBe(true);
       expect(h.result.current.editingId).toBeNull();
+    });
+  });
+
+  describe('the same draft in another window', () => {
+    /** The composer open on `draft:one`, whose record another window then changes. */
+    function openThen(change: (drafts: Map<string, StoredDraft>) => void, comments: string[] = []) {
+      const h = setup({ selection: makeSelection('kept words', 7) }, [storedDraft()]);
+      act(() => h.result.current.resume('draft:one'));
+      const sel = h.adoptSelection.mock.lastCall![0];
+      h.rerender({ selection: sel, commentIds: new Set(comments) });
+      h.fake.upsert.mockClear();
+      act(() => h.fake.elsewhere(change));
+      return { ...h, sel };
+    }
+    const gone = (drafts: Map<string, StoredDraft>) => void drafts.delete('draft:one');
+
+    it('words not touched here are not kept again once they are gone there', () => {
+      const h = openThen(gone);
+      expect(h.result.current.editingId).toBe('draft:one');
+      // The form reports what it opened on, and closes.
+      h.type(h.sel, 'a kept thought');
+      h.type(h.sel, 'a kept thought', { failed: true });
+      act(() => h.result.current.setAside());
+      expect(h.fake.upsert).not.toHaveBeenCalled();
+      expect(h.fake.map.size).toBe(0);
+    });
+
+    it('words typed on them here are a draft of their own', () => {
+      const h = openThen((drafts) => {
+        gone(drafts);
+        drafts.set(
+          'draft:two',
+          storedDraft({ id: 'draft:two', commentId: 'c-two', text: 'theirs' }),
+        );
+      });
+      h.type(h.sel, 'a kept thought, and more');
+      const id = h.result.current.editingId!;
+      expect(id).not.toBe('draft:one');
+      act(() => h.result.current.setAside());
+      expect([...h.fake.map.values()].map((d) => d.text).sort()).toEqual([
+        'a kept thought, and more',
+        'theirs',
+      ]);
+      expect(h.fake.map.get(id)!.commentId).not.toBe('c-one');
+    });
+
+    it('nor are those, once they are gone there in turn', () => {
+      const h = openThen(gone);
+      h.type(h.sel, 'mine');
+      act(() => h.fake.elsewhere((drafts) => drafts.clear()));
+      act(() => h.result.current.setAside());
+      expect(h.fake.map.size).toBe(0);
+    });
+
+    it('submitted, the words on screen are posted all the same', () => {
+      const h = openThen(gone);
+      let ok = false;
+      act(() => {
+        ok = h.result.current.submitComposer(
+          h.result.current.formKey,
+          report(h.sel, 'a kept thought'),
+        );
+      });
+      expect(ok).toBe(true);
+      expect(h.addComment).toHaveBeenCalledTimes(1);
+      const [, text, commentId] = h.addComment.mock.calls[0];
+      expect(text).toBe('a kept thought');
+      expect(commentId).not.toBe('c-one');
+    });
+
+    it('moved to another passage there, the box closes and it is a card', () => {
+      const h = openThen(() => {});
+      const key = h.result.current.formKey;
+      const there = { text: 'other words', contextBefore: '', contextAfter: '', offset: 90 };
+      act(() =>
+        h.fake.elsewhere((drafts) => drafts.set('draft:one', storedDraft({ selection: there }))),
+      );
+      expect(h.result.current.editingId).toBeNull();
+      expect(h.result.current.formKey).toBeGreaterThan(key);
+      expect(h.clearSelection).toHaveBeenCalled();
+      expect(h.fake.upsert).not.toHaveBeenCalled();
+      expect(h.result.current.views).toMatchObject([
+        { editing: false, draft: { selection: there } },
+      ]);
+    });
+
+    it('a comment that comes into the file has the drafts read again', () => {
+      const h = setup({ commentIds: new Set(['c-0']) }, [storedDraft()]);
+      const again = (ids: string[]) => h.rerender({ commentIds: new Set(ids) });
+      again(['c-0']);
+      again([]);
+      expect(h.fake.refresh).not.toHaveBeenCalled();
+      again(['c-1']);
+      expect(h.fake.refresh).toHaveBeenCalledTimes(1);
+      // Another file's comments are not news of this one's drafts.
+      h.rerender({ file: '/b.md', commentIds: new Set(['c-2']) });
+      expect(h.fake.refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not read them for a file with none', () => {
+      const h = setup({ commentIds: new Set() });
+      h.rerender({ commentIds: new Set(['c-1']) });
+      expect(h.fake.refresh).not.toHaveBeenCalled();
+    });
+
+    it('the draft is sent ahead of the file it is posted into', () => {
+      const h = setup({}, [storedDraft()]);
+      h.addComment.mockImplementation(() => {
+        h.calls.push('comment');
+        return true;
+      });
+      act(() => void h.result.current.post('draft:one'));
+      expect(h.calls.slice(-2)).toEqual(['flush', 'comment']);
+    });
+
+    it('a draft reworded since its post is not removed with the comment', async () => {
+      const h = setup({}, [storedDraft()]);
+      act(() => void h.result.current.post('draft:one'));
+      h.env.activeContent = new Set(['c-one']);
+      act(() =>
+        h.fake.elsewhere((drafts) =>
+          drafts.set('draft:one', storedDraft({ commentId: 'c-new', text: 'reworded' })),
+        ),
+      );
+      await act(async () => h.env.saved.resolve());
+      expect(h.fake.map.get('draft:one')?.text).toBe('reworded');
     });
   });
 

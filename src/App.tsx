@@ -1298,6 +1298,7 @@ export default function App() {
     peek: peekUndo,
     holds: holdsUndo,
     take: takeUndo,
+    renameFile: renameUndoFile,
     undoLast,
     available: undoAvailable,
   } = undoSlot;
@@ -4131,7 +4132,7 @@ export default function App() {
     path: string;
     oldPage: string | null;
     oldDocHash: string;
-    ids: ReadonlySet<string>;
+    draftIds: ReadonlySet<string>;
   } | null>(null);
   useLayoutEffect(() => {
     const pending = reanchorRef.current;
@@ -4146,7 +4147,7 @@ export default function App() {
     const newPage = readActivePageText();
     if (newPage === null) return;
     for (const d of draftStore.draftsFor(pending.path)) {
-      if (!pending.ids.has(d.commentId) || d.docHash !== pending.oldDocHash) continue;
+      if (!pending.draftIds.has(d.id) || d.docHash !== pending.oldDocHash) continue;
       const moved = remapSelection(d.selection, pending.oldPage, newPage);
       if (!moved) continue;
       draftStore.upsert(
@@ -5427,10 +5428,11 @@ export default function App() {
         if (!work) return !fileSync.heldOf(path);
         // Only a comment posted from the comment box has a draft that outlives
         // its refused save; one put back by an undo, say, has none.
-        const drafted = new Set(draftStore.draftsFor(path).map((d) => d.commentId));
+        const drafts = new Map(draftStore.draftsFor(path).map((d) => [d.commentId, d.id]));
+        const drafted = new Set(drafts.keys());
         const comingBack = carryCommentWork(work.base, work.local, work.disk, (id) =>
           drafted.has(id),
-        ).added.map((c) => c.id);
+        ).added.map((c) => drafts.get(c.id)!);
         // Only the active file's yield touches the one pending re-anchor: a
         // background tab's must not clear the active tab's while it waits.
         if (path === activeFilePathRef.current) {
@@ -5440,7 +5442,9 @@ export default function App() {
                   path,
                   oldPage: readActivePageText(),
                   oldDocHash: draftDocHashRef.current,
-                  ids: new Set(comingBack),
+                  // By draft id: one reworded as it comes back (showCarriedWork)
+                  // has another comment id by then.
+                  draftIds: new Set(comingBack),
                 }
               : null;
         }
@@ -6464,7 +6468,10 @@ export default function App() {
         // Drafts that stayed with the old name cannot be posted from the new
         // one: an open composer is set aside there instead of following.
         if (draftsStayed) setAsideDraftSessionFile(from);
-        else renameDraftSessionFile(from, to);
+        else {
+          renameDraftSessionFile(from, to);
+          renameUndoFile(from, to);
+        }
         renameCardDraftsFile(from, to);
         renameRecentFile(from, to);
         navHistory.renamePath(from, to);
@@ -6496,6 +6503,7 @@ export default function App() {
       migrateUnreadPath,
       draftStore,
       renameDraftSessionFile,
+      renameUndoFile,
       setAsideDraftSessionFile,
       renameCardDraftsFile,
       renameRecentFile,

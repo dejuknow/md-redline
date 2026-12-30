@@ -3,6 +3,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 
 import { DRAFT_SAVE_DEBOUNCE_MS, DRAFT_SAVE_MAX_WAIT_MS, useDraftStore } from './useDraftStore';
+import { deleteTexts, putText, type DraftsFile } from '../../server/draft-texts';
 import type { StoredDraft } from '../lib/comment-drafts';
 
 interface Call {
@@ -15,7 +16,7 @@ interface Call {
 /** An in-memory stand-in for the drafts routes, with knobs to fail or hold requests. */
 function installServer() {
   const stored = new Map<string, StoredDraft>();
-  const tombs = new Map<string, number>();
+  const tombstones: DraftsFile['tombstones'] = {};
   const calls: Call[] = [];
   const state = {
     failures: 0,
@@ -27,7 +28,14 @@ function installServer() {
     holdNextPut: null as null | Promise<void>,
     /** Held until it resolves: the next delete only. */
     holdNextDelete: null as null | Promise<void>,
-    deleteRevBump: 0,
+  };
+  /** Runs one of the server's own decisions on what is stored. */
+  const decide = <T>(fn: (data: DraftsFile) => T): T => {
+    const data: DraftsFile = { version: 1, drafts: Object.fromEntries(stored), tombstones };
+    const result = fn(data);
+    stored.clear();
+    for (const [id, d] of Object.entries(data.drafts)) stored.set(id, d);
+    return result;
   };
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -61,37 +69,29 @@ function installServer() {
         state.holdNextPut = null;
         await hold;
       }
-      const d = body as unknown as StoredDraft;
-      // Like the real store: a draft stays with its file (DraftFileMismatch).
-      if (stored.get(id) && stored.get(id)!.file !== d.file) return json({ error: 'moved' }, 409);
-      const t = tombs.get(id);
-      if (t !== undefined && d.rev <= t) return json({ applied: false, draft: null });
-      const s = stored.get(id);
-      if (s && d.rev <= s.rev) return json({ applied: false, draft: s });
-      stored.set(id, d);
-      tombs.delete(id);
-      return json({ applied: true, draft: d });
+      const { basedOn, ...d } = body as unknown as StoredDraft & { basedOn: string[] };
+      if (state.rejectFiles.has(d.file)) return json({ error: 'gone' }, 403);
+      const r = decide((data) => putText(data, d, basedOn));
+      return json({ applied: r.applied, draft: r.current, other: r.other !== undefined });
     }
     if (state.holdNextDelete) {
       const hold = state.holdNextDelete;
       state.holdNextDelete = null;
       await hold;
     }
-    if (stored.get(id) && stored.get(id)!.file !== body!.file) return json({ error: 'moved' }, 409);
-    // Unconditional, like the real route: whatever is stored goes.
-    const rev = Math.max(body!.rev as number, stored.get(id)?.rev ?? 0) + state.deleteRevBump;
-    stored.delete(id);
-    tombs.set(id, rev);
-    return json({ ok: true, rev });
+    const { rev, basedOn } = body as { rev: number; basedOn: string[] };
+    const r = decide((data) => deleteTexts(data, id, rev, basedOn, Date.now()));
+    return json({ ok: true, rev: r.rev, other: r.other !== null });
   });
   vi.stubGlobal('fetch', fetchMock);
-  return { stored, tombs, calls, state, fetchMock };
+  return { stored, calls, state, fetchMock };
 }
 
 function draft(over: Partial<StoredDraft> = {}): Omit<StoredDraft, 'rev' | 'updatedAt'> {
   return {
     id: 'draft:a',
-    commentId: 'c-a',
+    // Unique, as in life: it names the draft's text.
+    commentId: `c-${(over.id ?? 'draft:a').slice('draft:'.length)}`,
     file: '/docs/a.md',
     author: 'Dennis',
     text: 'hi',
@@ -312,7 +312,7 @@ describe('useDraftStore', () => {
     // The first is still on the wire and still counted.
     expect(window.__mdrDraftsPending?.()).toBe(1);
 
-    // It lands last and loses to the higher rev.
+    // It lands last and is left out: the later one names its text.
     await act(async () => {
       release();
       await flushMicrotasks();
@@ -354,7 +354,7 @@ describe('useDraftStore', () => {
     expect(window.__mdrDraftsPending?.()).toBe(0);
   });
 
-  it('pagehide keeps a restore behind its in-flight delete', async () => {
+  it('an Undo does not wait for the delete it undoes, whichever lands first', async () => {
     const { result } = setup();
     await advance(0);
     let d!: StoredDraft;
@@ -364,40 +364,18 @@ describe('useDraftStore', () => {
     await advance(0);
     let release!: () => void;
     server.state.holdNextDelete = new Promise<void>((r) => (release = r));
-    // Discard, then Undo while the delete is still on the wire.
-    act(() => {
-      result.current.remove('draft:a');
-    });
+    act(() => result.current.remove('draft:a'));
+    act(() => result.current.restore(d));
     await act(async () => {
       await flushMicrotasks();
     });
-    act(() => {
-      result.current.restore(d);
-    });
-    const before = writes(server.calls).length;
-
-    await act(async () => {
-      window.dispatchEvent(new Event('pagehide'));
-      await flushMicrotasks();
-    });
-    // The restore was not sent past the delete, and is still counted.
-    expect(writes(server.calls)).toHaveLength(before);
-    expect(writes(server.calls).at(-1)?.method).toBe('POST');
-    expect(window.__mdrDraftsPending?.()).toBe(1);
-
+    expect(writes(server.calls).map((c) => c.method)).toEqual(['PUT', 'POST', 'PUT']);
     await act(async () => {
       release();
       await flushMicrotasks();
     });
-    const w = writes(server.calls);
-    const del = w.at(-2)!;
-    const put = w.at(-1)!;
-    expect(del.method).toBe('POST');
-    expect(put.method).toBe('PUT');
-    expect(put.init.keepalive).toBe(true);
-    expect(put.body!.rev as number).toBeGreaterThan(del.body!.rev as number);
-    // The undone draft survives on the server.
-    expect(server.stored.get('draft:a')?.text).toBe('undone');
+    expect([...server.stored.values()].map((s) => s.text)).toEqual(['undone']);
+    expect(result.current.draftsFor('/docs/a.md').map((s) => s.text)).toEqual(['undone']);
     expect(window.__mdrDraftsPending?.()).toBe(0);
   });
 
@@ -416,7 +394,7 @@ describe('useDraftStore', () => {
     await advance(0);
     const del = writes(server.calls).find((c) => c.method === 'POST');
     expect(del?.url).toBe('/api/comment-drafts/draft%3Aa/delete');
-    expect(del?.body).toEqual({ file: '/docs/a.md', rev: 2 });
+    expect(del?.body).toEqual({ file: '/docs/a.md', rev: 2, basedOn: ['c-a'] });
   });
 
   it('a failed write retries with backoff and sets saveError after 3 failures; a success clears it', async () => {
@@ -444,7 +422,7 @@ describe('useDraftStore', () => {
     expect(server.stored.has('draft:a')).toBe(true);
   });
 
-  it('restore writes rev above the removed rev', async () => {
+  it('restore brings the words back as a new draft, under the name its file has now', async () => {
     const { result } = setup();
     await advance(0);
     let d!: StoredDraft;
@@ -452,39 +430,17 @@ describe('useDraftStore', () => {
       d = result.current.upsert(draft(), { immediate: true });
     });
     await advance(0);
-    act(() => {
-      result.current.remove('draft:a');
-    });
+    act(() => result.current.remove('draft:a'));
     await advance(0);
-    act(() => {
-      result.current.restore(d);
-    });
+    act(() => result.current.hold('/docs/a.md'));
+    act(() => result.current.release('/docs/a.md', '/docs/b.md'));
+    act(() => result.current.restore(d));
     await advance(0);
-    const w = writes(server.calls);
-    const delRev = w.find((c) => c.method === 'POST')!.body!.rev as number;
-    const lastPut = w.filter((c) => c.method === 'PUT').pop()!;
-    expect(lastPut.body!.rev as number).toBeGreaterThan(delRev);
-    expect(server.stored.get('draft:a')?.rev).toBeGreaterThan(delRev);
-    expect(result.current.get('draft:a')).toBeDefined();
-  });
-
-  it('restore clears a server tombstone that another client bumped higher', async () => {
-    const { result } = setup();
-    await advance(0);
-    let d!: StoredDraft;
-    act(() => {
-      d = result.current.upsert(draft(), { immediate: true });
-    });
-    await advance(0);
-    server.state.deleteRevBump = 5;
-    act(() => {
-      result.current.remove('draft:a');
-      result.current.restore(d);
-    });
-    await advance(0);
-    await advance(0);
-    expect(server.stored.get('draft:a')).toBeDefined();
-    expect(result.current.get('draft:a')?.rev).toBe(server.stored.get('draft:a')!.rev);
+    const [back] = result.current.draftsFor('/docs/b.md');
+    expect(back).toMatchObject({ text: 'hi', selection: d.selection, createdAt: d.createdAt });
+    expect(back.id).not.toBe(d.id);
+    expect(back.commentId).not.toBe(d.commentId);
+    expect(server.stored.get(back.id)).toMatchObject({ text: 'hi', file: '/docs/b.md' });
   });
 
   it('a load answering after a discard does not bring the draft back', async () => {
@@ -505,7 +461,7 @@ describe('useDraftStore', () => {
     expect(result.current.draftsFor('/docs/a.md')).toEqual([]);
   });
 
-  it('a failed delete is retried, and a later upsert of the same id waits behind it', async () => {
+  it('a failed delete is retried', async () => {
     const { result } = setup();
     await advance(0);
     act(() => {
@@ -517,17 +473,47 @@ describe('useDraftStore', () => {
       result.current.remove('draft:a');
     });
     await advance(0);
-    act(() => {
-      result.current.upsert(draft({ text: 'again' }), { immediate: true });
-    });
-    await advance(0);
-    // The failed delete is still pending, so the new put has not been sent.
-    const sentSoFar = writes(server.calls).map((c) => c.method);
-    expect(sentSoFar).toEqual(['PUT', 'POST']);
+    expect(server.stored.size).toBe(1);
     await advance(1000);
-    const order = writes(server.calls).map((c) => c.method);
-    expect(order).toEqual(['PUT', 'POST', 'POST', 'PUT']);
-    expect(server.stored.get('draft:a')?.text).toBe('again');
+    expect(writes(server.calls).map((c) => c.method)).toEqual(['PUT', 'POST', 'POST']);
+    expect(server.stored.size).toBe(0);
+  });
+
+  it('a draft deleted while its write is failing sends the delete only', async () => {
+    const { result } = setup();
+    await advance(0);
+    let fail!: () => void;
+    server.state.holdNextPut = new Promise<void>((_, reject) => (fail = () => reject(new Error())));
+    act(() => {
+      result.current.upsert(draft(), { immediate: true });
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    act(() => result.current.remove('draft:a'));
+    await act(async () => {
+      fail();
+      await flushMicrotasks();
+    });
+    await advance(1000);
+    const w = writes(server.calls);
+    expect(w.map((c) => c.method)).toEqual(['PUT', 'POST']);
+    // It may have landed after all: the delete names its text.
+    expect(w[1].body?.basedOn).toEqual(['c-a']);
+  });
+
+  it('a reworded draft gets a new comment id, one only moved keeps it', async () => {
+    const { result } = setup();
+    await advance(0);
+    const ids: string[] = [];
+    act(() => {
+      ids.push(result.current.upsert(draft()).commentId);
+      ids.push(result.current.upsert(draft({ docHash: 'moved', failed: true })).commentId);
+      ids.push(result.current.upsert(draft({ text: 'hi there' })).commentId);
+    });
+    expect(ids.slice(0, 2)).toEqual(['c-a', 'c-a']);
+    expect(ids[2]).not.toBe('c-a');
+    expect(result.current.get('draft:a')?.commentId).toBe(ids[2]);
   });
 
   it('__mdrFlushDrafts sends pending writes and resolves when they settle', async () => {
@@ -811,7 +797,7 @@ describe('useDraftStore: a file renamed or trashed', () => {
     expect(writes(server.calls).map((c) => c.body?.file)).toEqual([B]);
   });
 
-  it('re-sends to the new file a write refused because its draft moved meanwhile', async () => {
+  it('re-sends to the new file a write refused because the old one is gone', async () => {
     const { result } = setup([A]);
     await advance(0);
     act(() => {
@@ -831,6 +817,7 @@ describe('useDraftStore: a file renamed or trashed', () => {
     // The file is renamed while that write is out: the server moves the
     // stored draft, and the client follows.
     serverMoves(A, B);
+    server.state.rejectFiles.add(A);
     act(() => result.current.release(A, B));
     await act(async () => {
       release();
@@ -882,7 +869,7 @@ describe('useDraftStore: a file renamed or trashed', () => {
 
   describe('Delete all while the drafts are still loading (#293)', () => {
     const onDisk = (over: Partial<StoredDraft> = {}) => ({
-      ...draft({ text: 'on disk' }),
+      ...draft({ text: 'on disk', ...over }),
       rev: 3,
       updatedAt: 1,
       ...over,

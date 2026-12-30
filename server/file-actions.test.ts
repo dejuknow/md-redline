@@ -27,7 +27,8 @@ import {
 } from './routes/file-actions';
 import { registerReviewSessionRoutes } from './routes/review-sessions';
 import { ReviewSessionStore } from './review-sessions';
-import { listDrafts, upsertDraft, type StoredDraft } from './comment-drafts';
+import { listDrafts, upsertDraft } from './comment-drafts';
+import type { StoredDraft } from './draft-texts';
 import { listFavoriteFiles, addFavorite } from './favorite-files';
 import { TrashError, TrashUnavailableError } from './trash';
 
@@ -365,7 +366,7 @@ describe('POST /api/files/rename', () => {
     const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
     expect(res).toEqual({ status: 200, body: { path: dst } });
     expect(await listDrafts(home, [src])).toEqual([]);
-    expect((await listDrafts(home, [dst])).map((d) => d.id)).toEqual(['draft:a']);
+    expect((await listDrafts(home, [dst]))?.map((d) => d.id)).toEqual(['draft:a']);
     expect(baselines.has(src)).toBe(false);
     expect(baselines.get(dst)?.content).toBe('before');
   });
@@ -839,7 +840,7 @@ describe('POST /api/files/trash', () => {
       code: 'TRASH_FAILED',
     });
     expect(await readFile(src, 'utf8')).toBe('A');
-    expect((await listDrafts(home, [src])).length).toBe(1);
+    expect(await listDrafts(home, [src])).toHaveLength(1);
   });
 
   it('fails when the trash reports success but the file is still there', async () => {

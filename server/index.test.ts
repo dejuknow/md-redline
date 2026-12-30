@@ -594,6 +594,70 @@ describe('/api/comment-drafts', () => {
     expect((got.body.drafts as Array<{ id: string }>).map((d) => d.id)).toEqual(['draft:route-1']);
   });
 
+  it("keeps two windows' texts of one draft, and says so to the second", async () => {
+    const url = '/api/comment-drafts/draft:route-1';
+    const send = (over: Record<string, unknown>) =>
+      requestJson(app, url, putInit(storedDraft(rootFile, over)));
+    await send({ basedOn: [] });
+    const first = await send({ commentId: 'c-2', rev: 2, text: 'one window', basedOn: ['c-1'] });
+    expect(first.body).toMatchObject({ applied: true, draft: { commentId: 'c-2' } });
+    expect(first.body.other).toBe(false);
+    const second = await send({ commentId: 'c-3', rev: 2, text: 'the other', basedOn: ['c-1'] });
+    expect(second.body).toMatchObject({
+      applied: true,
+      draft: { id: 'draft:c-3', text: 'the other' },
+      other: true,
+    });
+
+    // The first window, not knowing of the second, discards its own.
+    const del = await requestJson(
+      app,
+      `${url}/delete`,
+      postInit({ file: rootFile, rev: 3, basedOn: ['c-2'] }),
+    );
+    expect(del.body).toMatchObject({ ok: true });
+    expect(del.body.other).toBe(false);
+    expect(JSON.stringify([first.body, second.body])).not.toContain('seen');
+    const got = await requestJson(app, q(rootFile));
+    expect((got.body.drafts as Array<{ text: string }>).map((d) => d.text)).toEqual(['the other']);
+  });
+
+  it('answers a delete with the text another window put there meanwhile', async () => {
+    const url = '/api/comment-drafts/draft:route-1';
+    await requestJson(app, url, putInit(storedDraft(rootFile, { basedOn: [] })));
+    await requestJson(
+      app,
+      url,
+      putInit(storedDraft(rootFile, { commentId: 'c-2', rev: 2, basedOn: ['c-1'] })),
+    );
+    const del = await requestJson(
+      app,
+      `${url}/delete`,
+      postInit({ file: rootFile, rev: 2, basedOn: ['c-1'] }),
+    );
+    expect(del.body).toMatchObject({ ok: true, other: true });
+  });
+
+  it('refuses a malformed basedOn', async () => {
+    const url = '/api/comment-drafts/draft:route-1';
+    const put = await requestJson(app, url, putInit(storedDraft(rootFile, { basedOn: 'c-1' })));
+    expect(put.response.status).toBe(400);
+    const del = await requestJson(
+      app,
+      `${url}/delete`,
+      postInit({ file: rootFile, rev: 1, basedOn: [1] }),
+    );
+    expect(del.response.status).toBe(400);
+  });
+
+  it('says it could not tell when the drafts file cannot be read', async () => {
+    const dir = join(fakeHome, '.md-redline');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'drafts.json'), '{ not json');
+    const got = await requestJson(app, q(rootFile));
+    expect(got.body).toEqual({ drafts: [], skipped: [rootFile] });
+  });
+
   it('stores and lists a symlinked path under the real path', async () => {
     await requestJson(
       app,
@@ -703,7 +767,7 @@ describe('/api/comment-drafts', () => {
       `/api/comment-drafts/${id}/delete`,
       postInit({ file: rootFile, rev: 2 }),
     );
-    expect(del.body).toEqual({ ok: true, rev: 7 });
+    expect(del.body).toEqual({ ok: true, rev: 7, other: false });
   });
 
   it('refuses to move a draft to another file with 409', async () => {

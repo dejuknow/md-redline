@@ -9,9 +9,23 @@ export interface DraftSelection {
   offset: number;
 }
 
+/** Whether both name the same words at the same place. */
+export function samePassage(a: DraftSelection, b: DraftSelection): boolean {
+  return (
+    a.text === b.text &&
+    a.offset === b.offset &&
+    a.contextBefore === b.contextBefore &&
+    a.contextAfter === b.contextAfter
+  );
+}
+
 export interface StoredDraft {
   id: string;
-  /** The comment id this draft posts as, minted when the draft is created. */
+  /**
+   * The comment id this draft posts as. It names this very text: the store
+   * gives a reworded draft a new one, so a comment with this id in the file
+   * means that these words were posted, whichever window did it.
+   */
   commentId: string;
   file: string;
   author: string;
