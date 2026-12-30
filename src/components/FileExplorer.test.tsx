@@ -3995,6 +3995,39 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
       // Whatever the stamps say.
       await setVisibility('visible');
       await advance(0);
+      expect(server.asked()).toEqual(['/docs']);
+      await advance(400);
+      expect(server.asked()).toEqual(['stamps /docs']);
+    });
+
+    it('rests after a listing that took long', async () => {
+      const slow = () =>
+        new Promise((done) =>
+          setTimeout(
+            () =>
+              done({
+                ok: true,
+                status: 200,
+                text: () => Promise.resolve(JSON.stringify({ ...docs, stamp: null })),
+              }),
+            300,
+          ),
+        );
+      const routes: Record<string, BrowseResult> = { '/docs': docs };
+      const { server } = await open(routes);
+      const { fetch: quick } = globalThis;
+      vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+        String(url).startsWith('/api/browse?')
+          ? Promise.all([quick(url, init), slow()]).then(([, answer]) => answer)
+          : quick(url, init),
+      );
+      server.stamps['/docs'] = null;
+      await advance(700);
+      expect(server.listed()).toEqual(['/docs']);
+      // Four times the 300 ms it took, not the 400 ms between two probes.
+      await advance(1100);
+      expect(server.asked()).toEqual([]);
+      await advance(200);
       expect(server.listed()).toEqual(['/docs']);
     });
 

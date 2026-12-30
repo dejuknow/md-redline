@@ -20,7 +20,7 @@ import {
 import { atomicWriteFile } from './fs-retry';
 import { claimBootTime, createVersionClock, revOf, VersionConflict } from './file-version';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
-import { folderStamp, listingStamp } from './folder-stamp';
+import { createStampReader, folderStamp, listingStamp } from './folder-stamp';
 import { injectSvgDimensions } from './svg-dimensions';
 import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from './review-sessions';
 import {
@@ -1633,7 +1633,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (!stats.isDirectory()) {
         return c.json({ error: 'Not a directory' }, 400);
       }
-      const stamp = listingStamp(stats);
+      const stamp = listingStamp(stats, allowedRoots.length);
 
       const entries = await readdir(resolved, { withFileTypes: true });
 
@@ -1711,9 +1711,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
   /**
    * The stamps of the folders the explorer shows, for it to list again only the
    * ones that changed (#445). Null for a folder that is gone, refused or
-   * another one by now; one that is slow to answer (a network share) is left
-   * out, so it does not hold up the rest.
+   * another one by now.
    */
+  const readStamps = createStampReader(async (dir) => {
+    if ((await resolveAndValidate(dir)) !== dir) return null;
+    const stats = await stat(dir, { bigint: true });
+    return stats.isDirectory() ? folderStamp(stats, allowedRoots.length) : null;
+  }, STAMP_WAIT_MS);
   app.post('/api/browse/stamps', async (c) => {
     const body = (await c.req.json().catch(() => null)) as { dirs?: unknown } | null;
     const dirs = body?.dirs;
@@ -1724,22 +1728,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     ) {
       return c.json({ error: 'dirs must be a list of paths' }, 400);
     }
-    const stamps: Record<string, string | null> = {};
-    let slow: ReturnType<typeof setTimeout> | undefined;
-    const enough = new Promise<void>((done) => {
-      slow = setTimeout(done, STAMP_WAIT_MS);
-    });
-    const each = [...new Set(dirs)].map(async (dir) => {
-      const read = async () => {
-        if ((await resolveAndValidate(dir)) !== dir) return null;
-        const stats = await stat(dir, { bigint: true });
-        return stats.isDirectory() ? folderStamp(stats) : null;
-      };
-      stamps[dir] = await read().catch(() => null);
-    });
-    await Promise.race([Promise.all(each), enough]);
-    clearTimeout(slow);
-    return c.json({ stamps });
+    return c.json({ stamps: await readStamps(dirs) });
   });
 
   app.post('/api/pick-file', async (c) => {

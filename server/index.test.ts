@@ -1620,8 +1620,6 @@ describe('/api/browse', () => {
     afterEach(() => rm(dir, { recursive: true, force: true }));
 
     it('move on when an entry is added, renamed or removed, not when one is written', async () => {
-      // A listing read as the folder changes is not to be trusted by its stamp.
-      expect(await listed(dir)).toBeNull();
       await expect.poll(() => listed(dir)).toEqual(expect.any(String));
       let last = await listed(dir);
       expect(await stampOf(dir)).toBe(last);

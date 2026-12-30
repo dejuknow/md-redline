@@ -91,8 +91,13 @@ test('a file added to an open folder shows up within a second', async ({ page })
   page.on('request', (r) => {
     if (r.url().includes('/api/browse?')) listings.push(r.url());
   });
-  // Nothing changed: nothing is listed again.
-  await page.waitForTimeout(2_500);
+  // Nothing changed: nothing is listed again. Each folder is listed first, so
+  // that the listing every ten seconds is not due.
+  for (const dir of [DIR, SUB]) {
+    writeFileSync(resolve(dir, 'first.md'), '# First\n');
+    await expect(row(page, resolve(dir, 'first.md'))).toBeVisible(SEEN);
+  }
+  await page.waitForTimeout(1_000);
   listings.length = 0;
   await page.waitForTimeout(2_000);
   expect(listings).toEqual([]);
