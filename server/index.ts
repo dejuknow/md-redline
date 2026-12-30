@@ -658,7 +658,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           missingAt !== null &&
           allowedRoots.some((root) => isPathInsideRoot(missingAt, root, caseInsensitivePaths))
         ) {
-          throw new PathMissingError(resolved);
+          throw new PathMissingError(resolved, missingAt);
         }
         throw new Error('Access denied: cannot resolve path');
       }
@@ -1888,7 +1888,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       }
     };
 
-    const broadcastChange = async (opts?: { internal?: boolean }) => {
+    const broadcastChange = async (opts?: { internal?: boolean; readEmpty?: boolean }) => {
       if (disposed) return;
       try {
         // Under the file's lock, stamped there: see createVersionClock.
@@ -1916,6 +1916,16 @@ export function createAppFull(options: CreateAppOptions = {}) {
           // the watcher's debounce takes. Nothing changed means no frame.
           noteWatch(resolved, 'skip', 'written during the read');
           setTimeout(() => void broadcastChange(opts), UNSETTLED_REREAD_MS);
+          return;
+        }
+        // A plain write empties the file before it writes the text, and a
+        // read can land in between. A tab told the file is empty drops its
+        // comments, closes a critique drawn from them and loses its place,
+        // only to get the text a moment later. So an empty file is believed
+        // on the second look.
+        if (content === '' && !opts?.readEmpty) {
+          noteWatch(resolved, 'skip', 'empty, looking again');
+          setTimeout(() => void broadcastChange({ ...opts, readEmpty: true }), UNSETTLED_REREAD_MS);
           return;
         }
         // Nothing new to any tab: the watcher sent this text last, and no

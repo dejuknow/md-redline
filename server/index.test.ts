@@ -23,7 +23,7 @@ import {
   writeFile,
 } from 'fs/promises';
 import { createHash } from 'crypto';
-import { dirname, join } from 'path';
+import { basename, dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { readdirSync, rmSync, writeFileSync } from 'fs';
 import {
@@ -107,9 +107,14 @@ const saveStatGate = vi.hoisted(() => ({
 //   while the handle is open (Windows refuses to replace an open file).
 // - 'write-in-place-after-stat': an in-place write between a descriptor's
 //   first fstat and its read, one queued version per descriptor.
+// - 'write-in-place-after-empty-read': an in-place write once a read that
+//   found the file empty has closed it.
 const readRaceGate = vi.hoisted(() => ({
   target: null as string | null,
-  mode: 'replace-after-read' as 'replace-after-read' | 'write-in-place-after-stat',
+  mode: 'replace-after-read' as
+    | 'replace-after-read'
+    | 'write-in-place-after-stat'
+    | 'write-in-place-after-empty-read',
   versions: [] as { content: string; mtimeMs: number }[],
   // Mute the file's watch events once the last version has landed.
   muteAfter: false,
@@ -178,9 +183,26 @@ vi.mock('fs/promises', async (importOriginal) => {
         }) as typeof handle.stat;
         return handle;
       }
-      if (!armed(path, 'replace-after-read')) return handle;
       const read = handle.readFile.bind(handle);
       const close = handle.close.bind(handle);
+      if (armed(path, 'write-in-place-after-empty-read')) {
+        let empty = false;
+        handle.readFile = (async (...a: Parameters<typeof handle.readFile>) => {
+          const out = await read(...a);
+          empty = out.length === 0;
+          return out;
+        }) as typeof handle.readFile;
+        handle.close = async () => {
+          await close();
+          if (!empty || !armed(path, 'write-in-place-after-empty-read')) return;
+          const { content, mtimeMs } = readRaceGate.versions[0];
+          landed();
+          await actual.writeFile(String(path), content);
+          await actual.utimes(String(path), new Date(mtimeMs), new Date(mtimeMs));
+        };
+        return handle;
+      }
+      if (!armed(path, 'replace-after-read')) return handle;
       let deferred = false;
       handle.readFile = (async (...a: Parameters<typeof handle.readFile>) => {
         const out = await read(...a);
@@ -1804,6 +1826,34 @@ describe('/api/watch', () => {
       if (t.only) expect(frames()).toEqual([{ content: final, mtime: mtimeOf(final) }]);
     } finally {
       stream.cancel();
+    }
+  });
+
+  it('sends an empty file only when it is still empty a moment later', async () => {
+    const file = join(docsDir, 'watched-emptied.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, nextChange, cancel } = followChanges(response);
+    onTestFinished(() => {
+      readRaceGate.target = null;
+      readRaceGate.versions = [];
+    });
+    try {
+      // A write caught between emptying the file and writing its text.
+      readRaceGate.mode = 'write-in-place-after-empty-read';
+      readRaceGate.versions = [{ content: 'v1\n', mtimeMs: Date.now() - 60_000 }];
+      readRaceGate.target = file;
+      await writeFile(file, '');
+      await nextChange('v1\n');
+      expect(readRaceGate.versions).toEqual([]);
+      expect(changes().map((c) => c.content)).not.toContain('');
+      // Emptied for good.
+      await writeFile(file, '');
+      await nextChange('');
+    } finally {
+      cancel();
     }
   });
 
@@ -7604,11 +7654,58 @@ describe('baselines API', () => {
     expect(response.status).toBe(400);
   });
 
-  it('POST is 404 when the parent directory does not exist', async () => {
-    const missing = join(cwdRoot, 'no-such-dir', 'x.md');
-    const { response, body } = await post({ filePaths: [missing] });
-    expect(response.status).toBe(404);
-    expect(String(body.error)).toContain(missing);
+  describe('POST for a file in a folder that does not exist yet (#305)', () => {
+    const contentOf = async (path: string) =>
+      (await requestJson(app, `/api/baselines/content?path=${encodeURIComponent(path)}`)).body
+        .content;
+
+    it('saves an empty copy, found again once the agent wrote the file', async () => {
+      const planned = join(cwdRoot, 'new-area', 'deeper', 'plan.md');
+      const { response, body } = await post({ filePaths: [planned] });
+      expect(response.status).toBe(201);
+      expect(body.baselines).toMatchObject([{ path: planned, bytes: 0 }]);
+      expect(await contentOf(planned)).toBe('');
+      await mkdir(dirname(planned), { recursive: true });
+      await writeFile(planned, '# Plan\n', 'utf8');
+      expect(await contentOf(planned)).toBe('');
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'keeps it under the real path when the folder is reached through a link',
+      async () => {
+        const link = join(cwdRoot, 'linked-docs');
+        await symlink(dirname(docsFile), link);
+        const { body } = await post({ filePaths: [join(link, 'made-later', 'x.md')] });
+        expect(body.baselines).toMatchObject([
+          { path: join(dirname(docsFile), 'made-later', 'x.md') },
+        ]);
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')(
+      'reads nothing if the folder turns up as a link leading outside',
+      async () => {
+        // The folder is checked, found missing, and made before the capture.
+        const parent = join(cwdRoot, 'soon-a-link');
+        const probe = Promise.all(
+          Array.from({ length: 20 }, () =>
+            post({ filePaths: [join(parent, basename(externalFile))] }),
+          ),
+        );
+        await symlink(dirname(externalFile), parent);
+        for (const { response, body } of await probe) {
+          if (response.status === 201) expect(body.baselines).toMatchObject([{ bytes: 0 }]);
+          else expect(response.status).toBe(403);
+        }
+      },
+    );
+
+    it('still refuses one outside the allowed folders, and one that is not markdown', async () => {
+      const outside = join(dirname(externalFile), 'no-such-dir', 'x.md');
+      expect((await post({ filePaths: [outside] })).response.status).toBe(403);
+      const script = join(cwdRoot, 'no-such-dir', 'x.sh');
+      expect((await post({ filePaths: [script] })).response.status).toBe(400);
+    });
   });
 
   it('POST with onlyIfMissing keeps an existing copy', async () => {

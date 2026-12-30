@@ -339,7 +339,7 @@ insertion knows about and detection does not, is what silently loses comments.
 - `GET /api/files?dir=` — list markdown files in a directory
 - `GET /api/browse?dir=` — browse directory structure (files + folders), with `parent` and `ancestors` (the allowed folders above `dir`, outermost first, stopping at the first one outside the allowed roots) and `otherFiles` (`{ name, path }`, the visible non-markdown files, sorted by name; dotfiles are left out). A missing folder is a 404 that logs nothing, since the explorer asks again every few seconds (#440)
 - `GET /api/asset?path=` — serve image assets (PNG, JPG, SVG, etc.)
-- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET, PUT or refused PUT has handed a tab a version since, its text or that it is gone (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped). A file that cannot be watched when the stream opens (missing, or its folder missing under an allowed root, a `PathMissingError`) gets the same frame. The stream stays open after either: it looks for the file every second (`REWATCH_POLL_MS`) and, once it is back and still passes the same path check a read does (it may now lead outside the allowed roots, or to another file, through a symlink; until it passes, the looking goes on), watches it again and sends `connected`, which has the tab read it. A cancelled response body ends the looking as an aborted request does. One stream can watch several files (`?path=a&path=b`): losing one of them leaves the stream open for the rest. Each page opens one stream for all its tabs, active and background (`useFileWatcher`, #363), and none while the browser tab is hidden (unless agent notifications keep the desktop window's open): the server speaks HTTP/1.1, where a browser allows six connections per origin across all its tabs, and an open stream holds one for good
+- `GET /api/watch?path=` — SSE stream of external file changes. A `change` frame is `{ content, path, mtime, rev, seq, boot }`, read and stamped under the file's write lock. A frame repeating the last one is skipped only while no GET, PUT or refused PUT has handed a tab a version since, its text or that it is gone (that tab may hold other text by now); a save's own echo is sent and the tab ignores it by its rev. A file read as empty is read again 150 ms later (`UNSETTLED_REREAD_MS`) and sent only if it still is, since a plain write empties the file before it writes the text. A deleted file gets an `error` frame `{ path, reason: 'file_gone' }`, stamped with `seq` and `boot` when a stat confirms the file is missing (another watcher failure sends it unstamped). A file that cannot be watched when the stream opens (missing, or its folder missing under an allowed root, a `PathMissingError`) gets the same frame. The stream stays open after either: it looks for the file every second (`REWATCH_POLL_MS`) and, once it is back and still passes the same path check a read does (it may now lead outside the allowed roots, or to another file, through a symlink; until it passes, the looking goes on), watches it again and sends `connected`, which has the tab read it. A cancelled response body ends the looking as an aborted request does. One stream can watch several files (`?path=a&path=b`): losing one of them leaves the stream open for the rest. Each page opens one stream for all its tabs, active and background (`useFileWatcher`, #363), and none while the browser tab is hidden (unless agent notifications keep the desktop window's open): the server speaks HTTP/1.1, where a browser allows six connections per origin across all its tabs, and an open stream holds one for good
 - `GET /api/diagnostics/watch` — the file watchers' state, for diagnosing a tab that missed an external change: per watched file the subscriber count and the watched vs on-disk inode, plus the last 500 watcher events (subscribe, fs event, reattach, stale repair, broadcast with client count, skip reason). Paths and counts only, never content; in memory, since the CLI and the desktop app discard the server's output
 - `POST /api/pick-file` — native file picker (macOS/Linux/Windows). On macOS it runs the same self-activating `MAC_PICKER_SCRIPT` as `/api/pick-folder` (see there). A cancel (including an empty pick on Windows, and only a `-128` / `User canceled` exit on macOS) is `{ cancelled: true }`; a picker that cannot start (command missing or not executable, unsupported platform) or a macOS script that fails any other way is a 500 `Could not open the system file picker`; a refused pick is a 400 with the reason, which the file opener shows as an error toast after closing. A picked file's folder is trusted and saved the same way as a picked folder (see `/api/pick-folder`), awaited before the response; when that would be new access needing a slot in a full saved list the pick is a `409 { error: 'Too many trusted folders' }`, nothing is trusted or saved, and the opener shows the message
 - `POST /api/pick-folder` — native folder picker. `?purpose=open` titles the dialog `Choose a folder to show in md-redline`; any other value keeps `Allow md-redline to access this folder`. `?defaultPath=` sets the start folder. Outcomes: `200 { path }` (picked, browsable this session; persisted as a trusted root unless a persisted root already covers it, the in-memory start folder does not count), `200 { cancelled: true }` (macOS osascript `-128` / `User canceled`, zenity exit 1, Windows exit 0 with empty output), `500 { error: 'Could not open the folder picker' }` (spawn error, any other exit code, unsupported platform), `409 { error: 'Too many trusted folders' }` (the pick would be a new saved root and the saved list already holds `MAX_TRUSTED_ROOTS` (50); nothing trusted or persisted. A folder this session can already read, inside the start folder or a CLI target, is not refused: it is answered `200` but not saved, since the pick grants no new access), `400` for a missing or non-directory pick. The persist is awaited before the response, and the limit is checked inside the preferences write lock (`addTrustedRoot` answers `added`, `covered` or `full`), so two picks cannot both take the last slot. The limit bounds the saved list, not memory: startup trusts every saved folder that still exists, however many (an upgrade can carry more than 50), and the start folder and a CLI target take no slot. Startup's own write (dropping folders that are gone, or the first-launch list) works on the list as it stands under that lock too: it removes only what it found gone, and writes a first list only where there still is none, so a folder another server saved meanwhile stays. If the save itself fails, the folder is still trusted for the session. On macOS both pickers (this and `/api/pick-file`) run one fixed JavaScript for Automation script (`MAC_PICKER_SCRIPT`, `osascript -l JavaScript`) that takes the kind, prompt and start folder as argv and activates itself first, so the dialog opens in front with keyboard focus instead of behind the app that asked. On Windows the PowerShell script is a fixed string and the start folder travels in the child's `MDR_PICK_DEFAULT_PATH` environment variable (typographic quotes would otherwise break out of a quoted literal). Both Windows pickers set UTF-8 output first (`PS_UTF8_OUTPUT`; PowerShell otherwise prints a non-ASCII path in the console's legacy code page) and open over an invisible 1x1 owner form (`WIN_PICKER_OWNER`): the script joins the foreground window's input queue (`AttachThreadInput`) and brings the owner forward, because a dialog from the background server would otherwise open behind the browser or desktop window. If Windows refuses, the owner turns topmost so the dialog is at least visible; if the owner can't be built, the dialog opens unowned as before. Only one trailing newline of a picker's output is stripped, so spaces in a folder name survive
@@ -474,7 +474,7 @@ changed in another window. Reopen the deck and send again.' }` with no `retry`. 
 
 **Baselines (agent before copies)**
 
-- `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet (its parent does) is captured as an empty copy, so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots or on a permission error; 404 for a missing parent directory under a root (`PathMissingError`); 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
+- `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet, in a folder that may not exist either, is captured as an empty copy under the real path it will have (`PathMissingError.canonicalPath`), so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots or on a permission error; 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
 - `GET /api/baselines` — metadata only, newest first. The browser polls this every 5s.
 - `GET /api/baselines/content?path=` — one full record `{ path, content, capturedAt, agentName?, bytes }`; 400 without a path or for non-`.md`, 403 outside the roots, 404 when nothing is held.
 
@@ -1684,9 +1684,9 @@ worktree a tab was left on), it throws `PathMissingError`
 (`server/path-missing.ts`), so the tab shows its load error rather than an
 Allow card no grant could satisfy. Anything else stays `Access denied: cannot
 resolve path` (403), as before. Statuses for `PathMissingError`: 404 from
-`/api/file` (read and write), `/api/asset`, `/api/files`, `/api/browse`,
-`/api/reveal`, `/api/baselines` and its content
-route; 400 with a `Not found:` message from the review-session and
+`/api/file` (read and write), `/api/asset`, `/api/files`, `/api/browse` and
+`/api/reveal`; `/api/baselines` takes it as a file the agent is about to create,
+in a folder it has yet to make; 400 with a `Not found:` message from the review-session and
 comment-draft routes, whose status rule maps anything but an `Access denied`
 error to 400 (they still answer 403 for a refused path; a 404 there would
 break `mdr_add_files`, which reads an unexpected 404 from
@@ -1932,9 +1932,13 @@ behaves like the inline one-tap buttons (prefills the form). Clicking **Comment*
 or any template opens the full form (in the margin when it shows, see Comment
 box in the margin) with the template grid hidden; the footer's
 "Quick templates" toggle still opens the grid on demand. The pill follows its
-selection while the document scrolls (live DOM selection when available, a
-scroll-delta fallback for locked selections) and hides while the selected text is
-off-screen. Only the pill hides. A floating form does not follow its text, so
+selection while the document scrolls and while its text or its panel changes
+size (a diagram or an image landing above it, #417; a side panel opened): the
+live DOM selection when available, else the saved rect with each edge moved by as
+much as the painted selection's has (`composerAnchorViewportBox`), or by the
+scroll when nothing is painted. The viewer paints it by its offset in the page's
+text, and by the words around it (`selectionContextBefore`/`After`) once a drawn
+diagram has moved that offset. It hides while the selected text is off-screen. Only the pill hides. A floating form does not follow its text, so
 nothing would bring it back: it is clamped into the window instead, wherever
 its selection's saved rect is. A form in the margin scrolls with its passage
 instead, like a card. The **Quick comment** setting skips the pill entirely and opens the
@@ -2987,7 +2991,8 @@ closes itself if the comments and drafts disappear underneath it). Delete all,
 from here, the List footer or the palette, also deletes the file's drafts and
 closes the open comment box (`handleDeleteAll`: `draftSession.discardAll`, then
 `handleBulkDelete` only when the file has comments, so a drafts-only file is not
-written). Every entry point counts the draft typed in the open box
+written). Drafts still loading from disk go too, as they arrive
+(`removeUnloaded` in the draft store). Every entry point counts the draft typed in the open box
 (`draftSession.draftCount`; the List surface takes it as `fileDraftCount`), and
 the confirm says "all comments and drafts" when there are drafts. Each confirm
 closes itself when the file changes under it or nothing is left to delete. Like
@@ -3413,7 +3418,13 @@ visible text nodes, in order:
    each reading `stripAnchorFormatting` gives: the anchor as the renderer would
    show it, then with every `*`, `_` and `~~` that looks like formatting dropped, for
    a quote that stops inside emphasis (`**Status: draft`).
-4. Mermaid node syntax (`E[label]` → `label`), with its own inner fallbacks.
+4. Quoted blocks as the page draws them (`renderedAnchorTexts`): an anchor that
+   holds a table row, a rule or an image is rendered on its own (rows cut off
+   from their table get a blank head first) and its text matched with the
+   whitespace loosened, nearest the hint. Edit mode stores a selection across a
+   table as the source it covers, pipes and divider row included, and the page
+   has only the cells' text (#471).
+5. Mermaid node syntax (`E[label]` → `label`), with its own inner fallbacks.
 
 The whole-text tiers must stay ahead of the stripped one. `stripInlineFormatting`
 reads markdown source syntax, and an anchor captured from rendered text can carry
@@ -3567,9 +3578,12 @@ reader at the bottom and is not retried. With the find bar open, a restore
 yields to the viewer's scroll to the active match in the arriving document.
 
 Every restore uses `scrollTo({ behavior: 'instant' })`, overriding the
-`scroll-behavior: smooth` `.overflow-y-auto` gets from index.css: a restore
+`scroll-behavior: smooth` `[data-doc-scroller]` gets from index.css: a restore
 isn't navigation the reader asked for, and animating it reads as the document
-scrolling itself.
+scrolling itself. Only the document's scroller has that rule. Dialogs, menus, side
+panels and the comment list scroll at once: WebKit keeps the glide of a scroller
+removed mid-way running for good, syncing with the page on every frame (#432), and
+ending the glide as it is removed does not help.
 
 Reloading a `?review=` URL reopens the session's files instead of the saved tab
 session, so the active document is kept too (`src/lib/active-tab.ts`):
@@ -6236,7 +6250,7 @@ way, so if it comes back it is listed afresh rather than with its old rows.
 
 Rows added or removed above the view do not move the rows in view: before a
 swap the panel measures up to eight rows in view (`anchorRef`), and after it
-scrolls (instantly, since the list scrolls smoothly) so the first of them
+scrolls so the first of them
 still there is where it was. WebKit has no CSS scroll anchoring; Chromium's is
 switched off on the list (`overflow-anchor: none`) only while a measurement
 waits, so the two do not fight and real listings keep it. The measurement
@@ -6385,7 +6399,10 @@ flash still waiting for its reveal when the panel hides is handed up at unmount
 (`onPendingRequests`, an `ExplorerPendingRequests` of path and reveal nonce, kept
 in `App`'s `explorerPendingRef` like the explorer memory) and taken back at the
 next mount (`pendingRequests`), so it is served when that reveal lands; a newer
-reveal drops it, and turning the setting off clears it. Duplicate from the palette or tab menu does the
+reveal drops it, and turning the setting off clears it. A New file still waiting
+for its folder's listing goes the same way (#453): it opens its field in that folder on
+return, in place when it came from a folder row, unless the app has pointed the panel
+elsewhere since (`create.placed`, a placement and reveal nonce). Duplicate from the palette or tab menu does the
 same reveal and flashes the copy's row (`dupFlashPath`); it never opens the copy.
 New file opens the new file in a new active tab with edit mode on.
 
@@ -6581,7 +6598,9 @@ snapshotted first), leaving just the document. An **Exit focus** button
 (`data-focus-chip`, title "Exit focus mode") appears at the right end of the
 tab strip (while a deck is open it reads "Leave critique": the deck's own bar shows
 progress); click it, or press `Cmd+.` again, to exit and restore the
-panes to their snapshotted state. The density
+panes to their snapshotted state. The saved pane layout keeps what was open before
+(`hidePanesForFocus` in `usePaneLayout`), so a reload or a quit, which leaves the mode,
+finds the panes as they were. The density
 strip and section breadcrumb both stay available in focus mode. Toggling the
 explorer or the rail individually while focus mode is active (`Cmd+B`,
 `Cmd+\`, the tab strip's comments toggle, or the command palette) exits focus mode
@@ -6589,12 +6608,6 @@ and restores the snapshot instead of performing their normal toggle, with one
 exception: on a window too narrow for the rail to fit at all, `Cmd+\` opens
 the comments drawer instead of exiting focus mode, since that check only
 looks at width and doesn't know about focus mode (see Comments rail above).
-
-Known edge: focus mode itself is session-only state and isn't persisted, but the
-pane visibility it changes is (via the pane layout `localStorage` key). Quitting
-while focus mode is active leaves both panes hidden the next time the app opens,
-with no Exit focus button present to explain why or restore them. Toggle the explorer
-(`Cmd+B`) and rail (`Cmd+\`) back on individually to recover.
 
 #### The deck
 

@@ -77,6 +77,8 @@ interface Props {
    * the open comment box included. Defaults to the listed drafts.
    */
   fileDraftCount?: number;
+  /** More saved drafts may still arrive: see deleteAllMessage. */
+  draftsLoading?: boolean;
   /** The open file: a confirm opened for one file never deletes another's. */
   filePath?: string | null;
 }
@@ -152,6 +154,7 @@ export function CommentListSurface({
   onDraftSelectNewText = noop,
   onDraftCancelRetarget = noop,
   fileDraftCount,
+  draftsLoading,
   filePath = null,
 }: Props) {
   const activeRef = useRef<HTMLDivElement>(null);
@@ -199,18 +202,17 @@ export function CommentListSurface({
   // shares the document's scroll container, so scrollIntoView here aborted
   // the in-flight smooth scroll to the card's anchor (the card is already
   // visible in the pinned rail, making the net document scroll zero).
+  // At once, not gliding: the drawer or rail can close mid-glide, which
+  // leaves WebKit animating the removed list for good (#432).
   const scrollCardIntoList = (node: HTMLElement) => {
     const list = node.closest('[data-comment-list-scroll]') as HTMLElement | null;
     if (!list) return;
     const listRect = list.getBoundingClientRect();
     const nodeRect = node.getBoundingClientRect();
     if (nodeRect.top < listRect.top) {
-      list.scrollTo({ top: list.scrollTop + nodeRect.top - listRect.top - 8, behavior: 'smooth' });
+      list.scrollTo({ top: list.scrollTop + nodeRect.top - listRect.top - 8 });
     } else if (nodeRect.bottom > listRect.bottom) {
-      list.scrollTo({
-        top: list.scrollTop + nodeRect.bottom - listRect.bottom + 8,
-        behavior: 'smooth',
-      });
+      list.scrollTo({ top: list.scrollTop + nodeRect.bottom - listRect.bottom + 8 });
     }
   };
 
@@ -665,7 +667,7 @@ export function CommentListSurface({
       <ConfirmDialog
         open={confirmDeleteAll}
         title="Delete all comments"
-        message={deleteAllMessage(deletableDrafts)}
+        message={deleteAllMessage(deletableDrafts, draftsLoading)}
         confirmLabel="Delete All"
         onConfirm={() => {
           setConfirmDeleteAll(false);

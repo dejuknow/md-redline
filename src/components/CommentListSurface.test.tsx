@@ -79,6 +79,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('CommentListSurface active card', () => {
+  // Gliding, it could be removed on the way, which WebKit never gets over (#432).
+  it('is brought into the list at once', async () => {
+    const scrollTo = vi.fn();
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const list = this.hasAttribute('data-comment-list-scroll');
+        return new DOMRect(0, list ? 0 : 500, 300, 200);
+      });
+    HTMLElement.prototype.scrollTo = scrollTo;
+    try {
+      renderSurface({ activeCommentId: OPEN_COMMENT.id });
+      await waitFor(() => expect(scrollTo).toHaveBeenCalled());
+      expect(scrollTo).toHaveBeenCalledWith({ top: 508 });
+    } finally {
+      rect.mockRestore();
+      delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+    }
+  });
+});
+
 describe('focus request for a comment that no longer exists', () => {
   // A file-watcher reload or an agent rewrite can delete the requested
   // comment between the request and this effect (`comments` is a dep, so the

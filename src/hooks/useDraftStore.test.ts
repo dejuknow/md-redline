@@ -880,6 +880,139 @@ describe('useDraftStore: a file renamed or trashed', () => {
     expect(result.current.draftsFor(A)).toEqual([]);
   });
 
+  describe('Delete all while the drafts are still loading (#293)', () => {
+    const onDisk = (over: Partial<StoredDraft> = {}) => ({
+      ...draft({ text: 'on disk' }),
+      rev: 3,
+      updatedAt: 1,
+      ...over,
+    });
+
+    it('removes them from the page and the server once they arrive', async () => {
+      server.stored.set('draft:a', onDisk());
+      server.stored.set('draft:b', onDisk({ id: 'draft:b', file: B }));
+      let answer!: () => void;
+      server.state.holdGet = new Promise<void>((r) => (answer = r));
+      const { result } = setup([A, B]);
+      await advance(0);
+      act(() => result.current.removeUnloaded(A));
+      // Written after it: not one of those deleted.
+      act(() => {
+        result.current.upsert(draft({ id: 'draft:new', text: 'typed since' }), { immediate: true });
+      });
+      server.stored.set('draft:other', onDisk({ id: 'draft:other', updatedAt: Date.now() + 1 }));
+      await act(async () => {
+        answer();
+        await flushMicrotasks();
+      });
+      await advance(0);
+      expect(
+        result.current
+          .draftsFor(A)
+          .map((d) => d.id)
+          .sort(),
+      ).toEqual(['draft:new', 'draft:other']);
+      expect(server.stored.has('draft:a')).toBe(false);
+      expect(server.stored.has('draft:b')).toBe(true);
+    });
+
+    it('holds through a load that fails and is retried', async () => {
+      server.stored.set('draft:a', onDisk());
+      server.state.getFailures = 1;
+      const { result } = setup([A]);
+      await advance(0);
+      act(() => result.current.removeUnloaded(A));
+      await advance(5000);
+      expect(result.current.draftsFor(A)).toEqual([]);
+      expect(server.stored.size).toBe(0);
+    });
+
+    it('follows the file through a rename', async () => {
+      server.stored.set('draft:a', onDisk());
+      let answer!: () => void;
+      server.state.holdGet = new Promise<void>((r) => (answer = r));
+      const { result, rerender } = setup([A]);
+      await advance(0);
+      act(() => result.current.removeUnloaded(A));
+      act(() => result.current.hold(A));
+      serverMoves(A, B);
+      act(() => result.current.release(A, B));
+      rerender({ files: [B] });
+      await act(async () => {
+        answer();
+        await flushMicrotasks();
+      });
+      await advance(0);
+      expect(result.current.draftsFor(B)).toEqual([]);
+      expect(server.stored.size).toBe(0);
+    });
+
+    it('follows a rename whose load answers, empty, before the rename does', async () => {
+      server.stored.set('draft:a', onDisk());
+      let answer!: () => void;
+      server.state.holdGet = new Promise<void>((r) => (answer = r));
+      const { result, rerender } = setup([A]);
+      await advance(0);
+      act(() => result.current.removeUnloaded(A));
+      act(() => result.current.hold(A));
+      serverMoves(A, B);
+      await act(async () => {
+        answer();
+        await flushMicrotasks();
+      });
+      act(() => result.current.release(A, B));
+      rerender({ files: [B] });
+      await advance(0);
+      expect(result.current.draftsFor(B)).toEqual([]);
+      expect(server.stored.size).toBe(0);
+    });
+
+    it("leaves the drafts of a file renamed to a cleared file's name alone", async () => {
+      server.stored.set('draft:a', onDisk());
+      server.state.getFailures = 1;
+      const { result, rerender } = setup([B]);
+      await advance(0);
+      act(() => result.current.removeUnloaded(B));
+      // B is closed and gone; A takes its name before its own drafts are in.
+      server.state.holdGet = new Promise<void>(() => {});
+      rerender({ files: [A] });
+      await advance(0);
+      act(() => result.current.hold(A));
+      serverMoves(A, B);
+      server.state.holdGet = null;
+      act(() => result.current.release(A, B));
+      rerender({ files: [B] });
+      await advance(0);
+      expect(result.current.draftsFor(B).map((d) => d.text)).toEqual(['on disk']);
+    });
+
+    it('says while more may arrive', async () => {
+      let answer!: () => void;
+      server.state.holdGet = new Promise<void>((r) => (answer = r));
+      const { result } = setup([A]);
+      await advance(0);
+      expect(result.current.isLoading(A)).toBe(true);
+      const before = result.current;
+      await act(async () => {
+        answer();
+        await flushMicrotasks();
+      });
+      expect(result.current.isLoading(A)).toBe(false);
+      // The page hears of it, with no draft in the answer too.
+      expect(result.current).not.toBe(before);
+    });
+
+    it('does nothing once they have loaded', async () => {
+      server.stored.set('draft:a', onDisk());
+      const { result } = setup([A]);
+      await advance(0);
+      act(() => result.current.removeUnloaded(A));
+      act(() => result.current.release(A, B));
+      await advance(5000);
+      expect(server.stored.has('draft:a')).toBe(true);
+    });
+  });
+
   it('a trash during the first load drops that load', async () => {
     server.stored.set('draft:a', { ...draft({ text: 'on disk' }), rev: 1, updatedAt: 1 });
     let answer!: () => void;
