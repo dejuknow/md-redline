@@ -288,11 +288,18 @@ function renderedText(doc: string, span: Span): string {
   return plain.slice(at(span.from), at(span.to));
 }
 
+/** What is left of a call to a footnote where a selection begins or ends in it. */
+const CUT_CALL = /^[^\s[\]]*\]|\[\^?[^\s[\]]*$/g;
+
 /** Whether two readings of a selection are of the same words, however each has
  *  the spaces and signs between them. */
 function sameWords(a: string, b: string): boolean {
   const words = (text: string) => {
-    const said = text.replace(LINE_SYNTAX, '').replace(NOTE_SYNTAX, '').replace(/\s+/g, '');
+    const said = text
+      .replace(LINE_SYNTAX, '')
+      .replace(NOTE_SYNTAX, '')
+      .replace(CUT_CALL, '')
+      .replace(/\s+/g, '');
     // (All signs, an emoji for one: those are the words.)
     return said.replace(/[^\p{L}\p{N}]+/gu, '') || said;
   };

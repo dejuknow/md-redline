@@ -325,6 +325,8 @@ describe('LiveEditor', () => {
     ['that ends inside bold', 'one **two three** four', [0, 9], 'one two'],
     ['over numbered items', '1) one **two**\n2) three', [3, 23], 'one two\n\nthree'],
     ['of signs alone', 'so **✅** → **🚀** then', [3, 17], '✅ → 🚀'],
+    ['that ends in the call to a note', 'one two[^ab], three\n\n[^ab]: Note', [0, 10], 'one two'],
+    ['that begins in one', 'one two[^ab], three\n\n[^ab]: Note', [10, 19], ', three'],
   ])(
     'paints a selection %s, whose text has none of their marks',
     (_, doc, [anchor, head], said) => {
