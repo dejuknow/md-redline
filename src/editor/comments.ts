@@ -30,7 +30,7 @@ import { anchorWrapGaps } from './anchorWrapGaps';
 import { COMMENT_OR_MARKER } from './hiddenComments';
 import { nestedMarks } from './markNesting';
 import { externalSync, markerRepair } from './sync';
-import { displayAnchor, getEffectiveStatus } from '../types';
+import { displayAnchor, getEffectiveStatus, hasNoPlace } from '../types';
 
 export const activeCommentFacet = Facet.define<string | null, string | null>({
   combine: (v) => v[0] ?? null,
@@ -114,6 +114,7 @@ function locateAnchors(text: string): {
   for (const c of comments) {
     if (c.recoveredAnchor) frozen.add(c.id);
     if (getEffectiveStatus(c) === 'resolved') resolved.add(c.id);
+    if (hasNoPlace(c)) continue;
     const anchor = displayAnchor(c);
     const hint = c.cleanOffset ?? 0;
     let span: { start: number; end: number } | null = null;

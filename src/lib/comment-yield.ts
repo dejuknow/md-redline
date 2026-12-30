@@ -52,7 +52,12 @@ export interface CarriedCommentWork {
 }
 
 /** Set by the parser on every read, never written to the file. */
-const COMPUTED: ReadonlySet<string> = new Set(['cleanOffset', 'anchorStale', 'recoveredAnchor']);
+const COMPUTED: ReadonlySet<string> = new Set([
+  'cleanOffset',
+  'anchorStale',
+  'anchorElsewhere',
+  'recoveredAnchor',
+]);
 /** Where a comment sits: its move is made again apart (`placeAt`). */
 const PLACE: ReadonlySet<string> = new Set(['anchor', 'contextBefore', 'contextAfter']);
 /** Not merged field by field. */

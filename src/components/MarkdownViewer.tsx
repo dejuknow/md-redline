@@ -11,7 +11,7 @@ import { resolveSelection } from '../lib/selection-resolver';
 import { smoothScrollTo } from '../lib/smooth-scroll';
 import type { MdComment } from '../types';
 import type { DraftSelection } from '../lib/comment-drafts';
-import { getEffectiveStatus } from '../types';
+import { getEffectiveStatus, hasNoPlace } from '../types';
 import { stripAnchorFormatting, stripInlineFormatting } from '../lib/comment-parser';
 import { assignHeadingIds } from '../lib/heading-slugs';
 import { handleLocalLinkClick, type LocalLinkTarget } from '../lib/source-jump';
@@ -774,6 +774,7 @@ export const MarkdownViewer = memo(
         // underline instead (see comment-highlight-resolved) and still get no
         // margin card, since marginComments filters them out in App. Either
         // mode: a resolved marker is finished with the workflow off too (#159).
+        if (hasNoPlace(comment)) continue;
         const isResolved = getEffectiveStatus(comment) === 'resolved';
         const plainOffset =
           comment.cleanOffset != null ? toPlainOffset(comment.cleanOffset) : undefined;
@@ -820,7 +821,11 @@ export const MarkdownViewer = memo(
       // with any open member is keyed by its open ids only (see below), so a
       // resolved-only group's trace going unpainted is not reported here,
       // since it has no margin card to withhold in the first place.
-      const unpaintedOpenIds = new Set<string>();
+      const unpaintedOpenIds = new Set(
+        comments
+          .filter((c) => hasNoPlace(c) && getEffectiveStatus(c) !== 'resolved')
+          .map((c) => c.id),
+      );
       // Shared by every group's wrapText below, so the pass walks the whole
       // document about once rather than once per comment.
       const textIndex = createWrapTextIndex(container);

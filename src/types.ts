@@ -37,6 +37,12 @@ export interface MdComment {
    */
   anchorStale?: boolean;
   /**
+   * True with `anchorStale` when the document still has the anchor's words, but
+   * only in a copy the comment was never on (#350). Computed at parse time, not
+   * stored in the file.
+   */
+  anchorElsewhere?: boolean;
+  /**
    * Replacement anchor derived from the marker's own position when `anchor`
    * went stale — a marker sits immediately before the text it anchors to, so
    * the text now following it is the best available candidate. Computed at
@@ -105,6 +111,14 @@ export interface DecidedRecord {
  */
 export function displayAnchor(comment: MdComment): string {
   return comment.recoveredAnchor ?? comment.anchor;
+}
+
+/**
+ * Whether the only text a view could paint for this comment is a copy it was
+ * never on (#350): it gets no mark, like one whose words are gone.
+ */
+export function hasNoPlace(comment: MdComment): boolean {
+  return !!comment.anchorElsewhere && !comment.recoveredAnchor;
 }
 
 /**

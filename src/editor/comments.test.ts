@@ -292,7 +292,18 @@ describe('a comment on text the source writes another way', () => {
   it('does not pass to another pair of lines when its own change', () => {
     const doc = `- ${mark('one bold\ntwo')}one **bold**\n- two\n\n- one **bold**\n- two\n`;
     expect(anchorRange(doc, 'c1')).not.toBeNull();
-    expect(typed(doc, doc.indexOf('ld**')).on).toBeNull();
+    expect(typed(doc, doc.indexOf('ld**')).on).toBe('one **boXld');
+  });
+  it('is drawn on what replaced its words, never on a copy of them elsewhere (#350)', () => {
+    const doc = (now: string) =>
+      `It ends after 15 minutes.\n\nSessions last ${mark('15 minutes')}${now}.\n\nThe end.\n`;
+    const on = (text: string) => {
+      const r = anchorRange(text, 'c1');
+      return r && text.slice(r.from, r.to);
+    };
+    expect(on(doc('15 minutes'))).toBe('15 minutes');
+    expect(on(doc('one full hour'))).toBe('one full hour.');
+    expect(on(doc('1 h'))).toBeNull();
   });
   it('keeps a comment on code in a list off the same words before it', () => {
     for (const lead of ['- ', '> ', '1. ']) {
