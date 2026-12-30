@@ -169,6 +169,7 @@ failure.
 - `src/editor/readBlock.ts`: which rendered block an editor line belongs to, for keeping the reader's place on the switch back to reading (see Edit mode)
 - `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble
 - `src/editor/anchorWrapGaps.ts`: keeps a comment highlight off the space its words wrap at in edit mode (see Edit mode)
+- `src/editor/paintedSelection.ts`: draws the selection a comment is being written on in edit mode (see The pending selection highlight)
 - `src/editor/markNesting.ts`: puts a highlight inside or around inline code and links in edit mode, as the reading view does (see Edit mode)
 - `src/components/AccessRequest.tsx`: the folder-permission ask shown when a path is outside the allowed roots
 - `src/components/LoadError.tsx`: the card that takes the page when a file failed its first load for any reason but permission (missing, too large, a server error), with Try again, Show folder and Close tab
@@ -2844,6 +2845,17 @@ or dropped.
 - **Copy as Markdown** unwraps whitespace-only emphasis in the copied fragment
   (`foo <em> </em>bar` copies as `foo bar`); the mark used to prune it from the
   viewer as a side effect of wrapping.
+- **Edit mode** (`src/editor/paintedSelection.ts`, #361) paints the selection a
+  comment is written on the same way, one range per drawn line, built again
+  after every update that draws lines anew. A code chip taken in whole gets a
+  `mark.selection-highlight` around it instead, which splits no text and tints
+  the chip's padding (`chipsOnly` in `markNesting.ts`). WebKit, which does not
+  shift text for a mark, keeps the marks. The selection recorded at the mouse's
+  release is painted if it reads as the comment box's text does, with the
+  marks of bold, code and links left out (`renderedText` in `LiveEditor.tsx`).
+  These ranges count as the selection for a press (`isOnPendingSelection`) but
+  not for `pendingSelectionRanges`: the comment box is placed by the selection
+  it was opened on. e2e reads either form with `editorSelectionText`.
 - **Fallback.** Where the API is missing (older engines, jsdom), the viewer
   wraps the selection in `mark.selection-highlight` as before, and every reader
   above still accepts it. e2e reads the ranges from `CSS.highlights` through
@@ -4939,7 +4951,9 @@ word; and a mouse selection freezes the set from the press to the release
 under the pointer mid-drag. A press with no release (a drag of the
 selected text, a Ctrl+click menu) ends the freeze on dragstart, dragend,
 drop, pointercancel, contextmenu, any key (ahead of the key's command), a
-keyboard selection move or an edit; one set of window listeners per view
+keyboard selection move or an edit (a move before the press has put its own
+selection is WebKit's: a press that brings the focus back to the editor moves
+the caret there first, and does not end it); one set of window listeners per view
 (`RevealGuard`) is removed on every ending, whichever path ends it, and
 when the view goes. A composition's freeze starts with CodeMirror's
 compose edits and ends on the first selection move or edit while

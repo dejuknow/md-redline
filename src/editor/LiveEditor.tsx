@@ -7,23 +7,8 @@ import {
   useRef,
   type RefObject,
 } from 'react';
-import {
-  Compartment,
-  EditorState,
-  StateEffect,
-  StateField,
-  Transaction,
-  type Line,
-  type Text,
-} from '@codemirror/state';
-import {
-  BlockType,
-  Decoration,
-  type DecorationSet,
-  EditorView,
-  keymap,
-  drawSelection,
-} from '@codemirror/view';
+import { Compartment, EditorState, Transaction, type Line, type Text } from '@codemirror/state';
+import { BlockType, EditorView, keymap, drawSelection } from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
@@ -89,7 +74,6 @@ import { keepMarkersOnUndo, outsideHistory } from './undoMarkers';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, pastFirstHeading, type EditorHeading } from './headings';
 import { jumps, jumpToChange, jumpToComment, jumpToHeading, jumpToMatch } from './jumps';
-import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import { keepMarkerLinesInParagraphs, softBreaks } from './softBreaks';
 import { tidyOpenLine } from './blockGaps';
 import { readBlockAt } from './readBlock';
@@ -101,6 +85,7 @@ import {
   createCommentMarkerRegex,
   parseComments,
   rawToCleanOffset as rawToCleanPos,
+  stripInlineFormatting,
 } from '../lib/comment-parser';
 import {
   pageHeightOf,
@@ -113,7 +98,7 @@ import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownVi
 import type { RawPlace } from '../components/RawSheet';
 import { isSecondaryClick } from '../lib/platform';
 import { DRAFT_MARK, draftField, locateDraft, paintedDrafts, setDraftSpans } from './drafts';
-import { nestedMarks } from './markNesting';
+import { paintedSelection, paintSelection } from './paintedSelection';
 import type { PaintedDraft } from '../hooks/usePaintedDrafts';
 import { isDraftId } from '../lib/comment-drafts';
 import {
@@ -270,29 +255,6 @@ export interface LiveEditorHandle {
   handoff: (scrollEl: HTMLElement) => EditorHandoff | null;
 }
 
-// Paints the mouse selection the App-level comment form is anchored to, so it
-// stays visible once real focus (and CodeMirror's own selection layer) moves
-// into the form. Null clears it.
-const paintedSelection = StateEffect.define<Span | null>();
-const paintedSelectionField = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
-  update(value, tr) {
-    for (const e of tr.effects) {
-      if (e.is(paintedSelection)) {
-        return e.value
-          ? Decoration.set([
-              Decoration.mark({ tagName: 'mark', class: SELECTION_MARK_CLASS }).range(
-                e.value.from,
-                e.value.to,
-              ),
-            ])
-          : Decoration.none;
-      }
-    }
-    return tr.docChanged ? value.map(tr.changes) : value;
-  },
-});
-
 /**
  * `span`'s raw text with any comment-marker bytes removed, so it can be
  * compared against `selectionText`: the App-level selection is read from
@@ -316,6 +278,21 @@ function visibleText(doc: string, span: Span): string {
     pos = Math.min(Math.max(marker.to, pos), span.to);
   }
   return out + doc.slice(pos, span.to);
+}
+
+/** `span`'s text as the page shows it: without the marks of bold, code and links
+ *  either, also where it begins or ends inside one. */
+function renderedText(doc: string, span: Span): string {
+  const { plain, toPlainOffset } = stripInlineFormatting(parseComments(doc).cleanMarkdown);
+  const at = (pos: number) => toPlainOffset(rawToCleanPos(doc, pos));
+  return plain.slice(at(span.from), at(span.to));
+}
+
+/** Whether two readings of a selection are of the same words, however each has
+ *  the spaces and signs between them. */
+function sameWords(a: string, b: string): boolean {
+  const words = (text: string) => text.replace(NOTE_SYNTAX, '').replace(/[^\p{L}\p{N}]+/gu, '');
+  return words(a) !== '' && words(a) === words(b);
 }
 
 /** CodeMirror's synchronous layout pass: not in the public typings, but it is
@@ -1065,8 +1042,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           commentLayer(),
           outsideHistory,
           paintedDrafts(),
-          paintedSelectionField,
-          nestedMarks((state) => state.field(paintedSelectionField)),
+          paintedSelection(),
           searchExtension(),
           liveEditorTheme,
           EditorView.lineWrapping,
@@ -1391,14 +1367,16 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       // line break the page joins, and the indent after it, is one space there.
       const plain = (text: string) =>
         text.replace(LINE_SYNTAX, '').replace(NOTE_SYNTAX, '').replace(/\s+/g, ' ').trim();
+      const doc = view.state.doc.toString();
       if (
         candidate &&
-        plain(visibleText(view.state.doc.toString(), candidate)) === plain(selectionText)
+        (plain(visibleText(doc, candidate)) === plain(selectionText) ||
+          sameWords(renderedText(doc, candidate), selectionText))
       ) {
         span = candidate;
       }
     }
-    view.dispatch({ effects: paintedSelection.of(span) });
+    view.dispatch({ effects: paintSelection.of(span) });
   }, [selectionText, selectionOffset]);
 
   // Parked drafts: located once per new set (the caller keeps the array's

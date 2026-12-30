@@ -315,6 +315,25 @@ describe('LiveEditor', () => {
     expect(container.querySelector('mark.selection-highlight')).toBeNull();
   });
 
+  it.each([
+    ['with bold, a link and code in it', 'one **two** [three](https://x.example) `four`', 0, 45],
+    ['that ends inside bold', 'one **two three** four', 0, 9],
+  ])('paints a selection %s, whose text has none of their marks', (_, doc, anchor, head) => {
+    const props = { onChange: () => {}, activeCommentId: null, onHighlightClick: () => {} };
+    const { container, rerender } = render(
+      <LiveEditor rawMarkdown={doc} {...props} selectionText={null} selectionOffset={null} />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ selection: { anchor, head } }));
+    act(() => {
+      view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    const said = head === 9 ? 'one two' : 'one two three four';
+    rerender(<LiveEditor rawMarkdown={doc} {...props} selectionText={said} selectionOffset={0} />);
+    const marks = [...container.querySelectorAll('mark.selection-highlight')];
+    expect(marks.map((m) => m.textContent).join('')).toContain('two');
+  });
+
   it('does not paint when selectionText does not match the mouse-recorded range', () => {
     // A selectionText from somewhere the editor never saw (e.g. a Mermaid
     // SVG label) must not paint over whatever the mouse last selected here.

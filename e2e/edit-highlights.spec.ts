@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
+import { editorSelectionText } from './helpers/pending-selection';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
 
 /** The highlights of comments on inline code and links in edit mode: where
@@ -100,7 +101,7 @@ test('writing a comment on part of inline code moves nothing', async ({ page }) 
   await chip.dblclick({ position: { x: before.width / 2, y: before.height / 2 } });
   await page.getByTestId('pending-selection-commit').click();
   await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
-  await expect(chip.locator('mark.selection-highlight')).toHaveText('code');
+  await expect.poll(() => editorSelectionText(page)).toBe('code');
   expect((await chip.boundingBox())!.width).toBeCloseTo(before.width, 1);
 
   // Set aside, the draft keeps its words marked inside the chip as well.
@@ -111,4 +112,60 @@ test('writing a comment on part of inline code moves nothing', async ({ page }) 
   await page.getByTestId('pending-selection-commit').click();
   await expect(chip.locator('mark[data-draft-ids]')).toHaveText('code');
   expect((await chip.boundingBox())!.width).toBeCloseTo(before.width, 1);
+});
+
+test('the words a comment is written on are marked, and the text after them stays put', async ({
+  page,
+  browserName,
+}) => {
+  writeFileSync(
+    DOC,
+    'The quick brown fox jumps over the lazy dog while seven wizards box.\n\n' +
+      'Some words, **bold ones**, [a link](https://example.com) and `chip code` then the tail.\n\n' +
+      // The page moves over for the comments, so they are open from the start.
+      `${on('A comment')} below.\n`,
+  );
+  await page.goto(`/?file=${DOC}`);
+  await expect(page.locator('[data-doc-page] .prose mark').first()).toBeVisible();
+  await toEdit(page);
+  const placeOf = (words: string) =>
+    page.locator('.cm-content').evaluate((root, words) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+        const at = n.data.indexOf(words);
+        if (at === -1) continue;
+        const range = document.createRange();
+        range.setStart(n, at);
+        range.setEnd(n, at + words.length);
+        const { left, right, top, height } = range.getBoundingClientRect();
+        return { left, right, y: top + height / 2 };
+      }
+      throw new Error(`"${words}" is not there`);
+    }, words);
+  for (const [first, last, after, said] of [
+    ['jumps', 'lazy', 'dog', ['jumps over the lazy']],
+    ['words,', 'then', 'the tail', ['bold ones', 'a link', 'chip code', 'then']],
+  ] as const) {
+    const [from, to, before] = [await placeOf(first), await placeOf(last), await placeOf(after)];
+    await page.mouse.move(from.left + 1, from.y);
+    await page.mouse.down();
+    // (Syntax the selection touches opens once it is let go, not under the
+    // pointer; WebKit opened it here after the first comment box.)
+    await page.mouse.move(to.right - 1, to.y, { steps: 5 });
+    expect((await placeOf(after)).left).toBe(before.left);
+    await page.mouse.up();
+    await page.getByTestId('pending-selection-commit').click();
+    const field = page.getByPlaceholder('Add your comment...');
+    await expect(field).toBeFocused();
+    for (const words of said)
+      await expect.poll(() => editorSelectionText(page), words).toContain(words);
+    const now = await placeOf(after);
+    expect(now.left).toBeCloseTo(before.left, 1);
+    // A mark in the line moved the rest of it by 1/64 px in Chromium, which
+    // draws its letters anew (#361).
+    if (browserName === 'chromium') expect(now.left).toBe(before.left);
+    await page.keyboard.press('Escape');
+    await expect(field).toHaveCount(0);
+    await expect.poll(() => editorSelectionText(page)).toBe('');
+  }
 });
