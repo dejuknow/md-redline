@@ -3337,12 +3337,14 @@ anchor where the marker is first: in its own lines (`linesAtMarker`: the
 paragraph, heading, list item or table row), or, for a marker in front of a
 top-level block, in that block and the one before (`blocksAtMarker`; an agent may
 write one under its text, or above a heading whose section holds the words). Only when it
-is not there does `isOnlyAnotherCopy` judge the copies elsewhere. One is followed
+is not there does `whereWordsWent` judge the copies elsewhere. One is followed
 as the same text, moved, when it shares 30 letters and digits with the comment's
 own words and stored context (`SAME_TEXT`), unless the context still stands
 around the marker with other words in the middle: those replaced the comment's
 own, however alike the sections are (with context on one side only, at least as
-much of it as around any copy). Otherwise the comment is `anchorStale` with
+much of it as around any copy). The followed copy is the one with most of that
+context, then the nearest, and `cleanOffset` becomes its place, so both views show
+the comment there (#543). Otherwise the comment is `anchorStale` with
 `anchorElsewhere: true`, also parse-time only: it recovers from its marker as
 below, and with nothing to recover it is missing (`detectMissingAnchors`) and
 neither view paints it (`hasNoPlace` in `src/types.ts`). Its `cleanOffset` is the
@@ -3432,7 +3434,10 @@ it was saved, even though the viewer highlighted it correctly.
 `findMatchRange` (`MarkdownViewer.tsx`) locates an anchor in the concatenated
 visible text nodes, in order:
 
-1. Literal match (hint and context aware).
+1. Literal match. With several copies, the one at the comment's `cleanOffset`
+   (`copyAt`: which copy it is, counted from the first, taken when the page has as
+   many as the markdown), whatever became of the text around it. Where the words
+   are not right there, hint and context decide.
 2. Flexible-whitespace match on the original text, hint aware via
    `findFlexibleMatch`. A cross-block anchor carries newlines that the
    concatenated text nodes do not, so this is tier 1 with the whitespace

@@ -12,7 +12,11 @@ import { smoothScrollTo } from '../lib/smooth-scroll';
 import type { MdComment } from '../types';
 import type { DraftSelection } from '../lib/comment-drafts';
 import { getEffectiveStatus, hasNoPlace } from '../types';
-import { stripAnchorFormatting, stripInlineFormatting } from '../lib/comment-parser';
+import {
+  stripAnchorFormatting,
+  stripInlineFormatting,
+  type StrippedText,
+} from '../lib/comment-parser';
 import { assignHeadingIds } from '../lib/heading-slugs';
 import { handleLocalLinkClick, type LocalLinkTarget } from '../lib/source-jump';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
@@ -395,10 +399,7 @@ export const MarkdownViewer = memo(
     // Build a mapping from clean markdown offsets to rendered/plain text offsets.
     // cleanOffset lives in clean-markdown space (with ** ## etc), but DOM text is
     // in rendered space (formatting stripped). We need to convert before matching.
-    const toPlainOffset = useMemo(
-      () => stripInlineFormatting(cleanMarkdown).toPlainOffset,
-      [cleanMarkdown],
-    );
+    const strippedDoc = useMemo(() => stripInlineFormatting(cleanMarkdown), [cleanMarkdown]);
 
     useImperativeHandle(ref, () => ({
       getContainer: () => containerRef.current,
@@ -763,6 +764,7 @@ export const MarkdownViewer = memo(
           openIds: string[];
           resolvedIds: string[];
           anchor: string;
+          cleanOffset?: number;
           plainOffset?: number;
           contextBefore?: string;
           contextAfter?: string;
@@ -777,7 +779,7 @@ export const MarkdownViewer = memo(
         if (hasNoPlace(comment)) continue;
         const isResolved = getEffectiveStatus(comment) === 'resolved';
         const plainOffset =
-          comment.cleanOffset != null ? toPlainOffset(comment.cleanOffset) : undefined;
+          comment.cleanOffset != null ? strippedDoc.toPlainOffset(comment.cleanOffset) : undefined;
         // Joined on an explicit NUL escape, never a raw NUL byte in the
         // source (that made the whole file read as binary to grep and other
         // tooling) and never a space, since a space separator lets
@@ -806,6 +808,7 @@ export const MarkdownViewer = memo(
           openIds: [],
           resolvedIds: [],
           anchor: anchorText,
+          cleanOffset: comment.cleanOffset,
           plainOffset,
           contextBefore,
           contextAfter,
@@ -836,6 +839,7 @@ export const MarkdownViewer = memo(
         anchor,
         openIds,
         resolvedIds,
+        cleanOffset,
         plainOffset,
         contextBefore,
         contextAfter,
@@ -907,6 +911,8 @@ export const MarkdownViewer = memo(
           },
           false,
           textIndex,
+          false,
+          () => copyAt(cleanMarkdown, strippedDoc, anchor, cleanOffset),
         );
         if (!painted && !allResolved) {
           for (const id of ids) unpaintedOpenIds.add(id);
@@ -1213,7 +1219,8 @@ export const MarkdownViewer = memo(
       activeCommentId,
       selectionText,
       selectionOffset,
-      toPlainOffset,
+      cleanMarkdown,
+      strippedDoc,
       sentCommentIds,
       searchQuery,
       searchActiveIndex,
@@ -1429,6 +1436,8 @@ export function wrapText(
    * report a miss than mark another copy of the same words.
    */
   strictAtHint = false,
+  /** Which of the copies of `text` to paint, where the caller can tell (copyAt). */
+  whichCopy?: () => WhichCopy | null,
 ): boolean {
   const index = textIndex && textIndex.container === container ? textIndex : undefined;
   const indexed = index?.segments != null;
@@ -1473,6 +1482,7 @@ export function wrapText(
     contextAfter,
     exactHint,
     strictAtHint,
+    whichCopy,
   );
   if (!matchRange) return false;
   const matchStart = matchRange.start;
@@ -1525,6 +1535,7 @@ function matchTextAt(
   contextAfter: string | undefined,
   exactHint: boolean,
   strictAtHint: boolean,
+  whichCopy?: () => WhichCopy | null,
 ): { start: number; end: number } | null {
   if (strictAtHint) {
     return hintOffset !== undefined && fullText.startsWith(text, hintOffset)
@@ -1533,7 +1544,32 @@ function matchTextAt(
   }
   return exactHint && hintOffset !== undefined && fullText.startsWith(text, hintOffset)
     ? { start: hintOffset, end: hintOffset + text.length }
-    : findMatchRange(fullText, text, hintOffset, contextBefore, contextAfter);
+    : findMatchRange(fullText, text, hintOffset, contextBefore, contextAfter, whichCopy);
+}
+
+/** One of the copies of some words: which it is, counted from the first, and
+ *  how many there are. */
+interface WhichCopy {
+  index: number;
+  of: number;
+}
+
+/**
+ * Which copy of `words` the document has at `offset` of its markdown, or null
+ * when they are not right there. The page's text runs on where the markdown has
+ * line breaks and pipes, so an offset only says about where on the page the
+ * words are; the third of four copies is the third of four on both.
+ */
+function copyAt(
+  cleanMarkdown: string,
+  { plain, toPlainOffset }: StrippedText,
+  words: string,
+  offset: number | undefined,
+): WhichCopy | null {
+  if (offset === undefined || !cleanMarkdown.startsWith(words, offset)) return null;
+  const copies = findAllOccurrences(plain, words);
+  const index = copies.indexOf(toPlainOffset(offset));
+  return index === -1 ? null : { index, of: copies.length };
 }
 
 /**
@@ -2037,9 +2073,17 @@ function findMatchRange(
   hintOffset?: number,
   contextBefore?: string,
   contextAfter?: string,
+  whichCopy?: () => WhichCopy | null,
 ): { start: number; end: number } | null {
   // Tier 1: literal
   const literalOccs = findAllOccurrences(fullText, text);
+  // The words at a comment's marker are its own, whatever became of the text
+  // around them, which is what tells copies apart otherwise.
+  const known = literalOccs.length > 1 ? whichCopy?.() : null;
+  if (known?.of === literalOccs.length) {
+    const start = literalOccs[known.index];
+    return { start, end: start + text.length };
+  }
   if (literalOccs.length > 0) {
     const start = pickLiteralOccurrence(
       literalOccs,

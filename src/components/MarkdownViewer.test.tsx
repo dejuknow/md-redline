@@ -15,6 +15,7 @@ import {
 import { renderMarkdown } from '../markdown/pipeline';
 import { computeTableOverflow } from '../lib/table-overflow';
 import { insertComment, parseComments } from '../lib/comment-parser';
+import { anchorRange } from '../editor/comments';
 import { getVisibleTextContent, getVisibleTextOffset } from '../lib/visible-text';
 import type { MdComment } from '../types';
 
@@ -1891,6 +1892,65 @@ describe('MarkdownViewer: native selection across a rebuild', () => {
       selection.removeAllRanges();
       outside.remove();
     }
+  });
+});
+
+describe('a comment on words that are there more than once', () => {
+  const around = {
+    contextBefore: 'fault timeout for interactive sessions is ',
+    contextAfter: ' in production and staging.',
+  };
+  const mark = (extra = {}) =>
+    `<!-- @comment${JSON.stringify({ id: 'c1', anchor: '15 minutes', text: 'x', author: 'A', timestamp: '2026-12-29T00:00:00.000Z', ...around, ...extra })} -->`;
+  /** The block (or table cell) each view shows the comment in. */
+  const shownIn = (raw: string) => {
+    const { comments, cleanMarkdown } = parseComments(raw);
+    const { container } = render(
+      <MarkdownViewer
+        html={renderMarkdown(cleanMarkdown)}
+        cleanMarkdown={cleanMarkdown}
+        comments={comments}
+        activeCommentId={null}
+        selectionText={null}
+        selectionOffset={null}
+        onHighlightClick={vi.fn()}
+      />,
+    );
+    const read = [...container.querySelectorAll('mark[data-comment-ids]')].map(
+      (el) => el.closest('tr, p, li')?.textContent,
+    );
+    const span = anchorRange(raw, 'c1');
+    const lineAt = (i: number) => raw.slice(raw.lastIndexOf('\n', i) + 1).split('\n')[0];
+    return { read, edit: span && lineAt(span.from).replace(/<!--.*?-->/g, '') };
+  };
+
+  it('is on the ones that moved away from its marker, in both views (#543)', () => {
+    const moved =
+      'Default timeout for interactive sessions is 15 minutes in production and staging.';
+    const near = 'A break lasts 15 minutes at most.';
+    const { read, edit } = shownIn(`${mark()}See the handbook.\n\n${near}\n\nMore.\n\n${moved}\n`);
+    expect(read).toEqual([moved]);
+    expect(edit).toBe(moved);
+  });
+
+  it('is on the ones at its marker, though others have what was around it', () => {
+    const now = 'Sessions now end after 15 minutes, no matter what.';
+    const other = 'The break for all sessions is 15 minutes in production and staging.';
+    const { read, edit } = shownIn(`${now.replace('15', `${mark()}15`)}\n\n${other}\n`);
+    expect(read).toEqual([now]);
+    expect(edit).toBe(now);
+  });
+
+  it('is on the one at its marker in a table, whose cells run together on the page', () => {
+    const rows = [
+      '| 15 minutes | x |',
+      `| ${mark()}15 minutes | gone |`,
+      '| sessions is 15 minutes | in |',
+    ];
+    const { read, edit } = shownIn(`| A | B |\n| --- | --- |\n${rows.join('\n')}\n`);
+    expect(read).toHaveLength(1);
+    expect(read[0]).toContain('gone');
+    expect(edit).toBe('| 15 minutes | gone |');
   });
 });
 

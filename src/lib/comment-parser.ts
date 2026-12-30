@@ -824,16 +824,17 @@ export function parseComments(rawMarkdown: string): ParseResult {
     }
     // Placement does put the one of frontmatter behind it.
     const ahead = byHand || marker.offset === frontmatterEnd ? reach.start : marker.offset;
-    if (
-      isOnlyAnotherCopy(
-        cleanMarkdown,
-        comment,
-        marker.offset,
-        { ...reach, ahead },
-        plainDoc,
-        copies,
-      )
-    ) {
+    const went = whereWordsWent(
+      cleanMarkdown,
+      comment,
+      marker.offset,
+      { ...reach, ahead },
+      plainDoc,
+      copies,
+    );
+    // Told once, here, so every view shows the comment on the same copy (#543).
+    if (typeof went === 'object') comment.cleanOffset = plainDoc.toCleanOffset(went.start);
+    else if (went === 'gone') {
       comment.anchorStale = true;
       comment.anchorElsewhere = true;
       // Not where the re-match above may have guessed it to be.
@@ -983,14 +984,15 @@ const SAME_CONTEXT = 8;
 const lettersOf = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '');
 
 /**
- * Whether the words a comment is on are gone from its marker's `reach` and are
- * found in the document only as another copy of them (#350). A comment on text
- * that was rewritten stays with its marker rather than jump to such a copy.
- * Text that was moved without its marker is still followed: a copy that shares
- * enough with what the comment was on, unless the text around the marker says at
- * least as much that something else now stands where the words did.
+ * Where the words of a comment are that its marker does not stand at: `here`,
+ * in the marker's `reach`, or the copy of them the comment goes to. `gone` when
+ * the document only has another copy of them (#350): a comment on text that
+ * was rewritten stays with its marker rather than jump to such a copy. Text that
+ * was moved without its marker is still followed: a copy that shares enough with
+ * what the comment was on, unless the text around the marker says at least as
+ * much that something else now stands where the words did.
  */
-function isOnlyAnotherCopy(
+function whereWordsWent(
   cleanMarkdown: string,
   { anchor, contextBefore = '', contextAfter = '' }: MdComment,
   offset: number,
@@ -999,9 +1001,9 @@ function isOnlyAnotherCopy(
   { plain, toPlainOffset }: StrippedText,
   /** Everywhere the anchor is in `plain`. */
   copies: CodeBlockRange[],
-): boolean {
+): CodeBlockRange | 'here' | 'gone' {
   // On a diagram's labels, which the text of the page can't place.
-  if (copies.length === 0) return false;
+  if (copies.length === 0) return 'here';
   const before = [...lettersOf(contextBefore)].reverse().join('');
   const after = lettersOf(contextAfter);
   const lettersBefore = (at: number) =>
@@ -1023,14 +1025,20 @@ function isOnlyAnotherCopy(
   const same = Math.min(SAME_CONTEXT, before.length + after.length);
   const isHere = (c: CodeBlockRange) =>
     c.end > start && c.start < end && (c.end > ahead || sharedAround(c) >= same);
-  if (copies.some(isHere)) return false;
+  if (copies.some(isHere)) return 'here';
   const labels = extractMermaidText(cleanMarkdown.slice(reach.start, reach.end));
-  if (anchorResolves(anchor, '', labels)) return false;
+  if (anchorResolves(anchor, '', labels)) return 'here';
 
-  let around = 0;
+  // The one with most of what was around the comment, and of those the nearest.
+  const marker = toPlainOffset(offset);
+  let best = copies[0];
+  let around = -1;
+  for (const c of copies) {
+    const n = sharedAround(c);
+    const nearer = Math.abs(c.start - marker) < Math.abs(best.start - marker);
+    if (n > around || (n === around && nearer)) [best, around] = [c, n];
+  }
   if (before || after) {
-    for (const c of copies) around = Math.max(around, sharedAround(c));
-    const marker = toPlainOffset(offset);
     const lead = shared(before, lettersBefore(marker));
     const inReach = lettersOf(plain.slice(marker, end));
     const rest = inReach + lettersAfter(end);
@@ -1039,9 +1047,9 @@ function isOnlyAnotherCopy(
       until > 0 && until <= inReach.length && lead >= Math.min(SAME_CONTEXT, before.length);
     // One side alone can look the same by chance.
     const bothSides = Math.min(before.length, after.length) >= SAME_CONTEXT;
-    if (replaced && (bothSides || lead + shared(after, rest.slice(until)) >= around)) return true;
+    if (replaced && (bothSides || lead + shared(after, rest.slice(until)) >= around)) return 'gone';
   }
-  return lettersOf(anchor).length + around < SAME_TEXT;
+  return lettersOf(anchor).length + around < SAME_TEXT ? 'gone' : best;
 }
 
 /**
