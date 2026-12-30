@@ -2683,7 +2683,8 @@ The selection menu carries a second copy action that hands back markdown rather
 than prose, for pasting into an agent, an editor or another `.md` file. `Copy`
 is untouched: it still writes rendered text and the rich-text flavour, because
 which one is right depends on where you are pasting rather than on who you are,
-which is also why there is no setting.
+which is also why there is no setting. (From edit mode it writes the text alone:
+the editor's lines are its own elements, styled only by the app's stylesheet.)
 
 **The scope never changes.** Two paths, both returning exactly what was
 highlighted:

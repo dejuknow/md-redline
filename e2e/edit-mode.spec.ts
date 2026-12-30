@@ -2064,6 +2064,36 @@ test('typing over a sentence holding a comment keeps the comment', async ({ page
   await expect(card.getByText('Re-anchored')).toBeVisible();
 });
 
+test('Copy from the menu writes only the words, with none of the editor around them', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await grantClipboard(context, browserName);
+  writeFileSync(FIXTURE, '# Notes\n\n- First item\n\n- Second item\n\nAfter.\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await pencil(page).click();
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text });
+  // Dragged, across a list whose items have a blank line between them.
+  const from = (await line('First item').getByText('First item').boundingBox())!;
+  const to = (await line('Second item').getByText('Second item').boundingBox())!;
+  await page.mouse.move(from.x + 1, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width - 1, to.y + to.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await line('Second item')
+    .getByText('Second item')
+    .click({ button: 'right', position: { x: 20, y: 8 } });
+  await page.getByText('Copy', { exact: true }).click();
+  const copied = () =>
+    page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      return { types: item.types, text: await (await item.getType('text/plain')).text() };
+    });
+  await expect.poll(async () => (await copied()).text).toMatch(/^First item\n+Second item$/);
+  expect((await copied()).types).not.toContain('text/html');
+});
+
 test('a right-click on a bare word opens the app menu in both views', async ({
   page,
   context,
