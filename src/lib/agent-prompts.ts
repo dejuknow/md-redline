@@ -178,12 +178,23 @@ export interface BuildAddressCommentsPromptOptions {
 
 const codeList = (items: readonly string[]) => items.map((p) => `\`${p}\``).join(', ');
 
-/** What to do with comments an answer of the agent's own may seem to settle. */
-function revisitRule(ids: readonly string[]): string {
+/**
+ * What to do with comments an answer of the agent's own may seem to settle.
+ *
+ * New words can reach the marker while the agent still works on the old ones,
+ * so its resolve lands on something it never read (#525). Nothing in the file
+ * tells that resolve from the reader's own, which means "done", but the agent
+ * knows whether it was the one to set it. Not one the reader resolved after
+ * sending it: the server leaves that out of `ids` (`dropResolvedFromQueue`).
+ */
+function revisitRule(ids: readonly string[], enableResolve: boolean): string {
   const one = ids.length === 1;
   return (
     `An answer of yours does not settle ${codeList(ids)}, though: I reworded, reopened or replied on ${one ? 'it' : 'them'} since you first got ${one ? 'it' : 'them'}. ` +
-    `Unless its marker has \`"status":"resolved"\`, address ${one ? 'it' : 'each one'} again as it reads now, and add a new reply.`
+    `Unless its marker has \`"status":"resolved"\`, address ${one ? 'it' : 'each one'} again as it reads now, and add a new reply.` +
+    (enableResolve
+      ? ` A resolve of your own does not settle ${one ? 'it' : 'one of them'} either, if you set it before you had read what the comment says now, my latest reply included: set \`"status":"open"\` and \`"resolved":false\`, and address it too. Leave ${one ? 'it' : 'one'} alone if I resolved it.`
+      : '')
   );
 }
 
@@ -248,7 +259,7 @@ export function buildAddressCommentsPrompt({
     'a comment whose marker has `"status":"resolved"` is finished, even if my reply is the latest in its thread, ' +
     'and a comment that already carried a reply from you, with no later reply from me, was answered in an earlier round. ' +
     'If I replied after your last reply on an open comment, address my latest reply and add a new reply.' +
-    (revisitIds.length > 0 ? ` ${revisitRule(revisitIds)}` : '');
+    (revisitIds.length > 0 ? ` ${revisitRule(revisitIds, enableResolve)}` : '');
 
   const askSection = askSessionId
     ? `## Asking me a question

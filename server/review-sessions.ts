@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto';
 import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
 import { isNewKey, nameWording, sentInSession, toRevisit } from '../src/lib/answered-comments';
-import type { CommentStatus } from '../src/types';
+import { parseComments } from '../src/lib/comment-parser';
+import { getEffectiveStatus, type CommentStatus, type MdComment } from '../src/types';
 import { fileLockKey } from './file-lock-key';
 import {
   mergeReaderEdit,
@@ -902,6 +903,13 @@ export class ReviewSessionStore {
       return path === undefined ? [] : [{ s, path }];
     });
     if (covering.length === 0) return;
+    if (previous !== null) {
+      this.dropResolvedFromQueue(
+        covering.map(({ s }) => s),
+        previous,
+        next,
+      );
+    }
     const previousRev = previous === null ? null : textKeyOf(previous);
     const nextRev = textKeyOf(next);
     if (previousRev === nextRev) return;
@@ -909,6 +917,32 @@ export class ReviewSessionStore {
       const merged = mergeReaderEdit(s.readerEdits.get(path), previousRev, nextRev);
       if (merged) s.readerEdits.set(path, merged);
       else s.readerEdits.delete(path);
+    }
+    this.onChange?.();
+  }
+
+  /**
+   * A comment the reader resolved while its new wording waits for the agent is
+   * done. Off the batch's `revisitIds`, the prompt leaves it alone like any
+   * resolved comment: the agent could take the resolve for one of its own (#525).
+   */
+  private dropResolvedFromQueue(covering: InternalSession[], previous: string, next: string): void {
+    const waiting = covering.flatMap(({ queuedBatch: q }) => (q?.revisitIds.length ? [q] : []));
+    if (waiting.length === 0) return;
+    const isResolved = (c: MdComment) => getEffectiveStatus(c) === 'resolved';
+    const before = new Set(
+      parseComments(previous)
+        .comments.filter(isResolved)
+        .map((c) => c.id),
+    );
+    const done = new Set(
+      parseComments(next)
+        .comments.filter((c) => isResolved(c) && !before.has(c.id))
+        .map((c) => c.id),
+    );
+    if (done.size === 0) return;
+    for (const batch of waiting) {
+      batch.revisitIds = batch.revisitIds.filter((id) => !done.has(id));
     }
     this.onChange?.();
   }
