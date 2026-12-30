@@ -4,15 +4,14 @@ import type { Locator } from '@playwright/test';
  * Waits until a dialog element has finished its own entrance animation and
  * nothing inside it is scrolling. Its backdrop, a sibling, is not watched.
  *
- * Every `.overflow-y-auto` element scrolls smoothly (index.css). Clicking a
- * control in a dialog while the dialog is still popping in makes Playwright
- * scroll that control into view, and the dialog's pane then animates the
- * scroll. Closing the dialog before that animation ends trips a WebKit bug:
- * the removed pane stays registered as animating, so for the rest of the page
- * the browser's UI thread syncs with every rendering update. On a slow CI
- * runner that sync times out on every frame, Playwright's commands stall, and
- * the test hangs (#424). Call this before acting in a dialog and again before
- * closing it.
+ * Clicking a control in a dialog while the dialog is still popping in makes
+ * Playwright scroll that control into view. When panes scrolled smoothly
+ * (#432), closing the dialog before that glide ended tripped a WebKit bug: the
+ * removed pane stays registered as animating, so for the rest of the page the
+ * browser's UI thread syncs with every rendering update. On a slow CI runner
+ * that sync times out on every frame, Playwright's commands stall, and the test
+ * hangs (#424). Panes scroll at once now; this still keeps a test from acting
+ * on a dialog that moves under it.
  */
 export async function waitForOverlayToSettle(overlay: Locator) {
   await overlay.evaluate(async (root) => {

@@ -1178,7 +1178,7 @@ export const MarkdownViewer = memo(
       // DOM work, so it measures final layout; still inside this
       // useLayoutEffect (pre-paint). `behavior: 'instant'` overrides the
       // `scroll-behavior: smooth` the scroller has (index.css,
-      // `.overflow-y-auto`): assigning scrollTop would animate the correction,
+      // `[data-doc-scroller]`): assigning scrollTop would animate the correction,
       // so the reader would watch the document slide back into place. No
       // match (the anchored block was deleted or rewritten) leaves the reader
       // where they are.

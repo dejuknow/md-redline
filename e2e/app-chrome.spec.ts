@@ -833,6 +833,26 @@ test.describe('Settings, empty rail and desktop shell hooks', () => {
     await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
   });
 
+  // A scroller removed mid-glide leaves WebKit animating it for good (#432).
+  test('only the document scrolls smoothly', async ({ page }) => {
+    await openFixture(page);
+    const smooth = () =>
+      page
+        .locator('body *')
+        .evaluateAll((els) =>
+          els
+            .filter((el) => getComputedStyle(el).scrollBehavior === 'smooth')
+            .map((el) => el.hasAttribute('data-doc-scroller')),
+        );
+    expect(await smooth()).toEqual([true]);
+    await page
+      .locator('[data-sidebar-panel]')
+      .getByTitle(/^Settings/)
+      .click();
+    await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+    expect(await smooth()).toEqual([true]);
+  });
+
   test('same-named tabs show the folder that tells them apart', async ({ page }) => {
     const dir = resolve(fixtureDir, 'twin-dir');
     mkdirSync(dir, { recursive: true });

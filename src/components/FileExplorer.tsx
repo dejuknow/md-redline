@@ -844,9 +844,7 @@ export function FileExplorer({
       byKey.get(kept.key)!.getBoundingClientRect().top -
       list.getBoundingClientRect().top -
       kept.offset;
-    // Instant: the list scrolls smoothly by default (index.css), and an
-    // animated correction would show the rows sliding back.
-    if (shift !== 0) list.scrollTo({ top: list.scrollTop + shift, behavior: 'instant' });
+    if (shift !== 0) list.scrollTo({ top: list.scrollTop + shift });
   }, [data, childListings, releaseAnchor]);
 
   useEffect(() => {
