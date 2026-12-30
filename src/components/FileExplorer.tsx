@@ -1363,7 +1363,11 @@ export function FileExplorer({
             failsAfter: failedListingsRef.current,
             placed,
           };
-          if (inflightRef.current?.dir !== dir) browse(dir);
+          // One that cannot be listed any more leaves the panel where it was.
+          const back = inflightRef.current;
+          if (back && back.dir !== dir) {
+            browse(dir, undefined, () => browse(back.dir, back.forRevealNonce, back.onFail));
+          }
         }
       }
       onPendingRequestsRef.current?.(null);
@@ -1379,12 +1383,19 @@ export function FileExplorer({
         r && r.nonce !== consumedRevealRef.current ? { path: r.path, nonce: r.nonce } : null;
       const rename = keep(renameRef.current);
       const flash = keep(flashRef.current);
+      // Not one the reader has left for another folder, still being listed.
       const waiting = createInPlaceRef.current ?? createRef.current;
-      const create = waiting && {
-        dir: waiting.dir,
-        inPlace: waiting === createInPlaceRef.current,
-        placed: waiting.placed,
-      };
+      const home = waiting === createRef.current ? waiting?.dir : dataRef.current?.dir;
+      const going = inflightRef.current?.dir;
+      const left = !!going && !!home && going !== home;
+      const create =
+        waiting && !left
+          ? {
+              dir: waiting.dir,
+              inPlace: waiting === createInPlaceRef.current,
+              placed: waiting.placed,
+            }
+          : null;
       onPendingRequestsRef.current?.(rename || flash || create ? { rename, flash, create } : null);
     };
   }, [browse]);
@@ -1732,12 +1743,7 @@ export function FileExplorer({
   // An in-place create opens its field once a fresh listing of its folder lands.
   useEffect(() => {
     const inPlace = pendingCreateInPlaceRef.current;
-    // Taken back after the panel was hidden: the folders above it list first.
-    const above = data && foldersBelow(data.dir, getParentDir(inPlace?.dir ?? ''));
-    const waits =
-      (!data && !error) ||
-      above?.some((d) => expanded.has(d) && (childListings[d]?.status ?? 'loading') === 'loading');
-    if (inPlace !== null && !waits) {
+    if (inPlace !== null && !rowOnItsWay(inPlace.dir)) {
       const entry = childListings[inPlace.dir];
       const open = expanded.has(inPlace.dir);
       if (open) inPlace.opened = true;
@@ -1755,6 +1761,19 @@ export function FileExplorer({
         pendingCreateInPlaceRef.current = null;
         if (entry.status === 'ok') openCreateField(inPlace.dir);
       }
+    }
+    /**
+     * Taken back after the panel was hidden, it waits for the listings down to
+     * its row. A folder above it that is closed, gone or failed ends the wait.
+     */
+    function rowOnItsWay(dir: string): boolean {
+      if (!data) return !error;
+      for (const d of foldersBelow(data.dir, getParentDir(dir)) ?? []) {
+        if (!expanded.has(d) || !folderRowShown(d)) return false;
+        const status = childListings[d]?.status ?? 'loading';
+        if (status !== 'ok') return status === 'loading';
+      }
+      return false;
     }
     // `error` re-runs it when a listing fails.
   }, [data, childListings, expanded, folderRowShown, error]);

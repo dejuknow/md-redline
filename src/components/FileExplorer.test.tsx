@@ -2155,6 +2155,71 @@ describe('FileExplorer: folders expanded in place', () => {
         expect(run.pending()).toBeNull();
       });
 
+      it('is dropped when a folder above it closes before its row is back', async () => {
+        // Asked from /docs/sub/deep/inner, with both folders above it open.
+        const run = hideWhileListing('');
+        const subAnswer = deferred();
+        routeFetch({
+          '/docs': docs,
+          '/docs/sub': () => subAnswer.promise,
+          '/docs/sub/deep': browseResult({
+            dir: '/docs/sub/deep',
+            parent: '/docs/sub',
+            directories: [{ name: 'inner', path: '/docs/sub/deep/inner' }],
+          }),
+          '/docs/sub/deep/inner': browseResult({
+            dir: '/docs/sub/deep/inner',
+            parent: '/docs/sub/deep',
+          }),
+        });
+        const inner = '/docs/sub/deep/inner';
+        const kept: ExplorerPendingRequests = {
+          rename: null,
+          flash: null,
+          create: { dir: inner, inPlace: true, placed: { placement: 0, revealNonce: 0 } },
+        };
+        setup({
+          ...run.props,
+          pendingRequests: () => kept,
+          treeMemory: () => ({ expanded: ['/docs/sub', '/docs/sub/deep', inner], otherOpen: [] }),
+        });
+        await screen.findByText('a.md');
+        fireEvent.click(folder('/docs/sub'), { detail: 1 });
+        await settle();
+        subAnswer.resolve(ok(sub));
+        fireEvent.click(folder('/docs/sub'), { detail: 1 });
+        await screen.findByText('inner');
+        await settle();
+        expect(screen.queryByLabelText('File name')).toBeNull();
+      });
+
+      it('comes back to the folder it showed when that folder cannot be listed', async () => {
+        const run = hideWhileListing('/docs/sub');
+        const first = setup(run.props);
+        await screen.findByText('a.md');
+        first.update({ createRequest: { dir: '/docs/sub', nonce: 1 } });
+        first.unmount();
+        routeFetch({ '/docs': docs });
+        setup(run.props);
+        expect(await screen.findByText('a.md')).toBeTruthy();
+        await settle();
+        expect(screen.queryByLabelText('File name')).toBeNull();
+      });
+
+      it.each([
+        ['a folder of its own', false],
+        ['a folder row', true],
+      ])('is dropped when the reader had left for another folder, from %s', async (_, inPlace) => {
+        const run = hideWhileListing('/docs/sub');
+        const first = setup(run.props);
+        await screen.findByText('a.md');
+        first.update({ createRequest: { dir: '/docs/sub', nonce: 1, inPlace } });
+        // A second click goes into the folder, whose listing has not come either.
+        fireEvent.click(folder('/docs/empty'), { detail: 2 });
+        first.unmount();
+        expect(run.pending()).toBeNull();
+      });
+
       it('is served once: hiding again after it opened does not bring it back', async () => {
         const run = hideWhileListing('/docs/sub');
         const first = setup(run.props);
