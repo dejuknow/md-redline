@@ -178,7 +178,8 @@ export interface DraftSessionParams {
     opts: { fromCard: boolean },
   ): boolean;
   getSaveState(path: string): SaveState;
-  whenSaved(): Promise<void>;
+  /** Settles once none of `paths` has a write in flight or due. */
+  whenSaved(paths: readonly string[]): Promise<void>;
   /** getSaveState reports 'saved' for a closed tab, so it is trusted only while the tab is open. */
   isTabOpen(path: string): boolean;
   /** The fingerprint of the source a post would be written into. */
@@ -507,7 +508,10 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
     const settle = async (id: string, file: string, commentId: string) => {
       try {
         for (let i = 0; i < MAX_SAVE_WAITS; i++) {
-          await pRef.current.whenSaved();
+          // This file only: waiting for the others too would leave the record
+          // here while an agent takes the saved comment out again, and it would
+          // come back as a draft (#360).
+          await pRef.current.whenSaved([file]);
           const cur = pRef.current;
           // A closed tab reports 'saved' whatever happened to its write.
           // Opening the file again reconciles the draft against the disk.
