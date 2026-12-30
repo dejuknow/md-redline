@@ -6,6 +6,13 @@ on:
       - main
   pull_request:
 
+# A new push to a PR cancels that PR's earlier run, which would otherwise keep
+# its place in the queue for macOS machines and test code nobody will merge.
+# A run on main is in a group of its own: each merge waits for one to finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Format, lint, build and eval fixtures. These do not vary by platform, so
   # they run once on Linux.
