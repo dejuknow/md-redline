@@ -31,7 +31,6 @@ const row = document.createElement('div');
 const measured = (m: Partial<HeaderMeasure>): HeaderMeasure => ({
   width: 1000,
   minContent: 800,
-  floorContent: 800,
   actions: 400,
   rowNeed: 560,
   row,

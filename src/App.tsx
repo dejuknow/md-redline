@@ -9321,7 +9321,6 @@ export default function App() {
                       emphasis={shownReview?.needsReader ?? false}
                       renderBanner={(compact) => (
                         <ReviewBanner
-                          layout="header"
                           compact={compact}
                           sessions={shownReviewSessions}
                           commentCounts={readCommentCounts}

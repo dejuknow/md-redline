@@ -155,7 +155,7 @@ failure.
 - `src/components/PageNotice.tsx`: `PageNotice`, a bar floating at the top of the page for a failed reload (with Retry), a clash with the file on disk, or lost access with its Allow button; `PageLoadingLine`, the thin line at the top of the page card for a slow first load. Each renders nothing otherwise
 - `src/lib/pageCover.ts`: how much of the page's top the page notice covers, for jumps that land a target at the top
 - `src/components/CommentsButton.tsx`: the comments split button in the tab strip: the rail toggle plus a menu with Anchored/List, prev/next and the bulk actions
-- `src/components/ReviewBanner.tsx`: the review rows' state and what Send and End review do; `layout="header"` is the review band's one-row form
+- `src/components/ReviewBanner.tsx`: the review rows' state and what Send and End review do, in the review band's one row
 - `src/components/ReviewRow.tsx`: one review's row: whose turn it is and why, and its actions
 - `src/lib/review-turn.ts`: `reviewTurn`, whose turn a review is on, and `reviewLeftover`, what ending it now would leave behind
 - `src/components/EndReviewDialog.tsx`: what End review asks when something is left over
@@ -1453,7 +1453,7 @@ under reduced motion) so a review that starts mid-read is noticed. Its two
 menus (More review actions, Other reviews) open upward. While it is mounted it
 sets `--review-dock-offset` to 44px on the root element, and the
 corner notices (`bottom: calc(3rem + offset)`, see Corner notices) sit above
-it, so none covers Send. It is the review (`ReviewBanner layout="header"`, its wrapper keeps
+it, so none covers Send. It is the review (`ReviewBanner`, its wrapper keeps
 `data-testid="review-banner"`, inside the band's `[data-header-banner]` slot);
 App mounts it only when `shownReviewSessions` is non-empty. Hand off is hidden while the active
 file is in one of the shown reviews, whose own send actions replace it; on a
@@ -1771,7 +1771,7 @@ all, so that dot is their only signal.
 ### Review banner
 
 When a review session is active, the review band (see Review band) is the review's
-status and actions (`ReviewBanner layout="header"`). Every review reads the same way,
+status and actions (`ReviewBanner`). Every review reads the same way,
 whoever opened it (`ReviewRow`): **whose turn it is and why** on the left (truncating in
 the header), its actions on the right in the order quiet, secondary, primary, so the
 primary is always last. The dot (`[data-turn="reader" | "agent"]`) is amber on the
@@ -1886,9 +1886,6 @@ When the wide row does not fit the band (measured, see Review band) the row is
 **compact**: the actions beside the primary move into a menu button (`aria-label="More review actions"`, a
 `role="menu"` of `menuitem`s with the same labels). The primary stays in the row, and so
 does End review when there is no primary.
-
-The default `layout="banner"` (a bar of its own, one row per session) is what
-the component tests render; the app always uses the header layout.
 
 **What counts as unsent.** A comment counts as unsent until it is sent, and again once it
 no longer stands as it was sent (`isCommentSent`, `standingKeys`): the reviewer has reworded it, has

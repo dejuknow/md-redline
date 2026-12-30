@@ -12,7 +12,6 @@ const rowB = {} as Element;
 const m = (over: Partial<HeaderMeasure>): HeaderMeasure => ({
   width: 1000,
   minContent: 800,
-  floorContent: 800,
   actions: 400,
   rowNeed: 560,
   row: rowA,
@@ -68,15 +67,12 @@ describe('nextHeaderFit', () => {
 });
 
 describe('rowSlotMinWidth', () => {
-  it("is the row's least width while everything fits with the notice at its least", () => {
-    // A full notice would not fit, but the notice gives way before the row.
-    expect(
-      rowSlotMinWidth(m({ width: 1000, minContent: 1200, floorContent: 900, rowNeed: 500 })),
-    ).toBe(500);
+  it("is the row's least width while everything fits", () => {
+    expect(rowSlotMinWidth(m({ width: 1000, minContent: 900, rowNeed: 500 }))).toBe(500);
   });
 
   it('gives up what the header lacks past that, and never goes negative', () => {
-    expect(rowSlotMinWidth(m({ width: 1000, floorContent: 1120, rowNeed: 500 }))).toBe(380);
-    expect(rowSlotMinWidth(m({ width: 300, floorContent: 1120, rowNeed: 500 }))).toBe(0);
+    expect(rowSlotMinWidth(m({ width: 1000, minContent: 1120, rowNeed: 500 }))).toBe(380);
+    expect(rowSlotMinWidth(m({ width: 300, minContent: 1120, rowNeed: 500 }))).toBe(0);
   });
 });

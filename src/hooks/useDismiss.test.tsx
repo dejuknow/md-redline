@@ -43,6 +43,25 @@ describe('useDismiss', () => {
     expect(close2).not.toHaveBeenCalled();
   });
 
+  it('keeps Escape from the listeners behind it, unlike one it leaves alone', () => {
+    const close = vi.fn();
+    const behind = vi.fn();
+    const { rerender } = render(<Menu open close={close} />);
+    document.addEventListener('keydown', behind);
+    window.addEventListener('keydown', behind);
+    try {
+      pressEscape();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(behind).not.toHaveBeenCalled();
+      rerender(<Menu open={false} close={close} />);
+      pressEscape();
+      expect(behind).toHaveBeenCalledTimes(2);
+    } finally {
+      document.removeEventListener('keydown', behind);
+      window.removeEventListener('keydown', behind);
+    }
+  });
+
   it('leaves Escape to a dialog open elsewhere', () => {
     const close = vi.fn();
     render(
