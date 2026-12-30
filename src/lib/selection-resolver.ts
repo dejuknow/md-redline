@@ -71,6 +71,17 @@ function textWithoutMarginMarks(range: Range): string | null {
   return Array.from(lines, (line) => line.textContent ?? '').join('\n');
 }
 
+/** Whether any of the selected text is what the diff shows as deleted. */
+function takesInDeletedText(range: Range, containerEl: HTMLElement): boolean {
+  return Array.from(containerEl.querySelectorAll('.rendered-diff-removed')).some((el) => {
+    if (!range.intersectsNode(el)) return false;
+    const part = range.cloneRange();
+    if (!el.contains(range.startContainer)) part.setStart(el, 0);
+    if (!el.contains(range.endContainer)) part.setEnd(el, el.childNodes.length);
+    return part.toString().trim() !== '';
+  });
+}
+
 export function resolveSelection(containerEl: HTMLElement): SelectionInfo | null {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
@@ -116,6 +127,7 @@ export function resolveSelection(containerEl: HTMLElement): SelectionInfo | null
   const contextAfter = fullText.slice(selEnd, selEnd + SELECTION_CONTEXT_LENGTH);
 
   const rect = range.getBoundingClientRect();
+  const deleted = takesInDeletedText(range, containerEl);
 
   return {
     text,
@@ -124,5 +136,6 @@ export function resolveSelection(containerEl: HTMLElement): SelectionInfo | null
     contextBefore,
     contextAfter,
     offset: adjustedStart,
+    ...(deleted ? { deleted } : {}),
   };
 }

@@ -790,20 +790,57 @@ export function parseComments(rawMarkdown: string): ParseResult {
     // source here is not on the page here for a quote of `Title ##` (#203), nor
     // for one in a link's address or title.
     const sourceIsPage = !MAYBE_CLOSED_HEADING.test(comment.anchor);
-    if (sourceIsPage && cleanMarkdown.startsWith(comment.anchor, marker.offset)) continue;
+    const ownLine = marker.newlineBudget === 0;
+    // One on words in the frontmatter is behind it, and what it stands in front
+    // of can open with the same words.
+    const parked =
+      ownLine &&
+      marker.offset === frontmatterEnd &&
+      cleanMarkdown.slice(0, frontmatterEnd).includes(comment.anchor);
+    if (!parked && sourceIsPage && cleanMarkdown.startsWith(comment.anchor, marker.offset)) {
+      comment.wordsAt = marker.offset;
+      continue;
+    }
     let lines = linesAtMarker(cleanMarkdown, marker.offset);
     // Placement puts a marker in front of its words, and saves what is around
     // them. Only one written by hand can be behind them.
     const byHand = !comment.contextBefore && !comment.contextAfter;
+    const findWords = (reach: CodeBlockRange & { ahead: number }) => {
+      plainDoc ??= stripInlineFormatting(cleanMarkdown);
+      let copies = copiesOf.get(comment.anchor);
+      if (!copies) {
+        copies = findAnchorCopies(plainDoc.plain, comment.anchor);
+        copiesOf.set(comment.anchor, copies);
+      }
+      const found = whereWordsAre(
+        cleanMarkdown,
+        comment,
+        { offset: marker.offset, ownLine, parked },
+        reach,
+        plainDoc,
+        copies,
+      );
+      return { ...found, at: found.copy && plainDoc.toCleanOffset(found.copy.start) };
+    };
     const from = byHand ? lines.start : marker.offset;
-    const at = sourceIsPage ? cleanMarkdown.indexOf(comment.anchor, from) : -1;
-    if (at !== -1 && at <= lines.end && !IN_LINK_TARGET.test(cleanMarkdown.slice(lines.start, at)))
+    const at = sourceIsPage && !parked ? cleanMarkdown.indexOf(comment.anchor, from) : -1;
+    if (
+      at !== -1 &&
+      at <= lines.end &&
+      !IN_LINK_TARGET.test(cleanMarkdown.slice(lines.start, at))
+    ) {
+      if (at >= marker.offset && !lettersOf(cleanMarkdown.slice(marker.offset, at))) {
+        comment.wordsAt = at;
+      } else {
+        const found = findWords({ ...lines, ahead: from });
+        if (found.here && found.at !== undefined) comment.wordsAt = found.at;
+      }
       continue;
+    }
     if (!resolves(comment.anchor)) {
       comment.anchorStale = true;
       continue;
     }
-    const ownLine = marker.newlineBudget === 0;
     // It may be under its words.
     if (ownLine && marker.offset > 0) {
       lines = { start: linesAtMarker(cleanMarkdown, marker.offset - 1).start, end: lines.end };
@@ -816,25 +853,12 @@ export function parseComments(rawMarkdown: string): ParseResult {
     const reach =
       (inFront && blocksAtMarker(cleanMarkdown, marker.offset, marker.offset === frontmatterEnd)) ||
       lines;
-    plainDoc ??= stripInlineFormatting(cleanMarkdown);
-    let copies = copiesOf.get(comment.anchor);
-    if (!copies) {
-      copies = findAnchorCopies(plainDoc.plain, comment.anchor);
-      copiesOf.set(comment.anchor, copies);
-    }
     // Placement does put the one of frontmatter behind it.
     const ahead = byHand || marker.offset === frontmatterEnd ? reach.start : marker.offset;
-    const went = whereWordsWent(
-      cleanMarkdown,
-      comment,
-      marker.offset,
-      { ...reach, ahead },
-      plainDoc,
-      copies,
-    );
+    const found = findWords({ ...reach, ahead });
     // Told once, here, so every view shows the comment on the same copy (#543).
-    if (typeof went === 'object') comment.cleanOffset = plainDoc.toCleanOffset(went.start);
-    else if (went === 'gone') {
+    if (found.at !== undefined) comment.wordsAt = found.at;
+    else if (!found.here) {
       comment.anchorStale = true;
       comment.anchorElsewhere = true;
       // Not where the re-match above may have guessed it to be.
@@ -984,26 +1008,27 @@ const SAME_CONTEXT = 8;
 const lettersOf = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '');
 
 /**
- * Where the words of a comment are that its marker does not stand at: `here`,
- * in the marker's `reach`, or the copy of them the comment goes to. `gone` when
- * the document only has another copy of them (#350): a comment on text that
- * was rewritten stays with its marker rather than jump to such a copy. Text that
- * was moved without its marker is still followed: a copy that shares enough with
+ * Which copy of a comment's words is the comment's: one in the marker's `reach`
+ * (`here`), or else one the words moved to. No copy and not `here` when the
+ * document only has another copy of them (#350): a comment on text that was
+ * rewritten stays with its marker rather than jump to such a copy. Text that was
+ * moved without its marker is still followed: a copy that shares enough with
  * what the comment was on, unless the text around the marker says at least as
  * much that something else now stands where the words did.
  */
-function whereWordsWent(
+function whereWordsAre(
   cleanMarkdown: string,
   { anchor, contextBefore = '', contextAfter = '' }: MdComment,
-  offset: number,
+  /** `parked`: behind the frontmatter, where the words may be. */
+  { offset, ownLine, parked }: { offset: number; ownLine: boolean; parked: boolean },
   /** A copy before `ahead` is the comment's only with the text around it to say so. */
   reach: CodeBlockRange & { ahead: number },
   { plain, toPlainOffset }: StrippedText,
   /** Everywhere the anchor is in `plain`. */
   copies: CodeBlockRange[],
-): CodeBlockRange | 'here' | 'gone' {
+): { here: boolean; copy?: CodeBlockRange } {
   // On a diagram's labels, which the text of the page can't place.
-  if (copies.length === 0) return 'here';
+  if (copies.length === 0) return { here: true };
   const before = [...lettersOf(contextBefore)].reverse().join('');
   const after = lettersOf(contextAfter);
   const lettersBefore = (at: number) =>
@@ -1025,19 +1050,37 @@ function whereWordsWent(
   const same = Math.min(SAME_CONTEXT, before.length + after.length);
   const isHere = (c: CodeBlockRange) =>
     c.end > start && c.start < end && (c.end > ahead || sharedAround(c) >= same);
-  if (copies.some(isHere)) return 'here';
-  const labels = extractMermaidText(cleanMarkdown.slice(reach.start, reach.end));
-  if (anchorResolves(anchor, '', labels)) return 'here';
-
-  // The one with most of what was around the comment, and of those the nearest.
   const marker = toPlainOffset(offset);
-  let best = copies[0];
-  let around = -1;
-  for (const c of copies) {
-    const n = sharedAround(c);
-    const nearer = Math.abs(c.start - marker) < Math.abs(best.start - marker);
-    if (n > around || (n === around && nearer)) [best, around] = [c, n];
+  /** The one with most of what was around the comment, and of those the nearest. */
+  const likeliest = (some: CodeBlockRange[]) => {
+    let copy = some[0];
+    let around = -1;
+    for (const c of some) {
+      const n = sharedAround(c);
+      const nearer = Math.abs(c.start - marker) < Math.abs(copy.start - marker);
+      if (n > around || (n === around && nearer)) [copy, around] = [c, n];
+    }
+    return { copy, around };
+  };
+  const near = copies.filter(isHere);
+  if (near.length > 0) {
+    // In front of a block that holds code, it is on words of the code (#136).
+    const code = ownLine && !parked && sitsBeforeMovedCode(cleanMarkdown, offset);
+    if (code) {
+      const blocks = getParsedCode(cleanMarkdown).blocks.map((b) => ({
+        start: toPlainOffset(b.start),
+        end: toPlainOffset(b.end),
+      }));
+      const inCode = near.filter((c) => blocks.some((b) => c.start >= b.start && c.start < b.end));
+      if (inCode.length > 0) return { here: true, copy: likeliest(inCode).copy };
+    }
+    const atMarker = parked || code ? undefined : near.find((c) => c.start === marker);
+    return { here: true, copy: atMarker ?? likeliest(near).copy };
   }
+  const labels = extractMermaidText(cleanMarkdown.slice(reach.start, reach.end));
+  if (anchorResolves(anchor, '', labels)) return { here: true };
+
+  const { copy, around } = likeliest(copies);
   if (before || after) {
     const lead = shared(before, lettersBefore(marker));
     const inReach = lettersOf(plain.slice(marker, end));
@@ -1047,9 +1090,10 @@ function whereWordsWent(
       until > 0 && until <= inReach.length && lead >= Math.min(SAME_CONTEXT, before.length);
     // One side alone can look the same by chance.
     const bothSides = Math.min(before.length, after.length) >= SAME_CONTEXT;
-    if (replaced && (bothSides || lead + shared(after, rest.slice(until)) >= around)) return 'gone';
+    if (replaced && (bothSides || lead + shared(after, rest.slice(until)) >= around))
+      return { here: false };
   }
-  return lettersOf(anchor).length + around < SAME_TEXT ? 'gone' : best;
+  return { here: false, copy: lettersOf(anchor).length + around < SAME_TEXT ? undefined : copy };
 }
 
 /**
@@ -1212,7 +1256,7 @@ export function serializeComment(comment: MdComment): string {
   // Strip the parse-time fields: they're derived from the current document
   // state on every parse, never persisted into the marker
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { cleanOffset, recoveredAnchor, anchorStale, anchorElsewhere, ...data } = comment;
+  const { cleanOffset, wordsAt, recoveredAnchor, anchorStale, anchorElsewhere, ...data } = comment;
   return `<!-- @comment${escapeMarkerJson(JSON.stringify(data))} -->`;
 }
 
@@ -3216,7 +3260,7 @@ function findParts(text: string, parts: string[], from: number): CodeBlockRange 
 }
 
 /** Every place in the plain text where anchorResolves finds the anchor. */
-function findAnchorCopies(plain: string, anchor: string): CodeBlockRange[] {
+export function findAnchorCopies(plain: string, anchor: string): CodeBlockRange[] {
   const copies = new Map<number, CodeBlockRange>();
   for (const reading of new Set([anchor, ...stripAnchorFormatting(anchor)])) {
     const parts = reading.split(/\s+/).filter(Boolean);

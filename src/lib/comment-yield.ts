@@ -54,6 +54,7 @@ export interface CarriedCommentWork {
 /** Set by the parser on every read, never written to the file. */
 const COMPUTED: ReadonlySet<string> = new Set([
   'cleanOffset',
+  'wordsAt',
   'anchorStale',
   'anchorElsewhere',
   'recoveredAnchor',

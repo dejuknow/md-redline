@@ -116,7 +116,7 @@ function locateAnchors(text: string): {
     if (getEffectiveStatus(c) === 'resolved') resolved.add(c.id);
     if (hasNoPlace(c)) continue;
     const anchor = displayAnchor(c);
-    const hint = c.cleanOffset ?? 0;
+    const hint = c.wordsAt ?? c.cleanOffset ?? 0;
     let span: { start: number; end: number } | null = null;
     const at = locateAnchor(cleanMarkdown, anchor, hint);
     if (at != null) span = { start: at, end: at + anchor.length };
@@ -138,7 +138,8 @@ function locateAnchors(text: string): {
     if (at !== hint) {
       const shown = findRenderedAnchor(cleanMarkdown, anchor, hint);
       const lines = /[\n\t]/.test(anchor);
-      const atMarker = !!shown?.atMarker && !beforeContainer(cleanMarkdown, hint);
+      const atMarker =
+        !!shown?.atMarker && (c.wordsAt !== undefined || !beforeContainer(cleanMarkdown, hint));
       if (shown && (atMarker || (!span && !lines))) {
         span = shown;
         // An edit writes back what the page reads there, so only where that is

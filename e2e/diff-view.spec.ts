@@ -561,6 +561,42 @@ test.describe('Rendered diff overlay', () => {
     await expect(page.locator('.rendered-diff-added')).toBeVisible();
   });
 
+  test('refuses a comment on deleted text, though the file has those words elsewhere', async ({
+    page,
+    context,
+  }) => {
+    await openFixture(page);
+    await takeSnapshotViaHandoff(page, context);
+    await page.waitForTimeout(500);
+    writeFileSync(
+      FIXTURE,
+      readFileSync(FIXTURE, 'utf8').replace(
+        'Rate limiting prevents brute force attacks.',
+        'Rate limiting stops brute force attacks.',
+      ),
+    );
+    await expect(page.getByText(/Rate limiting stops/)).toBeVisible({ timeout: 15_000 });
+    await renderedDiffBtn(page).click();
+
+    const select = (part: 'removed' | 'added') =>
+      page.locator(`.rendered-diff-${part} p`).evaluate((p) => {
+        const text = p.firstChild!;
+        const at = text.textContent!.indexOf('brute force');
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + 'brute force'.length);
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+        p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      });
+    const form = page.locator('[data-comment-form]');
+    await select('removed');
+    await expect(form.getByRole('status')).toContainText('Can’t comment on this text.');
+    await expect(form.getByRole('button', { name: 'Comment' })).toHaveCount(0);
+    await select('added');
+    await expect(form.getByRole('button', { name: 'Comment' })).toBeVisible();
+  });
+
   test('copying a hunk from the rendered diff keeps source offsets off the clipboard (#103)', async ({
     page,
     context,

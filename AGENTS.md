@@ -1995,6 +1995,10 @@ Callers with no rendered selection (the server, agents, re-anchoring, the
 fullscreen diagram, whose hint is a plain-text offset) omit `hiddenRanges` and
 search the full plain text as before. The parser itself knows nothing about
 HTML comment settings.
+Text the rendered diff shows as deleted can't take a comment at all, though the
+file may have the same words elsewhere (#211): `resolveSelection` sets `deleted`
+on a selection that takes any of it in, and `canPlaceRenderedSelection` refuses
+that before it searches.
 `stripInlineFormatting` memoizes its result for
 document-sized texts (a few entries, least recently used out), so the check,
 detection, the viewer and the diagram view share one per document; short
@@ -3337,14 +3341,12 @@ anchor where the marker is first: in its own lines (`linesAtMarker`: the
 paragraph, heading, list item or table row), or, for a marker in front of a
 top-level block, in that block and the one before (`blocksAtMarker`; an agent may
 write one under its text, or above a heading whose section holds the words). Only when it
-is not there does `whereWordsWent` judge the copies elsewhere. One is followed
+is not there does `whereWordsAre` judge the copies elsewhere. One is followed
 as the same text, moved, when it shares 30 letters and digits with the comment's
 own words and stored context (`SAME_TEXT`), unless the context still stands
 around the marker with other words in the middle: those replaced the comment's
 own, however alike the sections are (with context on one side only, at least as
-much of it as around any copy). The followed copy is the one with most of that
-context, then the nearest, and `cleanOffset` becomes its place, so both views show
-the comment there (#543). Otherwise the comment is `anchorStale` with
+much of it as around any copy). Otherwise the comment is `anchorStale` with
 `anchorElsewhere: true`, also parse-time only: it recovers from its marker as
 below, and with nothing to recover it is missing (`detectMissingAnchors`) and
 neither view paints it (`hasNoPlace` in `src/types.ts`). Its `cleanOffset` is the
@@ -3356,6 +3358,16 @@ with that context around it, or when the comment has none. Not told apart: a cop
 further on in the marker's own lines, and, for a comment with no stored context,
 one before the marker there or in the block before, or one of 30 letters or more
 anywhere.
+
+Which copy the comment is on is settled here too, as `wordsAt` (parse-time only):
+where its words start in the clean markdown. Both views go by it, so they show a
+comment on the same copy (#543). It is the copy right behind the marker, whatever
+became of the text around it; else, of those where the marker is, or else of those
+the words may have moved to, the one with most of the stored context, then the
+nearest. A marker in front of a block that holds code stands for words in the code
+(#136), and one on its own line behind the frontmatter may be for a value in it.
+`cleanOffset` stays the marker's place. `wordsAt` is missing when the parser can't
+tell: a diagram's labels, words that are gone, and recovered text.
 
 Five guards keep recovery from attaching a comment to text that is not its own,
 each of which produced a wrong anchor before it existed:
@@ -3432,12 +3444,16 @@ it was saved, even though the viewer highlighted it correctly.
 #### Anchor matching tiers
 
 `findMatchRange` (`MarkdownViewer.tsx`) locates an anchor in the concatenated
-visible text nodes, in order:
+visible text nodes. For a comment with `wordsAt` it looks in one block of the page
+first: the one written from there, by the `data-src-*` span it carries
+(`placeOnPage`, `src/lib/page-place.ts`), wherever the page puts it (a footnote
+goes to the end). In that block the comment is on the same copy, counted from the
+first, as in the markdown; with more or fewer copies there than the markdown has
+(cells run together on the page), hint and context decide between them. Without
+`wordsAt`, a block, or the words in it, these tiers search the whole page, in
+order:
 
-1. Literal match. With several copies, the one at the comment's `cleanOffset`
-   (`copyAt`: which copy it is, counted from the first, taken when the page has as
-   many as the markdown), whatever became of the text around it. Where the words
-   are not right there, hint and context decide.
+1. Literal match (hint and context aware).
 2. Flexible-whitespace match on the original text, hint aware via
    `findFlexibleMatch`. A cross-block anchor carries newlines that the
    concatenated text nodes do not, so this is tier 1 with the whitespace

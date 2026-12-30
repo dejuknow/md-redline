@@ -5,7 +5,7 @@ import { history, redo, undo } from '@codemirror/commands';
 import { insertNewlineContinueMarkup, markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
 import { blockWidgets } from './blockWidgets';
-import { commentLayer } from './comments';
+import { commentAnchorRanges, commentLayer } from './comments';
 import { renumberOnDelete } from './listRenumber';
 import { richMarkdown, setFocus } from './richMarkdown';
 import { softBreaks } from './softBreaks';
@@ -188,12 +188,14 @@ describe('with the rest of the editor', () => {
     v.destroy();
   });
 
-  it('leaves a number that would copy the words a comment is on', () => {
+  it('writes a number that copies the words a comment is on, which stays on its own', () => {
     const marker = MARKER.replace('"x"', '"2. c"');
     const doc = `1. a\n2. b\n3. c\n\n${marker}\n\`\`\`\nprefix\n2. c\n\`\`\``;
     const v = full(doc, 0);
     v.dispatch({ changes: { from: 5, to: 10 }, userEvent: 'delete.selection' });
-    expect(v.state.doc.toString()).toBe(doc.replace('2. b\n', ''));
+    const after = doc.replace('2. b\n3. c', '2. c');
+    expect(v.state.doc.toString()).toBe(after);
+    expect(commentAnchorRanges(after).get('c1')?.from).toBe(after.lastIndexOf('2. c'));
     v.destroy();
   });
 

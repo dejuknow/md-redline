@@ -1952,6 +1952,49 @@ describe('a comment on words that are there more than once', () => {
     expect(read[0]).toContain('gone');
     expect(edit).toBe('| 15 minutes | gone |');
   });
+
+  it('is on its own paragraph past a footnote, which the page puts last', () => {
+    const now = 'Sessions end after 15 minutes in production.';
+    const { read, edit } = shownIn(
+      `Breaks last 15 minutes.[^1]\n\n[^1]: Audits take 15 minutes.\n\n${now.replace('15', `${mark()}15`)}\n`,
+    );
+    expect(read).toEqual([now]);
+    expect(edit).toBe(now);
+  });
+
+  it('is on words written in bold or over two lines, not on another copy that reads alike', () => {
+    const other = 'A break always lasts 15 minutes at most.';
+    for (const words of ['**15** minutes', '15\nminutes', '15&#32;minutes']) {
+      const moved = `The timeout for interactive sessions is ${words} in production and staging.`;
+      const { read, edit } = shownIn(`${mark()}See the handbook.\n\n${other}\n\n${moved}\n`);
+      expect(read.length, words).toBeGreaterThan(0);
+      for (const block of read) expect(block, words).toContain('interactive sessions');
+      expect(edit, words).toContain('interactive sessions');
+    }
+  });
+
+  it('is on the ones further on in the lines at its marker', () => {
+    const now = 'Sessions now end after 15 minutes, no matter what.';
+    const other =
+      'Default timeout for interactive sessions is 15 minutes in production and staging.';
+    const { read, edit } = shownIn(`${mark()}${now}\n\n${other}\n`);
+    expect(read).toEqual([now]);
+    expect(edit).toBe(now);
+  });
+
+  it('is on the frontmatter it was put on, not on the text that opens with the same words', () => {
+    const doc = '---\nlimit: 15 minutes\n---\n15 minutes is the limit.\n';
+    for (const [hint, text, line] of [
+      [doc.indexOf('15'), 'limit: ', 'limit: 15 minutes'],
+      [doc.lastIndexOf('15'), '', '15 minutes is the limit.'],
+    ] as const) {
+      const after = text ? '\n' : ' is the limit.';
+      const raw = insertComment(doc, '15 minutes', 'x', 'A', text, after, hint, 'c1');
+      expect(raw).not.toBe(doc);
+      expect(shownIn(raw).edit).toBe(line);
+      expect(shownIn(raw).read).toEqual([text ? undefined : line]);
+    }
+  });
 });
 
 describe('MarkdownViewer draft highlights', () => {
