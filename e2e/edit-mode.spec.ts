@@ -2015,6 +2015,43 @@ test.describe('a selection across the items of a loose list', () => {
   }
 });
 
+// The page joins the lines of a paragraph with a space unless Keep line breaks
+// is on, and the comment box's copy of the selection has what the page shows.
+const WRAPPED = resolve(__dirname, 'fixtures/wrapped-selection-tmp.md');
+
+test.describe('a selection across a line break inside one block', () => {
+  test.afterEach(() => rmSync(WRAPPED, { force: true }));
+
+  for (const keepLineBreaks of [false, true]) {
+    for (const [kind, first, second] of [
+      ['a paragraph', 'Alpha words', 'Bravo words'],
+      ['a list item', 'Charlie words', 'Delta words'],
+      ['a quote', 'Echo words', 'Foxtrot words'],
+    ]) {
+      test(`stays drawn under the comment box in ${kind} (keep line breaks ${keepLineBreaks ? 'on' : 'off'})`, async ({
+        page,
+      }) => {
+        await resetTestAppState(page, { enableEditMode: true, keepLineBreaks });
+        writeFileSync(
+          WRAPPED,
+          'Top line\n\nAlpha words\nBravo words\n\n- Charlie words\n  Delta words\n\n> Echo words\n> Foxtrot words\n',
+        );
+        await page.goto(`/?file=${WRAPPED}`);
+        await expect(page.getByText('Alpha words')).toBeVisible({ timeout: 10_000 });
+        await pencil(page).click();
+        await expect(editor(page)).toBeFocused();
+        await dragSelectInEditor(page, first, second);
+        await page.getByTestId('pending-selection-commit').click();
+        await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
+        for (const words of [first, second])
+          await expect(
+            editor(page).locator('mark.selection-highlight', { hasText: words }),
+          ).toBeVisible();
+      });
+    }
+  }
+});
+
 test('typing over a cell holding a comment keeps the comment', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
@@ -2062,6 +2099,36 @@ test('typing over a sentence holding a comment keeps the comment', async ({ page
   const card = page.locator('.group.rounded-lg', { hasText: 'requests a second magic link' });
   await expect(card).toBeVisible();
   await expect(card.getByText('Re-anchored')).toBeVisible();
+});
+
+test('Copy from the menu writes only the words, with none of the editor around them', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await grantClipboard(context, browserName);
+  writeFileSync(FIXTURE, '# Notes\n\n- First item\n\n- Second item\n\nAfter.\n');
+  await page.goto(`/?file=${FIXTURE}`);
+  await pencil(page).click();
+  const line = (text: string) => editor(page).locator('.cm-line', { hasText: text });
+  // Dragged, across a list whose items have a blank line between them.
+  const from = (await line('First item').getByText('First item').boundingBox())!;
+  const to = (await line('Second item').getByText('Second item').boundingBox())!;
+  await page.mouse.move(from.x + 1, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width - 1, to.y + to.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await line('Second item')
+    .getByText('Second item')
+    .click({ button: 'right', position: { x: 20, y: 8 } });
+  await page.getByText('Copy', { exact: true }).click();
+  const copied = () =>
+    page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      return { types: item.types, text: await (await item.getType('text/plain')).text() };
+    });
+  await expect.poll(async () => (await copied()).text).toMatch(/^First item\n+Second item$/);
+  expect((await copied()).types).not.toContain('text/html');
 });
 
 test('a right-click on a bare word opens the app menu in both views', async ({

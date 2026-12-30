@@ -38,6 +38,18 @@ describe('buildRangeHtml', () => {
     expect(buildRangeHtml(rangeAcross(container, 'p'), null)).toBeNull();
   });
 
+  it('returns null for a selection in the live editor, whose lines are no markup to paste', () => {
+    const container = mount(
+      '<div class="cm-editor"><div class="cm-content">' +
+        '<div class="cm-line"><span class="cm-md-loose-strut">\u200b</span>One</div>' +
+        '<div class="cm-line">Two</div></div></div>',
+    );
+    expect(buildRangeHtml(rangeAcross(container, '.cm-line'), container)).toBeNull();
+    // Asked from inside the editor too.
+    const content = container.querySelector('.cm-content')!;
+    expect(buildRangeHtml(rangeAcross(container, '.cm-line'), content)).toBeNull();
+  });
+
   it('returns null for a collapsed range', () => {
     const container = mount('<p>Plain paragraph</p>');
     const range = document.createRange();
