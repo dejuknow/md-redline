@@ -826,6 +826,8 @@ export const MarkdownViewer = memo(
           .filter((c) => hasNoPlace(c) && getEffectiveStatus(c) !== 'resolved')
           .map((c) => c.id),
       );
+      // Words copied with their marker: the copy that has a place decides.
+      for (const c of comments) if (!hasNoPlace(c)) unpaintedOpenIds.delete(c.id);
       // Shared by every group's wrapText below, so the pass walks the whole
       // document about once rather than once per comment.
       const textIndex = createWrapTextIndex(container);

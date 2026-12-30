@@ -985,12 +985,37 @@ describe('a comment whose words are gone stays with its marker (#350)', () => {
     ).toBe('one full hour.');
   });
 
+  it('though the paragraph over it, or its own, says them before it', () => {
+    const on: [string, number] = ['15 minutes', 1];
+    const start = 'The token expires after 15 minutes.\n\n';
+    // The sentence was deleted, and its marker left on a line of its own.
+    expect(read(twice, on, `${start}@@\n\nMore.\n`)).toBeNull();
+    expect(read(twice, on, `${start}@@\nSomething else.\n`)).toBe('Something else.');
+    const row = 'A token lasts 15 minutes and a session lasts 15 minutes.\n';
+    expect(read(row, on, 'A token lasts 15 minutes and a session lasts @@one hour.\n')).toBe(
+      'one hour.',
+    );
+  });
+
+  it('though a copy kept more of what was around them', () => {
+    const says = (time: string, of: string) =>
+      `The scheduler waits for ${time} before starting the ${of} cleanup.\n`;
+    const same = says('15 minutes', 'scheduled');
+    expect(
+      read(`${same}\n${same}`, ['15 minutes', 0], `${says('@@one hour', 'nightly')}\n${same}`),
+    ).toBe('one hour before starting the nightly cleanup.');
+  });
+
   it('for each of two copies made with the marker', () => {
     const m = marker({ anchor: '15 minutes' });
     const raw = `Sessions last ${m}15 minutes.\n\nMore.\n\nSessions last ${m}one full hour.\n`;
     const { comments } = parseComments(raw);
     expect(comments.map((c) => c.recoveredAnchor)).toEqual([undefined, 'one full hour.']);
     expect(comments[0].anchorStale).toBeUndefined();
+    // It is not missing while one of the two has its words.
+    const short = parseComments(raw.replace('one full hour.', '1 h.'));
+    expect(short.comments.map((c) => !!c.anchorElsewhere)).toEqual([false, true]);
+    expect(detectMissingAnchors(short.cleanMarkdown, short.comments).size).toBe(0);
   });
 
   it('though every section says the same around them', () => {
@@ -1017,6 +1042,16 @@ describe('a comment whose words are gone stays with its marker (#350)', () => {
       '| Part | Owner |\n| --- | --- |\n| Import | to be decided |\n| Export | to be decided |\n',
       null,
     ],
+    [
+      'table with pipes in front of some rows',
+      '| Part | Owner |\n| --- | --- |\n| Import | to be decided |\nExport | to be decided\n',
+      'Alice Smith',
+    ],
+    [
+      'table without outer pipes',
+      'Part | Owner\n--- | ---\nImport | to be decided\nExport | to be decided\n',
+      'Alice Smith',
+    ],
   ])('in a %s that says them more than once', (_, before, on) => {
     const at = before.lastIndexOf('to be decided');
     const after = `${before.slice(0, at)}@@Alice Smith${before.slice(at + 13)}`;
@@ -1027,6 +1062,12 @@ describe('a comment whose words are gone stays with its marker (#350)', () => {
       const glued = `${after.slice(0, line)}@@${after.slice(line).replace('@@', '')}`;
       expect(read(before, ['to be decided', 1], glued, by)).not.toBe('to be decided');
     }
+  });
+
+  it.each(both)('and not for the address or the title of a link there, from a %s', (by) => {
+    const manual = 'See [the manual](./help.md "15 minutes").\n\nIt ends after 15 minutes.\n';
+    const after = manual.replace('See ', 'See @@');
+    expect(read(`15 minutes.\n\n${manual}`, ['15 minutes', 0], after, by)).not.toBe('15 minutes');
   });
 
   it('in frontmatter and code, whose marker stands outside', () => {
@@ -1067,6 +1108,20 @@ describe('a comment whose words are gone stays with its marker (#350)', () => {
       expect(read(before, [words, 0], `${intro}@@${rest}\n${moved}`, by)).toBe(words);
     });
 
+    it('though something much like it stands where it was', () => {
+      const before = `15 minutes is all we need for the dry run and for cleanup.\n\n${rest}`;
+      const after = `@@The estimate is all we need for planning tomorrow.\n\n${before}`;
+      expect(read(before, ['15 minutes', 0], after)).toBe('15 minutes');
+    });
+
+    it('though no letters were saved from around it', () => {
+      const m = marker({ anchor: 'Inspect every gasket before startup', contextAfter: '.' });
+      const [c] = parseComments(
+        `${m}Open the control panel.\n\nInspect every gasket before startup.\n`,
+      ).comments;
+      expect([c.anchorStale, c.recoveredAnchor]).toEqual([undefined, undefined]);
+    });
+
     it('when a section moves with its heading', () => {
       const before = `# Plan\n\n## Limits\n\n${moved}\n## After\n\n${rest}`;
       const after = `# Plan\n\n@@## After\n\n${rest}\n## Limits\n\n${moved}`;
@@ -1092,6 +1147,8 @@ describe('a comment whose words are gone stays with its marker (#350)', () => {
     expect(read(table, ['not at all', 0], `@@${table}`, by)).toBe('not at all');
     const section = '## The label\n\nWhy "Take it" is strange.\n';
     expect(read(section, ['Take it', 0], `@@\n${section}`, by)).toBe('Take it');
+    const underlined = 'The label\n=========\n\nWhy "Take it" is strange.\n';
+    expect(read(underlined, ['Take it', 0], `@@\n${underlined}`, by)).toBe('Take it');
     // In a heading, a marker is on the heading.
     const renamed = '## @@The new label\n\nWhy "Take it" is strange.\n';
     expect(read(`## Take it\n\nWhy "Take it" is strange.\n`, ['Take it', 0], renamed, by)).toBe(

@@ -212,8 +212,9 @@ export function carryCommentWork(
   const offsetNow = (c: MdComment) => carriedOffset(page, newPage, c);
   const unmoved = (before: MdComment, theirs: MdComment) => {
     if (!same(place(theirs), place(before))) return false;
-    // One whose words are gone has a guess for an offset.
-    const at = before.anchorStale ? null : offsetNow(before);
+    // One whose words are gone has a guess for an offset, unless they are still
+    // there in another copy.
+    const at = before.anchorStale && !before.anchorElsewhere ? null : offsetNow(before);
     return at === null || at === theirs.cleanOffset;
   };
 

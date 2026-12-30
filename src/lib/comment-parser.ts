@@ -202,7 +202,7 @@ interface ParsedCode {
   inline: ParsedInlineCode[];
   blocks: ParsedCodeBlock[];
   /** Every top-level block, from the start of its first line to its end. */
-  topLevel: CodeBlockRange[];
+  topLevel: (CodeBlockRange & { heading: boolean })[];
 }
 
 const NO_CODE: ParsedCode = { inline: [], blocks: [], topLevel: [] };
@@ -339,7 +339,7 @@ function getParsedText(markdown: string): ParsedText {
     const topEnd = top.position?.end.offset;
     if (topStart === undefined || topEnd === undefined) continue;
     const lineStart = Math.max(bom, markdown.lastIndexOf('\n', topStart + bom - 1) + 1);
-    code.topLevel.push({ start: lineStart, end: topEnd + bom });
+    code.topLevel.push({ start: lineStart, end: topEnd + bom, heading: top.type === 'heading' });
     // Tables do not nest and the walk is pre-order, so a table is seen before
     // every span inside it.
     let tableEnd = -1;
@@ -776,6 +776,7 @@ export function parseComments(rawMarkdown: string): ParseResult {
 
   let plainDoc: StrippedText | null = null;
   let mermaidDoc: string | null = null;
+  const copiesOf = new Map<string, CodeBlockRange[]>();
   const resolves = (anchor: string) =>
     anchorResolves(
       anchor,
@@ -785,17 +786,25 @@ export function parseComments(rawMarkdown: string): ParseResult {
   for (const comment of comments) {
     const marker = markerOffsets.get(comment);
     if (marker === undefined) continue;
-    let lines = linesAtMarker(cleanMarkdown, marker.offset);
-    const at = cleanMarkdown.indexOf(comment.anchor, lines.start);
     // Where nearly every anchor is, told without parsing the document. In the
-    // source here is not on the page here for a quote of `Title ##` (#203).
-    if (at !== -1 && at <= lines.end && !MAYBE_CLOSED_HEADING.test(comment.anchor)) continue;
+    // source here is not on the page here for a quote of `Title ##` (#203), nor
+    // for one in a link's address or title.
+    const sourceIsPage = !MAYBE_CLOSED_HEADING.test(comment.anchor);
+    if (sourceIsPage && cleanMarkdown.startsWith(comment.anchor, marker.offset)) continue;
+    let lines = linesAtMarker(cleanMarkdown, marker.offset);
+    // Placement puts a marker in front of its words, and saves what is around
+    // them. Only one written by hand can be behind them.
+    const byHand = !comment.contextBefore && !comment.contextAfter;
+    const from = byHand ? lines.start : marker.offset;
+    const at = sourceIsPage ? cleanMarkdown.indexOf(comment.anchor, from) : -1;
+    if (at !== -1 && at <= lines.end && !IN_LINK_TARGET.test(cleanMarkdown.slice(lines.start, at)))
+      continue;
     if (!resolves(comment.anchor)) {
       comment.anchorStale = true;
       continue;
     }
     const ownLine = marker.newlineBudget === 0;
-    // One written by hand may be under its words.
+    // It may be under its words.
     if (ownLine && marker.offset > 0) {
       lines = { start: linesAtMarker(cleanMarkdown, marker.offset - 1).start, end: lines.end };
     }
@@ -807,9 +816,28 @@ export function parseComments(rawMarkdown: string): ParseResult {
     const reach =
       (inFront && blocksAtMarker(cleanMarkdown, marker.offset, marker.offset === frontmatterEnd)) ||
       lines;
-    if (isOnlyAnotherCopy(cleanMarkdown, comment, marker.offset, reach, plainDoc!)) {
+    plainDoc ??= stripInlineFormatting(cleanMarkdown);
+    let copies = copiesOf.get(comment.anchor);
+    if (!copies) {
+      copies = findAnchorCopies(plainDoc.plain, comment.anchor);
+      copiesOf.set(comment.anchor, copies);
+    }
+    // Placement does put the one of frontmatter behind it.
+    const ahead = byHand || marker.offset === frontmatterEnd ? reach.start : marker.offset;
+    if (
+      isOnlyAnotherCopy(
+        cleanMarkdown,
+        comment,
+        marker.offset,
+        { ...reach, ahead },
+        plainDoc,
+        copies,
+      )
+    ) {
       comment.anchorStale = true;
       comment.anchorElsewhere = true;
+      // Not where the re-match above may have guessed it to be.
+      comment.cleanOffset = marker.offset;
     }
   }
 
@@ -877,6 +905,12 @@ const OPENS_BLOCK = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])(?:\s|$)|#{1,6}(?:\s|$)|\||
 const HEADING_LINE = /^[ \t>]*#{1,6}(?:\s|$)/;
 /** Nothing on the line but quote arrows. */
 const BLANK_LINE = /^[\s>]*$/;
+/** The rule under a heading written on the line above it, or between two blocks. */
+const RULE_LINE = /^[\s>]*(?:=+|-{2,})\s*$/;
+/** A table's row, or the line under its head. Other rows may have no pipe in front. */
+const isTableLine = (line: string) =>
+  /^[ \t>]*\|/.test(line) || (/^[\s>|:-]+$/.test(line) && line.includes('|') && line.includes('-'));
+const IN_LINK_TARGET = /\]\([^)]*$/;
 
 /**
  * The paragraph, heading, list item or table row around a marker, read off the
@@ -890,18 +924,22 @@ function linesAtMarker(md: string, offset: number): CodeBlockRange {
   };
   let start = startOf(offset);
   let end = endOf(offset);
-  if (HEADING_LINE.test(md.slice(start, end))) return { start, end };
+  const line = { start, end };
+  if (HEADING_LINE.test(md.slice(start, end))) return line;
   while (start > 0 && !OPENS_BLOCK.test(md.slice(start, endOf(start)))) {
-    const above = startOf(start - 1);
-    const line = md.slice(above, start);
-    if (BLANK_LINE.test(line) || HEADING_LINE.test(line)) break;
-    start = above;
+    const from = startOf(start - 1);
+    const above = md.slice(from, start - 1);
+    if (isTableLine(above)) return line;
+    if (BLANK_LINE.test(above) || HEADING_LINE.test(above) || RULE_LINE.test(above)) break;
+    start = from;
   }
   // At the end of its line, a marker stands for the next one.
   let next = BLANK_LINE.test(md.slice(offset, end));
   while (end < md.length) {
     const below = md.slice(end + 1, endOf(end + 1));
-    if (BLANK_LINE.test(below) || (OPENS_BLOCK.test(below) && !next)) break;
+    if (isTableLine(below) && !OPENS_BLOCK.test(below)) return line;
+    if (BLANK_LINE.test(below) || RULE_LINE.test(below) || (OPENS_BLOCK.test(below) && !next))
+      break;
     end = endOf(end + 1);
     if (HEADING_LINE.test(below)) break;
     next = false;
@@ -929,10 +967,9 @@ function blocksAtMarker(
   const opens = topLevel[next]?.start ?? cleanMarkdown.length;
   if (opens < offset) return null;
   const byHand = !sitsBeforeMovedCode(cleanMarkdown, offset);
-  const heading = /^ {0,3}#{1,6}\s/.test(cleanMarkdown.slice(opens, opens + 10));
   return {
     start: trailsFrontmatter ? 0 : (topLevel[byHand ? next - 1 : next]?.start ?? 0),
-    end: topLevel[heading ? next + 1 : next]?.end ?? cleanMarkdown.length,
+    end: topLevel[topLevel[next]?.heading ? next + 1 : next]?.end ?? cleanMarkdown.length,
   };
 }
 
@@ -950,26 +987,21 @@ const lettersOf = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '');
  * found in the document only as another copy of them (#350). A comment on text
  * that was rewritten stays with its marker rather than jump to such a copy.
  * Text that was moved without its marker is still followed: a copy that shares
- * enough with what the comment was on, unless the text around the marker shows
- * that something else now stands where the words did.
+ * enough with what the comment was on, unless the text around the marker says at
+ * least as much that something else now stands where the words did.
  */
 function isOnlyAnotherCopy(
   cleanMarkdown: string,
   { anchor, contextBefore = '', contextAfter = '' }: MdComment,
   offset: number,
-  reach: CodeBlockRange,
-  plainDoc: StrippedText,
+  /** A copy before `ahead` is the comment's only with the text around it to say so. */
+  reach: CodeBlockRange & { ahead: number },
+  { plain, toPlainOffset }: StrippedText,
+  /** Everywhere the anchor is in `plain`. */
+  copies: CodeBlockRange[],
 ): boolean {
-  const { plain, toPlainOffset } = plainDoc;
-  const copies = findAnchorCopies(plain, anchor);
   // On a diagram's labels, which the text of the page can't place.
   if (copies.length === 0) return false;
-  const start = toPlainOffset(reach.start);
-  const end = toPlainOffset(reach.end);
-  if (copies.some((c) => c.end > start && c.start < end)) return false;
-  const labels = extractMermaidText(cleanMarkdown.slice(reach.start, reach.end));
-  if (anchorResolves(anchor, '', labels)) return false;
-
   const before = [...lettersOf(contextBefore)].reverse().join('');
   const after = lettersOf(contextAfter);
   const lettersBefore = (at: number) =>
@@ -980,24 +1012,36 @@ function isOnlyAnotherCopy(
     return n;
   };
 
+  const lettersAfter = (from: number) => lettersOf(plain.slice(from, from + 4 * SAME_TEXT));
+  /** How much around a copy is what was around the comment. */
+  const sharedAround = (c: CodeBlockRange) =>
+    before || after
+      ? shared(before, lettersBefore(c.start)) + shared(after, lettersAfter(c.end))
+      : 0;
+
+  const [start, end, ahead] = [reach.start, reach.end, reach.ahead].map(toPlainOffset);
+  const same = Math.min(SAME_CONTEXT, before.length + after.length);
+  const isHere = (c: CodeBlockRange) =>
+    c.end > start && c.start < end && (c.end > ahead || sharedAround(c) >= same);
+  if (copies.some(isHere)) return false;
+  const labels = extractMermaidText(cleanMarkdown.slice(reach.start, reach.end));
+  if (anchorResolves(anchor, '', labels)) return false;
+
+  let around = 0;
   if (before || after) {
+    for (const c of copies) around = Math.max(around, sharedAround(c));
     const marker = toPlainOffset(offset);
-    const rest =
-      lettersOf(plain.slice(marker, end)) +
-      lettersOf(plain.slice(end, end + 4 * SAME_TEXT)).slice(0, SAME_CONTEXT);
-    const until = after ? rest.indexOf(after.slice(0, SAME_CONTEXT)) : rest.length;
+    const lead = shared(before, lettersBefore(marker));
+    const inReach = lettersOf(plain.slice(marker, end));
+    const rest = inReach + lettersAfter(end);
+    const until = after ? rest.indexOf(after.slice(0, SAME_CONTEXT)) : inReach.length;
     const replaced =
-      until > 0 && shared(before, lettersBefore(marker)) >= Math.min(SAME_CONTEXT, before.length);
-    if (replaced) return true;
+      until > 0 && until <= inReach.length && lead >= Math.min(SAME_CONTEXT, before.length);
+    // One side alone can look the same by chance.
+    const bothSides = Math.min(before.length, after.length) >= SAME_CONTEXT;
+    if (replaced && (bothSides || lead + shared(after, rest.slice(until)) >= around)) return true;
   }
-  const own = lettersOf(anchor).length;
-  return !copies.some(
-    (c) =>
-      own +
-        shared(before, lettersBefore(c.start)) +
-        shared(after, lettersOf(plain.slice(c.end, c.end + 4 * SAME_TEXT))) >=
-      SAME_TEXT,
-  );
+  return lettersOf(anchor).length + around < SAME_TEXT;
 }
 
 /**
@@ -3343,16 +3387,20 @@ export function detectMissingAnchors(
   options: DetectMissingAnchorsOptions = {},
 ): Set<string> {
   const missing = new Set<string>();
+  const found = new Set<string>();
   const { plain } = stripInlineFormatting(cleanMarkdown);
   const mermaidText = extractMermaidText(cleanMarkdown);
   for (const c of comments) {
     if (!options.includeResolved && getEffectiveStatus(c) === 'resolved') continue;
     // Position recovery already found replacement text for this marker. The
     // comment is re-anchored, not orphaned, and carries its own badge.
-    if (c.recoveredAnchor) continue;
-    // Its words are in the document, in a place it was never about (#350).
-    if (!c.anchorElsewhere && anchorResolves(c.anchor, plain, mermaidText)) continue;
-    missing.add(c.id);
+    const placed =
+      c.recoveredAnchor ||
+      // With this, its words are in the document where it never was (#350).
+      (!c.anchorElsewhere && anchorResolves(c.anchor, plain, mermaidText));
+    (placed ? found : missing).add(c.id);
   }
+  // Words copied with their marker have the comment twice. One of them is enough.
+  for (const id of found) missing.delete(id);
   return missing;
 }

@@ -494,6 +494,23 @@ describe('carryCommentWork: places and markers that look the same', () => {
     });
   });
 
+  it('keeps one moved to the only copy of its words left from being deleted', () => {
+    const [m] = add('15 minutes.\n', 'a', '15 minutes').split('15 minutes.');
+    const at = (marked: string, copy: string) =>
+      `Old section: ${marked}1 h.\n\nDifferent section: ${copy}15 minutes.\n`;
+    const theirs = at('', m);
+    expect(parseComments(at(m, '')).comments[0].anchorElsewhere).toBe(true);
+    expect(carryCommentWork(at(m, ''), at('', ''), theirs)).toMatchObject({
+      ...clean,
+      keptDeletes: 1,
+      text: theirs,
+    });
+    expect(carryCommentWork(at(m, ''), at('', ''), at(m, ''))).toMatchObject({
+      ...clean,
+      text: at('', ''),
+    });
+  });
+
   it('keeps the thread of each copy when a marker was copied along with its words', () => {
     const copy = withA.replace('The second paragraph.', withA.split('\n')[2]);
     const [head, tail] = [copy.lastIndexOf('The <!--'), copy.length];

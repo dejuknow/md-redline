@@ -3341,11 +3341,19 @@ is not there does `isOnlyAnotherCopy` judge the copies elsewhere. One is followe
 as the same text, moved, when it shares 30 letters and digits with the comment's
 own words and stored context (`SAME_TEXT`), unless the context still stands
 around the marker with other words in the middle: those replaced the comment's
-own, however alike the sections are. Otherwise the comment is `anchorStale` with
+own, however alike the sections are (with context on one side only, at least as
+much of it as around any copy). Otherwise the comment is `anchorStale` with
 `anchorElsewhere: true`, also parse-time only: it recovers from its marker as
 below, and with nothing to recover it is missing (`detectMissingAnchors`) and
-neither view paints it (`hasNoPlace` in `src/types.ts`). Not told apart: a copy
-in the marker's own lines, or in the block before a marker on its own line.
+neither view paints it (`hasNoPlace` in `src/types.ts`). Its `cleanOffset` is the
+marker's own place, so `carryCommentWork` can still tell whether someone moved
+it. Words copied with their marker have the same id twice; the id is missing only
+when neither copy has its words. Placement puts a marker in front of its words
+and stores what is around them, so a copy before the marker counts as there only
+with that context around it, or when the comment has none. Not told apart: a copy
+further on in the marker's own lines, and, for a comment with no stored context,
+one before the marker there or in the block before, or one of 30 letters or more
+anywhere.
 
 Five guards keep recovery from attaching a comment to text that is not its own,
 each of which produced a wrong anchor before it existed:
