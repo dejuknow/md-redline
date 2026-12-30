@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
-import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { removeDir } from './helpers/remove-dir';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, 'fixtures', 'agent-review-wait-tmp');
@@ -33,15 +34,15 @@ test.describe('Agent review mdr_wait flow', () => {
   test.beforeAll(() => {
     mkdirSync(TEMP_FIXTURE_DIR, { recursive: true });
   });
-  test.afterAll(() => {
-    rmSync(TEMP_FIXTURE_DIR, { recursive: true, force: true });
+  test.afterAll(async () => {
+    await removeDir(TEMP_FIXTURE_DIR);
   });
   test.beforeEach(async ({ request, baseURL }) => {
     await abortAllSessions(baseURL!, request);
   });
   test.afterEach(async () => {
     if (fixtureDir) {
-      rmSync(fixtureDir, { recursive: true, force: true });
+      await removeDir(fixtureDir);
       fixtureDir = '';
     }
   });
@@ -181,7 +182,8 @@ test.describe('Agent review mdr_wait flow', () => {
       },
     });
 
-    await expect(banner).toContainText('The agent left 1 comment on spec.md');
+    // The page asks for the review every 5s, so longer than that.
+    await expect(banner).toContainText('The agent left 1 comment on spec.md', { timeout: 12_000 });
     await expect(banner.locator('[data-turn]')).toHaveAttribute('data-turn', 'agent');
 
     // Now it waits, so the band turns red and asks for the reader.

@@ -1573,8 +1573,13 @@ it can span several files.
   `readVersion` (the watcher's and background reads) still answers just
   null. A 404 stays a failed reload: a deleted file reaches the tab as the
   watcher's "gone" sighting. Allow retries every such tab
-  (`retryAllAccessDenied`); on a loaded tab the answer is a sighting of the
-  file for its record (`applyLoadedTabState` keeps the tab).
+  (`retryAllAccessDenied`). A loaded tab is read again the way Retry does it
+  (`rereadTab`, shared by both): the notice stays up until the read answers,
+  unsaved edits are kept, a newer version is held beside them, and a read that
+  fails for another reason turns the notice into the failed reload with its
+  Retry. Only a tab that never loaded goes back through the first-load path. A
+  refused tab's tooltip says "Folder not allowed yet", or "Folder no longer
+  allowed" once the tab had loaded.
 
 "Loading..." stays a 32px line at the top of the page card (`PageLoadingLine`,
 `[data-page-loading]`), only for a file's first load (`firstLoadInProgress`;
@@ -5252,7 +5257,50 @@ markers (`isCommentOnlyChange`, `src/lib/comment-yield.ts`: a comment added,
 replied to, edited, resolved or deleted, and no prose), the held version is
 taken in at once (`yieldCommentsToDisk` in App, run from the hold hook) and
 no notice offers to keep the reader's text: Keep my edits would write an
-older copy of the prose over someone else's. A new comment's draft record
+older copy of the prose over someone else's. The comment work is then made
+again on the new version and saved (`carryCommentWork`, a three-way merge per
+comment id): replies, edits, resolves, moves and deletes go onto the comment
+as it is there now, beside whatever someone else did to it. The yield first
+lets a write still out answer (`whenIdle`): one that landed is what the rest
+of the reader's work is built on. While the version is taken in,
+`installFromDisk` compares it with that base (`yieldBaseRef`), not with the
+reader's text, so a reply they deleted does not count as newly arrived and a
+comment they reopened as newly resolved. What goes back is worked out before
+the text is replaced (`carry` of `takeDisk`: if it throws, the reader's text
+stays, with the new version held beside it) and put there in the same step as
+the install, before anyone waiting on `whenIdle` is told the file is settled:
+Duplicate would otherwise copy it without the reader's reply. A reply's time
+and agent mark, which the app puts right by itself, never count as someone
+else's change.
+
+A failed save can have landed, with only its answer lost. FileSync keeps the
+texts of failed writes over the current base (`unheardOf`), and `builtOn` picks
+the one the disk shows to have arrived as what the reader's work is built on:
+without it, nothing tells the reader's later change from an agent's. With none
+to go by, words that differ are kept aside and all else stays the disk's.
+Known limit: a comment deleted after such a save, with nothing else unsaved,
+is back with the next version (the page's text is its base again, so there is
+nothing to make again).
+
+What cannot go back:
+
+- a reply or an edit whose comment or reply is gone, or was reworded by
+  someone else too, is kept aside like an unsent one (`keepUnsaved` in
+  `useCardDrafts`, shown by `CardDraftNotice` with Copy and Discard; in memory
+  only, and back in its card by itself if the comment returns);
+- a delete of a comment someone has changed since (a new reply, say) is not
+  made: the comment stays;
+- an answer to a question someone else has answered, or changed the answer to,
+  meanwhile: theirs stands, never a mix of the two, and the reader's words with
+  their own become a reply below it or are kept aside;
+- a move, or a comment put back by an undo, whose place the diff cannot vouch
+  for (`remapSelection`, as for drafts), or a move of a comment someone else
+  has moved too, an answer without words whose comment is gone, and the like
+  are counted, for the toast to say so;
+- a comment that was never on disk and has a draft is not merged: its place
+  in the new text is its draft's to find.
+
+A new comment's draft record
 outlives its refused post (it is removed only once a save carrying the
 comment lands, read against FileSync's text rather than the last render,
 which a version just taken from disk has not reached yet), so it comes back
@@ -5263,13 +5311,15 @@ replaced posts nothing, and one handed another selection without the lock
 giving way posts on its draft's own passage. Known limit: a posted comment an
 agent removes while another tab's save is still out can come back as a
 draft, since a post settles once every tab's writes have (only comments with such a
-record count as coming back; one put back by an undo has none and is named
-as a change to make again); for the active file it is moved
+record count as coming back; one put back by an undo has none and goes back
+where it was, or is named as a change to make again); for the active file it is moved
 onto the new text before paint when the diff between the page before and
 after shows its words came through (`remapSelection`), and otherwise stays
-to be placed again. A toast says so (`commentYieldMessage`, prefixed with the file's name for a
-background tab), and names any other comment change (reply, resolve, delete)
-to make again. The yield also runs when the tab loads with a version already
+to be placed again. If the reader reworded the comment or replied to it before
+it saved, the draft takes those words too (`wordsOf`). A toast says what came
+back as a draft, was kept aside, was kept or has to be made again
+(`commentYieldMessage`, prefixed with the file's name for a background tab),
+and nothing when everything was put back. The yield also runs when the tab loads with a version already
 held and when the reader's edits are undone back to the base (keyed on
 FileSync's text, which typing reaches when its debounce sends it), keeps going
 (up to three tries) while newer versions or more edits arrive, and Use the

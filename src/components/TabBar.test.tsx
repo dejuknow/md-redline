@@ -407,6 +407,29 @@ describe('TabBar: tabs left in edit mode', () => {
   });
 });
 
+describe('TabBar: a tab whose folder is refused', () => {
+  it('says whether the folder was never allowed or no longer is', () => {
+    const denied = { error: 'Access denied', errorKind: 'access-denied' as const };
+    const { container } = render(
+      <TabBar
+        tabs={[
+          { filePath: '/p/new.md', ...denied },
+          { filePath: '/p/open.md', ...denied, lastSaved: new Date() },
+        ]}
+        activeFilePath="/p/open.md"
+        commentCounts={new Map()}
+        onSwitchTab={() => {}}
+        onCloseTab={() => {}}
+        onOpenFile={() => {}}
+      />,
+    );
+    const title = (name: string) =>
+      container.querySelector<HTMLElement>(`[title^="/p/${name}"]`)!.title;
+    expect(title('new.md')).toBe('/p/new.md\nFolder not allowed yet');
+    expect(title('open.md')).toBe('/p/open.md\nFolder no longer allowed');
+  });
+});
+
 describe('tabDropIndex', () => {
   const others = [
     { left: 0, width: 100 },

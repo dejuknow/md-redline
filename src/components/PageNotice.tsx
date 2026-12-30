@@ -23,11 +23,11 @@ const CONFLICT_COPY: Record<EditConflictKind, { line: string; detail: string }> 
     detail: 'Your edits are not saved.',
   },
   // Only comment work is unsaved. It is never written over the newer version:
-  // taking that version in brings a new comment back as a draft. Shown only
+  // taking that version in makes the comment work again on it. Shown only
   // when taking it in at once failed.
   read: {
     line: 'Changed on disk before your comment saved',
-    detail: 'Use the file on disk to take the new version; a new comment comes back as a draft.',
+    detail: 'Use the file on disk to take the new version; your comments go back on it.',
   },
   gone: {
     line: 'Deleted on disk while you were editing',

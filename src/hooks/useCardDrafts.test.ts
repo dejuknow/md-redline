@@ -268,6 +268,37 @@ describe('useCardDrafts', () => {
   });
 });
 
+describe('useCardDrafts: posted text its file never took', () => {
+  it('is kept aside, and goes back in when its comment is back', () => {
+    const { result, rerender } = setup({ file: 'a.md', comments: [comment('a2')] });
+    act(() => result.current.keepUnsaved('a.md', reply('a1'), 'my reply', '', [comment('a2')]));
+    expect(result.current.setAside).toMatchObject([
+      { problem: 'comment-gone', draft: { text: 'my reply' } },
+    ]);
+    rerender({ file: 'a.md', comments: A_COMMENTS });
+    expect(result.current.setAside).toEqual([]);
+    expect(result.current.api!.readDraft(reply('a1'))?.text).toBe('my reply');
+  });
+
+  it('never takes the place of what the reader is still writing there', () => {
+    const { result } = setup({ file: 'a.md', comments: A_COMMENTS });
+    act(() => result.current.api!.writeDraft(edit('a1'), 'being typed', 'a1 text', [0, 0]));
+    act(() => result.current.keepUnsaved('a.md', edit('a1'), 'was posted', 'older', A_COMMENTS));
+    expect(result.current.api!.readDraft(edit('a1'))?.text).toBe('being typed');
+    expect(result.current.setAside).toMatchObject([
+      { problem: 'changed', draft: { text: 'was posted' } },
+    ]);
+  });
+
+  it('waits for a file in the background', () => {
+    const { result, rerender } = setup({ file: 'a.md', comments: A_COMMENTS });
+    act(() => result.current.keepUnsaved('b.md', reply('gone'), 'my reply', '', B_COMMENTS));
+    expect(result.current.setAside).toEqual([]);
+    rerender({ file: 'b.md', comments: B_COMMENTS });
+    expect(result.current.setAside).toMatchObject([{ draft: { text: 'my reply' } }]);
+  });
+});
+
 describe('useCardDrafts: a file renamed or trashed', () => {
   it('a reply draft follows its file to the new name, editor still open', () => {
     const view = setup({ file: 'a.md', comments: A_COMMENTS });
