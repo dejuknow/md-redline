@@ -936,6 +936,8 @@ export default function App() {
     setRailDensity,
     diffEnabled,
     setDiffEnabled,
+    hidePanesForFocus,
+    restorePanesAfterFocus,
   } = usePaneLayout();
 
   const [focusMode, setFocusMode] = useState(false);
@@ -963,9 +965,6 @@ export default function App() {
     const timer = window.setTimeout(() => setSidebarOpening(false), 400);
     return () => window.clearTimeout(timer);
   }, [sidebarOpening]);
-  const focusSnapshotRef = useRef<{ explorerVisible: boolean; sidebarVisible: boolean } | null>(
-    null,
-  );
 
   // --- Focus deck (mdr_critique) ---
   // A deck reuses focus mode's pane snapshot: entering hides the explorer and
@@ -1012,11 +1011,9 @@ export default function App() {
   }, []);
 
   const enterFocusMode = useCallback(() => {
-    focusSnapshotRef.current = { explorerVisible, sidebarVisible };
-    setExplorerVisible(false);
-    setSidebarVisible(false);
+    hidePanesForFocus();
     setFocusMode(true);
-  }, [explorerVisible, sidebarVisible, setExplorerVisible, setSidebarVisible]);
+  }, [hidePanesForFocus]);
 
   // Set by the card Focus shows to the commit of its note field: the same
   // write as leaving the field. Every send runs it first, so a note still
@@ -1032,14 +1029,9 @@ export default function App() {
     setResumedDeck(null);
     setFocusInitialSummary(false);
     setFullDocument(false);
-    const snap = focusSnapshotRef.current;
-    if (snap) {
-      setExplorerVisible(snap.explorerVisible);
-      setSidebarVisible(snap.sidebarVisible);
-    }
-    focusSnapshotRef.current = null;
+    restorePanesAfterFocus();
     setFocusMode(false);
-  }, [setExplorerVisible, setSidebarVisible]);
+  }, [restorePanesAfterFocus]);
 
   const enterFocusDeck = useCallback(() => {
     if (!focusMode) enterFocusMode();
@@ -1080,8 +1072,8 @@ export default function App() {
   const rememberExplorerTree = useCallback((tree: ExplorerTreeMemory) => {
     explorerTreeRef.current = tree;
   }, []);
-  // A rename or flash the explorer took and was still holding for its
-  // reveal when it was hidden, for the same reason.
+  // A rename, flash or New file the explorer took and was still holding for
+  // its listing when it was hidden, for the same reason.
   const explorerPendingRef = useRef<ExplorerPendingRequests | null>(null);
   const getExplorerPending = useCallback(() => explorerPendingRef.current, []);
   const rememberExplorerPending = useCallback((pending: ExplorerPendingRequests | null) => {
@@ -8723,6 +8715,7 @@ export default function App() {
                       surfaceVisible={commentsSurfaceVisible}
                       openCount={commentCount}
                       draftCount={draftSession.draftCount}
+                      draftsLoading={draftSession.draftsLoading}
                       toggleLabel={`Toggle comments rail (${getPrimaryModifierLabel()}+\\)`}
                       onToggle={toggleCommentsSurface}
                       density={railCapable && geometry.railFits ? railDensity : null}
@@ -9169,6 +9162,8 @@ export default function App() {
                                           activeCommentId={activeCommentId}
                                           selectionText={paintedSelection?.text ?? null}
                                           selectionOffset={paintedSelection?.offset ?? null}
+                                          selectionContextBefore={paintedSelection?.contextBefore}
+                                          selectionContextAfter={paintedSelection?.contextAfter}
                                           onHighlightClick={handleHighlightClickWithPopover}
                                           onLocalLinkClick={handleLocalLinkClick}
                                           onLocalLinkOpenInBackground={
@@ -9240,6 +9235,7 @@ export default function App() {
                                       onOpenFocus={openFocusForMarker}
                                       draftViews={railDraftViews}
                                       fileDraftCount={draftSession.draftCount}
+                                      draftsLoading={draftSession.draftsLoading}
                                       filePath={activeFilePath}
                                       unpaintedDraftIds={
                                         renderedViewerActive
@@ -9521,6 +9517,7 @@ export default function App() {
             onOpenFocus={openFocusForMarker}
             draftViews={railDraftViews}
             fileDraftCount={draftSession.draftCount}
+            draftsLoading={draftSession.draftsLoading}
             filePath={activeFilePath}
             draftMaxLength={settings.commentMaxLength}
             draftResumeInRendered={!renderedViewerActive}
@@ -9719,7 +9716,7 @@ export default function App() {
           <ConfirmDialog
             open={confirmDeleteAll}
             title="Delete all comments"
-            message={deleteAllMessage(draftSession.draftCount)}
+            message={deleteAllMessage(draftSession.draftCount, draftSession.draftsLoading)}
             confirmLabel="Delete All"
             onConfirm={() => {
               setConfirmDeleteAll(false);

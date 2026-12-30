@@ -13,6 +13,7 @@ import type { MdComment } from '../types';
 import type { DraftSelection } from '../lib/comment-drafts';
 import { getEffectiveStatus } from '../types';
 import { stripAnchorFormatting, stripInlineFormatting } from '../lib/comment-parser';
+import { renderedAnchorTexts } from '../lib/anchor-rendered-text';
 import { assignHeadingIds } from '../lib/heading-slugs';
 import { handleLocalLinkClick, type LocalLinkTarget } from '../lib/source-jump';
 import { sanitizeRenderedMarkdown } from '../lib/sanitize-html';
@@ -108,6 +109,10 @@ interface Props {
   activeCommentId: string | null;
   selectionText: string | null;
   selectionOffset: number | null;
+  /** The text on each side of the selection as it was taken: what tells its
+   *  copy of the words from another once a diagram, drawn, moved the offset. */
+  selectionContextBefore?: string;
+  selectionContextAfter?: string;
   onHighlightClick: (commentId: string) => void;
   /** A link to a Markdown file, with the place in it the link names, if any. */
   onLocalLinkClick?: (path: string, target: LocalLinkTarget) => void;
@@ -320,6 +325,8 @@ export const MarkdownViewer = memo(
       activeCommentId,
       selectionText,
       selectionOffset,
+      selectionContextBefore,
+      selectionContextAfter,
       onHighlightClick,
       onLocalLinkClick,
       onLocalLinkOpenInBackground,
@@ -1038,6 +1045,8 @@ export const MarkdownViewer = memo(
               selectionOffset ?? undefined,
               onSelectionSvgText,
               true,
+              selectionContextBefore,
+              selectionContextAfter,
             )
           : null;
         paintSelectionRanges = probe !== null && !probe.some(highlightMayNotPaint);
@@ -1050,12 +1059,12 @@ export const MarkdownViewer = memo(
               mark.dataset.composerAnchor = '';
             },
             selectionOffset ?? undefined,
-            undefined,
-            undefined,
+            selectionContextBefore,
+            selectionContextAfter,
             // The probe already drew any diagram labels.
             probe === null ? onSelectionSvgText : undefined,
             // The selection resolver measured this offset over the same text
-            // nodes, so it is exact.
+            // nodes, so it is exact until a diagram is drawn.
             true,
           );
         }
@@ -1097,6 +1106,8 @@ export const MarkdownViewer = memo(
           selectionOffset ?? undefined,
           undefined,
           true,
+          selectionContextBefore,
+          selectionContextAfter,
         );
         if (ranges) {
           setPendingSelection(container, ranges);
@@ -1177,7 +1188,7 @@ export const MarkdownViewer = memo(
       // DOM work, so it measures final layout; still inside this
       // useLayoutEffect (pre-paint). `behavior: 'instant'` overrides the
       // `scroll-behavior: smooth` the scroller has (index.css,
-      // `.overflow-y-auto`): assigning scrollTop would animate the correction,
+      // `[data-doc-scroller]`): assigning scrollTop would animate the correction,
       // so the reader would watch the document slide back into place. No
       // match (the anchored block was deleted or rewritten) leaves the reader
       // where they are.
@@ -1206,6 +1217,8 @@ export const MarkdownViewer = memo(
       activeCommentId,
       selectionText,
       selectionOffset,
+      selectionContextBefore,
+      selectionContextAfter,
       toPlainOffset,
       sentCommentIds,
       searchQuery,
@@ -1630,6 +1643,8 @@ export function rangesForText(
   hintOffset?: number,
   onSvgText?: (textEl: SVGElement, matchStart: number, matchEnd: number) => void,
   exactHint = false,
+  contextBefore?: string,
+  contextAfter?: string,
 ): Range[] | null {
   const textNodes = collectVisibleTextNodes(container);
   if (textNodes.length === 0) return null;
@@ -1641,7 +1656,15 @@ export function rangesForText(
     pos += len;
   }
   const fullText = textNodes.map((n) => n.textContent || '').join('');
-  const match = matchTextAt(fullText, text, hintOffset, undefined, undefined, exactHint, false);
+  const match = matchTextAt(
+    fullText,
+    text,
+    hintOffset,
+    contextBefore,
+    contextAfter,
+    exactHint,
+    false,
+  );
   if (!match) return null;
   const wraps = wrapsForMatch(allNodeInfo, match.start, match.end);
   if (wraps === null) return null;
@@ -2005,7 +2028,9 @@ const MERMAID_NODE_MAX_LEN = 1024;
  *      cross-block anchor carries newlines the concatenated text nodes do not,
  *      so this is really tier 1 with the whitespace loosened.
  *   3. Stripped-formatting fallback (e.g. **bold** → bold).
- *   4. Mermaid node syntax fallback (e.g. "E[label]" → "label"), with its
+ *   4. Quoted blocks (a table's source, a rule, an image) as the renderer
+ *      draws them, for a selection made across one in edit mode.
+ *   5. Mermaid node syntax fallback (e.g. "E[label]" → "label"), with its
  *      own stripped-formatting and flexible-search inner fallbacks.
  *
  * Returns null when no tier finds a match.
@@ -2017,7 +2042,7 @@ const MERMAID_NODE_MAX_LEN = 1024;
  * stripped variant first would quietly anchor to "Current Strategy" and drop
  * the number from the highlight, or fail outright and report a lost anchor.
  *
- * Tier 3 also falls through to tier 4 on failure, where it used to stop. An
+ * Tier 3 also falls through to the later tiers on failure, where it used to stop. An
  * anchor can be both markdown-formatted and Mermaid node syntax
  * ("E[**bold** label]"), and stopping at tier 3 meant such an anchor never
  * reached the label extraction that was written for it. Falling through only
@@ -2061,7 +2086,17 @@ function findMatchRange(
     if (flexible) return flexible;
   }
 
-  // Tier 4: Mermaid node syntax
+  // Tier 4: quoted blocks, as the page draws them
+  for (const rendered of renderedAnchorTexts(text)) {
+    // Rendered apart from the document, a reference link has no definition
+    // and keeps its brackets, which the stripped reading drops.
+    for (const drawnText of new Set([rendered, ...stripAnchorFormatting(rendered)])) {
+      const drawn = findFlexibleMatch(fullText, drawnText, hintOffset);
+      if (drawn) return drawn;
+    }
+  }
+
+  // Tier 5: Mermaid node syntax
   const mermaidMatch =
     text.length <= MERMAID_NODE_MAX_LEN ? text.match(MERMAID_NODE_PATTERN) : null;
   if (mermaidMatch) {

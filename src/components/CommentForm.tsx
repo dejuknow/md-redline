@@ -5,7 +5,9 @@ import { BLOCK_LABEL, BlockPickerMenu } from './BlockPickerMenu';
 import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
+import { composerAnchorViewportBox, type SelectionBox } from '../lib/anchor-measure';
 import { isOnPendingSelection } from '../lib/selection-mark';
+import { clampToContainer } from '../lib/selection-resolver';
 import { isMeaningfulDraftText } from '../lib/comment-drafts';
 import { useAuthorColor } from '../contexts/AuthorColorsContext';
 
@@ -153,6 +155,29 @@ function wasMovedFrom(
 const getDocScroller = () =>
   (document.querySelector('[data-doc-page]')?.parentElement as HTMLElement | null) ?? null;
 const getDocPage = () => document.querySelector<HTMLElement>('[data-doc-page]');
+const getProseColumn = () => document.querySelector<HTMLElement>('[data-prose-column]');
+
+/** How far the document is scrolled, and where on screen the selection is painted, if it is. */
+interface SelectionPlace {
+  scrollTop: number;
+  painted: SelectionBox | null;
+}
+function selectionPlace(): SelectionPlace | null {
+  const scroller = getDocScroller();
+  return (
+    scroller && { scrollTop: scroller.scrollTop, painted: composerAnchorViewportBox(scroller) }
+  );
+}
+
+/** The browser's own selection, while there is one, cut to the document's text
+ *  as the snapshot was: a drag that ends below the text reaches past it. */
+function liveSelection(): Range | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const range = sel.getRangeAt(0);
+  const text = getProseColumn();
+  return (text && clampToContainer(range, text)) ?? range;
+}
 
 /**
  * The way back from a failed post where Escape keeps the draft. Cancel keeps
@@ -225,15 +250,16 @@ export function CommentForm({
     !initialDraft && settings.quickComment ? settings.showTemplatesByDefault : false,
   );
   const [showPillMenu, setShowPillMenu] = useState(false);
-  // The selection rect is a snapshot from selection time; on scroll the pill
-  // follows its text instead of floating over whatever scrolled underneath.
+  // The selection rect is a snapshot from selection time; the pill follows its
+  // text from there instead of floating over whatever moved underneath.
   // Preferred source is the live DOM selection; when that has been collapsed
-  // (locked selections survive as SelectionInfo only), fall back to shifting
-  // the snapshot by how far the document scroller moved since capture.
-  const [liveRect, setLiveRect] = useState<{ top: number; bottom: number; left: number } | null>(
-    null,
-  );
-  const scrollBaselineRef = useRef<number | null>(null);
+  // (locked selections survive as SelectionInfo only), the snapshot shifts by
+  // how far each edge of the painted selection has moved since. That is not
+  // always how far the document scrolled: a diagram or an image landing above
+  // moves the text, or the scroller under it (#417). With nothing painted, the
+  // scroll decides.
+  const [liveRect, setLiveRect] = useState<SelectionBox | null>(null);
+  const baselineRef = useRef<SelectionPlace | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLDivElement>(null);
   // The pill's status region (role="status") stays in the page for as long as
@@ -376,7 +402,7 @@ export function CommentForm({
       // sits changes.
       if (wasMovedFrom(selection, prevKey, movedFrom)) {
         setLiveRect(null);
-        scrollBaselineRef.current = getDocScroller()?.scrollTop ?? null;
+        baselineRef.current = selectionPlace();
         return;
       }
       // A form that stays open over a typed draft keeps the draft.
@@ -407,7 +433,7 @@ export function CommentForm({
       setShowPillMenu(false);
       setShowBlockMenu(false);
       setLiveRect(null);
-      scrollBaselineRef.current = getDocScroller()?.scrollTop ?? null;
+      baselineRef.current = selectionPlace();
       setFormSize(null);
     }
   }, [
@@ -493,15 +519,15 @@ export function CommentForm({
     isPending,
   ]);
 
-  // Baseline for the scroll-delta fallback, captured once per mount (the
+  // Where the snapshot was taken, captured once per mount (the
   // selection-change effect above refreshes it for subsequent selections).
   useEffect(() => {
-    scrollBaselineRef.current = getDocScroller()?.scrollTop ?? null;
+    baselineRef.current = selectionPlace();
   }, []);
 
-  // Follow the selection while the pill is showing. Capture-phase listener
-  // catches the document panel's inner scroll container without needing a ref
-  // to it.
+  // Follow the selection while the pill is showing: as the document scrolls,
+  // and as its text or its panel changes size. Capture-phase listener catches
+  // the document panel's inner scroll container without needing a ref to it.
   useEffect(() => {
     if (isExpanded) return;
     // Coalesce into one measurement per frame. Touch scrolling fires scroll
@@ -509,40 +535,59 @@ export function CommentForm({
     // them lands the repositioned pill a frame out of step with the text it is
     // tracking, which reads as jitter on a tablet.
     let frame = 0;
+    const follow = (next: SelectionBox) =>
+      setLiveRect((prev) => {
+        const at = prev ?? selection.rect;
+        return at.top === next.top && at.bottom === next.bottom && at.left === next.left
+          ? prev
+          : next;
+      });
     const measure = () => {
       frame = 0;
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-        const r = sel.getRangeAt(0).getBoundingClientRect();
-        setLiveRect((prev) =>
-          prev && prev.top === r.top && prev.bottom === r.bottom && prev.left === r.left
-            ? prev
-            : { top: r.top, bottom: r.bottom, left: r.left },
-        );
+      const live = liveSelection();
+      if (live) {
+        const r = live.getBoundingClientRect();
+        follow({ top: r.top, bottom: r.bottom, left: r.left });
         return;
       }
-      const scroller = getDocScroller();
-      if (!scroller || scrollBaselineRef.current === null) return;
-      const delta = scroller.scrollTop - scrollBaselineRef.current;
-      const next = {
-        top: selection.rect.top - delta,
-        bottom: selection.rect.bottom - delta,
-        left: selection.rect.left,
-      };
-      setLiveRect((prev) =>
-        prev && prev.top === next.top && prev.bottom === next.bottom && prev.left === next.left
-          ? prev
-          : next,
-      );
+      const from = baselineRef.current;
+      const now = selectionPlace();
+      if (!from || !now) return;
+      const scrolled = from.scrollTop - now.scrollTop;
+      const { painted } = now;
+      // First painted after the baseline: where it was then, by the scroll.
+      if (painted) {
+        from.painted ??= {
+          top: painted.top - scrolled,
+          bottom: painted.bottom - scrolled,
+          left: painted.left,
+        };
+      }
+      const was = painted && from.painted;
+      follow({
+        top: selection.rect.top + (was ? painted.top - was.top : scrolled),
+        bottom: selection.rect.bottom + (was ? painted.bottom - was.bottom : scrolled),
+        left: selection.rect.left + (was ? painted.left - was.left : 0),
+      });
     };
     const remeasure = () => {
       if (frame) return;
       frame = requestAnimationFrame(measure);
     };
     document.addEventListener('scroll', remeasure, { capture: true, passive: true });
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(remeasure);
+      // The text's column, since the page around it is never shorter than the
+      // window, and the scroller, whose width moves the page sideways.
+      for (const el of [getDocScroller(), getDocPage(), getProseColumn()]) {
+        if (el) observer.observe(el);
+      }
+    }
     return () => {
       if (frame) cancelAnimationFrame(frame);
       document.removeEventListener('scroll', remeasure, { capture: true } as EventListenerOptions);
+      observer?.disconnect();
     };
   }, [isExpanded, selection.rect]);
 

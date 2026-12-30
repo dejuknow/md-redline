@@ -63,6 +63,7 @@ interface CommentsRailProps {
   draftViews?: DraftView[];
   /** For the List footer's Delete all: see CommentListSurface. */
   fileDraftCount?: number;
+  draftsLoading?: boolean;
   filePath?: string | null;
   /** Drafts the viewer tried to paint and could not place. */
   unpaintedDraftIds?: ReadonlySet<string>;
@@ -186,6 +187,7 @@ export function CommentsRail(props: CommentsRailProps) {
               onOpenFocus={props.onOpenFocus}
               draftViews={props.draftViews}
               fileDraftCount={props.fileDraftCount}
+              draftsLoading={props.draftsLoading}
               filePath={props.filePath}
               draftMaxLength={props.draftMaxLength}
               onDraftResume={props.onDraftResume}

@@ -53,29 +53,60 @@ export function save(layout: PaneLayout) {
   }
 }
 
+/** The layout, with what was open before focus mode hid the two side panes. */
+interface PaneState extends PaneLayout {
+  beforeFocus?: Pick<PaneLayout, 'explorerVisible' | 'sidebarVisible'>;
+}
+
 export function usePaneLayout() {
-  const [layout, setLayout] = useState<PaneLayout>(load);
+  const [layout, setLayout] = useState<PaneState>(load);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
 
-  // Persist on every change
+  // Persist on every change. Panes hidden by focus mode are saved as they were
+  // before it: a reload leaves the mode, and would find them closed for good.
   useEffect(() => {
-    save(layout);
+    const { beforeFocus, ...shown } = layout;
+    save({ ...shown, ...beforeFocus });
   }, [layout]);
 
-  const setExplorerVisible = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
-    setLayout((prev) => {
-      const next = typeof v === 'function' ? v(prev.explorerVisible) : v;
-      return { ...prev, explorerVisible: next };
-    });
+  const hidePanesForFocus = useCallback(() => {
+    setLayout((prev) => ({
+      ...prev,
+      beforeFocus: prev.beforeFocus ?? {
+        explorerVisible: prev.explorerVisible,
+        sidebarVisible: prev.sidebarVisible,
+      },
+      explorerVisible: false,
+      sidebarVisible: false,
+    }));
   }, []);
 
-  const setSidebarVisible = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
-    setLayout((prev) => {
-      const next = typeof v === 'function' ? v(prev.sidebarVisible) : v;
-      return { ...prev, sidebarVisible: next };
-    });
+  const restorePanesAfterFocus = useCallback(() => {
+    setLayout(({ beforeFocus, ...shown }) => ({ ...shown, ...beforeFocus }));
   }, []);
+
+  // While focus mode hides the panes, a change is to what it goes back to.
+  const setPane = useCallback(
+    (pane: 'explorerVisible' | 'sidebarVisible', v: boolean | ((prev: boolean) => boolean)) => {
+      setLayout((prev) => {
+        const { beforeFocus } = prev;
+        const next = typeof v === 'function' ? v((beforeFocus ?? prev)[pane]) : v;
+        return beforeFocus
+          ? { ...prev, beforeFocus: { ...beforeFocus, [pane]: next } }
+          : { ...prev, [pane]: next };
+      });
+    },
+    [],
+  );
+  const setExplorerVisible = useCallback(
+    (v: boolean | ((prev: boolean) => boolean)) => setPane('explorerVisible', v),
+    [setPane],
+  );
+  const setSidebarVisible = useCallback(
+    (v: boolean | ((prev: boolean) => boolean)) => setPane('sidebarVisible', v),
+    [setPane],
+  );
 
   const setLeftPanelView = useCallback((v: LeftPanelView) => {
     setLayout((prev) => ({ ...prev, leftPanelView: v }));
@@ -108,5 +139,7 @@ export function usePaneLayout() {
     setViewMode,
     setRailDensity,
     setDiffEnabled,
+    hidePanesForFocus,
+    restorePanesAfterFocus,
   };
 }

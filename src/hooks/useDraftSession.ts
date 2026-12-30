@@ -53,6 +53,8 @@ export interface DraftSession {
    * rows instead.
    */
   draftCount: number;
+  /** The active file's saved drafts are not in yet: Delete all takes those too. */
+  draftsLoading: boolean;
   editingId: string | null;
   /** The draft waiting for the reader's next selection, or null. */
   retargetId: string | null;
@@ -613,6 +615,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
         if (retargetIdRef.current === d.id) setRetarget(null);
         cur.store.remove(d.id);
       }
+      cur.store.removeUnloaded(cur.file);
     };
 
     /** Reopens the draft left open in a file the reader comes back to. */
@@ -922,6 +925,7 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
   return {
     views,
     draftCount,
+    draftsLoading: file !== null && store.isLoading(file),
     editingId,
     retargetId,
     composerHasText,

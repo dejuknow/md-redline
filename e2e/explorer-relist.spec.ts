@@ -105,8 +105,7 @@ test('a row added above the ones in view does not move them', async ({ page }) =
   await openSpecWithExplorer(page);
   const tree = page.getByRole('tree', { name: 'Files in relist-440' });
   const mid = row(page, resolve(DIR, 'f-30.md'));
-  // The list scrolls smoothly (index.css): scroll with no animation, and
-  // measure only once nothing is moving.
+  // Measure only once nothing is moving.
   await mid.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
   await tree.evaluate((el) =>
     el.scrollTo({ top: el.scrollTop + 40, behavior: 'instant' as ScrollBehavior }),

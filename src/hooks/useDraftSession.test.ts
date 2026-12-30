@@ -58,6 +58,7 @@ function createFakeStore(initial: StoredDraft[] = []) {
     log.push(`remove:${id}`);
     notify();
   });
+  const removeUnloaded = vi.fn<DraftStore['removeUnloaded']>();
   const snapshot = (): DraftStore => ({
     draftsFor: (file) =>
       [...map.values()].filter((d) => d.file === file).sort((a, b) => a.createdAt - b.createdAt),
@@ -71,6 +72,8 @@ function createFakeStore(initial: StoredDraft[] = []) {
     settle: vi.fn(async () => {}),
     release: vi.fn(),
     forgetFile: vi.fn(),
+    removeUnloaded,
+    isLoading: () => false,
     saveError: false,
   });
   return {
@@ -78,6 +81,7 @@ function createFakeStore(initial: StoredDraft[] = []) {
     log,
     upsert,
     remove,
+    removeUnloaded,
     subscribe: (l: () => void) => {
       listeners.add(l);
       return () => listeners.delete(l);
@@ -1384,6 +1388,7 @@ describe('useDraftSession', () => {
       expect(h.fake.map.has(parked.id)).toBe(false);
       expect(h.fake.map.has(editing)).toBe(false);
       expect(h.fake.map.has(other.id)).toBe(true);
+      expect(h.fake.removeUnloaded).toHaveBeenCalledExactlyOnceWith('/a.md');
       expect(h.result.current.editingId).toBeNull();
       expect(h.clearSelection).toHaveBeenCalled();
       expect(h.onDiscard).not.toHaveBeenCalled();

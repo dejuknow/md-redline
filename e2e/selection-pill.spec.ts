@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
 import { addComment } from './helpers/comments';
+import { withMod } from './helpers/shortcuts';
 import { setRailDensity } from './helpers/strip';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -31,6 +32,31 @@ test.afterEach(async () => {
 async function openFixture(page: Page) {
   await page.goto(`/?file=${fixturePath}`);
   await page.locator('.prose').waitFor({ timeout: 10_000 });
+}
+
+/** Where the pill sits from the words it is for, and where they are on the page. */
+async function place(page: Page, words: string) {
+  return page.evaluate((target) => {
+    const prose = document.querySelector('.prose')!;
+    const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const at = node.data.indexOf(target);
+      if (at < 0) continue;
+      range.setStart(node, at);
+      range.setEnd(node, at + target.length);
+      break;
+    }
+    const text = range.getBoundingClientRect();
+    const form = document.querySelector('[data-comment-form]')!.getBoundingClientRect();
+    return {
+      gap: Math.round(form.top - text.bottom),
+      across: Math.round(form.left - text.left),
+      down: Math.round(text.top - prose.getBoundingClientRect().top),
+      left: Math.round(text.left),
+    };
+  }, words);
 }
 
 // Same selection helper as commenting.spec.ts: select text inside the prose
@@ -181,6 +207,72 @@ test.describe('Selection pill', () => {
 
     await expect(page.locator('[data-comment-form]')).toHaveCount(0);
   });
+
+  test('stays beside its text when a side panel closes', async ({ page }) => {
+    await openFixture(page);
+    const words = 'valid credentials';
+    await selectText(page, words);
+    const pill = page.locator('[data-comment-form]');
+    await expect(pill.getByRole('button', { name: /Comment/ })).toBeVisible();
+    const before = await place(page, words);
+    await page.keyboard.press(withMod('b'));
+    await expect.poll(async () => (await place(page, words)).left).toBeLessThan(before.left - 50);
+    await expect
+      .poll(async () => {
+        const { gap, across } = await place(page, words);
+        return { gap, across };
+      })
+      .toEqual({ gap: before.gap, across: before.across });
+  });
+
+  // Something slow above the selection lands once the pill is showing (#417).
+  const PICTURE = '![A slow picture](https://pictures.test/slow.svg)';
+  for (const [what, block, url, linesBelow] of [
+    [
+      'a diagram finishes drawing above it',
+      '```mermaid\ngraph LR\n  A[Start] --> B[End]\n```',
+      /\/deps\/mermaid/,
+      40,
+    ],
+    ['an image loads above it', PICTURE, /pictures\.test/, 40],
+    // Shorter than the window by far, so the page around the text does not grow.
+    ['an image loads above it in a short document', PICTURE, /pictures\.test/, 1],
+  ] as const) {
+    test(`stays beside its text when ${what}`, async ({ page }) => {
+      const lines = (from: number, n: number) =>
+        Array.from({ length: n }, (_, i) => `Line ${from + i} of the document.`).join('\n\n');
+      writeFileSync(
+        fixturePath,
+        `# Slow\n\n${block}\n\n${lines(1, 4)}\n\nThe words to select here.\n\n${lines(5, linesBelow)}\n`,
+      );
+      let release!: () => void;
+      const released = new Promise<void>((r) => (release = r));
+      await page.route(url, async (route) => {
+        await released;
+        if (block === PICTURE) {
+          await route.fulfill({
+            contentType: 'image/svg+xml',
+            body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="140"><rect width="300" height="140" fill="#888"/></svg>',
+          });
+        } else await route.continue();
+      });
+      if (linesBelow === 1) await page.setViewportSize({ width: 1280, height: 1200 });
+      await openFixture(page);
+      await selectText(page, 'words to select');
+      const pill = page.locator('[data-comment-form]');
+      await expect(pill.getByRole('button', { name: /Comment/ })).toBeVisible();
+
+      const before = await place(page, 'words to select');
+      expect(before.gap).toBe(8);
+
+      release();
+      await expect
+        .poll(async () => (await place(page, 'words to select')).down, { timeout: 15_000 })
+        .not.toBe(before.down);
+      await expect.poll(async () => (await place(page, 'words to select')).gap).toBe(8);
+      await expect(pill.getByRole('button', { name: /Comment/ })).toBeVisible();
+    });
+  }
 });
 
 test.describe('triple-click with quick comment on', () => {
