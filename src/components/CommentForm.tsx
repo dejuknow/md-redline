@@ -7,6 +7,7 @@ import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
 import { composerAnchorViewportBox, type SelectionBox } from '../lib/anchor-measure';
 import { isOnPendingSelection } from '../lib/selection-mark';
+import { clampToContainer } from '../lib/selection-resolver';
 import { isMeaningfulDraftText } from '../lib/comment-drafts';
 import { useAuthorColor } from '../contexts/AuthorColorsContext';
 
@@ -154,6 +155,7 @@ function wasMovedFrom(
 const getDocScroller = () =>
   (document.querySelector('[data-doc-page]')?.parentElement as HTMLElement | null) ?? null;
 const getDocPage = () => document.querySelector<HTMLElement>('[data-doc-page]');
+const getProseColumn = () => document.querySelector<HTMLElement>('[data-prose-column]');
 
 /** How far the document is scrolled, and where on screen the selection is painted, if it is. */
 interface SelectionPlace {
@@ -167,10 +169,14 @@ function selectionPlace(): SelectionPlace | null {
   );
 }
 
-/** The browser's own selection, while there is one. */
+/** The browser's own selection, while there is one, cut to the document's text
+ *  as the snapshot was: a drag that ends below the text reaches past it. */
 function liveSelection(): Range | null {
   const sel = window.getSelection();
-  return sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const range = sel.getRangeAt(0);
+  const text = getProseColumn();
+  return (text && clampToContainer(range, text)) ?? range;
 }
 
 /**
@@ -571,21 +577,10 @@ export function CommentForm({
     document.addEventListener('scroll', remeasure, { capture: true, passive: true });
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      // The first report comes at once, with nothing moved yet. A live
-      // selection's own box can reach past the text the snapshot was cut to,
-      // so it is not measured for that.
-      let first = true;
-      observer = new ResizeObserver(() => {
-        if (!first || !liveSelection()) remeasure();
-        first = false;
-      });
+      observer = new ResizeObserver(remeasure);
       // The text's column, since the page around it is never shorter than the
       // window, and the scroller, whose width moves the page sideways.
-      for (const el of [
-        getDocScroller(),
-        getDocPage(),
-        document.querySelector('[data-prose-column]'),
-      ]) {
+      for (const el of [getDocScroller(), getDocPage(), getProseColumn()]) {
         if (el) observer.observe(el);
       }
     }

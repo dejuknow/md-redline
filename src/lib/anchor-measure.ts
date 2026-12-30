@@ -134,7 +134,20 @@ export function composerAnchorViewportBox(scope: Element): SelectionBox | null {
   return box;
 }
 
-/** Viewport top of the pending selection as painted, or null when none is. */
+/**
+ * Viewport top of the pending selection as painted: the topmost of its
+ * highlight ranges' first lines and its composer-anchor elements, or null when
+ * none is painted.
+ */
 export function composerAnchorViewportTop(scope: Element): number | null {
-  return composerAnchorViewportBox(scope)?.top ?? null;
+  let top: number | null = null;
+  for (const el of scope.querySelectorAll(COMPOSER_SELECTOR)) {
+    const t = el.getBoundingClientRect().top;
+    if (top === null || t < top) top = t;
+  }
+  for (const range of pendingSelectionRanges(scope)) {
+    const first = visibleRects(range)[0];
+    if (first && (top === null || first.top < top)) top = first.top;
+  }
+  return top;
 }

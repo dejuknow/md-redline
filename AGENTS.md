@@ -1925,7 +1925,9 @@ selection while the document scrolls and while its text or its panel changes
 size (a diagram or an image landing above it, #417; a side panel opened): the
 live DOM selection when available, else the saved rect with each edge moved by as
 much as the painted selection's has (`composerAnchorViewportBox`), or by the
-scroll when nothing is painted. It hides while the selected text is off-screen. Only the pill hides. A floating form does not follow its text, so
+scroll when nothing is painted. The viewer paints it by its offset in the page's
+text, and by the words around it (`selectionContextBefore`/`After`) once a drawn
+diagram has moved that offset. It hides while the selected text is off-screen. Only the pill hides. A floating form does not follow its text, so
 nothing would bring it back: it is clamped into the window instead, wherever
 its selection's saved rect is. A form in the margin scrolls with its passage
 instead, like a card. The **Quick comment** setting skips the pill entirely and opens the

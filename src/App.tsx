@@ -9154,6 +9154,8 @@ export default function App() {
                                           activeCommentId={activeCommentId}
                                           selectionText={paintedSelection?.text ?? null}
                                           selectionOffset={paintedSelection?.offset ?? null}
+                                          selectionContextBefore={paintedSelection?.contextBefore}
+                                          selectionContextAfter={paintedSelection?.contextAfter}
                                           onHighlightClick={handleHighlightClickWithPopover}
                                           onLocalLinkClick={handleLocalLinkClick}
                                           onLocalLinkOpenInBackground={
