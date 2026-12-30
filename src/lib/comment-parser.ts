@@ -829,10 +829,13 @@ export function parseComments(rawMarkdown: string): ParseResult {
       at <= lines.end &&
       !IN_LINK_TARGET.test(cleanMarkdown.slice(lines.start, at))
     ) {
-      if (at >= marker.offset && !lettersOf(cleanMarkdown.slice(marker.offset, at))) {
+      // In front of code, what comes first is not the words it is on (#136).
+      const code = ownLine && sitsBeforeMovedCode(cleanMarkdown, marker.offset);
+      if (!code && at >= marker.offset && !lettersOf(cleanMarkdown.slice(marker.offset, at))) {
         comment.wordsAt = at;
       } else {
-        const found = findWords({ ...lines, ahead: from });
+        const block = code && blocksAtMarker(cleanMarkdown, marker.offset, false);
+        const found = findWords({ ...(block || lines), ahead: from });
         if (found.here && found.at !== undefined) comment.wordsAt = found.at;
       }
       continue;
@@ -3262,12 +3265,15 @@ function findParts(text: string, parts: string[], from: number): CodeBlockRange 
 /** Every place in the plain text where anchorResolves finds the anchor. */
 export function findAnchorCopies(plain: string, anchor: string): CodeBlockRange[] {
   const copies = new Map<number, CodeBlockRange>();
+  const inOther = (c: CodeBlockRange) =>
+    [...copies.values()].some((o) => o.start <= c.start && c.end <= o.end);
   for (const reading of new Set([anchor, ...stripAnchorFormatting(anchor)])) {
     const parts = reading.split(/\s+/).filter(Boolean);
     if (parts.length === 0) continue;
     let copy = findParts(plain, parts, 0);
     while (copy) {
-      if (!copies.has(copy.start)) copies.set(copy.start, copy);
+      // `1. Goals` without its number is no second copy of it.
+      if (reading === anchor || !inOther(copy)) copies.set(copy.start, copy);
       copy = findParts(plain, parts, copy.start + 1);
     }
   }

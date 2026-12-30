@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { createRef } from 'react';
+import { createRef, type ComponentProps } from 'react';
 import { cleanup, createEvent, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -1902,10 +1902,9 @@ describe('a comment on words that are there more than once', () => {
   };
   const mark = (extra = {}) =>
     `<!-- @comment${JSON.stringify({ id: 'c1', anchor: '15 minutes', text: 'x', author: 'A', timestamp: '2026-12-29T00:00:00.000Z', ...around, ...extra })} -->`;
-  /** The block (or table cell) each view shows the comment in. */
-  const shownIn = (raw: string) => {
+  const view = (raw: string, props: Partial<ComponentProps<typeof MarkdownViewer>> = {}) => {
     const { comments, cleanMarkdown } = parseComments(raw);
-    const { container } = render(
+    return render(
       <MarkdownViewer
         html={renderMarkdown(cleanMarkdown)}
         cleanMarkdown={cleanMarkdown}
@@ -1914,8 +1913,13 @@ describe('a comment on words that are there more than once', () => {
         selectionText={null}
         selectionOffset={null}
         onHighlightClick={vi.fn()}
+        {...props}
       />,
     );
+  };
+  /** The block (or table cell) each view shows the comment in. */
+  const shownIn = (raw: string) => {
+    const { container } = view(raw);
     const read = [...container.querySelectorAll('mark[data-comment-ids]')].map(
       (el) => el.closest('tr, p, li')?.textContent,
     );
@@ -1980,6 +1984,45 @@ describe('a comment on words that are there more than once', () => {
     const { read, edit } = shownIn(`${mark()}${now}\n\n${other}\n`);
     expect(read).toEqual([now]);
     expect(edit).toBe(now);
+  });
+
+  it('is on code in a list, not on the same words of the item it is in', () => {
+    for (const item of ['Run npm install:', 'npm install']) {
+      const doc = `1. ${item}\n   \`\`\`\n   npm install\n   \`\`\`\n`;
+      const at = doc.lastIndexOf('npm install');
+      const raw = insertComment(doc, 'npm install', 'x', 'A', `${item}\n`, '\n', at, 'c1');
+      const span = anchorRange(raw, 'c1')!;
+      expect(span.from, item).toBe(raw.lastIndexOf('npm install'));
+      const { container, unmount } = view(raw);
+      const marks = [...container.querySelectorAll('mark[data-comment-ids]')];
+      expect(marks.map((m) => m.closest('pre')?.textContent?.trim())).toEqual(['npm install']);
+      unmount();
+    }
+  });
+
+  it('is on the label it was put on in a diagram, which draws them in its own order', () => {
+    const doc = '```mermaid\nflowchart LR\n  A[Start] -->|Retry| B[Retry]\n```\n';
+    const raw = insertComment(doc, 'Retry', 'x', 'A', 'Start', 'End', doc.indexOf('Retry'), 'c1');
+    const { container } = view(raw, {
+      mermaidSvgMap: new Map([
+        [
+          'flowchart LR\n  A[Start] -->|Retry| B[Retry]',
+          {
+            svg: '<svg><text>Retry</text><text>Start</text><text>Retry</text><text>End</text></svg>',
+          },
+        ],
+      ]),
+    });
+    const labels = [...container.querySelectorAll('.mermaid-block text')];
+    expect(labels).toHaveLength(4);
+    const lit = labels.map((l) => l.classList.contains('mermaid-comment-highlight'));
+    expect(lit).toEqual([false, false, true, false]);
+  });
+
+  it('is on a numbered heading with its number', () => {
+    const raw = `## 1. Current Strategy\n${mark({ anchor: '1. Current Strategy', contextBefore: undefined, contextAfter: undefined })}\nText.\n`;
+    const marks = [...view(raw).container.querySelectorAll('mark[data-comment-ids]')];
+    expect(marks.map((m) => m.textContent)).toEqual(['1. Current Strategy']);
   });
 
   it('is on the frontmatter it was put on, not on the text that opens with the same words', () => {

@@ -6,11 +6,14 @@ import { collectVisibleTextNodes } from './visible-text';
 export interface PageBlock {
   page: CodeBlockRange;
   source: CodeBlockRange;
+  /** Drawn from its source, in an order of its own. */
+  diagram: boolean;
 }
 
 /** Where some words are on the page: a block, and which of the copies in it. */
 export interface PagePlace {
   page: CodeBlockRange;
+  /** -1 when there is no telling. */
   index: number;
   of: number;
   /** About where in the page's text, going by the markdown. */
@@ -33,6 +36,7 @@ export function pageBlocks(container: HTMLElement): PageBlock[] {
             start: Number(el.getAttribute('data-src-start')),
             end: Number(el.getAttribute('data-src-end')),
           },
+          diagram: el.classList.contains('mermaid-block'),
         });
       }
     }
@@ -78,7 +82,7 @@ export function placeOnPage(
   const copies = copiesIn(plain, words, inPlain);
   return {
     page: block.page,
-    index: copies.findIndex((c) => c.start === start),
+    index: block.diagram ? -1 : copies.findIndex((c) => c.start === start),
     of: copies.length,
     hint: Math.min(block.page.start + start - inPlain.start, block.page.end),
   };

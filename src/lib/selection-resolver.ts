@@ -73,7 +73,9 @@ function textWithoutMarginMarks(range: Range): string | null {
 
 /** Whether any of the selected text is what the diff shows as deleted. */
 function takesInDeletedText(range: Range, containerEl: HTMLElement): boolean {
-  return Array.from(containerEl.querySelectorAll('.rendered-diff-removed')).some((el) => {
+  // The editor's can't be selected, only passed over.
+  const removed = containerEl.querySelectorAll('.rendered-diff-removed:not(.cm-diff-removed)');
+  return Array.from(removed).some((el) => {
     if (!range.intersectsNode(el)) return false;
     const part = range.cloneRange();
     if (!el.contains(range.startContainer)) part.setStart(el, 0);

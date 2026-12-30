@@ -276,5 +276,8 @@ describe('resolveSelection', () => {
     expect(deleted(last, 0, last, 4)).toBeUndefined();
     // A triple-click ends at the start of the block below, taking none of it.
     expect(deleted(first, 0, old, 0)).toBeUndefined();
+    // The editor's own deleted lines are passed over, not selected.
+    container.querySelector('div')!.classList.add('cm-diff-removed');
+    expect(deleted(first, 6, last, 4)).toBeUndefined();
   });
 });
