@@ -50,7 +50,7 @@ import {
   inlineTextsAt,
   type InlineText,
 } from './inlineText';
-import { isUndefinedReference, linkTail } from './linkRefs';
+import { footnoteMark, isUndefinedReference, linkTail } from './linkRefs';
 import { listNumbers } from './listNumbers';
 import { renumberOnDelete } from './listRenumber';
 import { markersIn } from './comments';
@@ -1360,18 +1360,31 @@ export const HARD_BREAK = / {2,}$|\\$/;
 export const markOpenLine = StateEffect.define<{ afterBreak: boolean }>();
 
 /** What a key that opened a line recorded: the change that puts back exactly
- *  what it replaced (comment markers included), the document it left, and
- *  where the caret was before it. */
+ *  what it replaced (comment markers included), the document it left, where
+ *  the caret was before it, and where it was in that document: on the opened
+ *  line, past the prefix the key wrote there. */
 export interface OpenLineRecord {
   afterBreak: boolean;
   undo: ChangeSet;
   after: Text;
   before: number;
+  caret: number;
 }
 
 /** Carries a record through undo and redo (blockGaps.ts, `openLineHistory`):
- *  a redo that leaves exactly the document the key left records it again. */
+ *  a redo that brings back the line the key opened records it again. */
 export const openLineRecord = StateEffect.define<OpenLineRecord>();
+
+/** Whether `doc` is what the key left, or that with something typed where it
+ *  left the caret, which a redo can bring back together with the key. */
+function isAfterKey(doc: Text, { after, caret }: OpenLineRecord): boolean {
+  const typed = doc.length - after.length;
+  return (
+    typed >= 0 &&
+    doc.slice(0, caret).eq(after.slice(0, caret)) &&
+    doc.slice(caret + typed).eq(after.slice(caret))
+  );
+}
 
 /**
  * The line a key opened to type into, by its start, for as long as the caret
@@ -1395,12 +1408,16 @@ export const openLineField = StateField.define<(OpenLineRecord & { from: number 
           undo: tr.changes.invert(tr.startState.doc),
           after: tr.state.doc,
           before: sel.main.head,
+          caret: head,
         };
       }
-      if (e.is(openLineRecord))
-        return tr.state.doc.eq(e.value.after)
-          ? { ...e.value, from: tr.state.doc.lineAt(head).from }
+      if (e.is(openLineRecord)) {
+        const { doc } = tr.state;
+        const from = doc.lineAt(head).from;
+        return isAfterKey(doc, e.value) && from === e.value.after.lineAt(e.value.caret).from
+          ? { ...e.value, from }
           : null;
+      }
     }
     if (!value) return null;
     const from = tr.changes.mapPos(value.from, -1);
@@ -1451,6 +1468,9 @@ export function openLineUndo(state: EditorState): { changes: ChangeSet; before: 
   const line = state.doc.lineAt(sel.main.head);
   if (line.from !== mark.from || !/^[ \t>]*$/.test(line.text)) return null;
   if (state.doc !== mark.after && !state.doc.eq(mark.after)) return null;
+  // A `>` past what the key wrote was text on the line it split, however much
+  // it looks like the quote's own mark.
+  if (state.sliceDoc(mark.caret, line.to).trim()) return null;
   return { changes: mark.undo, before: mark.before };
 }
 
@@ -2396,6 +2416,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           if (tail) hideLines(tail.from, tail.to);
         };
         const literal = LINKS.has(name) && isUndefinedReference(state, node);
+        // No look of its own: it says what a selection's words leave out.
+        const note = footnoteMark(state, node);
+        if (note)
+          decos.push(Decoration.mark({ class: 'cm-md-footnote' }).range(note.from, note.to));
 
         if (name === 'StrongEmphasis')
           decos.push(Decoration.mark({ class: 'cm-md-strong' }).range(n.from, n.to));

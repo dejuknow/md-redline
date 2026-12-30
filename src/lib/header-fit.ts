@@ -1,14 +1,11 @@
 /**
  * Whether the app header's review row fits wide or must fold its secondary
  * actions into a menu (compact), decided from measured widths rather than a
- * fixed breakpoint: the row's actions, the notice and focus mode's Exit focus
- * all change what fits.
+ * fixed breakpoint: the row's actions change what fits.
  */
 
 /** The least room the review row's status keeps before the row folds. */
 export const MIN_STATUS_WIDTH = 160;
-/** The least room a header notice keeps once even the folded row needs the space. */
-export const MIN_NOTICE_WIDTH = 96;
 /** Extra room the wide row needs before it unfolds again, so it does not flip-flop. */
 export const UNFOLD_HYSTERESIS = 24;
 
@@ -17,13 +14,10 @@ export interface HeaderMeasure {
   width: number;
   /**
    * What the header's content needs for the row to stay wide: gaps, items
-   * that cannot shrink at their width, a notice in full (up to its cap), the
-   * review row's status at `MIN_STATUS_WIDTH` (or its own width, if shorter)
-   * and its actions in full. The row folds before the notice gives way.
+   * that cannot shrink at their width, the review row's status at
+   * `MIN_STATUS_WIDTH` (or its own width, if shorter) and its actions in full.
    */
   minContent: number;
-  /** The same with a notice at its least (`MIN_NOTICE_WIDTH`): the true floor. */
-  floorContent: number;
   /** The review row's trailing group (Other reviews and the actions). */
   actions: number;
   /** The review row's least width as rendered: status at its least, actions in full. */
@@ -76,8 +70,7 @@ const px = (v: string) => parseFloat(v) || 0;
  * Measures the header for `nextHeaderFit`, or null when it shows no review
  * row. Reads `[data-header-banner]` (the review row's slot), the row's
  * `[data-row-status]` text and `[data-row-end]` group; any other item counts
- * at its width when it cannot shrink, else at its CSS min-width (a notice at
- * `MIN_NOTICE_WIDTH`).
+ * at its width when it cannot shrink, else at its CSS min-width.
  */
 export function measureHeader(root: HTMLElement): HeaderMeasure | null {
   const slot = root.querySelector<HTMLElement>('[data-header-banner]');
@@ -98,52 +91,27 @@ export function measureHeader(root: HTMLElement): HeaderMeasure | null {
   const rowNeed = statusMin + px(getComputedStyle(rowEl).columnGap) + actions;
 
   const kids = Array.from(root.children) as HTMLElement[];
-  let fixed = px(cs.columnGap) * Math.max(0, kids.length - 1) + rowNeed;
-  let notice = 0;
+  let minContent = px(cs.columnGap) * Math.max(0, kids.length - 1) + rowNeed;
   for (const el of kids) {
     if (el === slot) continue;
     const style = getComputedStyle(el);
-    if (el.hasAttribute('data-header-notices')) {
-      // `max-w-[40%]` of the header's content box.
-      notice = Math.min(naturalWidth(el), width * 0.4);
-    } else if (style.flexShrink === '0') {
-      fixed += el.getBoundingClientRect().width;
-    } else {
-      fixed += Math.min(el.getBoundingClientRect().width, px(style.minWidth));
-    }
+    const { width: w } = el.getBoundingClientRect();
+    minContent += style.flexShrink === '0' ? w : Math.min(w, px(style.minWidth));
   }
   return {
     width,
-    minContent: fixed + notice,
-    floorContent: fixed + Math.min(notice, MIN_NOTICE_WIDTH),
+    minContent,
     actions,
     rowNeed,
     row: end,
   };
 }
 
-// An element's width with nothing truncated: a flex row's is its children's
-// (and gaps and padding), anything else's its scroll width, which for a
-// truncating text span is its whole text.
-function naturalWidth(el: HTMLElement): number {
-  const style = getComputedStyle(el);
-  if (!style.display.endsWith('flex')) return el.scrollWidth;
-  const kids = Array.from(el.children) as HTMLElement[];
-  return (
-    kids.reduce((sum, kid) => sum + naturalWidth(kid), 0) +
-    px(style.columnGap) * Math.max(0, kids.length - 1) +
-    px(style.paddingLeft) +
-    px(style.paddingRight)
-  );
-}
-
 /**
- * The review row's slot never narrows past the row's least width, so its
- * actions never run under the notice: a notice gives way first, down to its
- * least. Only when even that leaves no room for the header's other items
- * does the row give up the difference, so the palette chip and Exit focus
- * stay in the header.
+ * The review row's slot never narrows past the row's least width, unless that
+ * leaves no room for the header's other items: then the row gives up the
+ * difference, so they stay in the header.
  */
 export function rowSlotMinWidth(m: HeaderMeasure): number {
-  return Math.max(0, m.rowNeed - Math.max(0, m.floorContent - m.width));
+  return Math.max(0, m.rowNeed - Math.max(0, m.minContent - m.width));
 }

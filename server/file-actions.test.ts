@@ -999,6 +999,7 @@ describe('review admission across the awaits before the session write', () => {
       isFileActionPending: (p) => pending.has(p) || tracker.isBusy(p),
       fileActionClock: () => tracker.clock(),
       fileActionGeneration: (p) => tracker.generation(p),
+      openElsewhere: async () => new Set<string>(),
       getDefaultEnableResolve: opts.getDefaultEnableResolve ?? (async () => true),
       readFileText: async () => '',
       writeFileText: async () => undefined,

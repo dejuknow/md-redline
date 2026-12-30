@@ -772,7 +772,7 @@ async function postReviewBatch(
   sessionId: string,
   input: ReviewInput,
   ctx: ToolCallContext,
-  nextStep: string,
+  nextStep: (origin: PostReviewResult['origin']) => string,
 ): Promise<ToolCallResult> {
   let postResult: PostReviewResult;
   try {
@@ -805,7 +805,7 @@ async function postReviewBatch(
           `mdr_comment: posted ${postResult.commentsWritten} comment(s) and ` +
           `${postResult.repliesWritten} reply(ies) to ${fileList}. ` +
           `Session ID: ${sessionId}. ` +
-          nextStep,
+          nextStep(postResult.origin),
       },
     ],
   };
@@ -839,22 +839,30 @@ export async function handleReviewToolCall(
   // rejects any that is not in the named session's own filePaths, which is
   // stricter than the grantAccess roots check the creating form does here.
   if (input.sessionId !== undefined) {
-    // The caller named the session, so only the caller knows where it came
-    // from, and this form cannot tell: /agent-comments returns no origin.
-    // Do NOT assume mdr_wait applies. It rejects user-origin sessions with a
-    // 409 (`/agent-wait only applies to agent-origin sessions`), which is
-    // exactly the mdr_request_review handoff this form exists to serve, so a
-    // blanket nudge would send the flagship case straight into an error.
-    return postReviewBatch(
-      input.sessionId,
-      input,
-      ctx,
-      `If you opened this session with mdr_comment, call mdr_wait with ` +
-        `sessionId "${input.sessionId}" when you have finished posting. If it ` +
+    // Which tool goes on with the review depends on who opened it: mdr_wait
+    // rejects a user-origin session with a 409 (`/agent-wait only applies to
+    // agent-origin sessions`), which is exactly the mdr_request_review handoff
+    // this form exists to serve. A server older than #78 doesn't say, and then
+    // only the caller knows.
+    const id = input.sessionId;
+    return postReviewBatch(id, input, ctx, (origin) => {
+      if (origin === 'agent') {
+        return `When you have finished posting, call mdr_wait with sessionId "${id}".`;
+      }
+      if (origin === 'user') {
+        return (
+          `The user opened this review: do NOT call mdr_wait, which rejects it. When you ` +
+          `have finished posting, continue with mdr_request_review and sessionId "${id}".`
+        );
+      }
+      return (
+        `If you opened this session with mdr_comment, call mdr_wait with ` +
+        `sessionId "${id}" when you have finished posting. If it ` +
         `came from an mdr_request_review handoff, do NOT call mdr_wait; it ` +
         `rejects user-origin sessions. Continue with mdr_request_review and ` +
-        `that sessionId instead.`,
-    );
+        `that sessionId instead.`
+      );
+    });
   }
 
   // 1. Grant access
@@ -900,7 +908,8 @@ export async function handleReviewToolCall(
     session.sessionId,
     input,
     ctx,
-    `When you have finished posting all feedback, call mdr_wait with ` +
+    () =>
+      `When you have finished posting all feedback, call mdr_wait with ` +
       `sessionId "${session.sessionId}" to block until the user has engaged.`,
   );
 }

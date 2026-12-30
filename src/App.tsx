@@ -590,6 +590,7 @@ export default function App() {
     getTabSnapshot,
     reloadFile,
     retryReload,
+    noteUnreadable,
     takeDisk,
     readVersion,
     observeDisk,
@@ -1938,13 +1939,10 @@ export default function App() {
     rawPlaceRef.current = null;
     const scrollEl = containerRef.current;
     if (viewMode !== 'raw' || !scrollEl || diffDrawnInRawRef.current) return;
-    const behavior = scrollEl.style.scrollBehavior;
-    scrollEl.style.scrollBehavior = 'auto';
     // By line: the editor's own offsets rest on estimated heights for lines
     // it never drew (past its measuring walk, or after a jump), while every
     // RawView row is real. The offset alone is the fallback.
     if (!rawViewRef.current?.showPlace(place)) scrollEl.scrollTop = place.scrollTop;
-    scrollEl.style.scrollBehavior = behavior;
   }, [editMode, viewMode]);
   // The editor mounts once per tab (keyed on its instanceId), so a new file
   // opened straight into edit mode from another tab in edit mode is a mount
@@ -2001,10 +1999,12 @@ export default function App() {
   }, [editMode]);
   const diffShowing = Boolean(diffEnabled && currentSnapshot);
   const canEdit = editAvailable && !isLoading && !error;
+  // A failed reload keeps a tab from starting to edit, never from stopping.
+  const canToggleEdit = editMode ? !isLoading : canEdit;
   const toggleEditMode = useCallback(() => {
-    if (!canEdit) return;
+    if (!canToggleEdit) return;
     setEditMode(!editMode);
-  }, [canEdit, editMode, setEditMode]);
+  }, [canToggleEdit, editMode, setEditMode]);
 
   // Track whether the diff has unseen external changes (badge indicator on diff button)
   const [diffPending, setDiffPending] = useState(false);
@@ -4975,10 +4975,27 @@ export default function App() {
   // A middle click or Cmd/Ctrl-click on a link into the document on screen
   // (`#setup`, or this file by name): there is no tab to open behind this one,
   // and the gesture asks to keep the reader's place, so nothing moves and no
-  // jump is recorded. The toast says why and how to go there.
+  // jump is recorded. The toast says why and how to go there. A link to a
+  // heading that is not there gets none: a click on it goes nowhere either.
   const handleSameDocumentLinkInBackground = useCallback(
-    () => showToast('That link points to this document. Click it to go there.', 'info'),
-    [showToast],
+    (fragment = '') => {
+      const blocks = getViewerBlocks();
+      // The rendered diff has no heading match: a click there goes by id alone.
+      const page = blocks ?? proseRef.current;
+      const headed =
+        blocks &&
+        findLinkJumpBlock(
+          blocks,
+          { fragment },
+          rawMarkdownRef.current ?? '',
+          cleanMarkdownRef.current,
+        );
+      if (page && !isTopFragment(fragment) && !headed && !findFragmentTarget(page, fragment)) {
+        return;
+      }
+      showToast('That link points to this document. Click it to go there.', 'info');
+    },
+    [getViewerBlocks, showToast],
   );
   // The same link opened in a tab behind this one (a middle click, Cmd/Ctrl-
   // click), as a browser would: the reader stays where they are, so it is no
@@ -4986,15 +5003,22 @@ export default function App() {
   // open keeps the reader's own place in it.
   const handleLocalLinkOpenInBackground = useCallback(
     (path: string, target: LocalLinkTarget) => {
+      const fragment = target.line === undefined ? target.fragment : undefined;
       if (path === activeFilePath) {
-        handleSameDocumentLinkInBackground();
+        handleSameDocumentLinkInBackground(fragment);
         return;
       }
       const alreadyOpen = tabs.some((t) => t.filePath === path);
       if (!alreadyOpen && (target.line !== undefined || target.fragment)) {
         backgroundLinkJumpsRef.current.set(path, target);
       }
-      void openTabInBackground(path);
+      void openTabInBackground(path).then((loaded) => {
+        // A link through a symlink to the document on screen: only the load
+        // shows it, and by then no tab came of the click.
+        if (loaded && loaded !== path && loaded === activeFilePathRef.current) {
+          handleSameDocumentLinkInBackground(fragment);
+        }
+      });
     },
     [activeFilePath, handleSameDocumentLinkInBackground, openTabInBackground, tabs],
   );
@@ -5663,6 +5687,7 @@ export default function App() {
     onChange: onWatchedChange,
     onConnected: onWatcherConnected,
     onGone: onWatchedGone,
+    onTooLarge: noteUnreadable,
     keepWhileHidden: agentNotificationsOn,
     // The server leaves a file it refused out of the stream, and a grant
     // reloads that file under the same path, which leaves the set unchanged.
@@ -6873,10 +6898,11 @@ export default function App() {
         ? {
             create: performCreate,
             rename: performRename,
+            failed: (message: string) => showToast(message, 'error'),
             ...(canTrash ? { trash: (path: string) => void requestTrash(path) } : {}),
           }
         : undefined,
-    [fileActionsOn, performCreate, performRename, canTrash, requestTrash],
+    [fileActionsOn, performCreate, performRename, canTrash, requestTrash, showToast],
   );
   const menuFileActions = useMemo<MenuFileActions | null>(
     () =>
@@ -7198,7 +7224,7 @@ export default function App() {
         e.shiftKey &&
         !e.altKey &&
         e.key.toLowerCase() === 'e' &&
-        canEdit &&
+        canToggleEdit &&
         activeModal !== 'commandPalette'
       ) {
         const inEditor = Boolean((e.target as HTMLElement | null)?.closest?.('[data-live-editor]'));
@@ -7345,7 +7371,7 @@ export default function App() {
     toggleCommentsSurface,
     toggleFocusMode,
     toggleEditMode,
-    canEdit,
+    canToggleEdit,
     setActiveCommentId,
     viewerCtxMenu.isOpen,
     focusDeckOpen,
@@ -7361,7 +7387,7 @@ export default function App() {
           : null;
       const fallbackText = getCopySelectionFallbackText({
         nativeSelectionText: window.getSelection()?.toString() ?? '',
-        viewerSelectionText: selectionRef.current?.text ?? null,
+        viewerSelectionText: selectionRef.current?.shown ?? selectionRef.current?.text ?? null,
         activeElement: active,
         viewMode,
         inCommentComposer: composer !== null,
@@ -8098,7 +8124,8 @@ export default function App() {
   // still reading; taking that over would hide their work behind a card with
   // no dismiss. Those tabs keep their content, and the reload's 403 shows the
   // page notice instead ("Lost access to this file's folder", with Allow).
-  const showAccessRequest = errorKind === 'access-denied' && !rawMarkdown;
+  // Whether it loaded is the question, not whether it has text: a file can be empty.
+  const showAccessRequest = errorKind === 'access-denied' && !activeTab?.lastSaved;
 
   // Every other load failure on a tab that never loaded takes the page too (a
   // red line over a blank sheet named no file and offered no way out). Gated on
@@ -8676,7 +8703,7 @@ export default function App() {
                   liveEditDisabledReason={
                     isLoading
                       ? 'Wait for the document to load'
-                      : error
+                      : error && !editMode
                         ? 'The document did not load'
                         : undefined
                   }
@@ -9322,7 +9349,6 @@ export default function App() {
                       emphasis={shownReview?.needsReader ?? false}
                       renderBanner={(compact) => (
                         <ReviewBanner
-                          layout="header"
                           compact={compact}
                           sessions={shownReviewSessions}
                           commentCounts={readCommentCounts}

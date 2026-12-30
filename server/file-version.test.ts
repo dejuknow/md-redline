@@ -87,9 +87,15 @@ async function seed(home: string, ...times: (number | string)[]): Promise<void> 
 
 const T = Date.UTC(2026, 11, 14, 12, 0, 0);
 
+// These tests write real files, and a CI disk can hang for seconds: a Windows
+// runner once took 12 s over four small files, where the same race takes 5 ms
+// (#447). What a slow disk does to a start has tests of its own, with a stall.
+const SLOW_DISK_MS = 60_000;
+vi.setConfig({ testTimeout: SLOW_DISK_MS });
+
 /** A claim's time, once it has also recorded it and pruned older entries. */
 async function claim(home: string, floor: number): Promise<number> {
-  const { time, recorded } = startBootClaim(home, floor);
+  const { time, recorded } = startBootClaim(home, floor, { deadlineMs: SLOW_DISK_MS });
   await recorded;
   return time;
 }

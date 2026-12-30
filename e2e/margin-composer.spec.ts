@@ -1115,7 +1115,6 @@ test.describe('crowded margins, scrolling and a missing passage', () => {
 
     // Up when there is room for it, so the box moves down into plain view.
     const wanted = scrollBefore >= 300 ? -300 : 300;
-    // Instant: the scroller scrolls smoothly, and the test wants one step.
     await page.evaluate((delta) => {
       const scroller = document.querySelector('[data-doc-page]')!.parentElement!;
       scroller.scrollTo({ top: scroller.scrollTop + delta, behavior: 'instant' });

@@ -158,6 +158,36 @@ test.describe('Page notice', () => {
     await expect(title).toHaveText('Test Document');
   });
 
+  test('an empty file whose folder is lost stays open under the notice (#428)', async ({
+    page,
+  }) => {
+    writeFileSync(FIXTURE, '');
+    await resetTestAppState(page);
+    const loaded = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/api/file' && r.request().method() === 'GET' && r.ok(),
+    );
+    await page.goto(`/?file=${encodeURIComponent(FIXTURE)}`);
+    await loaded;
+    await page.route(
+      (url) => url.pathname === '/api/file',
+      (route) =>
+        route.request().method() !== 'GET'
+          ? route.fallback()
+          : route.fulfill({
+              status: 403,
+              contentType: 'application/json',
+              body: JSON.stringify({ error: 'Access denied: path outside allowed directories' }),
+            }),
+    );
+    await page.keyboard.press(withMod('k'));
+    await page.getByPlaceholder('Type a command...').fill('Reload file');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-page-notices]')).toContainText(
+      'Lost access to this file’s folder',
+    );
+    await expect(page.getByTestId('access-request')).toHaveCount(0);
+  });
+
   test('a change on disk seen by the watcher clears a failed reload once the server reads again', async ({
     page,
   }) => {
@@ -175,6 +205,50 @@ test.describe('Page notice', () => {
     writeFileSync(FIXTURE, TEST_DOC_BASELINE.replace('# Test Document', '# Test Document v2'));
     await expect(page.locator('h1').first()).toHaveText('Test Document v2', { timeout: 10_000 });
     await expect(notice).toHaveCount(0);
+  });
+
+  test('a file that grew too large to read says so, and the notice goes once it fits (#357)', async ({
+    page,
+  }) => {
+    writeFileSync(FIXTURE, TEST_DOC_BASELINE);
+    await resetTestAppState(page);
+    await page.goto(`/?file=${encodeURIComponent(FIXTURE)}`);
+    await expect(page.locator('h1').first()).toBeVisible({ timeout: 10_000 });
+    const notice = page.locator('[data-page-notices]');
+    await expect(notice).toHaveCount(0);
+
+    // Past the server's 25 MB limit: it sends no text, only that there is some.
+    writeFileSync(FIXTURE, 'x'.repeat(26 * 1024 * 1024));
+    await expect(notice).toContainText('Showing the last version loaded.', { timeout: 10_000 });
+    await expect(page.locator('h1').first()).toHaveText('Test Document');
+
+    // The same text as before: nothing new to show, but the notice is over.
+    writeFileSync(FIXTURE, TEST_DOC_BASELINE);
+    await expect(notice).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.locator('h1').first()).toHaveText('Test Document');
+  });
+
+  test('edit mode can be left while a failed reload shows, and not entered', async ({ page }) => {
+    writeFileSync(FIXTURE, TEST_DOC_BASELINE);
+    await resetTestAppState(page);
+    setPersistedSettings({ enableEditMode: true });
+    await page.goto(`/?file=${encodeURIComponent(FIXTURE)}`);
+    await expect(page.locator('h1').first()).toBeVisible({ timeout: 10_000 });
+    const editor = page.locator('.cm-editor .cm-content');
+    await page.keyboard.press('ControlOrMeta+Shift+E');
+    await expect(editor).toBeVisible();
+
+    writeFileSync(FIXTURE, 'x'.repeat(26 * 1024 * 1024));
+    await expect(page.locator('[data-page-notices]')).toContainText('Failed to reload file', {
+      timeout: 10_000,
+    });
+    await page.getByTestId('live-edit-toggle').click();
+    await expect(editor).toHaveCount(0);
+    await expect(page.locator('h1').first()).toHaveText('Test Document');
+    await expect(page.getByTestId('live-edit-toggle')).toBeDisabled();
+    await page.keyboard.press('ControlOrMeta+Shift+E');
+    await page.waitForTimeout(300);
+    await expect(editor).toHaveCount(0);
   });
 
   test('a file deleted under a short card floats its notice over the deck without moving it', async ({

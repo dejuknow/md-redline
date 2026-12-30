@@ -7,6 +7,7 @@ import { withMod } from './helpers/shortcuts';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
 import { openViewMenu, toggleDiffFromMenu, switchView } from './helpers/strip';
+import { toggleSetting } from './helpers/settings';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/test-doc.md');
@@ -376,9 +377,7 @@ test.describe('Diff overlay', () => {
     await openFixture(page);
 
     // Turn on the resolve feature (General settings). Auto-advance is gated on it.
-    await page.keyboard.press('Meta+,');
-    await page.getByRole('switch', { name: /resolve/i }).click();
-    await page.keyboard.press('Escape');
+    await toggleSetting(page, 'Enable resolve workflow');
 
     await takeSnapshotViaHandoff(page, context);
     await page.waitForTimeout(1000);
@@ -416,9 +415,7 @@ test.describe('Diff overlay', () => {
     context,
   }) => {
     await openFixture(page);
-    await page.keyboard.press(withMod(','));
-    await page.getByRole('switch', { name: /resolve/i }).click();
-    await page.keyboard.press('Escape');
+    await toggleSetting(page, 'Enable resolve workflow');
 
     await takeSnapshotViaHandoff(page, context);
     await page.waitForTimeout(1000);

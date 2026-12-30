@@ -88,7 +88,7 @@ import { externalSync, minimalReplaces } from './sync';
 import { keepMarkersOnUndo, outsideHistory } from './undoMarkers';
 import { liveEditorTheme } from './theme';
 import { extractHeadings, activeHeadingAt, pastFirstHeading, type EditorHeading } from './headings';
-import { jumps, jumpToComment, jumpToHeading, jumpToMatch } from './jumps';
+import { jumps, jumpToChange, jumpToComment, jumpToHeading, jumpToMatch } from './jumps';
 import { SELECTION_MARK_CLASS } from '../lib/selection-mark';
 import { keepMarkerLinesInParagraphs, softBreaks } from './softBreaks';
 import { tidyOpenLine } from './blockGaps';
@@ -101,6 +101,7 @@ import {
   createCommentMarkerRegex,
   parseComments,
   rawToCleanOffset as rawToCleanPos,
+  stripInlineFormatting,
 } from '../lib/comment-parser';
 import {
   pageHeightOf,
@@ -303,6 +304,10 @@ const paintedSelectionField = StateField.define<DecorationSet>({
 const LINE_SYNTAX =
   /^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,9}[.)][ \t]+)/gm;
 
+/** The label a footnote opens with, and a call to one: the page's numbers for
+ *  them are not the document's words (FOOTNOTE_EXTRAS_SELECTOR). */
+const NOTE_SYNTAX = /^[ \t]*\[\^[^\]\s[]+\]:[ \t]*|\[\^[^\]\s[]+\]/gm;
+
 function visibleText(doc: string, span: Span): string {
   let out = '';
   let pos = span.from;
@@ -312,6 +317,32 @@ function visibleText(doc: string, span: Span): string {
     pos = Math.min(Math.max(marker.to, pos), span.to);
   }
   return out + doc.slice(pos, span.to);
+}
+
+/** `span`'s text as the page shows it: without the marks of bold, code and links
+ *  either, also where it begins or ends inside one. */
+function renderedText(doc: string, span: Span): string {
+  const { plain, toPlainOffset } = stripInlineFormatting(parseComments(doc).cleanMarkdown);
+  const at = (pos: number) => toPlainOffset(rawToCleanPos(doc, pos));
+  return plain.slice(at(span.from), at(span.to));
+}
+
+/** What is left of a call to a footnote where a selection begins or ends in it. */
+const CUT_CALL = /^[^\s[\]]*\]|\[\^?[^\s[\]]*$/g;
+
+/** Whether two readings of a selection are of the same words, however each has
+ *  the spaces and signs between them. */
+function sameWords(a: string, b: string): boolean {
+  const words = (text: string) => {
+    const said = text
+      .replace(LINE_SYNTAX, '')
+      .replace(NOTE_SYNTAX, '')
+      .replace(CUT_CALL, '')
+      .replace(/\s+/g, '');
+    // (All signs, an emoji for one: those are the words.)
+    return said.replace(/[^\p{L}\p{N}]+/gu, '') || said;
+  };
+  return words(a) !== '' && words(a) === words(b);
 }
 
 /** CodeMirror's synchronous layout pass: not in the public typings, but it is
@@ -672,8 +703,6 @@ function restoreAnchor(
   // drawn, the line's top stands in for it.
   const targetTop = (v: EditorView, pos: number) =>
     (caretRow ? v.coordsAtPos(pos)?.top : undefined) ?? lineTextTop(v, pos, inset);
-  const prev = scrollEl.style.scrollBehavior;
-  scrollEl.style.scrollBehavior = 'auto';
   if (host) host.style.minHeight = `${anchor.contentHeight}px`;
   // Each pass renders the lines at the current estimate and replaces their
   // estimates, so a few passes converge before anything is painted.
@@ -756,7 +785,6 @@ function restoreAnchor(
   let lastHeight = -1;
   let expected = scrollEl.scrollTop;
   const finish = () => {
-    scrollEl.style.scrollBehavior = prev;
     if (host) host.style.minHeight = '';
   };
   const step = () => {
@@ -1388,10 +1416,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       // number, a bullet, a heading's hashes); the source slice does. And it
       // comes trimmed: a drag that starts or ends on a space still matches. A
       // line break the page joins, and the indent after it, is one space there.
-      const plain = (text: string) => text.replace(LINE_SYNTAX, '').replace(/\s+/g, ' ').trim();
+      const plain = (text: string) =>
+        text.replace(LINE_SYNTAX, '').replace(NOTE_SYNTAX, '').replace(/\s+/g, ' ').trim();
+      const doc = view.state.doc.toString();
       if (
         candidate &&
-        plain(visibleText(view.state.doc.toString(), candidate)) === plain(selectionText)
+        (plain(visibleText(doc, candidate)) === plain(selectionText) ||
+          sameWords(renderedText(doc, candidate), selectionText))
       ) {
         span = candidate;
       }
@@ -1483,8 +1514,6 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       const last = Math.max(at, edge.from);
       if (first < view.viewport.from || last > view.viewport.to) {
         const edgeTop = view.documentTop + edge.top - top;
-        const prev = scrollEl.style.scrollBehavior;
-        scrollEl.style.scrollBehavior = 'auto';
         scrollEl.scrollTop += view.documentTop + view.lineBlockAt(first).top - top;
         let inset = 0;
         for (let passes = 0; passes < 40; passes += 1) {
@@ -1495,7 +1524,6 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
         }
         anchor.offset =
           edgeTop + view.lineBlockAt(at).top - view.lineBlockAt(edge.from).top + inset;
-        scrollEl.style.scrollBehavior = prev;
         restoreScrollTop(scrollEl, anchor);
       }
       return anchor;
@@ -1648,7 +1676,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       const pos = view ? diffChunkPositions(view.state)[index] : undefined;
       if (!view || pos == null) return;
       diffChunkRef.current = index;
-      view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: 40 }) });
+      jumpToChange(view, index, pos);
     },
   }));
 
@@ -1665,9 +1693,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           : positions.length - 1
         : (diffChunkRef.current + dir + positions.length) % positions.length;
     diffChunkRef.current = n;
-    view.dispatch({
-      effects: EditorView.scrollIntoView(positions[n], { y: 'start', yMargin: 40 }),
-    });
+    jumpToChange(view, n, positions[n]);
   }
 
   return <div ref={hostRef} className="mdr-live-editor" data-live-editor />;

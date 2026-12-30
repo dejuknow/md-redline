@@ -140,6 +140,11 @@ const primaries = () =>
   [...row().querySelectorAll('button')]
     .filter((b) => /\bbg-primary\b/.test(b.className))
     .map((b) => b.textContent);
+/** Opens the list of the reviews the row does not show. */
+const openOthers = () => {
+  fireEvent.click(button(/^Other reviews/));
+  return within(screen.getByRole('dialog', { name: 'Other reviews' }));
+};
 const outlined = (b: HTMLElement) => /\bborder-border\b/.test(b.className);
 
 describe('ReviewBanner: whose turn it is', () => {
@@ -299,7 +304,7 @@ describe('ReviewBanner: whose turn it is', () => {
   ];
 
   it.each(states)('$name', ({ session, props, comments, says, offers, primary }) => {
-    renderBanner({ sessions: [session], layout: 'header', ...props }, comments);
+    renderBanner({ sessions: [session], ...props }, comments);
     expect(status()).toBe(says);
     expect(buttons()).toEqual(offers);
     expect(primaries()).toEqual(primary ? [primary] : []);
@@ -326,12 +331,20 @@ describe('ReviewBanner: whose turn it is', () => {
 
   it('names the file in a list of reviews, where the reason does not', () => {
     const back = { ...claude, lastGiven: { what: 'comments' as const, count: 1, at: agoIso(4) } };
-    const { update } = renderBanner({ sessions: [back] });
-    expect(status()).toBe(
+    const shown = { ...asked, id: 'rev_shown', filePaths: ['/tmp/shown.md'] };
+    const { update } = renderBanner({
+      sessions: [shown, back],
+      activeFilePath: '/tmp/shown.md',
+    });
+    openOthers();
+    const listed = () =>
+      screen.getByRole('dialog', { name: 'Other reviews' }).querySelector('[data-row-status]')!
+        .textContent;
+    expect(listed()).toBe(
       'Your turn. Claude is ready for more feedback \u00b7 spec-a.md and 1 more',
     );
-    update({ sessions: [asked] });
-    expect(status()).toBe('Your turn. Review spec-a.md and 1 more');
+    update({ sessions: [shown, asked] });
+    expect(listed()).toBe('Your turn. Review spec-a.md and 1 more');
   });
 
   it('names every file of a review in its tooltip', () => {
@@ -505,14 +518,14 @@ describe('ReviewBanner: sending comments', () => {
     const prepareSend = (paths: string[]) =>
       paths.includes(A) ? new Promise<PreparedSend>(() => {}) : Promise.resolve(saved());
     renderBanner(
-      { sessions: [asked, other], prepareSend },
+      { sessions: [asked, other], prepareSend, activeFilePath: A },
       { [A]: ['c1'], [B]: [], '/tmp/spec-c.md': ['c9'] },
     );
-    const sends = screen.getAllByRole('button', { name: /^Send \d+ comment/ });
-    fireEvent.click(sends[0]);
-    fireEvent.click(sends[1]);
+    const send = button(/^Send \d+ comment/);
+    fireEvent.click(send);
+    fireEvent.click(openOthers().getByRole('button', { name: /^Send \d+ comment/ }));
     await waitFor(() => expect(urls()).toEqual(['/api/review-sessions/rev_2/batch']));
-    expect(sends[0]).toBeDisabled();
+    expect(send).toBeDisabled();
   });
 });
 
@@ -767,12 +780,15 @@ describe('ReviewBanner: ending a review', () => {
       renderBanner({
         sessions: [{ ...asked, sentCommentIds: ['c1'] }, second],
       });
+      // The one with something to send takes the row.
+      const endSecond = endButton();
+      const first = openOthers();
       expect(screen.getAllByRole('button', { name: 'Send 1 comment' })).toHaveLength(1);
-      const [endFirst, endSecond] = screen.getAllByRole('button', { name: /^End review with/ });
+      expect(first.queryByRole('button', { name: 'Send 1 comment' })).toBeNull();
       fireEvent.click(endSecond);
       expect(dialog()).toHaveAccessibleName('Send your comment before ending?');
       choose('Keep reviewing');
-      fireEvent.click(endFirst);
+      fireEvent.click(openOthers().getByRole('button', { name: /^End review with/ }));
       expect(screen.queryByRole('alertdialog')).toBeNull();
     });
 
@@ -963,7 +979,6 @@ describe('ReviewBanner: ending a review', () => {
       const other = { ...agentReview, id: 'rev_other', filePaths: [B], author: 'Codex' };
       const { update } = renderBanner(
         {
-          layout: 'header',
           activeFilePath: A,
           sessions: [asked, other],
           prepareSend: async () => unsaved(A),
@@ -985,15 +1000,15 @@ describe('ReviewBanner: ending a review', () => {
       const other = { ...asked, id: 'rev_2', filePaths: [B] };
       let answerFirst!: (prepared: PreparedSend) => void;
       const over = {
+        activeFilePath: A,
         sessions: [{ ...asked, filePaths: [A] }, other],
         prepareSend: vi
           .fn(async () => saved())
           .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve))),
       };
       renderBanner(over, { [A]: [], [B]: ['c2'] });
-      const [endFirst, endSecond] = screen.getAllByRole('button', { name: /^End review with/ });
-      fireEvent.click(endFirst);
-      fireEvent.click(endSecond);
+      fireEvent.click(endButton());
+      fireEvent.click(openOthers().getByRole('button', { name: /^End review with/ }));
       expect(dialog()).toHaveAccessibleName('Send your comment before ending?');
       await act(async () => answerFirst(unsaved(A)));
       choose('Send and end');
@@ -1067,8 +1082,12 @@ describe('ReviewBanner: ending a review', () => {
       { ...asked, id: 'rev_a', filePaths: ['/tmp/a.md'] },
       { ...asked, id: 'rev_b', filePaths: ['/tmp/b.md'] },
     ];
-    renderBanner({ sessions, prepareSend }, { '/tmp/a.md': [], '/tmp/b.md': [] });
-    const [endA, endB] = screen.getAllByRole('button', { name: /^End review with/ });
+    renderBanner(
+      { sessions, prepareSend, activeFilePath: '/tmp/a.md' },
+      { '/tmp/a.md': [], '/tmp/b.md': [] },
+    );
+    const endA = endButton();
+    const endB = openOthers().getByRole('button', { name: /^End review with/ });
     fireEvent.click(endB);
     expect(endA).toBeEnabled();
     fireEvent.click(endA);
@@ -1381,14 +1400,13 @@ describe('ReviewBanner: a critique', () => {
     };
 
     it('leads with a live one over a review that has already sent its own', () => {
-      setup({ layout: 'header', sessions: [spent, agentReview] });
+      setup({ sessions: [spent, agentReview] });
       expect(status()).toBe('Your turn. 2 of 3 decisions answered');
       expect(button('Other reviews')).toBeInTheDocument();
     });
 
     it('closes the Other reviews popover when it is opened from there', () => {
       const { onOpenFocus } = setup({
-        layout: 'header',
         sessions: [spent, agentReview],
         // A question waiting on the first review keeps it on the row.
         pendingAskCountsBySession: new Map([['rev_spent', 1]]),
@@ -1429,7 +1447,6 @@ describe('ReviewBanner: header layout', () => {
 
   function renderHeaderBanner(overrides: Partial<BannerProps> = {}) {
     const props: BannerProps = {
-      layout: 'header',
       sessions: [userSession, agentSession],
       commentCounts: new Map([
         ['/tmp/user.md', 2],
@@ -1465,7 +1482,6 @@ describe('ReviewBanner: header layout', () => {
     });
     rerender(
       <ReviewBanner
-        layout="header"
         sessions={[agentSession]}
         commentCounts={new Map([['/tmp/agent.md', 0]])}
         onResolved={() => {}}
@@ -1612,7 +1628,6 @@ describe('ReviewBanner: header layout', () => {
       const { shown, refresh } = useRefreshed(sessions);
       return (
         <ReviewBanner
-          layout="header"
           compact={compact}
           sessions={shown}
           commentCounts={

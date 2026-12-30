@@ -7,6 +7,7 @@ import { resetTestAppState } from './helpers/test-state';
 import { addComment, clickCardAction, getCard } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
 import { setRailDensity, switchView } from './helpers/strip';
+import { toggleSetting } from './helpers/settings';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -51,17 +52,6 @@ async function openFixture(page: Page) {
 
 function popover(page: Page) {
   return page.locator('[data-comment-popover]');
-}
-
-/** Enable a boolean setting via the Settings panel toggle */
-async function toggleSetting(page: Page, settingName: string) {
-  await page.locator('button[title*="Settings"]').click();
-  const panel = page.locator('.fixed.inset-0');
-  await expect(panel.getByText('Settings').first()).toBeVisible({ timeout: 5000 });
-  const settingLabel = panel.locator('label', { hasText: settingName });
-  await settingLabel.locator('button[role="switch"]').click();
-  await page.keyboard.press('Escape');
-  await expect(panel).not.toBeVisible();
 }
 
 async function switchToListDensity(page: Page) {

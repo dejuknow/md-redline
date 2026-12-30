@@ -88,15 +88,8 @@ function scan(state: EditorState, tree: Tree): Definitions {
       }
       if (n.name === 'Paragraph') {
         for (let c = n.node.firstChild; c; c = c.nextSibling) {
-          if (c.name !== 'Link' || state.sliceDoc(c.to, c.to + 1) !== ':') continue;
-          // A footnote definition: `[^label]:` opening a line (after any
-          // quote or list syntax). GFM lets one interrupt a paragraph, so it
-          // need not open a block in lezer's parse.
-          const label = closeMark(c)?.nextSibling ? null : shortcutLabel(state, c);
-          if (!label || !footnoteLabel(label)) continue;
-          const line = state.doc.lineAt(c.from);
-          if (LINE_PREFIX.test(state.sliceDoc(line.from, c.from)))
-            value.notes.add(normalizeLabel(label.slice(1)));
+          const label = c.name === 'Link' && footnoteOf(state, c);
+          if (label && opensNote(state, c)) value.notes.add(normalizeLabel(label.slice(1)));
         }
       }
       return false;
@@ -108,6 +101,42 @@ function scan(state: EditorState, tree: Tree): Definitions {
 /** Quote marks, a list marker and indentation: what may come before a
  *  footnote definition on its line. */
 const LINE_PREFIX = /^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?$/;
+
+/** The `^label` of a `Link` spelled as a footnote's (`[^label]`), or null. */
+function footnoteOf(state: EditorState, node: SyntaxNode): string | null {
+  const label = closeMark(node)?.nextSibling ? null : shortcutLabel(state, node);
+  return label && footnoteLabel(label) ? label : null;
+}
+
+/** Whether `node`, spelled as a footnote's, opens the note: `[^label]:` at the
+ *  start of a line (after any quote or list syntax). GFM lets one interrupt a
+ *  paragraph, so it need not open a block in lezer's parse. */
+function opensNote(state: EditorState, node: SyntaxNode): boolean {
+  if (state.sliceDoc(node.to, node.to + 1) !== ':') return false;
+  return LINE_PREFIX.test(state.sliceDoc(state.doc.lineAt(node.from).from, node.from));
+}
+
+/**
+ * What of `node` is a footnote's syntax, or null: a call to a note (`[^1]`), or
+ * the label a note opens with (`[^1]: `). The page draws numbers of its own for
+ * both, so neither is part of the document's words.
+ */
+export function footnoteMark(
+  state: EditorState,
+  node: SyntaxNode,
+): { from: number; to: number } | null {
+  const pastColon = (at: number) =>
+    at + /^:[ \t]*/.exec(state.sliceDoc(at, state.doc.lineAt(at).to))![0].length;
+  if (node.name === 'LinkReference') {
+    // A note of one word reads as a link's definition.
+    const label = node.getChild('LinkLabel');
+    if (!label || !footnoteLabel(labelText(state, label.from + 1, label.to - 1))) return null;
+    return { from: label.from, to: pastColon(label.to) };
+  }
+  if (node.name !== 'Link' || !footnoteOf(state, node)) return null;
+  if (isUndefinedReference(state, node)) return null;
+  return { from: node.from, to: opensNote(state, node) ? pastColon(node.to) : node.to };
+}
 
 /** The closing `]` of a link's or image's text. */
 function closeMark(node: SyntaxNode): SyntaxNode | null {

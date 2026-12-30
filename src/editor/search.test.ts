@@ -152,6 +152,33 @@ describe('searchField', () => {
   });
 });
 
+describe('footnotes', () => {
+  const found = (query: string) => {
+    const doc = 'Claim one[^a] and two[^b].\n\n[^a]: First note.\n\n[^b]: Second\n';
+    const state = EditorState.create({
+      doc,
+      extensions: [
+        markdown({ base: markdownLanguage }),
+        searchConfig.of({ query, activeIndex: 0 }),
+        searchExtension(),
+      ],
+    });
+    const div = document.createElement('div');
+    div.innerHTML = renderMarkdown(doc);
+    const { matches } = state.field(searchField);
+    const shown = matches.filter((m) => m.shown);
+    expect(shown, query).toHaveLength(highlightSearchMatches(div, query, -1));
+    return matches.map((m) => doc.slice(m.from, m.to));
+  };
+  it('are no part of the words around them, as in the reading view', () => {
+    expect(found('one and two')).toEqual(['one[^a] and two']);
+    expect(found('two.')).toEqual(['two[^b].']);
+    expect(found('First')).toEqual(['First']);
+    expect(found('Second')).toEqual(['Second']);
+    expect(found(': First')).toEqual([': First']);
+  });
+});
+
 describe('labelOfMatch', () => {
   const nth = (source: string, words: string, n = 0) => {
     let from = source.indexOf(words);

@@ -9,7 +9,7 @@ import { createAppFull } from './index';
 let whileLooking: () => Promise<void> = async () => {};
 vi.mock('./session-persistence', async (original) => ({
   ...(await original<typeof import('./session-persistence')>()),
-  savedOpenSessionIds: async () => {
+  sessionsOpenElsewhere: async () => {
     await whileLooking();
     return new Set();
   },

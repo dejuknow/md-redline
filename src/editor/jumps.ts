@@ -4,6 +4,7 @@ import { EditorView, ViewPlugin } from '@codemirror/view';
 import { pageCoverFor } from '../lib/pageCover';
 import { ACTIVE_MATCH } from '../lib/search-highlight';
 import { smoothScrollTo } from '../lib/smooth-scroll';
+import { blockWidgetsField } from './blockWidgets';
 import { drawnTop, headingElement, type EditorHeading } from './headings';
 import { scrollerFor } from './scroller';
 
@@ -35,7 +36,7 @@ interface Jump {
 
 /** How far it glides at the most. CodeMirror may draw no more than 500px over
  *  the screen. */
-const GLIDE = 400;
+export const GLIDE = 400;
 
 const jumpTo = StateEffect.define<Jump>();
 
@@ -90,6 +91,36 @@ export function jumpToComment(
     },
     plain: { y: 'nearest', yMargin: margin },
     onAway,
+  });
+}
+
+/** The table or other block drawn over the source at `pos`. */
+function drawnBlock(view: EditorView, pos: number): Element | null {
+  let el: Element | null = null;
+  view.state.field(blockWidgetsField, false)?.between(pos, pos, (from) => {
+    const { node, offset } = view.domAtPos(from);
+    const at = node === view.contentDOM ? node.childNodes[offset] : null;
+    if (at instanceof Element) el = at;
+  });
+  return el;
+}
+
+/** Puts change `index`, first drawn at `pos`, near the top of the page, as the
+ *  diff in the reading view does (RenderedDiffView's scrollToChunk). A change
+ *  inside a table has no mark of its own, and goes to the table, also when it
+ *  goes on below. */
+export function jumpToChange(view: EditorView, index: number, pos: number): void {
+  start(view, {
+    pos,
+    element: (v) => {
+      const mark = v.contentDOM.querySelector(`[data-chunk-index="${index}"]`);
+      const block = drawnBlock(v, pos);
+      if (!mark || !block) return mark ?? block;
+      const markFirst = mark.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING;
+      return markFirst ? mark : block;
+    },
+    place: (_top, _bottom, _height, scrollEl) => Math.max(40, pageCoverFor(scrollEl)),
+    plain: { y: 'start', yMargin: 40 },
   });
 }
 

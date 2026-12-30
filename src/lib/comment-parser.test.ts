@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
+import { renderMarkdown } from '../markdown/pipeline';
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkGfm from 'remark-gfm';
 import {
@@ -16,6 +17,8 @@ import {
   serializeComment,
   detectMissingAnchors,
   stripAnchorFormatting,
+  decodeDiagramText,
+  findRenderedAnchor,
   stripInlineFormatting,
   pickBestOccurrence,
   resolveComment,
@@ -4566,10 +4569,142 @@ describe('stripInlineFormatting character references', () => {
       '[docs]: https://x.io/docs',
       '[^1]: The footnote text.',
     ].join('\n');
-    // Captured from stripInlineFormatting before character references were decoded.
+    // Captured from stripInlineFormatting before character references were
+    // decoded, but for the footnote's own label, which was read as a call.
     const expected =
-      '---\ntitle: Regression sample\n---\n\nHeading one\n\nIntro with bold, italic, under, gone and code *span*.\nA field_name stays, so does 2 * 3 and ~/docs.\n\nLists\n\nfirst item\nnested item with a link\nopen task\ndone task\nordered one\nordered two\n\nQuoted line with a ref link inside.\nquoted bullet\nquoted heading\n\nSee the docs and a footnote plus  here.\nAn autolink https://x.io/a?b=c and a bare https://x.io/path_x here.\nWrapped https://x.io/bold and (www.x.io/p) and https://x.io/l.\nEscapes: *not em* and [not link] and a tag.\n\n| Col A | Col B |\n| ----- | ----- |\n| cell one | two |\n\nconst x = a * b; // **kept**\n\n    indented code - kept\n\n<!-- a plain html comment -->\n\n: The footnote text.';
+      '---\ntitle: Regression sample\n---\n\nHeading one\n\nIntro with bold, italic, under, gone and code *span*.\nA field_name stays, so does 2 * 3 and ~/docs.\n\nLists\n\nfirst item\nnested item with a link\nopen task\ndone task\nordered one\nordered two\n\nQuoted line with a ref link inside.\nquoted bullet\nquoted heading\n\nSee the docs and a footnote plus  here.\nAn autolink https://x.io/a?b=c and a bare https://x.io/path_x here.\nWrapped https://x.io/bold and (www.x.io/p) and https://x.io/l.\nEscapes: *not em* and [not link] and a tag.\n\n| Col A | Col B |\n| ----- | ----- |\n| cell one | two |\n\nconst x = a * b; // **kept**\n\n    indented code - kept\n\n<!-- a plain html comment -->\n\nThe footnote text.';
     expect(stripInlineFormatting(doc).plain).toBe(expected);
+  });
+});
+
+describe('footnotes in the plain text (#194)', () => {
+  const plainOf = (md: string) => stripInlineFormatting(md).plain;
+
+  it('has a note as the page draws it, without its label', () => {
+    expect(plainOf('See[^a].\n\n[^a]: The *note*.')).toBe('See.\n\nThe note.');
+    expect(plainOf('- one\n  [^a]:\tnote')).toMatch(/note$/);
+    expect(plainOf('- one\n  [^a]:\tnote')).not.toContain(':');
+    expect(plainOf('> [^a]: note')).toBe('note');
+  });
+
+  it('keeps a colon after a call, which is text', () => {
+    expect(plainOf('As one[^a]: said.')).toBe('As one: said.');
+    expect(plainOf('**[^a]: said.**')).toBe(': said.');
+  });
+
+  it('puts a marker neither in a call nor before a label, which would undo the note', () => {
+    const doc =
+      'Claim[^a], and [^b].\n\n[^a]: The later note.\n\n- one\n  [^b]: Second.\n\n[^c]: `[^a]: x`\n';
+    const put = (anchor: string) =>
+      insertComment(doc, anchor, 'x').replace(/<!-- @comment.*? -->/, '#');
+    expect(put('[^a]: The later note.')).toContain('\n[^a]: #The later note.');
+    expect(put(': The later')).toContain('\n[^a]: #The later');
+    expect(put('^b]: Second')).toContain('\n  [^b]: #Second.');
+    expect(put('^a]')).toContain('Claim#[^a], and');
+    expect(put('[^a], and')).toContain('Claim#[^a], and');
+    expect(put(', and')).toContain('Claim[^a]#, and');
+    // Every note is still one, drawn as it was.
+    const notes = (md: string) =>
+      renderMarkdown(md.replace(/<!-- @comment.*? -->/, '')).match(/data-footnote-ref/g)?.length;
+    expect(notes(insertComment(doc, '[^a]: The later note.', 'x'))).toBe(notes(doc));
+  });
+
+  it('leaves an escaped bracket to be text', () => {
+    const doc = 'Read \\[^x] literally, not [^y].\n\n[^x]: One.\n\n[^y]: Two.\n';
+    const put = (anchor: string) =>
+      insertComment(doc, anchor, 'x').replace(/<!-- @comment.*? -->/, '#');
+    expect(put('^x] lit')).toContain('Read \\[#^x] literally');
+    expect(put('^y].')).toContain('not #[^y].');
+  });
+
+  it('has a note of one word, which a link could be defined like', () => {
+    const doc = 'Solo elsewhere, as said[^a].\n\n[^a]: Solo\n\n[b]: Solo\n';
+    const { plain, toCleanOffset } = stripInlineFormatting(doc);
+    expect(plain).toBe('Solo elsewhere, as said.\n\nSolo\n\n');
+    expect(toCleanOffset(plain.lastIndexOf('Solo'))).toBe(doc.indexOf('[^a]: Solo') + 6);
+    expect(resolveAnchorOffset(doc, 'Solo', { hintOffset: plain.lastIndexOf('Solo') })).toBe(
+      doc.indexOf('[^a]: Solo') + 6,
+    );
+  });
+
+  it("puts a marker for a note's own code on a line above the note", () => {
+    const doc =
+      'A[^a].\n\n[^a]:\n    ```js\n    const x = 1;\n    ```\n\n[^b]: ```js\n    let y;\n    ```\n';
+    const put = (anchor: string) =>
+      insertComment(doc, anchor, 'x').replace(/<!-- @comment.*? -->/, '#');
+    expect(put('const x')).toBe(doc.replace('\n[^a]:', '\n#\n[^a]:'));
+    expect(put('let y')).toBe(doc.replace('\n[^b]:', '\n#\n[^b]:'));
+  });
+
+  it('places words with a call between them, and two notes in a row', () => {
+    const doc = 'Claim one[^a] and two[^b].\n\n[^a]: First.\n[^b]: Second.\n';
+    const at = (anchor: string) => resolveAnchorOffset(doc, anchor, { hintOffset: 0 });
+    expect(at('one and two')).toBe(doc.indexOf('one'));
+    expect(at('First.\nSecond.')).toBe(doc.indexOf('First'));
+    expect(at('Second.\nFirst.')).toBeNull();
+  });
+});
+
+describe('diagram labels with escaped characters (#194)', () => {
+  const doc =
+    'Tom & Jerry in prose.\n\n```mermaid\nflowchart LR\n  A[Tom #amp; Jerry] --> B[#quot;Go#quot; #35;1 &lt; #foo;]\n' +
+    '  style A fill:#fff;\n```\n';
+
+  it('reads them as the diagram draws them, each at its own place', () => {
+    const { plain, toCleanOffset, toPlainOffset } = stripInlineFormatting(doc);
+    expect(plain).toContain('A[Tom & Jerry] --> B["Go" #1 < #foo;]\n  style A fill:#fff;');
+    const drawn = plain.lastIndexOf('& Jerry');
+    expect(toCleanOffset(drawn)).toBe(doc.indexOf('#amp;'));
+    expect(toCleanOffset(drawn + 1)).toBe(doc.indexOf('#amp;') + 5);
+    expect(toPlainOffset(doc.indexOf('#amp;') + 2)).toBe(drawn);
+  });
+
+  it('reads them in a file with Windows line endings', () => {
+    const { plain } = stripInlineFormatting(doc.replace(/\n/g, '\r\n'));
+    expect(plain).toContain('A[Tom & Jerry] --> B["Go" #1 < #foo;]');
+  });
+
+  it('leaves one the page shows as code as it is written', () => {
+    const source = 'flowchart LR\n  A[Tom #amp; Jerry]\n';
+    for (const [open, close] of [
+      ['~~~mermaid', '~~~'],
+      ['````mermaid', '````'],
+      ['```mermaid title', '```'],
+      ['```mermaid', ''],
+    ]) {
+      expect(stripInlineFormatting(`${open}\n${source}${close}\n`).plain, open).toContain(
+        'Tom #amp; Jerry',
+      );
+    }
+  });
+
+  it('ends a span on one where its spelling ends', () => {
+    const end = (anchor: string, md = doc) => {
+      const found = findRenderedAnchor(md, anchor, md.indexOf('A[Tom'))!;
+      return md.slice(found.start, found.end);
+    };
+    expect(end('Tom &')).toBe('Tom #amp;');
+    expect(end('"Go"')).toBe('#quot;Go#quot;');
+    expect(end('Tom #', '~~~mermaid\nA[Tom #amp; Jerry]\n~~~\n')).toBe('Tom #');
+  });
+
+  it('reads one after a number sign of its own', () => {
+    expect(decodeDiagramText('##35;1 and &#35;2, #fff')).toBe('##1 and #2, #fff');
+  });
+
+  it('leaves every other code block as it is written', () => {
+    const code = '```css\na { color: #amp; } &amp;\n```\n';
+    expect(stripInlineFormatting(code).plain).toBe('a { color: #amp; } &amp;\n');
+  });
+
+  it('finds a label by what it shows, and by its source', () => {
+    const missing = (anchor: string, clean = doc) =>
+      detectMissingAnchors(clean, [{ id: 'a', anchor } as MdComment]).has('a');
+    const alone = doc.slice(doc.indexOf('```'));
+    expect(missing('Tom & Jerry', alone)).toBe(false);
+    expect(missing('Tom #amp; Jerry', alone)).toBe(false);
+    expect(missing('"Go" #1')).toBe(false);
+    expect(missing('Tom & Jenny')).toBe(true);
   });
 });
 

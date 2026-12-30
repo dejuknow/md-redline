@@ -208,11 +208,30 @@ export interface ExplorerContextMenuInfo {
 export interface ExplorerFileActions {
   create: (dir: string, name: string) => Promise<FileActionResult>;
   rename: (path: string, name: string) => Promise<FileActionResult>;
+  /** Tells the reader what went wrong when the name field is no longer there to. */
+  failed: (message: string) => void;
   /** Delete key on a focused row: App confirms and trashes. Absent where the host can't trash (Windows). */
   trash?: (path: string) => void;
 }
 
-type NameField = { kind: 'create'; dir: string; name: string } | { kind: 'rename'; path: string };
+type FileActionFailure = Extract<FileActionResult, { ok: false }>;
+
+/**
+ * What the reader is told when the name field that asked is no longer there to
+ * show its error (#454). A lost answer leaves open whether the file was made.
+ */
+function unseenFailure(kind: NameField['kind'], name: string, failure: FileActionFailure): string {
+  const what = failure.uncertain
+    ? `${name} may not have been ${kind}d.`
+    : `Couldn't ${kind} ${name}.`;
+  return `${what} ${failure.error}`;
+}
+
+/** `id` tells one opening of the field from the next, so each gets a row of its own. */
+type NameField = { id: number } & (
+  | { kind: 'create'; dir: string; name: string }
+  | { kind: 'rename'; path: string }
+);
 
 const FILE_ICON_PATH =
   'M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z';
@@ -224,6 +243,7 @@ function NameFieldRow({
   currentName,
   pad = 12,
   onCommit,
+  onUnseenFailure,
   onCancel,
 }: {
   initial: string;
@@ -232,6 +252,8 @@ function NameFieldRow({
   mode: 'create' | 'rename';
   currentName?: string;
   onCommit: (name: string) => Promise<FileActionResult>;
+  /** The request failed once this row had gone, with nowhere left to say so. */
+  onUnseenFailure: (failure: FileActionFailure, name: string) => void;
   onCancel: () => void;
 }) {
   const [value, setValue] = useState(initial);
@@ -268,9 +290,14 @@ function NameFieldRow({
       settledRef.current = true;
       return;
     }
+    const input = inputRef.current;
+    if (!input) {
+      onUnseenFailure(result, normalizeNewName(name) ?? name);
+      return;
+    }
     setPending(false);
     setError(result.error);
-    inputRef.current?.focus();
+    input.focus();
   };
 
   return (
@@ -486,6 +513,7 @@ export function FileExplorer({
   }, [loading]);
 
   const [field, setField] = useState<NameField | null>(null);
+  const fieldIdRef = useRef(0);
   const [dupFlashPath, setDupFlashPath] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   // The tree is one Tab stop: the row last focused or clicked, else the
@@ -1404,7 +1432,7 @@ export function FileExplorer({
     if (rename && rename.nonce === nonce) {
       pendingRenameRef.current = null;
       if (found?.files.some((f) => f.path === rename.path)) {
-        setField({ kind: 'rename', path: rename.path });
+        setField({ id: ++fieldIdRef.current, kind: 'rename', path: rename.path });
       }
     }
     const flash = pendingFlashRef.current;
@@ -1659,7 +1687,7 @@ export function FileExplorer({
     const { path } = renameRequest;
     pendingRenameRef.current = null;
     if (listingForRef.current(getParentDir(path))?.files.some((f) => f.path === path)) {
-      setField({ kind: 'rename', path });
+      setField({ id: ++fieldIdRef.current, kind: 'rename', path });
       return;
     }
     // Otherwise it waits for the reveal it came with, or the next listing.
@@ -2015,11 +2043,12 @@ export function FileExplorer({
           {/* The new file's name field, after the folders */}
           {fileActions && field?.kind === 'create' && field.dir === data.dir && (
             <NameFieldRow
-              key="new-file"
+              key={`name-field-${field.id}`}
               mode="create"
               initial={field.name}
               pad={rowPad(0, data.directories.length > 0)}
               onCommit={(name) => commitField(fileActions.create(field.dir, name))}
+              onUnseenFailure={(f, name) => fileActions.failed(unseenFailure('create', name, f))}
               onCancel={() => {
                 setField(null);
                 newFileButtonRef.current?.focus();
@@ -2121,7 +2150,12 @@ export function FileExplorer({
   /** Opens the new-file field in `dir` (the folder on screen or an open one), named once, now. */
   function openCreateField(dir: string) {
     const files = listingForRef.current(dir)?.files ?? [];
-    setField({ kind: 'create', dir, name: nextUntitledName(files.map((f) => f.name)) });
+    setField({
+      id: ++fieldIdRef.current,
+      kind: 'create',
+      dir,
+      name: nextUntitledName(files.map((f) => f.name)),
+    });
   }
 
   function folderRow(dir: string): HTMLElement | undefined {
@@ -2318,11 +2352,12 @@ export function FileExplorer({
         {directories.map((d, i) => renderDirRow(d, depth, dir, i + 1, size))}
         {fileActions && field?.kind === 'create' && field.dir === dir && (
           <NameFieldRow
-            key="new-file"
+            key={`name-field-${field.id}`}
             mode="create"
             initial={field.name}
             pad={rowPad(depth, true)}
             onCommit={(name) => commitField(fileActions.create(dir, name))}
+            onUnseenFailure={(f, name) => fileActions.failed(unseenFailure('create', name, f))}
             onCancel={() => {
               setField(null);
               folderRow(dir)?.focus();
@@ -2390,12 +2425,13 @@ export function FileExplorer({
     if (fileActions && field?.kind === 'rename' && field.path === file.path) {
       return (
         <NameFieldRow
-          key={file.path}
+          key={`name-field-${field.id}`}
           mode="rename"
           initial={file.name}
           currentName={file.name}
           pad={rowPad(depth, gutter)}
           onCommit={(name) => commitField(fileActions.rename(file.path, name), true)}
+          onUnseenFailure={(f) => fileActions.failed(unseenFailure('rename', file.name, f))}
           onCancel={() => {
             setField(null);
             pendingFocusRef.current = {
@@ -2450,7 +2486,7 @@ export function FileExplorer({
           if (!fileActions || field) return;
           if (e.key === 'F2') {
             e.preventDefault();
-            setField({ kind: 'rename', path: file.path });
+            setField({ id: ++fieldIdRef.current, kind: 'rename', path: file.path });
           } else if (
             (e.key === 'Delete' || (e.key === 'Backspace' && e.metaKey)) &&
             fileActions.trash

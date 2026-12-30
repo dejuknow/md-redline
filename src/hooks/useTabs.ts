@@ -101,6 +101,8 @@ export const RETRY_READ_TIMEOUT_MS = 15_000;
 interface DiskRead {
   version: DiskVersion | null;
   accessDenied?: string;
+  /** The file is there but past the size the server reads. */
+  tooLarge?: boolean;
 }
 
 /** A fresh TabState.instanceId. */
@@ -732,11 +734,12 @@ export function useTabs(options?: {
 
   const openTab = useCallback((path: string) => openTabAt(path), [openTabAt]);
 
+  /** Resolves with the path the file loaded under, or null when nothing loaded. */
   const openTabInBackground = useCallback(
-    async (path: string, index?: number) => {
+    async (path: string, index?: number): Promise<string | null> => {
       forgetClosedTab(path);
       // If already open, do nothing (don't switch)
-      if (findTabKey(tabDataRef.current, path)) return;
+      if (findTabKey(tabDataRef.current, path)) return null;
 
       const next = applyPendingTabState(
         tabDataRef.current,
@@ -758,19 +761,20 @@ export function useTabs(options?: {
         if (!res.ok || !data) {
           throw new Error(getApiErrorMessage(res, data, 'Failed to load file'));
         }
-        if (!isCurrentLoadRequest(path, requestId)) return;
+        if (!isCurrentLoadRequest(path, requestId)) return null;
         const kept = applyLoadedResponse(path, data.path, data.content);
         loadedVersion(data, kept);
         finishLoadRequest(path, requestId);
+        return data.path;
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        if (!isCurrentLoadRequest(path, requestId)) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return null;
+        if (!isCurrentLoadRequest(path, requestId)) return null;
         // The tab filled in meanwhile (a symlink to it answered first): a late
         // failure of this read must not cover it, or a failed save's notice,
         // with a load error.
         if (sync.has(path)) {
           finishLoadRequest(path, requestId);
-          return;
+          return null;
         }
         const errorKind: TabState['errorKind'] = isAccessDeniedError(err)
           ? 'access-denied'
@@ -789,6 +793,7 @@ export function useTabs(options?: {
           return next;
         });
         finishLoadRequest(path, requestId);
+        return null;
       } finally {
         if (abortControllersRef.current.get(path) === controller) {
           abortControllersRef.current.delete(path);
@@ -1174,10 +1179,7 @@ export function useTabs(options?: {
     (
       path: string,
       content: string,
-      {
-        derived = false,
-        delay = 0,
-      }: { derived?: boolean; delay?: number; requireBase?: boolean } = {},
+      { derived = false, delay = 0 }: { derived?: boolean; delay?: number } = {},
     ) => {
       const key = findTabKey(tabDataRef.current, path) ?? path;
       sync.edit(key, content, { user: !derived, delay });
@@ -1261,19 +1263,48 @@ export function useTabs(options?: {
       const refusal = new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
       return res.status === 403 && isAccessDeniedError(refusal)
         ? { version: null, accessDenied: refusal.message }
-        : { version: null };
+        : { version: null, tooLarge: res.status === 413 };
     }
     return { version: versionOf(data) };
   }, []);
 
   /**
+   * The file changed on disk but the server could not read it (it grew past the
+   * size limit), so a tab showing its document is behind and says so with the
+   * failed reload's notice. A read begun after `since` that gets the file clears
+   * it, as does Retry. What the tab learned after `since` stands. A tab still
+   * loading, or whose load failed, has its own answer.
+   */
+  const noteUnreadable = useCallback(
+    (path: string, since = performance.now()) => {
+      const key = findTabKey(tabDataRef.current, path);
+      const tab = key ? tabDataRef.current.get(key) : undefined;
+      if (!key || !tab?.lastSaved) return;
+      if ((goodReadRef.current.get(tab.instanceId) ?? -Infinity) > since) return;
+      if (tab.error && (tab.errorAt ?? -Infinity) > since) return;
+      updateTab(key, {
+        error: 'Failed to reload file',
+        errorKind: 'generic',
+        errorAt: since,
+      });
+    },
+    [updateTab],
+  );
+
+  /**
    * Reads `path` from disk as a version of the file, or null when the read
-   * failed. What to do with it is the store's call (`observeDisk`).
+   * failed. What to do with it is the store's call (`observeDisk`). A file too
+   * large to read is noted on its tab here: a page that was hidden when it grew
+   * got no word of it from the watcher.
    */
   const readVersion = useCallback(
-    async (path: string, signal?: AbortSignal): Promise<DiskVersion | null> =>
-      (await readDisk(path, signal)).version,
-    [readDisk],
+    async (path: string, signal?: AbortSignal): Promise<DiskVersion | null> => {
+      const startedAt = performance.now();
+      const { version, tooLarge } = await readDisk(path, signal);
+      if (tooLarge && !signal?.aborted) noteUnreadable(path, startedAt);
+      return version;
+    },
+    [readDisk, noteUnreadable],
   );
 
   /** Hands a sighting of the file on disk to the store; see FileSync.observe. */
@@ -1574,6 +1605,7 @@ export function useTabs(options?: {
     getTabSnapshot,
     reloadFile,
     retryReload,
+    noteUnreadable,
     takeDisk,
     readVersion,
     observeDisk,

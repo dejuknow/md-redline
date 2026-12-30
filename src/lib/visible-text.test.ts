@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it } from 'vitest';
+import { renderMarkdown } from '../markdown/pipeline';
 import {
   collectVisibleTextNodes,
   getVisibleTextContent,
@@ -98,6 +99,20 @@ describe('visible-text helpers', () => {
     // parent has 1 child text node "Hello World"; offset 1 === childNodes.length
     // means "after last child" — should return end of the text node (length 11)
     expect(getVisibleTextOffset(root, parent, parent.childNodes.length)).toBe('Hello World'.length);
+  });
+});
+
+describe('a footnote', () => {
+  it('has no number, arrows or hidden heading in the text, only its words', () => {
+    document.body.innerHTML = `<div id="root">${renderMarkdown(
+      'One[^a] and two[^a].\n\n[^a]: The note.',
+    )}</div>`;
+    const root = document.getElementById('root')!;
+    expect(root.textContent).toContain('One1 and two1.');
+    expect(getVisibleTextContent(root).replace(/\s+/g, ' ').trim()).toBe('One and two. The note.');
+    // A place in a number is the one of the words after it.
+    const number = root.querySelector('[data-footnote-ref]')!.firstChild!;
+    expect(getVisibleTextOffset(root, number, 1)).toBe('One'.length);
   });
 });
 

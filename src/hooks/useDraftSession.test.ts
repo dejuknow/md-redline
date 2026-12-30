@@ -176,7 +176,7 @@ function setup(
     ...envOverrides,
   };
   const getSaveState = vi.fn(() => env.saveState);
-  const whenSaved = vi.fn(() => env.saved.promise);
+  const whenSaved = vi.fn<DraftSessionParams['whenSaved']>(() => env.saved.promise);
   const view = renderHook(
     (props: Props) => {
       const store = useFake(fake);
@@ -1087,6 +1087,22 @@ describe('useDraftSession', () => {
       await act(async () => {
         h.env.saved.resolve();
         await h.env.saved.promise;
+      });
+      expect(h.fake.map.has(d.id)).toBe(false);
+    });
+
+    it("does not wait for another file's save (#360)", async () => {
+      const d = storedDraft();
+      const h = setup({}, [d]);
+      // Another tab's write never answers; this file's has.
+      h.whenSaved.mockImplementation((paths) =>
+        paths?.length === 1 && paths[0] === d.file
+          ? Promise.resolve()
+          : new Promise<void>(() => {}),
+      );
+      await act(async () => {
+        h.result.current.post(d.id);
+        h.env.activeContent = new Set([d.commentId]);
       });
       expect(h.fake.map.has(d.id)).toBe(false);
     });

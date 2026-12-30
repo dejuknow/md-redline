@@ -879,6 +879,7 @@ describe('FileExplorer: file actions', () => {
     return {
       create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
       rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/z.md' }),
+      failed: vi.fn(),
       trash: vi.fn(),
       ...overrides,
     };
@@ -963,7 +964,55 @@ describe('FileExplorer: file actions', () => {
       'A file named x.md already exists.',
     );
     expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('x.md');
+    // Shown in the field, so not said twice.
+    expect(fa.failed).not.toHaveBeenCalled();
     expect((screen.getByLabelText('File name') as HTMLInputElement).readOnly).toBe(false);
+  });
+
+  it.each([
+    ['made', { ok: true, path: '/docs/x.md' }, 0],
+    ['refused', { ok: false, error: 'A file named x.md already exists.' }, 1],
+  ])(
+    'New file pressed while another is out opens a field of its own (that one %s)',
+    async (_, answer, told) => {
+      let resolve!: (v: unknown) => void;
+      const fa = actions({ create: vi.fn().mockReturnValue(new Promise((r) => (resolve = r))) });
+      setup({ fileActions: fa as never });
+      await screen.findByText('a.md');
+      fireEvent.click(screen.getByLabelText('New file'));
+      const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+      fireEvent.change(input, { target: { value: 'x.md' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.click(screen.getByLabelText('New file'));
+      await act(async () => resolve(answer));
+      expect(fa.failed).toHaveBeenCalledTimes(told);
+      expect(screen.queryByRole('alert')).toBeNull();
+      const next = screen.getByLabelText('File name') as HTMLInputElement;
+      expect(next.value).toBe('Untitled.md');
+      expect(next.readOnly).toBe(false);
+      fireEvent.keyDown(next, { key: 'Enter' });
+      expect(fa.create).toHaveBeenLastCalledWith('/docs', 'Untitled.md');
+    },
+  );
+
+  it('says a rename failed when the panel was hidden meanwhile (#454)', async () => {
+    let resolve!: (v: unknown) => void;
+    const fa = actions({ rename: vi.fn().mockReturnValue(new Promise((r) => (resolve = r))) });
+    const { unmount } = setup({
+      fileActions: fa as never,
+      renameRequest: { path: '/docs/a.md', nonce: 1 },
+    });
+    const input = (await screen.findByLabelText('File name')) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'x.md' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(fa.rename).toHaveBeenCalledTimes(1);
+    unmount();
+    resolve({ ok: false, error: 'A file named x.md already exists.' });
+    await waitFor(() =>
+      expect(fa.failed).toHaveBeenCalledWith(
+        "Couldn't rename a.md. A file named x.md already exists.",
+      ),
+    );
   });
 
   it('ignores a second commit while the request is out', async () => {
@@ -1775,7 +1824,7 @@ describe('FileExplorer: folders expanded in place', () => {
       const onRevealConsumed = vi.fn();
       const { update } = setup({
         onRevealConsumed,
-        fileActions: { create: vi.fn(), rename: vi.fn() },
+        fileActions: { create: vi.fn(), rename: vi.fn(), failed: vi.fn() },
       });
       await screen.findByText('a.md');
       click(folder('/docs/sub'));
@@ -1804,7 +1853,9 @@ describe('FileExplorer: folders expanded in place', () => {
         '/docs/sub': () => subAnswer.promise,
         '/docs/sub/deep': () => deepAnswer.promise,
       });
-      const { update } = setup({ fileActions: { create: vi.fn(), rename: vi.fn() } });
+      const { update } = setup({
+        fileActions: { create: vi.fn(), rename: vi.fn(), failed: vi.fn() },
+      });
       await screen.findByText('a.md');
       update({
         initialDir: '/docs/sub/deep',
@@ -1919,7 +1970,7 @@ describe('FileExplorer: folders expanded in place', () => {
         });
         let pending: ExplorerPendingRequests | null = null;
         const props: Props = {
-          fileActions: { create: vi.fn(), rename: vi.fn() },
+          fileActions: { create: vi.fn(), rename: vi.fn(), failed: vi.fn() },
           pendingRequests: () => pending,
           onPendingRequests: (p) => (pending = p),
         };
@@ -1992,7 +2043,7 @@ describe('FileExplorer: folders expanded in place', () => {
           '/docs/sub/deep': () => deepAnswer.promise,
         });
         let pending: ExplorerPendingRequests | null = null;
-        const actions = { create: vi.fn(), rename: vi.fn() };
+        const actions = { create: vi.fn(), rename: vi.fn(), failed: vi.fn() };
         const view = setup({
           fileActions: actions,
           pendingRequests: () => pending,
@@ -2059,7 +2110,7 @@ describe('FileExplorer: folders expanded in place', () => {
         let memory: ExplorerMemory | null = null;
         let tree = { expanded: [] as string[], otherOpen: [] as string[] };
         const props: Props = {
-          fileActions: { create: vi.fn(), rename: vi.fn() },
+          fileActions: { create: vi.fn(), rename: vi.fn(), failed: vi.fn() },
           placement: 0,
           revealNonce: 0,
           pendingRequests: () => pending,
@@ -2307,7 +2358,7 @@ describe('FileExplorer: folders expanded in place', () => {
     it('drops a rename whose reveal failed, and a later re-listing does not revive it', async () => {
       routeFetch({ '/docs': docs, '/docs/sub': { status: 500 } });
       const { update } = setup({
-        fileActions: { create: vi.fn(), rename: vi.fn() },
+        fileActions: { create: vi.fn(), rename: vi.fn(), failed: vi.fn() },
         listingNonce: 0,
       });
       await screen.findByText('a.md');
@@ -2355,6 +2406,7 @@ describe('FileExplorer: folders expanded in place', () => {
     const fileActions = () => ({
       create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/sub/new.md' }),
       rename: vi.fn(),
+      failed: vi.fn(),
     });
     const inPlace = (dir: string, nonce = 1) => ({
       createRequest: { dir, nonce, inPlace: true },
@@ -2542,6 +2594,48 @@ describe('FileExplorer: folders expanded in place', () => {
       expect(await screen.findByText('Empty folder')).toBeTruthy();
     });
 
+    it('says a file was not made when its folder was closed meanwhile (#454)', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const request = deferred();
+      const actions = { ...fileActions(), create: vi.fn().mockReturnValue(request.promise) };
+      const { update } = setup({ fileActions: actions });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      const input = await field();
+      fireEvent.change(input, { target: { value: 'x' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      click(folder('/docs/sub'));
+      expect(screen.queryByLabelText('File name')).toBeNull();
+      request.resolve({ ok: false, error: 'A file named x.md already exists.' });
+      await waitFor(() =>
+        expect(actions.failed).toHaveBeenCalledWith(
+          "Couldn't create x.md. A file named x.md already exists.",
+        ),
+      );
+      expect(actions.failed).toHaveBeenCalledTimes(1);
+    });
+
+    it('says so when the listing itself went meanwhile, and leaves a lost answer open (#454)', async () => {
+      routeFetch({ '/docs': docs, '/docs/sub': sub });
+      const request = deferred();
+      const actions = { ...fileActions(), create: vi.fn().mockReturnValue(request.promise) };
+      const { update } = setup({ fileActions: actions });
+      await screen.findByText('a.md');
+      update(inPlace('/docs/sub'));
+      const input = await field();
+      fireEvent.change(input, { target: { value: 'x' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      // The app points the panel at a folder that can't be listed.
+      update({ initialDir: '/gone', placement: 9 });
+      await waitFor(() => expect(screen.queryByLabelText('File name')).toBeNull());
+      request.resolve({ ok: false, uncertain: true, error: 'Could not reach md-redline.' });
+      await waitFor(() =>
+        expect(actions.failed).toHaveBeenCalledWith(
+          'x.md may not have been created. Could not reach md-redline.',
+        ),
+      );
+    });
+
     it('closing the folder backs out of the field without creating a file', async () => {
       routeFetch({ '/docs': docs, '/docs/sub': sub });
       const actions = fileActions();
@@ -2624,7 +2718,7 @@ describe('FileExplorer: folders expanded in place', () => {
   });
 
   describe('closing a folder that holds a rename field (#449)', () => {
-    const fileActions = () => ({ create: vi.fn(), rename: vi.fn() });
+    const fileActions = () => ({ create: vi.fn(), rename: vi.fn(), failed: vi.fn() });
     /** Opens /docs/sub (and /docs/sub/deep when asked) and starts renaming `path`. */
     async function renaming(path: string, openDeep = false) {
       routeFetch({ '/docs': docs, '/docs/sub': sub, '/docs/sub/deep': deep });
@@ -2930,6 +3024,7 @@ describe('FileExplorer: tree keys around the name field', () => {
         fileActions={{
           create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
           rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/z.md' }),
+          failed: vi.fn(),
           trash: vi.fn(),
         }}
       />,
@@ -3174,6 +3269,7 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
     const fileActions = {
       create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
       rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/z.md' }),
+      failed: vi.fn(),
       trash: vi.fn(),
     };
     const view = setup({ fileActions, listingNonce: 0 });
@@ -3199,6 +3295,7 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
       fileActions: {
         create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
         rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/z.md' }),
+        failed: vi.fn(),
         trash: vi.fn(),
       },
     });
@@ -3312,6 +3409,7 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
         create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
         // Renamed, then moved away by someone else before the refresh.
         rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/gone.md' }),
+        failed: vi.fn(),
         trash: vi.fn(),
       },
     });
@@ -3451,6 +3549,7 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
       fileActions: {
         create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
         rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/gone.md' }),
+        failed: vi.fn(),
         trash: vi.fn(),
       },
     });
@@ -3623,6 +3722,7 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
       fileActions: {
         create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
         rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/z.md' }),
+        failed: vi.fn(),
         trash: vi.fn(),
       },
     });
@@ -3649,6 +3749,7 @@ describe('FileExplorer: quiet re-list of what is on screen (#440)', () => {
       fileActions: {
         create: vi.fn().mockResolvedValue({ ok: true, path: '/docs/Untitled.md' }),
         rename: vi.fn().mockResolvedValue({ ok: true, path: '/docs/gone.md' }),
+        failed: vi.fn(),
         trash: vi.fn(),
       },
     });

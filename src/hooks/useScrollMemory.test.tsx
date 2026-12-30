@@ -38,9 +38,9 @@ const modelled = new WeakSet<Element>();
  *   its content allows, and the clamp sticks once read. A read made while the
  *   viewer is empty (React has just swapped it) loses the offset for good.
  * - A detached scroller has no box and reads 0.
- * - `scroll-behavior: smooth` (index.css, `[data-doc-scroller]`): a scrollTo that
- *   does not opt out starts an animation, so nothing has moved on the tick
- *   that asked for it.
+ * - Held to more than the page needs: a scrollTo that does not ask to be instant
+ *   counts as starting an animation, so nothing has moved on the tick that asked
+ *   for it.
  */
 function modelScroller(el: HTMLElement) {
   if (modelled.has(el)) return;

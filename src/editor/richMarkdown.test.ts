@@ -1934,6 +1934,19 @@ describe('links drawn as the reading view draws them', () => {
     expect(editing(doc)).toBe('Claim ^1 and [^2].');
     expect(linked(doc)).toEqual(['^1', '^1']);
   });
+  it("tells a footnote's calls and labels from the words", () => {
+    const doc =
+      'Claim [^1]: so, [^2] and [a][b].\n\n[^1]: The *note*.\n\n- one\n  [^3]:  more\n\n[^4]: word\n\n[b]: /x';
+    const v = make(doc);
+    const marked = () =>
+      [...v.contentDOM.querySelectorAll('.cm-line')].flatMap((line) => {
+        const text = [...line.querySelectorAll('.cm-md-footnote')].map((el) => el.textContent);
+        return text.length ? [text.join('')] : [];
+      });
+    expect(marked()).toEqual(['^1', '^1: ', '^3: ', '[^4] ']);
+    v.dispatch({ selection: { anchor: doc.indexOf('^1') }, effects: setFocus.of(true) });
+    expect(marked()[0]).toBe('[^1]');
+  });
   it('reads a definition whose label runs over quoted lines', () => {
     const doc = 'See [long label].\n\n> [long\n> label]: /guide';
     expect(editing(doc)).toBe(reading(doc));

@@ -153,7 +153,11 @@ export interface ParseResult {
 }
 
 export interface SelectionInfo {
+  /** The words, as the file has them. */
   text: string;
+  /** What is copied, when it is not `text`: the words with the footnote numbers
+   *  the page shows between them. */
+  shown?: string;
   /**
    * The selection serialized as HTML, snapshotted before the viewer's highlight
    * repaint destroys the range. Feeds the clipboard's rich-text flavor.

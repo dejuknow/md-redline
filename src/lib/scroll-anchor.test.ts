@@ -23,7 +23,6 @@ function webkitScroller(zoom = 1.25) {
     getBoundingClientRect: () => ({ top: CONTAINER_TOP + PAGE_IN_CONTENT - offset, height: 4000 }),
   };
   const el = {
-    style: { scrollBehavior: '' },
     get scrollTop() {
       return Math.ceil(offset - 1e-9);
     },
@@ -166,7 +165,6 @@ describe('scrollToExact', () => {
     // Chromium at 1x: offsets are whole pixels, rounded to the nearest.
     let offset = 0;
     const el = {
-      style: { scrollBehavior: '' },
       get scrollTop() {
         return offset;
       },
@@ -196,16 +194,6 @@ describe('scrollToExact', () => {
     const want = lineTopIn(s) + 1.2;
     expect(scrollToExact(s.el, () => lineTopIn(s), want, 60, 1)).toBe(false);
     expect(s.offset()).toBe(60);
-  });
-
-  it('scrolls instantly and leaves the container its own behavior', () => {
-    const s = webkitScroller();
-    s.el.style.scrollBehavior = 'smooth';
-    const seen: string[] = [];
-    scrollToExact(s.el, () => (seen.push(s.el.style.scrollBehavior), 40), 10, 30);
-    expect(seen.length).toBeGreaterThan(0);
-    expect(seen.every((b) => b === 'auto')).toBe(true);
-    expect(s.el.style.scrollBehavior).toBe('smooth');
   });
 });
 

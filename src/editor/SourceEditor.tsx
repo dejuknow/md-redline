@@ -23,6 +23,7 @@ import {
 } from './rawMarkers';
 import { pinLineHeightSample, type LiveEditorHandle } from './LiveEditor';
 import { activeHeadingAt } from './headings';
+import { GLIDE } from './jumps';
 import { extractRawHeadings, markerSummary, type RawHeading } from '../components/RawView';
 import type { RawPlace } from '../components/RawSheet';
 import type { TocHeading } from '../components/MarkdownViewer';
@@ -36,7 +37,7 @@ import {
   initialState,
   type EditorHandoff,
 } from './handoff';
-import { holdAutoScroll, scrollerFor } from './scroller';
+import { scrollerFor } from './scroller';
 
 export interface SourceEditorProps {
   /** Full raw markdown, markers included. The editor buffer IS this text. */
@@ -94,6 +95,32 @@ function lineTop(view: EditorView, pos: number): number {
  *  row), or of its line until that row is drawn. */
 function rowTop(view: EditorView, pos: number): number {
   return view.coordsAtPos(pos)?.top ?? lineTop(view, pos);
+}
+
+/** Glides to a match of the search, in the middle of the page. CodeMirror only
+ *  guesses at where a line it has not drawn is, so the page first goes to a
+ *  little short of one at once, where the line is drawn, and glides from
+ *  there (as `jumps` does in the edit view). */
+function glideToMatch(view: EditorView, pos: number, scrollEl: HTMLElement | null): void {
+  if (!scrollEl) return;
+  const away = () => {
+    const cover = pageCoverFor(scrollEl);
+    const row = view.coordsAtPos(pos);
+    const top = row?.top ?? lineTop(view, pos);
+    const height = row ? row.bottom - row.top : view.defaultLineHeight;
+    const place = cover + (scrollEl.clientHeight - cover) / 2 - height / 2;
+    return { by: top - scrollEl.getBoundingClientRect().top - place, drawn: row !== null };
+  };
+  let { by, drawn } = away();
+  for (let tries = 0; !drawn && tries < 5; tries += 1) {
+    scrollEl.scrollTo({
+      top: scrollEl.scrollTop + by - Math.sign(by) * GLIDE,
+      behavior: 'instant',
+    });
+    measure(view);
+    ({ by, drawn } = away());
+  }
+  smoothScrollTo(scrollEl, scrollEl.scrollTop + by);
 }
 
 /**
@@ -159,7 +186,6 @@ function restorePlace(
   current: () => EditorView | null,
   row?: number,
 ): void {
-  const release = holdAutoScroll(scrollEl);
   const exact = measureWalk(view, scrollEl) && place.exact;
   const doc = view.state.doc;
   const pos = row ?? doc.line(Math.min(Math.max(1, place.line), doc.lines)).from;
@@ -188,16 +214,10 @@ function restorePlace(
   let settled = 0;
   let lastHeight = -1;
   let expected = scrollEl.scrollTop;
-  const finish = () => {
-    release();
-  };
   const step = () => {
     const v = current();
     // Anything else moving the scroller (the reader, a jump) ends the loop.
-    if (v !== view || !scrollEl.isConnected || Math.abs(scrollEl.scrollTop - expected) > 1) {
-      finish();
-      return;
-    }
+    if (v !== view || !scrollEl.isConnected || Math.abs(scrollEl.scrollTop - expected) > 1) return;
     const d = exact ? 0 : delta(v);
     if (Math.abs(d) > 1) scrollEl.scrollTop += d;
     expected = scrollEl.scrollTop;
@@ -206,7 +226,6 @@ function restorePlace(
     lastHeight = height;
     passes += 1;
     if (settled < 8 && passes < 60) requestAnimationFrame(step);
-    else finish();
   };
   step();
 }
@@ -339,9 +358,7 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
                 queueMicrotask(() => {
                   // The view may have been destroyed (unmount) in between.
                   if (viewRef.current !== u.view) return;
-                  u.view.dispatch({
-                    effects: EditorView.scrollIntoView(hit.from, { y: 'center' }),
-                  });
+                  glideToMatch(u.view, hit.from, scrollerFor(u.view.dom, scrollContainerRef));
                 });
               }
             }
@@ -395,11 +412,9 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
       // A cold mount (a tab switch, a reload): measure the lines, then leave
       // the offset where it was for the caller's scroll memory to restore.
       const prevTop = scrollEl.scrollTop;
-      const release = holdAutoScroll(scrollEl);
       measureWalk(view, scrollEl);
       scrollEl.scrollTop = prevTop;
       measure(view);
-      release();
     }
     const flash = flashRef.current;
     return () => {

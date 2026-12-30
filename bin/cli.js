@@ -309,16 +309,19 @@ function delay(ms) {
 /**
  * @param {string} command
  * @param {string[]} args
- * @param {{ cwd?: string; detached?: boolean }} [options]
+ * @param {{ cwd?: string; detached?: boolean; env?: Record<string, string> }} [options]
+ *   `env` is added to this process's own.
  * @returns {Promise<import('child_process').ChildProcess>}
  */
 function spawnDetached(command, args, options = {}) {
   return new Promise((resolveSpawn, rejectSpawn) => {
     const isWin = process.platform === 'win32';
     const spawnCwd = options.cwd ?? APP_DIR;
+    const env = { ...process.env, ...options.env };
     const child = isWin
       ? spawn(buildWindowsCommand(command, args), {
           cwd: spawnCwd,
+          env,
           // Opt-in only. On Windows `detached` gives the child its own console
           // window that windowsHide can't reliably suppress under shell:true,
           // so a long-lived child (the server) would leave a visible console.
@@ -333,6 +336,7 @@ function spawnDetached(command, args, options = {}) {
         })
       : spawn(command, args, {
           cwd: spawnCwd,
+          env,
           detached: true,
           stdio: 'ignore',
           windowsHide: true,
@@ -439,6 +443,30 @@ function openWithWindowsShell(url) {
       resolveSpawn(child);
     });
   });
+}
+
+/**
+ * What to add to the environment of `npm run dev`, which starts the server and
+ * its Vite client as two processes. Each works out the API port on its own, so
+ * when the default is taken the server moved to the next free one while the
+ * client went on proxying to whatever holds the default, and the page came up
+ * empty (#219). Naming the port gives both the same one.
+ *
+ * Nothing to add when the port is free, or already named by MD_REDLINE_PORT.
+ *
+ * @returns {Promise<Record<string, string>>}
+ */
+async function devPortEnv() {
+  if (STRICT_SERVER_PORT !== null) return {};
+  const last = DEFAULT_SERVER_PORT + MAX_PORT_SCAN - 1;
+  for (let port = DEFAULT_SERVER_PORT; port <= last; port++) {
+    if (await portAcceptsConnections(port)) continue;
+    return port === DEFAULT_SERVER_PORT ? {} : { MD_REDLINE_PORT: String(port) };
+  }
+  throw new Error(
+    `ports ${DEFAULT_SERVER_PORT} to ${last} are all in use. ` +
+      'Free one, or set MD_REDLINE_PORT to another port.',
+  );
 }
 
 async function stopServer(quiet = false) {
@@ -691,7 +719,7 @@ async function ensureServerRunning(initialTarget = '') {
     child = await spawnDetached(process.execPath, serverArgs, { cwd: process.cwd() });
   } else {
     const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    child = await spawnDetached(npmCommand, ['run', 'dev']);
+    child = await spawnDetached(npmCommand, ['run', 'dev'], { env: await devPortEnv() });
   }
   child.once('exit', () => {
     childExited = true;

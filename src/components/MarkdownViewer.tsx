@@ -129,7 +129,7 @@ interface Props {
   onLocalLinkOpenInBackground?: (path: string, target: LocalLinkTarget) => void;
   /** A middle click or Cmd/Ctrl-click on a link to a place in this document,
    *  which has no tab to open behind this one. */
-  onSameDocumentLinkInBackground?: () => void;
+  onSameDocumentLinkInBackground?: (fragment: string) => void;
   /** A plain click or Enter on a link to a local path no tab can open. */
   onLocalOtherLink?: (path: string, at: { x: number; y: number }, viaKeyboard: boolean) => void;
   /** A link to a place in this document (`#setup`); returns whether it took
@@ -490,9 +490,9 @@ export const MarkdownViewer = memo(
         }
         const sc = scroller.getBoundingClientRect();
         if (r.top >= sc.top && r.bottom <= sc.bottom) return;
-        // Instant, overriding the scroller's smooth behavior: the composer
-        // opens at the rect read right after, and an expanded composer does
-        // not follow a scroll still running.
+        // At once, not a glide: the composer opens at the rect read right
+        // after, and an expanded composer does not follow a scroll still
+        // running.
         scroller.scrollTo({
           top: scroller.scrollTop + r.top - sc.top - sc.height / 2 + r.height / 2,
           behavior: 'instant',
@@ -1207,12 +1207,9 @@ export const MarkdownViewer = memo(
       // document under them instead of shifting them under the document. Runs
       // last, after headings/mermaid/highlights/tables have all finished their
       // DOM work, so it measures final layout; still inside this
-      // useLayoutEffect (pre-paint). `behavior: 'instant'` overrides the
-      // `scroll-behavior: smooth` the scroller has (index.css,
-      // `[data-doc-scroller]`): assigning scrollTop would animate the correction,
-      // so the reader would watch the document slide back into place. No
-      // match (the anchored block was deleted or rewritten) leaves the reader
-      // where they are.
+      // useLayoutEffect (pre-paint). At once: a glide would have the reader
+      // watch the document slide back into place. No match (the anchored block
+      // was deleted or rewritten) leaves the reader where they are.
       //
       // One case still cuts a jump short: a pass that lands while it is in
       // flight, such as diagrams finishing or an agent edit. That pass is not

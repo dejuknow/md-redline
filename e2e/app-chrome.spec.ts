@@ -833,8 +833,10 @@ test.describe('Settings, empty rail and desktop shell hooks', () => {
     await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
   });
 
-  // A scroller removed mid-glide leaves WebKit animating it for good (#432).
-  test('only the document scrolls smoothly', async ({ page }) => {
+  // Jumps glide by asking to (lib/smooth-scroll.ts). A scroller that always does
+  // also glides after the caret (#398), and one removed mid-glide leaves WebKit
+  // animating it for good (#432).
+  test('nothing scrolls smoothly unless it asks to', async ({ page }) => {
     await openFixture(page);
     const smooth = () =>
       page
@@ -842,15 +844,15 @@ test.describe('Settings, empty rail and desktop shell hooks', () => {
         .evaluateAll((els) =>
           els
             .filter((el) => getComputedStyle(el).scrollBehavior === 'smooth')
-            .map((el) => el.hasAttribute('data-doc-scroller')),
+            .map((el) => el.className),
         );
-    expect(await smooth()).toEqual([true]);
+    expect(await smooth()).toEqual([]);
     await page
       .locator('[data-sidebar-panel]')
       .getByTitle(/^Settings/)
       .click();
     await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
-    expect(await smooth()).toEqual([true]);
+    expect(await smooth()).toEqual([]);
   });
 
   test('same-named tabs show the folder that tells them apart', async ({ page }) => {

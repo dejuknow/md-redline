@@ -271,8 +271,20 @@ export function useSelection(
     let droppedWord: Range | null = null;
     let fallbackSettle: ReturnType<typeof setTimeout> | undefined;
 
+    // A primary mouse press still down, so its selection is still being made.
+    // Kept apart from heldButtons, which a dropped release leaves set until the
+    // next press: this one also ends on a move with no button down, since a
+    // drag of selected text ends in a drop and no mouseup.
+    let selecting = false;
+    const endSelecting = (e: MouseEvent) => {
+      if (!selecting || e.buttons & 1) return;
+      selecting = false;
+      if (mousePendingRef.current) handleSelectionChange();
+    };
+
     const beginPress = (e: MouseEvent) => {
       pressSeq += 1;
+      if (e.button === 0) selecting = lastPointerType === 'mouse' && !isSecondaryClick(e);
       // Rebuilt from the buttons the browser says are down, so a release the
       // page never saw (WebKit can drop one while its own menu has the mouse)
       // cannot leave a button counted as held for every later click.
@@ -289,6 +301,7 @@ export function useSelection(
     };
 
     const handleMouseUp = (e: MouseEvent) => {
+      if (e.button === 0) selecting = false;
       heldButtons.delete(e.button);
       if (settledButtons.delete(e.button)) return;
       settleMouseUp(e);
@@ -357,7 +370,12 @@ export function useSelection(
       // selection, but only when the caller offered to take it over.
       const replacing = lockedRef.current && !continuesCommit;
       if (replacing && !replaceLockedRef?.current) return;
-      if ((e.target as Element)?.closest?.('[data-comment-form]')) return;
+      if ((e.target as Element)?.closest?.('[data-comment-form]')) {
+        // A selection dragged in the editor and let go over the form is still
+        // one: the read that waited for the release takes it.
+        if (mousePendingRef.current && !pointerInPreserved) handleSelectionChange();
+        return;
+      }
       if ((e.target as Element)?.closest?.('[data-drag-handle]')) return;
       if ((e.target as Element)?.closest?.('[data-preserve-selection]')) return;
       if (document.body.classList.contains('anchor-dragging')) return;
@@ -493,7 +511,10 @@ export function useSelection(
         // Anything that wrote state or started a new gesture since this timer
         // was armed supersedes it.
         if (epochRef.current !== armedEpoch) return;
-        const info = resolveSelection(container);
+        // Mid-drag there is nothing to offer yet, as in the reading view. A pill
+        // shown now would sit under the cursor and swallow the release, and a
+        // click on it took the words selected so far, not the whole selection.
+        const info = selecting ? null : resolveSelection(container);
         // The tap that engages the pill collapses the native selection. Dropping
         // pending then would leave the commit nothing to promote. But this must
         // not veto a real adjustment: handle drags emit no pointerdown here,
@@ -595,6 +616,7 @@ export function useSelection(
     };
 
     window.addEventListener('mousedown', beginPress, true);
+    window.addEventListener('mousemove', endSelecting, true);
     window.addEventListener('contextmenu', routeRightClick, true);
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('mouseup', handleMouseUp);
@@ -611,6 +633,7 @@ export function useSelection(
     return () => {
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('mousedown', beginPress, true);
+      window.removeEventListener('mousemove', endSelecting, true);
       window.removeEventListener('contextmenu', routeRightClick, true);
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('mouseup', handleMouseUp);

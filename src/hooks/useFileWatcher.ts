@@ -37,6 +37,22 @@ export function goneOf(e: Event, fallbackPath?: string): WatchedGone | null {
   }
 }
 
+/**
+ * The path of a watcher `error` frame saying the file grew past the size the
+ * server reads, or null for any other. The frame carries no version: the tab
+ * keeps the text it has.
+ */
+export function tooLargeOf(e: Event, fallbackPath?: string): string | null {
+  if (!(e instanceof MessageEvent) || typeof e.data !== 'string') return null;
+  try {
+    const d = JSON.parse(e.data) as { path?: unknown; reason?: unknown };
+    if (d.reason !== 'too_large') return null;
+    return (typeof d.path === 'string' ? d.path : fallbackPath) || null;
+  } catch {
+    return null;
+  }
+}
+
 interface Options {
   /**
    * Every file the page shows or keeps open: the active tab and the ones
@@ -66,6 +82,8 @@ interface Options {
   onConnected?: (path: string) => void;
   /** The file was deleted or moved away. */
   onGone?: (event: WatchedGone) => void;
+  /** The file changed on disk but is now too large for the server to read. */
+  onTooLarge?: (path: string) => void;
   /**
    * Bumped to open the stream again for the same files: one the server left
    * out (refused) may be watchable now.
@@ -95,6 +113,7 @@ export function useFileWatcher({
   keepWhileHidden = false,
   onConnected,
   onGone,
+  onTooLarge,
   resubscribe = 0,
 }: Options) {
   const callbackRef = useRef(onChange);
@@ -103,6 +122,8 @@ export function useFileWatcher({
   connectedRef.current = onConnected;
   const goneRef = useRef(onGone);
   goneRef.current = onGone;
+  const tooLargeRef = useRef(onTooLarge);
+  tooLargeRef.current = onTooLarge;
 
   const visible = usePageVisible();
   const connected = visible || keepWhileHidden;
@@ -158,6 +179,8 @@ export function useFileWatcher({
     es.addEventListener('error', (e) => {
       const gone = goneOf(e, only);
       if (gone) goneRef.current?.(gone);
+      const tooLarge = tooLargeOf(e, only);
+      if (tooLarge) tooLargeRef.current?.(tooLarge);
     });
 
     return () => {

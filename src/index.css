@@ -1194,13 +1194,6 @@ mark.comment-highlight-draft:hover {
   cursor: pointer;
 }
 
-/* Smooth scrolling for the document only. A scroller removed mid-glide (a
-   dialog closed right after a keyboard jump) stays registered as animating in
-   WebKit, which then syncs with the page on every frame for good (#432). */
-[data-doc-scroller] {
-  scroll-behavior: smooth;
-}
-
 /* ========== Margin Notes ========== */
 .margin-connector {
   background: var(--theme-comment-underline);

@@ -8,6 +8,7 @@ import { TEST_DOC_2_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baseli
 import { withMod } from './helpers/shortcuts';
 import { resetTestAppState } from './helpers/test-state';
 import { openViewMenu, switchView } from './helpers/strip';
+import { toggleSetting } from './helpers/settings';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_1 = resolve(__dirname, 'fixtures/test-doc.md');
@@ -291,16 +292,6 @@ test.describe('What Hand off counts', () => {
 // ---------------------------------------------------------------------------
 // Resolve-mode hand-off prompt
 // ---------------------------------------------------------------------------
-
-async function toggleSetting(page: Page, settingName: string) {
-  await page.locator('button[title*="Settings"]').click();
-  const panel = page.locator('.fixed.inset-0');
-  await expect(panel.getByText('Settings').first()).toBeVisible({ timeout: 5000 });
-  const settingLabel = panel.locator('label', { hasText: settingName });
-  await settingLabel.locator('button[role="switch"]').click();
-  await page.keyboard.press('Escape');
-  await expect(panel).not.toBeVisible();
-}
 
 test.describe('Resolve-mode hand-off', () => {
   test('prompt includes reply instruction when resolve workflow is enabled', async ({

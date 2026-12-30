@@ -212,3 +212,30 @@ test('the row follows the open file, and the other review waits behind +1', asyn
   await expect(banner(page)).toContainText('review-edits-plan.md');
   await expect(banner(page)).not.toContainText('review-edits-notes.md');
 });
+
+test('Escape in the Other reviews list closes it and keeps the selected text (#249)', async ({
+  page,
+  request,
+}) => {
+  await openReview(request, PLAN);
+  await openReview(request, NOTES);
+  await page.goto(`/?file=${encodeURIComponent(NOTES)}`);
+  await expect(banner(page)).toContainText('review-edits-notes.md', { timeout: 12_000 });
+  await page.locator('button[title="Open file"]').click();
+  await page.getByPlaceholder('File path or name...').fill(PLAN);
+  await page.getByPlaceholder('File path or name...').press('Enter');
+  await expect(banner(page)).toContainText('review-edits-plan.md');
+  await page.locator('.prose p', { hasText: 'Ship in Q2.' }).dblclick({ position: { x: 8, y: 8 } });
+  const comment = page.getByRole('button', { name: 'Comment', exact: true });
+  await expect(comment).toBeVisible();
+  // By keyboard: a click elsewhere would drop the selection by itself.
+  await banner(page).getByRole('button', { name: 'Other reviews' }).press('Enter');
+  const list = page.getByRole('dialog', { name: 'Other reviews' });
+  await expect(list).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(comment).toBeVisible();
+  // The next one is the page's own again.
+  await page.keyboard.press('Escape');
+  await expect(comment).toHaveCount(0);
+});

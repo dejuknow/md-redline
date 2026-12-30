@@ -36,7 +36,7 @@ export interface LocalLinkHandlers {
    *  place in the document itself: there is no tab to open it in behind this
    *  one, so the reader stays where they are and the view says why. Without
    *  it, the browser's own handling stands (a new browser tab of the app). */
-  onSameDocumentLinkInBackground?: () => void;
+  onSameDocumentLinkInBackground?: (fragment: string) => void;
 }
 
 /**
@@ -84,7 +84,7 @@ export function handleLocalLinkClick(
     isBackgroundOpenClick({ button: e.button ?? 0, metaKey: !!e.metaKey, ctrlKey: !!e.ctrlKey })
   ) {
     e.preventDefault();
-    onSameDocumentLinkInBackground();
+    onSameDocumentLinkInBackground(inPage.getAttribute('href')!.slice(1));
     return true;
   }
   // Otherwise only a plain click: another modified click (Shift, Alt) and an
@@ -117,8 +117,8 @@ export function handleLocalLinkClick(
         ) {
           d.open = true;
         }
-        // Smooth (the scroller's own behavior), saying where it is headed:
-        // a jump Back can be pressed during (lib/smooth-scroll.ts).
+        // A glide that says where it is headed, so Back can be pressed
+        // during it (lib/smooth-scroll.ts).
         // The view's scroller, found from the view: the document itself can
         // hold a scrolling block.
         const scroller =

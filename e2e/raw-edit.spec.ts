@@ -411,6 +411,35 @@ test('find and heading jump work while editing', async ({ page }) => {
     .toBeLessThanOrEqual(1);
 });
 
+test('find lands in the middle of the page on lines a resize left unmeasured', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 800 });
+  await openRaw(page, VARIED_FIXTURE);
+  await startEditing(page);
+  await page.setViewportSize({ width: 760, height: 800 });
+  await sourceText(page).click();
+  await page.keyboard.press(withMod('f'));
+  const field = page.locator('[data-testid="search-bar"]').getByPlaceholder('Find...');
+  const match = sourceText(page).locator('[data-search-active]');
+  // Down, then back up.
+  for (const query of ['Line 2501 is', 'Line 402 is']) {
+    await field.fill(query);
+    await expect(match).toHaveText(query);
+    // At rest: the same place twice, some frames apart.
+    let last = NaN;
+    await expect
+      .poll(async () => {
+        const before = last;
+        last = await scrollTopOf(page);
+        return last === before;
+      })
+      .toBe(true);
+    const box = (await match.boundingBox())!;
+    const view = (await scroller(page).boundingBox())!;
+    const off = box.y + box.height / 2 - (view.y + view.height / 2);
+    expect(Math.abs(off)).toBeLessThanOrEqual(3);
+  }
+});
+
 test('drawer card scrolls to the pill and flashes it', async ({ page }) => {
   await openRaw(page);
   await startEditing(page);
@@ -848,8 +877,6 @@ async function bringLineUp(page: Page, text: string) {
     const editor = document.querySelector('[data-live-editor]')!;
     let s = editor.parentElement!;
     while (getComputedStyle(s).overflowY !== 'auto') s = s.parentElement!;
-    // Instant per call: an editor's restore puts the scroller's own
-    // scroll-behavior back when it finishes, which can be mid-walk.
     const jump = (top: number) => s.scrollTo({ top, behavior: 'instant' });
     const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
     const find = () =>

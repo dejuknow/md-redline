@@ -20,7 +20,7 @@ import { isSecondaryClick } from '../lib/platform';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { stopWatchingTables, watchTablesIn } from '../lib/table-overflow';
 import { tableCellRange, tableSource, tableSourceField } from './tableCommands';
-import { getStrippedMarkerRanges } from '../lib/comment-parser';
+import { decodeDiagramText, getStrippedMarkerRanges } from '../lib/comment-parser';
 import { renderMarkdown, type HtmlCommentVisibility } from '../markdown/pipeline';
 import { commentVisibility } from './hiddenComments';
 import { isUndefinedReference } from './linkRefs';
@@ -400,8 +400,9 @@ function paintAnchors(
     // A trace would have to be a rect over the label, which is not faint by
     // any reading: resolved comments stay unpainted in diagrams, as in Read.
     if (an.className.includes('comment-highlight-resolved')) continue;
-    const words = view.state.sliceDoc(an.from, an.to);
-    const found = matchLabel(texts, view.state.sliceDoc(fence.from, an.from), words);
+    const words = decodeDiagramText(view.state.sliceDoc(an.from, an.to));
+    const before = decodeDiagramText(view.state.sliceDoc(fence.from, an.from));
+    const found = matchLabel(texts, before, words);
     if (!found) continue;
     const hit = { el: labels[found.label], a: found.from, b: found.to };
     const active = an.className.includes('comment-highlight-active');

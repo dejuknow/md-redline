@@ -320,10 +320,7 @@ test.describe('Toolbar pinning', () => {
     // scroll along with the content.
     //
     // We also scroll the inner container and confirm the toolbar's bounding
-    // box doesn't move. Use scrollTo({ behavior: 'instant' }) because the
-    // document's scroller has scroll-behavior: smooth (index.css), which makes
-    // a plain scrollTop assignment animate (and read back as 0 before the
-    // animation starts).
+    // box doesn't move.
     const scrollResult = await page.evaluate(() => {
       const view = document.querySelector('.raw-view') as HTMLElement | null;
       if (!view) return { ok: false as const, reason: 'no-view' };

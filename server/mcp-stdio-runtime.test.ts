@@ -1020,9 +1020,27 @@ describe('handleReviewToolCall (fire-and-forget)', () => {
     const text = result.content[0].text;
     // The creating form's unconditional instruction must not appear verbatim.
     expect(text).not.toContain('When you have finished posting all feedback, call mdr_wait');
-    // The user-origin continuation has to be named, since this form cannot
-    // tell which kind of session it was handed.
+    // An older server does not say whose session it is, so both ways on are named.
     expect(text).toContain('mdr_request_review');
+  });
+
+  it.each([
+    ['agent', 'call mdr_wait with sessionId "rev_9"', 'mdr_request_review'],
+    ['user', 'mdr_request_review and sessionId "rev_9"', 'If you opened'],
+  ])('names the one tool that goes on with a session the %s opened', async (origin, yes, no) => {
+    const client = makeReviewClient({
+      postReview: vi.fn().mockResolvedValue({ commentsWritten: 0, repliesWritten: 1, origin }),
+    });
+    const result = await handleReviewToolCall(
+      { sessionId: 'rev_9', replies: [{ filePath: '/a.md', commentId: 'c1', text: 'ack' }] },
+      {
+        client,
+        openInBrowser: vi.fn().mockResolvedValue(undefined),
+        baseUrl: 'http://localhost:5188',
+      },
+    );
+    expect(result.content[0].text).toContain(yes);
+    expect(result.content[0].text).not.toContain(no);
   });
 
   it('surfaces a post failure when attaching by sessionId', async () => {

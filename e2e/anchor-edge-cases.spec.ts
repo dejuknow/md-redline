@@ -10,6 +10,7 @@ import {
   expectPendingSelection,
   pendingSelectionText,
 } from './helpers/pending-selection';
+import { toggleSetting } from './helpers/settings';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -247,24 +248,128 @@ test.describe('HTML entities in the file', () => {
   });
 });
 
-test.describe('A selection the file cannot place', () => {
-  const FOOTNOTE_DOC = '# Anchor Edge Cases\n\nClaim one[^n] and two.\n\n[^n]: Note.\n';
+test.describe('Footnotes (#194)', () => {
+  const DOC =
+    '# Anchor Edge Cases\n\nClaim one[^z] and two[^a], as one[^z] said.\n\n' +
+    '[^a]: The later note.\n\n[^z]: The first note.\n';
 
-  /** Select from `one` through `and`, across the footnote's superscript number. */
-  async function selectAcrossFootnote(page: Page) {
-    await selectFromTo(page, 'one', 'and');
-    // The rendered selection carries the footnote's number, which the file
-    // spells `[^n]`, so no single span of the source matches it. The app swaps
-    // the native selection for highlight marks, so read the number from those.
+  test('a comment goes on words with a footnote number between them', async ({ page }) => {
+    writeFileSync(fixturePath, DOC);
+    await openFixture(page);
+    await selectFromTo(page, 'one', 'two');
     await expectPendingSelection(page);
-    const painted = await pendingSelectionText(page);
-    expect(painted).toMatch(/one\s*1\s*and/);
+    // The number is painted with the words around it, and is no part of them.
+    expect(await pendingSelectionText(page)).toBe('one1 and two');
+    await submitCommentForm(page, 'which two');
+
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf8'))
+      .toMatch(/Claim <!-- @comment\{[^\n]*"anchor":"one and two"[^\n]*\} -->one\[\^z\] and two/);
+    await expect(page.locator('mark.comment-highlight')).toHaveText('one1 and two');
+    await openFixture(page);
+    await expect(page.locator('mark.comment-highlight')).toHaveText('one1 and two');
+    await expect(page.getByText(/Needs re-anchoring/)).not.toBeVisible();
+
+    // A footnote before it takes its number, and the comment stays on its words.
+    const file = readFileSync(fixturePath, 'utf8');
+    writeFileSync(fixturePath, file.replace('Claim ', 'Claims[^a] '));
+    await expect(page.locator('mark.comment-highlight')).toHaveText('one2 and two', {
+      timeout: 15_000,
+    });
+    await expect(page.getByText(/Needs re-anchoring/)).not.toBeVisible();
+  });
+
+  test('a comment goes on a whole footnote, with the arrows back to the text', async ({ page }) => {
+    writeFileSync(fixturePath, DOC);
+    await openFixture(page);
+    await page.getByText('The first note.').click({ clickCount: 3 });
+    await expectPendingSelection(page);
+    await submitCommentForm(page, 'says who');
+
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf8'))
+      .toMatch(/\[\^z\]: <!-- @comment\{[^\n]*"anchor":"The first note\."[^\n]*\} -->The first/);
+    await expect(page.locator('mark.comment-highlight')).toHaveText('The first note.');
+  });
+
+  test('in edit mode a comment goes on words with a call between them', async ({ page }) => {
+    await resetTestAppState(page, { enableEditMode: true });
+    writeFileSync(fixturePath, DOC);
+    await openFixture(page);
+    await page.getByTestId('live-edit-toggle').click();
+    const line = page.locator('.cm-content .cm-line', { hasText: 'Claim one' });
+    await expect(line).toHaveText('Claim one^z and two^a, as one^z said.');
+    const [from, to] = await line.evaluate((el) => {
+      const range = document.createRange();
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const boxes: { x: number; y: number }[] = [];
+      for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+        for (const word of ['Claim one', ' and two']) {
+          const at = n.data.indexOf(word);
+          if (at === -1) continue;
+          range.setStart(n, at);
+          range.setEnd(n, at + word.length);
+          const box = range.getBoundingClientRect();
+          boxes.push({
+            x: word === 'Claim one' ? box.left : box.right,
+            y: box.top + box.height / 2,
+          });
+        }
+      }
+      return boxes;
+    });
+    await page.mouse.move(from.x + 1, from.y);
+    await page.mouse.down();
+    // Onto the number after them, which is no part of the words.
+    await page.mouse.move(to.x + 3, to.y, { steps: 5 });
+    await page.mouse.up();
+    // The words stay marked while the comment is written.
+    const form = page.locator('[data-comment-form]');
+    await form.getByRole('button', { name: 'Comment' }).click();
+    await form.getByPlaceholder('Add your comment...').fill('which two');
+    await expect(page.locator('.cm-content mark.selection-highlight').first()).toContainText(
+      'Claim one',
+    );
+    await form.getByRole('button', { name: 'Comment' }).click();
+    await expect(form).toHaveCount(0);
+    await expect
+      .poll(() => readFileSync(fixturePath, 'utf8'))
+      .toMatch(
+        /<!-- @comment\{[^\n]*"anchor":"Claim one and two"[^\n]*\} -->Claim one\[\^z\] and two/,
+      );
+    await expect(page.getByText(/Needs re-anchoring/)).not.toBeVisible();
+  });
+
+  test('copying keeps the numbers the page shows', async ({ page, context, browserName }) => {
+    test.skip(browserName !== 'chromium', 'reads the clipboard');
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    writeFileSync(fixturePath, DOC);
+    await openFixture(page);
+    await selectFromTo(page, 'one', 'two');
+    await expectPendingSelection(page);
+    await page.keyboard.press(withMod('c'));
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe('one1 and two');
+  });
+});
+
+test.describe('A selection the file cannot place', () => {
+  const NOTES_DOC =
+    '# Anchor Edge Cases\n\nClaim one[^a] and two[^b].\n\n[^b]: Second note.\n\n[^a]: First note.\n';
+
+  /** Select both footnotes. The page draws them in the order of their numbers
+   *  and the file has them the other way round, so no part of it matches. */
+  async function selectBothNotes(page: Page) {
+    await selectFromTo(page, 'First', 'Second');
+    await expectPendingSelection(page);
+    expect(await pendingSelectionText(page)).toMatch(/First note\..*Second/s);
   }
 
-  test('flags a selection that crosses a footnote number', async ({ page }) => {
-    writeFileSync(fixturePath, FOOTNOTE_DOC);
+  test('flags a selection of text the file has in another order', async ({ page }) => {
+    writeFileSync(fixturePath, NOTES_DOC);
     await openFixture(page);
-    await selectAcrossFootnote(page);
+    await selectBothNotes(page);
 
     const form = page.locator('[data-comment-form]');
     await expect(form.getByRole('status')).toContainText('Can’t comment on this text.');
@@ -283,22 +388,22 @@ test.describe('A selection the file cannot place', () => {
     await expect(menu).toBeVisible();
     await expect(menu.getByRole('button', { name: 'Comment', exact: true })).toBeDisabled();
     await expect(page.getByPlaceholder('Add your comment...')).toHaveCount(0);
-    expect(readFileSync(fixturePath, 'utf8')).toBe(FOOTNOTE_DOC);
+    expect(readFileSync(fixturePath, 'utf8')).toBe(NOTES_DOC);
   });
 
   test('quick comment does not open a form on a selection the file cannot place', async ({
     page,
   }) => {
     await page.request.put('/api/preferences', { data: { settings: { quickComment: true } } });
-    writeFileSync(fixturePath, FOOTNOTE_DOC);
+    writeFileSync(fixturePath, NOTES_DOC);
     await openFixture(page);
-    await selectAcrossFootnote(page);
+    await selectBothNotes(page);
 
     await expect(page.locator('[data-comment-form]').getByRole('status')).toContainText(
       'Can’t comment on this text.',
     );
     await expect(page.getByPlaceholder('Add your comment...')).toHaveCount(0);
-    expect(readFileSync(fixturePath, 'utf8')).toBe(FOOTNOTE_DOC);
+    expect(readFileSync(fixturePath, 'utf8')).toBe(NOTES_DOC);
   });
 });
 
@@ -379,15 +484,6 @@ test.describe('A form the keyboard opened', () => {
     await expect(input).toHaveCount(0);
   });
 });
-
-async function toggleSetting(page: Page, settingName: string) {
-  await page.locator('button[title*="Settings"]').click();
-  const panel = page.locator('.fixed.inset-0');
-  await expect(panel.getByText('Settings').first()).toBeVisible({ timeout: 5000 });
-  await panel.locator('label', { hasText: settingName }).locator('button[role="switch"]').click();
-  await page.keyboard.press('Escape');
-  await expect(panel).not.toBeVisible();
-}
 
 test.describe('A selection the file changes around', () => {
   test('keeps its pill when an edit lands elsewhere, and posts on its words', async ({ page }) => {

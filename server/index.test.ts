@@ -113,12 +113,15 @@ const saveStatGate = vi.hoisted(() => ({
 //   first fstat and its read, one queued version per descriptor.
 // - 'write-in-place-after-empty-read': an in-place write once a read that
 //   found the file empty has closed it.
+// - 'delete-after-read': the file deleted once its content has been read and
+//   its handle closed. The queued version is not written.
 const readRaceGate = vi.hoisted(() => ({
   target: null as string | null,
   mode: 'replace-after-read' as
     | 'replace-after-read'
     | 'write-in-place-after-stat'
-    | 'write-in-place-after-empty-read',
+    | 'write-in-place-after-empty-read'
+    | 'delete-after-read',
   versions: [] as { content: string; mtimeMs: number }[],
   // Mute the file's watch events once the last version has landed.
   muteAfter: false,
@@ -203,6 +206,15 @@ vi.mock('fs/promises', async (importOriginal) => {
           landed();
           await actual.writeFile(String(path), content);
           await actual.utimes(String(path), new Date(mtimeMs), new Date(mtimeMs));
+        };
+        return handle;
+      }
+      if (armed(path, 'delete-after-read')) {
+        handle.close = async () => {
+          await close();
+          if (!armed(path, 'delete-after-read')) return;
+          landed();
+          await actual.rm(String(path));
         };
         return handle;
       }
@@ -2181,6 +2193,64 @@ describe('/api/watch', () => {
       await nextChange('k1\n');
     } finally {
       cancel();
+    }
+  });
+
+  // #357: a descriptor goes on reading a deleted file, and that text would be
+  // stamped newer than the deletion.
+  it('answers a read the file was deleted under as missing', async () => {
+    const file = join(docsDir, 'deleted-under-read.md');
+    await writeFile(file, 'v0\n');
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    readRaceGate.target = await realpath(file);
+    readRaceGate.mode = 'delete-after-read';
+    readRaceGate.versions = [{ content: '', mtimeMs: 0 }];
+    try {
+      const response = await app.request(
+        `http://localhost/api/file?path=${encodeURIComponent(file)}`,
+      );
+      expect(readRaceGate.versions).toHaveLength(0);
+      expect(response.status).toBe(404);
+    } finally {
+      readRaceGate.target = null;
+      readRaceGate.versions = [];
+      logged.mockRestore();
+      await rm(file, { force: true });
+    }
+  });
+
+  // #357: the tab shows its reload as failed until the server reads the file
+  // again, so the version that fits goes out even when it is the text sent last.
+  it('says a file grew past the size limit, and sends it again once it fits', async () => {
+    const file = join(docsDir, 'watched-too-large.md');
+    await writeFile(file, 'v0\n');
+    const smallLimit = createApp({
+      cwd: cwdRoot,
+      homeDir: fakeHome,
+      platformName: 'linux',
+      maxFileBytes: 64,
+    });
+    const response = await smallLimit.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, errors, waitFor, nextChange, cancel } = followChanges(response);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await writeFile(file, 'v1\n');
+      await nextChange('v1\n');
+      await writeFile(file, 'x'.repeat(100));
+      await waitFor(
+        () => errors().some((e) => e.reason === 'too_large' && typeof e.path === 'string'),
+        'with too_large',
+      );
+      await writeFile(file, 'v1\n');
+      await waitFor(
+        () => changes().filter((c) => c.content === 'v1\n').length === 2,
+        'with the text that fits again',
+      );
+    } finally {
+      cancel();
+      await rm(file, { force: true });
     }
   });
 
@@ -5655,10 +5725,12 @@ describe('POST /agent-comments with replies and expectsReply=false', () => {
       askId?: string;
       commentsWritten: number;
       repliesWritten: number;
+      origin: string;
     };
     expect(body.askId).toBeUndefined();
     expect(body.commentsWritten).toBe(1);
     expect(body.repliesWritten).toBe(1);
+    expect(body.origin).toBe(reviewSessions.getSession(sessionId)!.origin);
     // Verify no pendingAsks created for this session
     expect(reviewSessions.getPendingAsks(sessionId)).toHaveLength(0);
     expect(reviewSessions.getSession(sessionId)?.agentPosted).toMatchObject({
@@ -8086,6 +8158,21 @@ describe('review sessions restored after the trusted folders shrank (#255)', () 
     );
     await settle();
     expect(await readFile(outside, 'utf8')).toBe(outsideBefore);
+    after.reviewSessions.dispose();
+  });
+
+  it('names an agent before copy only while its folder is trusted (#272)', async () => {
+    const { after, inside, outside } = await shrunkRestart({
+      origin: 'agent',
+      answerOutside: false,
+    });
+    const copy = (path: string) => ({ path, content: '# Old', capturedAt: Date.now(), bytes: 5 });
+    after.baselines.restore([copy(inside), copy(outside)]);
+    const res = await after.app.request('/api/baselines');
+    const { baselines } = (await res.json()) as { baselines: Array<{ path: string }> };
+    expect(baselines.map((b) => b.path)).toEqual([inside]);
+    // Kept all the same, for when its folder is allowed again.
+    expect(after.baselines.list()).toHaveLength(2);
     after.reviewSessions.dispose();
   });
 

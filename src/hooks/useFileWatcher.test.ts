@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { goneOf, watchKey } from './useFileWatcher';
+import { goneOf, tooLargeOf, watchKey } from './useFileWatcher';
 
 const frame = (data: unknown) =>
   new MessageEvent('error', { data: typeof data === 'string' ? data : JSON.stringify(data) });
@@ -24,6 +24,20 @@ describe('goneOf', () => {
     expect(goneOf(frame({ path: '/a.md', reason: 'file_gone' }))).toBeNull();
     expect(goneOf(frame({ path: '/a.md', reason: 'too_large', seq: 1, boot: 'b' }))).toBeNull();
     expect(goneOf(frame('not json'))).toBeNull();
+  });
+});
+
+describe('tooLargeOf', () => {
+  it('names the file a too_large frame is about, or the watched path', () => {
+    expect(tooLargeOf(frame({ path: '/a.md', reason: 'too_large' }), '/w.md')).toBe('/a.md');
+    expect(tooLargeOf(frame({ reason: 'too_large' }), '/w.md')).toBe('/w.md');
+  });
+
+  it('ignores connection errors, other reasons and junk', () => {
+    expect(tooLargeOf(new Event('error'), '/w.md')).toBeNull();
+    expect(tooLargeOf(frame({ path: '/a.md', reason: 'file_gone' }))).toBeNull();
+    expect(tooLargeOf(frame('not json'), '/w.md')).toBeNull();
+    expect(tooLargeOf(frame({ reason: 'too_large' }))).toBeNull();
   });
 });
 

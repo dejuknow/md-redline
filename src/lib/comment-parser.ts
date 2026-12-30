@@ -1598,6 +1598,28 @@ export function canPlaceAnchor(
   );
 }
 
+/**
+ * Where a marker for `at` goes when `at` is in a footnote's syntax: before a
+ * call (`[^1]`), and after the label a note opens with (`[^1]: `). Null when it
+ * is not.
+ */
+function footnoteSyntaxAt(md: string, at: number): number | null {
+  const start = md.lastIndexOf('\n', at - 1) + 1;
+  const eol = md.indexOf('\n', at);
+  const line = md.slice(start, eol === -1 ? md.length : eol);
+  // Past an escaped character: `\[^1]` is text.
+  for (const m of line.matchAll(/\\.|\[\^[^\]\s[]+\](:[ \t]*)?/g)) {
+    if (m[0][0] === '\\') continue;
+    const from = start + m.index;
+    const to = from + m[0].length;
+    if (from > at) break;
+    if (m[1] && opensLine(md, from)) {
+      if (at < to) return to;
+    } else if (at > from && at < to - (m[1]?.length ?? 0)) return from;
+  }
+  return null;
+}
+
 export function insertComment(
   rawMarkdown: string,
   anchor: string,
@@ -1745,6 +1767,12 @@ export function insertComment(
         ownLine = false;
       }
     }
+    // A footnote's syntax: a marker in a call (`[^1]`), or before or in the
+    // label a note opens with, leaves both to be drawn as written. One on a
+    // line of its own above the label does not.
+    const note = ownLine ? null : footnoteSyntaxAt(cleanMarkdown, insertionCleanOffset);
+    if (note !== null && !isInsideCodeBlock(insertionCleanOffset, protectedRanges))
+      insertionCleanOffset = note;
   }
 
   // Insert marker BEFORE the anchor text in the raw markdown.
@@ -2445,8 +2473,8 @@ export function findRenderedAnchor(
     if (best && Math.abs(base + start - hint) >= Math.abs(best.start - hint)) continue;
     const last = toCleanOffset(match.end - 1);
     // A reference the page reads as one character ends where the next begins;
-    // in code each of its letters is one.
-    const reference = CHARACTER_REFERENCE_RE.exec(source.slice(last, last + 40))?.[0].length ?? 1;
+    // in code each of its letters is one. A diagram's `#amp;` is one too.
+    const reference = (decodeDiagramReferenceAt(source, last)?.end ?? last + 1) - last;
     const read = match.end >= plain.length || toCleanOffset(match.end) >= last + reference;
     best = {
       start: base + start,
@@ -2499,6 +2527,33 @@ function decodeCharacterReferenceAt(md: string, at: number): { text: string; end
   else text = decodeNamedCharacterReference(m[3]);
   if (text === false) return null;
   return { text, end: at + m[0].length };
+}
+
+/**
+ * Decode the character a Mermaid label spells at `at`: `#amp;` and `#35;`, its
+ * own way of writing one, or `&amp;`. Null when none starts there, or for a
+ * name no character has (`#foo;`), which Mermaid leaves.
+ */
+function decodeDiagramReferenceAt(
+  source: string,
+  at: number,
+): { text: string; end: number } | null {
+  if (source[at] === '&') return decodeCharacterReferenceAt(source, at);
+  if (source[at] !== '#') return null;
+  const m = /^#(?:(\d{1,7})|([A-Za-z][A-Za-z0-9]{0,31}));/.exec(source.slice(at, at + 40));
+  if (!m) return null;
+  const text = m[1]
+    ? decodeNumericCharacterReference(m[1], 10)
+    : decodeNamedCharacterReference(m[2]);
+  return text === false ? null : { text, end: at + m[0].length };
+}
+
+/** `labels`, from a diagram's source, with the characters as it draws them. */
+export function decodeDiagramText(labels: string): string {
+  return labels.replace(
+    /#\w+;|&#?\w+;/g,
+    (spelled) => decodeDiagramReferenceAt(spelled, 0)?.text ?? spelled,
+  );
 }
 
 /**
@@ -2625,6 +2680,8 @@ export function stripAnchorFormatting(anchor: string): string[] {
   if (/[*_~]/.test(anchor)) strips.push((md) => computeStrippedText(md, 'guess').plain);
   const readings = strips.map((strip) => strip(anchor));
   if (anchor.includes('|')) readings.push(...strips.map((strip) => readRows(anchor, strip)));
+  // A diagram's label as its source spells it (`Tom #amp; Jerry`).
+  if (/#\w+;/.test(anchor)) readings.push(...readings.map(decodeDiagramText));
   return [...new Set(readings)];
 }
 
@@ -2687,6 +2744,20 @@ type EmphasisMarks =
   | 'parse'
   | 'guess'
   | { marks: ReadonlySet<number>; codeSpans: readonly ParsedInlineCode[] };
+
+/** Whether only a quote's or a list item's marks come before `at` on its line. */
+function opensLine(md: string, at: number): boolean {
+  const line = md.slice(md.lastIndexOf('\n', at - 1) + 1, at);
+  return /^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?$/.test(line);
+}
+
+/** Whether the fence at the line start `at` holds a diagram the page draws, and
+ *  not one it shows as code: extractMermaidSources' rule (useMermaidRenderer.ts). */
+function opensDiagram(md: string, at: number): boolean {
+  const fence = /```mermaid\s*\n[\s\S]*?^```\s*$/my;
+  fence.lastIndex = at;
+  return fence.test(md);
+}
 
 function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): StrippedText {
   const formattingMarks =
@@ -2844,10 +2915,20 @@ function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): Str
       if (fenceLen >= 3) {
         // Skip the opening fence line (markers + info string + newline)
         while (fenceEnd < len && md[fenceEnd] !== '\n') fenceEnd++;
+        const isDiagram = opensDiagram(md, i);
         if (fenceEnd < len) fenceEnd++;
         i = fenceEnd;
         // Process content until closing fence — add as-is (no formatting stripping)
         while (i < len) {
+          // But for a diagram's own spelling of a character, which it draws.
+          const ref = isDiagram ? decodeDiagramReferenceAt(md, i) : null;
+          if (ref) {
+            for (let u = 0; u < ref.text.length; u++) map.push(i);
+            plain += ref.text;
+            referenceEnds.set(i, ref.end);
+            i = ref.end;
+            continue;
+          }
           if (atLineStart(i) && md[i] === fenceChar) {
             let closeEnd = i;
             while (closeEnd < len && md[closeEnd] === fenceChar) closeEnd++;
@@ -2928,7 +3009,9 @@ function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): Str
       const cb = md.indexOf(']', i + 1);
       if (cb !== -1 && cb + 1 < len && md[cb + 1] === ':') {
         const label = md.slice(i + 1, cb);
-        if (label.length > 0 && !label.includes('\n')) {
+        // A note of one word (`[^1]: Yes`) is no link's definition.
+        const isNote = /^\^\S+$/.test(label);
+        if (label.length > 0 && !label.includes('\n') && !isNote) {
           const eol = md.indexOf('\n', cb + 2);
           const after = md.slice(cb + 2, eol === -1 ? len : eol);
           // dest = <...> or non-whitespace URL chars; title is optional
@@ -2944,15 +3027,21 @@ function computeStrippedText(md: string, emphasis: EmphasisMarks = 'parse'): Str
       }
     }
 
-    // Footnote reference: [^id] → drop entirely. DOM renders these as a
-    // superscript link; the anchor text users comment on is the surrounding
-    // prose, not the footnote marker.
+    // Footnote reference: [^id] → drop entirely. The page draws a number for
+    // it, which is not the document's text either (FOOTNOTE_EXTRAS_SELECTOR in
+    // visible-text.ts), so what is left is the prose around it on both sides.
     if (md[i] === '[' && md[i + 1] === '^') {
       const cb = md.indexOf(']', i + 2);
       if (cb !== -1) {
         const id = md.slice(i + 2, cb);
         if (id.length > 0 && !id.includes('\n') && !id.includes('[')) {
+          const opensNote = md[cb + 1] === ':' && !/\s/.test(id) && opensLine(md, i);
           i = cb + 1;
+          // The note itself, `[^id]: text`: only its text is drawn.
+          if (opensNote) {
+            i++;
+            while (md[i] === ' ' || md[i] === '\t') i++;
+          }
           continue;
         }
       }
@@ -3392,7 +3481,7 @@ export function extractMermaidText(cleanMarkdown: string): string {
       labels.push(nMatch[1].trim());
     }
   }
-  return labels.join(' ');
+  return decodeDiagramText(labels.join(' '));
 }
 
 /**

@@ -1398,9 +1398,9 @@ describe('MarkdownViewer viewport scroll anchor', () => {
     const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
     const prose = container.querySelector('.prose') as HTMLElement;
 
-    // The scroller has `scroll-behavior: smooth` (index.css), which jsdom
-    // ignores. Model it: a scroll that does not opt out starts an animation,
-    // so nothing has moved on the tick that asked for it. A correction by
+    // Held to more than the page needs: a scroll that does not ask to be instant
+    // counts as starting an animation, so nothing has moved on the tick that
+    // asked for it. A correction by
     // plain scrollTop assignment or a smooth scrollTo fails here the way it
     // animates in the browser.
     let top = 0;
@@ -1559,8 +1559,7 @@ describe('MarkdownViewer viewport scroll anchor', () => {
   /**
    * The scroller as a browser lays it out: reading scrollTop clamps it to what
    * the viewer's blocks allow, and the clamp sticks. Records every scrollTo's
-   * behavior; only an instant one moves it this tick (`scroll-behavior:
-   * smooth`, index.css).
+   * behavior; only one that asks to be instant moves it this tick.
    */
   function modelScroller(scroller: HTMLElement) {
     let top = 0;

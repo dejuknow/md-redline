@@ -1,4 +1,9 @@
 /**
+ * The jumps that glide ask for it here, by name: no stylesheet makes a scroller
+ * smooth. One that did would also glide after the caret in the editors, whose
+ * own scrolling expects to have arrived (#398), and a scroller removed
+ * mid-glide stays registered as animating in WebKit for good (#432).
+ *
  * Smooth scrolls that say where they are headed. A smooth scroll reads as
  * somewhere in between until it ends, and the browser does not say where it
  * will stop; Back and Forward need that place (useNavHistory), so a jump that

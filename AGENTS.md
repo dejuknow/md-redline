@@ -155,7 +155,7 @@ failure.
 - `src/components/PageNotice.tsx`: `PageNotice`, a bar floating at the top of the page for a failed reload (with Retry), a clash with the file on disk, or lost access with its Allow button; `PageLoadingLine`, the thin line at the top of the page card for a slow first load. Each renders nothing otherwise
 - `src/lib/pageCover.ts`: how much of the page's top the page notice covers, for jumps that land a target at the top
 - `src/components/CommentsButton.tsx`: the comments split button in the tab strip: the rail toggle plus a menu with Anchored/List, prev/next and the bulk actions
-- `src/components/ReviewBanner.tsx`: the review rows' state and what Send and End review do; `layout="header"` is the review band's one-row form
+- `src/components/ReviewBanner.tsx`: the review rows' state and what Send and End review do, in the review band's one row
 - `src/components/ReviewRow.tsx`: one review's row: whose turn it is and why, and its actions
 - `src/lib/review-turn.ts`: `reviewTurn`, whose turn a review is on, and `reviewLeftover`, what ending it now would leave behind
 - `src/components/EndReviewDialog.tsx`: what End review asks when something is left over
@@ -417,7 +417,8 @@ chooses, not about every byte that can reach disk during a request.
   - `replies[]` — `{ filePath, commentId, text }` objects to append to existing comments (review mode)
   - Ask mode works on BOTH session origins; asking about the user's own review comments (a `mdr_request_review` handoff) is the flagship case.
   - Length caps enforced server-side: anchor and context 8 KB, text 64 KB.
-    Response includes `failedComments[]` and `failedReplies[]`.
+    Response includes `failedComments[]` and `failedReplies[]`, and on success the session's
+    `origin`, which `mdr_comment` reads to name the tool that goes on with the review (#78).
 - `POST /api/review-sessions/:id/focus`: the `mdr_critique` tool's write path. Body:
   `{ filePath, decisions[], author? }`, one entry in `decisions` per card
   (`{ anchor, question, why, stakes, options[], suggested?, unless?, cites?, contextBefore?, contextAfter? }`,
@@ -476,7 +477,7 @@ changed in another window. Reopen the deck and send again.' }` with no `retry`. 
 **Baselines (agent before copies)**
 
 - `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet, in a folder that may not exist either, is captured as an empty copy under the real path it will have (`PathMissingError.canonicalPath`), so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots or on a permission error; 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
-- `GET /api/baselines` — metadata only, newest first. The browser polls this every 5s.
+- `GET /api/baselines` — metadata only, newest first, without copies outside the folders trusted now (they are kept: the folder may be allowed again). The browser polls this every 5s.
 - `GET /api/baselines/content?path=` — one full record `{ path, content, capturedAt, agentName?, bytes }`; 400 without a path or for non-`.md`, 403 outside the roots, 404 when nothing is held.
 
 **Inline reply delivery** — when the user answers an agent question by replying on
@@ -837,7 +838,11 @@ opens or stops a client whose header matches the server it chose
 (`findClientPort(apiPort)`), and never looks for one in production, where the
 server serves its own page (#58). Before that, `mdr file.md` opened whichever
 dev client answered first, which could show another instance's files, and
-`--stop` swept another instance's dev server. The CLI (`bin/cli.js`)
+`--stop` swept another instance's dev server. In a checkout with no `dist/`,
+`mdr` starts `npm run dev`, whose server and client each work out the API port;
+when the default is taken the CLI names the next free one for both
+(`devPortEnv`, #219), since the client would otherwise go on proxying to
+whatever holds the default. The CLI (`bin/cli.js`)
 probes, kills, and opens browser URLs with `127.0.0.1`, never `localhost`:
 `localhost` resolves to `::1` first, so when another app holds the same port
 number on IPv6 (Next.js/Nest commonly squat 3000-3010), a localhost probe
@@ -996,7 +1001,12 @@ thread and its replies and only drops `expectsReply` and puts back the `sessionI
 had before (dropping it when there was none), and only while the marker's `sessionId` and token
 still match the ask. A question that reopened a resolved thread records the old status
 (`reopenedFrom`, persisted with the ask and with a restore's closed questions); ended with no
-reader reply after it, the thread is resolved again. The save that answers such a question
+reader reply after it, the thread is resolved again. The agent hears its answer before that
+write, which can wait behind the ask's other files, so until it lands the store keeps what the
+thread is owed (`owedHandBack`, not saved across a restart), and a question asked on the thread
+in between reads it as already handed back: it records the first owner, and the old status, not
+the asker's (#330). A hand-back that finds the thread claimed by another ask leaves it alone, and
+an ask that is then refused does it instead (`abandonClaims`). The save that answers such a question
 returns the mtime of the save itself, not of the hand-back write after it, so an editor save
 queued on the old text gets a 409 rather than undoing the hand-back. Every server-side rewrite
 (`transformFile`) also moves the file's mtime past the conflict check's 1 ms same-version window
@@ -1004,9 +1014,15 @@ queued on the old text gets a 409 rather than undoing the hand-back. Every serve
 the save still reads as a newer version. The read-time stranded-marker sweep skips a thread with a
 live question on it, so an older ask a restore closed there never clears a newer question's flag.
 It also leaves a question whose session another server on this machine has open, told by that
-server's saved sessions file (`savedOpenSessionIds`): a server with an open review saves its file
+server's saved sessions file (`sessionsOpenElsewhere`): a server with an open review saves its file
 at least once a minute and right before it writes a question (`persistBeforeAsking`), so one older
-than the restore window belongs to a server that is gone (#333).
+than the restore window belongs to a server that is gone (#333), unless a server on the port in
+the file's name still answers for the session, or is too slow to say: after a sleep every file is
+old until the next save (#540). The agent routes ask the same under the file lock, so a question on such a thread is
+refused as it is on this server's own (409 with one waiting there, 400 when that review only owns
+the thread), and an agent's plain reply leaves the waiting question pending. They also ask a server
+with a fresh file whether it still runs (`running`), so one that crashed refuses nobody; the sweep
+does not, since that server can be started again and restore the question.
 While a close is held (a deck being sent), a conditional close (silence, heartbeat expiry) is
 re-checked at replay and is replaced by any explicit close that follows, such as End review. The same release runs when the ask is answered through the inline-reply
 sweep, whether from `PUT /api/file` or the restore sweep. A failed registration
@@ -1457,7 +1473,7 @@ under reduced motion) so a review that starts mid-read is noticed. Its two
 menus (More review actions, Other reviews) open upward. While it is mounted it
 sets `--review-dock-offset` to 44px on the root element, and the
 corner notices (`bottom: calc(3rem + offset)`, see Corner notices) sit above
-it, so none covers Send. It is the review (`ReviewBanner layout="header"`, its wrapper keeps
+it, so none covers Send. It is the review (`ReviewBanner`, its wrapper keeps
 `data-testid="review-banner"`, inside the band's `[data-header-banner]` slot);
 App mounts it only when `shownReviewSessions` is non-empty. Hand off is hidden while the active
 file is in one of the shown reviews, whose own send actions replace it; on a
@@ -1488,8 +1504,7 @@ file. Showing the last version loaded.").
   a spacer above everything the scroller holds (`data-page-room`, a `::before`
   in index.css sized by `--page-room`, so a `min-height: 100%` sheet keeps its
   height and the room is real scroll range) grows by the covered height, and
-  the scroller moves down by as much in the same frame (`behavior: 'instant'`,
-  since the page scrolls smoothly). The reader can scroll up to see what the
+  the scroller moves down by as much in the same frame. The reader can scroll up to see what the
   bar covered. When the document is shorter than the scroller can move, a
   matching spacer below it (`::after`, `--page-room-tail`, measured with a
   probe then trimmed to what is missing) makes that scroll range exist, so a
@@ -1720,8 +1735,9 @@ the resize assertion in `e2e/error-states.spec.ts`.
 
 Two conditions gate it, and they are not the same one:
 
-- `showAccessRequest` (App) is `errorKind === 'access-denied' && !rawMarkdown`.
-  The `!rawMarkdown` term is load-bearing: `reloadFile` keeps the loaded content
+- `showAccessRequest` (App) is `errorKind === 'access-denied'` on a tab that
+  never loaded (`!activeTab?.lastSaved`, not empty text: a loaded file can be
+  empty). That second term is load-bearing: `reloadFile` keeps the loaded content
   on failure, so a directory that rotates out from under an open file 403s a tab
   the user is still reading. The card must not cover a document it cannot give
   back. Those tabs keep their content and the page notice reports the refusal with
@@ -1774,7 +1790,7 @@ all, so that dot is their only signal.
 ### Review banner
 
 When a review session is active, the review band (see Review band) is the review's
-status and actions (`ReviewBanner layout="header"`). Every review reads the same way,
+status and actions (`ReviewBanner`). Every review reads the same way,
 whoever opened it (`ReviewRow`): **whose turn it is and why** on the left (truncating in
 the header), its actions on the right in the order quiet, secondary, primary, so the
 primary is always last. The dot (`[data-turn="reader" | "agent"]`) is amber on the
@@ -1889,9 +1905,6 @@ When the wide row does not fit the band (measured, see Review band) the row is
 **compact**: the actions beside the primary move into a menu button (`aria-label="More review actions"`, a
 `role="menu"` of `menuitem`s with the same labels). The primary stays in the row, and so
 does End review when there is no primary.
-
-The default `layout="banner"` (a bar of its own, one row per session) is what
-the component tests render; the app always uses the header layout.
 
 **What counts as unsent.** A comment counts as unsent until it is sent, and again once it
 no longer stands as it was sent (`isCommentSent`, `standingKeys`): the reviewer has reworded it, has
@@ -2030,9 +2043,31 @@ the text comes back; the pill offers Comment instead. A form with a typed draft
 is never collapsed and keeps its text when its selection changes. The Mermaid
 fullscreen modal runs the same check before commenting (`mermaidPlainHint` in
 `mermaid-blocks.ts`, a `canPlace` prop that `App` keeps stable between file
-changes, so the modal checks a selection once). Footnote
-references and Mermaid label escaping still fail to match and are tracked in
-#194.
+changes, so the modal checks a selection once).
+
+**Footnotes (#194).** What a footnote shows that is not the document's words is
+left out of the text a selection, a highlight and Find read
+(`FOOTNOTE_EXTRAS_SELECTOR` in `visible-text.ts`): on the page a call's number, the
+arrows back to it and the hidden "Footnotes" heading; in edit mode a call and a
+note's label as they are written (`[^1]`, `[^1]: `; the `cm-md-footnote` class,
+from `footnoteMark` in `linkRefs.ts`, which its Find reads too). `stripInlineFormatting` drops the same from
+the source. So a selection across a call has the words on both sides as its anchor,
+which outlives a new footnote that moves the numbers on. The highlight still runs
+over the number, and copying keeps it (`shown` on `SelectionInfo`). `insertComment`
+puts no marker in a call, nor before or in a note's label (`footnoteSyntaxAt`): on
+GitHub either would be drawn as written and the note lost. One for a note's own
+code block goes on a line above the label.
+
+**Diagram labels (#194).** Mermaid spells some characters its own way (`#amp;`,
+`#quot;`, `#35;`). Inside a fence the page draws (`opensDiagram`: not `~~~mermaid`,
+say, which it shows as code), `stripInlineFormatting` and `extractMermaidText` read
+them, and `&amp;`, as the character drawn, an anchor that
+quotes the source is read both ways (`stripAnchorFormatting`), and edit mode
+matches its labels by the same reading (`decodeDiagramText`). Mermaid draws
+`&quot;` and `&#35;` as written in the plain SVG text of a flowchart, a state and a
+class diagram, so `renderMermaidBlock` puts the characters in (`decodeLabels`)
+before it sanitizes. A label is measured before that, so its box can be a little
+wide.
 
 The check can still pass and the submit fail, when the file changes after the
 selection. Then the full comment form stays open with its draft (#191).
@@ -3644,13 +3679,15 @@ column sooner. A restore that finds no scroller is skipped, not kept waiting. Th
 reader at the bottom and is not retried. With the find bar open, a restore
 yields to the viewer's scroll to the active match in the arriving document.
 
-Every restore uses `scrollTo({ behavior: 'instant' })`, overriding the
-`scroll-behavior: smooth` `[data-doc-scroller]` gets from index.css: a restore
-isn't navigation the reader asked for, and animating it reads as the document
-scrolling itself. Only the document's scroller has that rule. Dialogs, menus, side
-panels and the comment list scroll at once: WebKit keeps the glide of a scroller
-removed mid-way running for good, syncing with the page on every frame (#432), and
-ending the glide as it is removed does not help.
+Every restore is instant: it isn't navigation the reader asked for, and animating
+it reads as the document scrolling itself. **No stylesheet sets `scroll-behavior`;
+a jump that glides asks to** (`lib/smooth-scroll.ts`, or `behavior: 'smooth'`).
+The document's scroller used to be smooth by rule, so in edit mode the page also
+trailed after the caret, and CodeMirror read back a scroll that had not arrived;
+the e2e suite never saw it, since React's dev-mode double mount left the scroller
+on `auto` (#398). WebKit also keeps the glide of a scroller removed mid-way
+running for good, syncing with the page on every frame (#432), and ending the
+glide as it is removed does not help.
 
 Reloading a `?review=` URL reopens the session's files instead of the saved tab
 session, so the active document is kept too (`src/lib/active-tab.ts`):
@@ -3769,7 +3806,10 @@ no tab to open behind this one, and the gesture asks to keep the reader's
 place: nothing moves, no jump is recorded, and a toast says "That link points
 to this document. Click it to go there." (`onSameDocumentLinkInBackground`,
 which both viewers pass; before it, the browser opened the app's own address
-in a new browser tab, a second copy of md-redline).
+in a new browser tab, a second copy of md-redline). A link through a symlink to
+the document shown says the same once its background load resolves into the tab
+on screen, and one to a heading that is not there says nothing, since a click on
+it goes nowhere either (#291).
 
 ### Link destination bubble
 
@@ -4612,9 +4652,10 @@ markdown the reading view cannot show (`enterKey`, `joinAcrossGap`,
   window does not tidy it. A key that replaced a selection records nothing
   (undoing it would put back what the reader deleted). Undo and redo carry
   the record (`openLineRecord`, via `invertedEffects` in `openLineHistory`):
-  a redo records it again, caret and all, only when it leaves exactly the
-  document the key left, so a key grouped with the typing after it does
-  not. A tidy carries it too (`tidiedOpenLine`), so undoing a tidy brings
+  a redo that leaves the document the key left records it again, caret and
+  all. Typing grouped with the key comes back with it, and the line counts as
+  open again once that is deleted (#365). A line holding a `>` past the prefix
+  the key wrote is not empty: it was text on the line the key split. A tidy carries it too (`tidiedOpenLine`), so undoing a tidy brings
   the line back still open, and leaving it again tidies it again.
   Up and Down from it step to the block beyond, and a click in its gap
   stays on it.
@@ -4777,7 +4818,10 @@ Text; Heading 1 to 6; Numbered, Bulleted and Task list; Quote and Code
 block, grouped with separators, in shortcut order, the chord beside each
 and the current kind filled red. Every control prevents mousedown focus, so
 the editor keeps focus and its selection and the pill stays up for the next
-action; the state is re-read after each command. The editing pill carries
+action; the state is re-read after each command. As in the reading view, the
+pill waits for the mouse to be let go (`selecting` in `useSelection`): one
+shown mid-drag sat under the cursor and could take only the words selected so
+far. The editing pill carries
 no template chips and no overflow: the templates show once Comment opens
 the form. Link wraps
 the selection as `[text]()` with the caret between the parentheses, or, on
@@ -5444,9 +5488,9 @@ as a draft. Comment in the composer posts only through such a record
 (`submitComposer` in `useDraftSession`), made at that moment when the form
 has not reported its text yet or held an untouched template; a form already
 replaced posts nothing, and one handed another selection without the lock
-giving way posts on its draft's own passage. Known limit: a posted comment an
-agent removes while another tab's save is still out can come back as a
-draft, since a post settles once every tab's writes have (only comments with such a
+giving way posts on its draft's own passage. A post settles with its own file's
+writes, not every tab's, so a comment an agent removes after it was saved stays
+removed (only comments with such a
 record count as coming back; one put back by an undo has none and goes back
 where it was, or is named as a change to make again); for the active file it is moved
 onto the new text before paint when the diff between the page before and
@@ -5558,12 +5602,16 @@ newer. The same goes for the first start after upgrading from a version that
 kept no record, and for a server that dies while an entry that outlasted the
 deadline is still being created. A start whose entry outlasts the deadline
 and turns out taken by another server shares that server's time, so their
-order comes down to the random suffix. A GET
-still reading a file through an open descriptor can stamp its text after a
-watcher stamped the file gone. A file replaced by one over the size limit
-sends a `too_large` frame that the tab does not act on, so it keeps the old
-text without a notice. A watch that comes back checks the path and then
-attaches as two steps, so a symlink swapped in between is not caught.
+order comes down to the random suffix. A file
+replaced by one over the size limit sends a `too_large` frame: the tab keeps
+its text and shows the failed reload's notice (`useTabs.noteUnreadable`; the
+app's own background reads do the same on a 413, for a page that was hidden
+when the file grew), and the next version that fits goes out even when it is the text sent last, so the
+notice goes. A GET looks for the file once more after stamping what it read, so
+text read through an open descriptor is never stamped newer than the deletion.
+A watch that comes back checks the path and then attaches as two steps, so a
+symlink swapped in between is not caught. That is accepted: whoever can swap it
+runs as the same user and can already read the file.
 
 **Diff overlay while editing.** The diff toggle works in edit mode and does
 not leave it. The reading view redraws the document as removed and added
@@ -5583,7 +5631,10 @@ through the same `useDiffLines` recompute. Chunks are numbered as
 scroll strip's change marks come from the editor too (`diffMarkPieces`,
 passed to `useDiffMarks` as its measurer): CodeMirror draws only the lines
 near its viewport, so the rows' tops are read from its line blocks, labelled
-without markers or leading block syntax, and a mark jumps with `diffGoTo`. The
+without markers or leading block syntax, and a mark jumps with `diffGoTo`. A
+mark and prev/next glide to the change and put it 40px down, as the reading view
+does (`jumpToChange`); a changed table cell has no mark of its own here, so the
+table is shown. The
 comments rail stays while editing with the diff on (the editor paints its
 anchors; the reading overlay has none, so it hides there). Switching modes
 with the diff on keeps the reader's place: `RenderedDiffView` shifts each
@@ -6471,7 +6522,9 @@ another window keeps the field open with its text, to finish with Enter), empty
 cancels and an unchanged name makes no request. Switching the setting off drops
 an open field. An error (taken name, refused name, anything else) keeps the field
 open with the text and shows the message under it as `role="alert"`; the field is read-only while a request is
-out. A rename from the tab menu or palette goes through `requestRename`, which
+out. When the field's row has gone by the time the error arrives (its folder was
+closed, the panel hidden, the listing replaced), App shows it as an error message
+that names the file instead (`onUnseenFailure`, `fileActions.failed`). A rename from the tab menu or palette goes through `requestRename`, which
 reveals the file's folder in the explorer (opening the panel) and sets
 `renameRequest { path, nonce }`; the explorer opens the field at once when the
 file's row is on screen, else when its reveal is served (and drops it when the

@@ -2,7 +2,7 @@ import { describe, expect, it, beforeAll, afterAll, afterEach, vi } from 'vitest
 import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'fs/promises';
 import { readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { createAppFull } from '../index';
 import { deliverInlineAskReplies } from './review-sessions';
 import {
@@ -1018,6 +1018,179 @@ describe('a question that reopened a resolved thread', () => {
     const after = (await s.marker(s.discussId))!;
     expect(after.status).not.toBe('resolved');
     expect(after.resolved).toBeUndefined();
+  });
+});
+
+// #330: the agent hears its answer before the write that hands the thread
+// back. That write waits its turn behind the ask's other files, so the agent
+// can ask on the same thread again first.
+describe('asking on a thread again before its last question handed it back', () => {
+  /** An ask by a second agent over two files, with the hand-back stuck on the first. */
+  async function stuckHandBack(threadId: (s: Deck) => string, end: 'reply' | 'release') {
+    const s = await sentDeck();
+    const other = await s.createSession('second-agent');
+    await s.app.request(`/api/review-sessions/${s.sessionId}/agent-done`, json({}));
+    await s.drainFileLock();
+    const id = threadId(s);
+    const before = (await s.marker(id))!;
+    const first = join(dirname(s.filePath), 'first.md');
+    await writeFile(first, '# First\n\nSome words here.\n', 'utf8');
+    const added = await s.app.request(
+      `/api/review-sessions/${other}/files`,
+      json({ filePaths: [first] }),
+    );
+    expect(added.status).toBe(200);
+    const asked = await s.ask(
+      [
+        { filePath: first, anchor: 'Some words', text: 'Which words?', author: 'Claude' },
+        { filePath: s.filePath, commentId: id, text: 'First question?', author: 'Claude' },
+      ],
+      other,
+    );
+    expect(asked.status).toBe(201);
+
+    // The first file's clean-up holds up the second file's.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let hit!: () => void;
+    const reached = new Promise<void>((resolve) => (hit = resolve));
+    writeHook.before = async (path) => {
+      if (path !== first) return;
+      writeHook.before = null;
+      hit();
+      await held;
+    };
+    const { askId } = s.pendingAsk(other);
+    const waiter = s.reviewSessions.waitForAsk(askId)!;
+    const ended = Promise.resolve(
+      end === 'release'
+        ? s.app.request(`/api/review-sessions/${other}/asks/${askId}/release`, json({}))
+        : s.app.request(
+            `/api/review-sessions/${other}/asks/${askId}/reply`,
+            json({
+              replies: s.pendingAsk(other).questions.map((q) => ({
+                commentId: q.commentId,
+                text: 'Yes',
+              })),
+            }),
+          ),
+    );
+    await reached;
+    await waiter;
+    expect((await s.marker(id))!.sessionId).toBe(other);
+    const finish = async () => {
+      release();
+      expect((await ended).status).toBe(200);
+    };
+    const endSecond = () =>
+      s.app.request(
+        `/api/review-sessions/${other}/asks/${s.pendingAsk(other).askId}/release`,
+        json({}),
+      );
+    return { s, other, id, before, finish, endSecond };
+  }
+
+  it('gives the thread back to its first owner when the second question ends', async () => {
+    const { s, other, id, finish, endSecond } = await stuckHandBack((d) => d.discussId, 'reply');
+    expect((await s.askOn(id, other, 'Second question?')).status).toBe(201);
+    await finish();
+    // The first question's hand-back leaves the second one's thread alone.
+    expect(await s.marker(id)).toMatchObject({ sessionId: other, expectsReply: true });
+    await endSecond();
+    const after = (await s.marker(id))!;
+    expect(after.sessionId).toBe(s.sessionId);
+    expect(after.expectsReply).toBeUndefined();
+  });
+
+  it('resolves again a thread both questions left unanswered', async () => {
+    const { s, other, id, before, finish, endSecond } = await stuckHandBack(
+      (d) => d.decidedId,
+      'release',
+    );
+    expect(before.status).toBe('resolved');
+    expect((await s.askOn(id, other, 'Second question?')).status).toBe(201);
+    expect((await s.marker(id))!.status).toBe('open');
+    await finish();
+    await endSecond();
+    expect(await s.marker(id)).toMatchObject({ status: 'resolved', sessionId: s.sessionId });
+  });
+
+  it('leaves open a thread whose first question was answered', async () => {
+    const { s, other, id, finish, endSecond } = await stuckHandBack((d) => d.decidedId, 'reply');
+    expect((await s.askOn(id, other, 'Second question?')).status).toBe(201);
+    await finish();
+    await endSecond();
+    expect(await s.marker(id)).toMatchObject({ status: 'open', sessionId: s.sessionId });
+  });
+
+  it('hands the thread back when the second question is refused and undone', async () => {
+    const { s, other, id, finish } = await stuckHandBack((d) => d.discussId, 'reply');
+    // Something takes the ask slot between the write and the registration.
+    let reservation: ReturnType<typeof s.reviewSessions.reserveAsk> = null;
+    writeHook.after = (p) => {
+      if (p !== s.filePath || reservation) return;
+      reservation = s.reviewSessions.reserveAsk(other);
+    };
+    const refused = await s.askOn(id, other, 'Second question?');
+    writeHook.after = null;
+    (reservation as ReturnType<typeof s.reviewSessions.reserveAsk>)?.release();
+    expect(refused.status).toBe(409);
+    await finish();
+    const after = (await s.marker(id))!;
+    expect(after.replies!.at(-1)!.text).toBe('First question?');
+    expect(after.sessionId).toBe(s.sessionId);
+    expect(after.expectsReply).toBeUndefined();
+  });
+
+  it('hands the thread back when the clean-up ran while a refused question held it', async () => {
+    const { s, other, id, finish } = await stuckHandBack((d) => d.discussId, 'reply');
+    const last = join(dirname(s.filePath), 'last.md');
+    await writeFile(last, '# Last\n\nMore words here.\n', 'utf8');
+    await s.app.request(`/api/review-sessions/${other}/files`, json({ filePaths: [last] }));
+    // Undoing the write to the other file is held up. By then the thread is
+    // claimed, and nothing was written to it.
+    let reached!: () => void;
+    const undoing = new Promise<void>((resolve) => (reached = resolve));
+    let go!: () => void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    let writes = 0;
+    const holdUndo = async (path: string) => {
+      if (path !== last || ++writes !== 2) return;
+      reached();
+      await gate;
+    };
+    writeHook.before = holdUndo;
+    const asking = s.ask(
+      [
+        { filePath: last, anchor: 'More words', text: 'Which ones?', author: 'Claude' },
+        { filePath: s.filePath, commentId: id, text: 'Second question?', author: 'Claude' },
+        { filePath: s.filePath, commentId: 'gone', text: 'And this?', author: 'Claude' },
+      ],
+      other,
+    );
+    await undoing;
+    // The first question's clean-up gets its turn, and leaves the thread alone.
+    await finish();
+    await s.drainFileLock();
+    expect((await s.marker(id))!.sessionId).toBe(other);
+    go();
+    expect((await asking).status).toBe(400);
+    const after = (await s.marker(id))!;
+    expect(after.replies!.some((r) => r.text === 'Second question?')).toBe(false);
+    expect(after.sessionId).toBe(s.sessionId);
+    expect(after.expectsReply).toBeUndefined();
+    expect(s.reviewSessions.owedHandBack(s.filePath, id)).toBeUndefined();
+  });
+
+  it('remembers nothing once the thread is handed back', async () => {
+    const { s, other, id, finish } = await stuckHandBack((d) => d.discussId, 'reply');
+    expect(s.reviewSessions.owedHandBack(s.filePath, id)).toMatchObject({
+      sessionId: other,
+      prevSessionId: s.sessionId,
+    });
+    await finish();
+    expect(s.reviewSessions.owedHandBack(s.filePath, id)).toBeUndefined();
+    expect((await s.marker(id))!.sessionId).toBe(s.sessionId);
   });
 });
 

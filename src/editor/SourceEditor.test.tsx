@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { StrictMode, createRef, useLayoutEffect, useRef, type RefObject } from 'react';
+import { createRef, useLayoutEffect, useRef, type RefObject } from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, act, cleanup } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
@@ -186,34 +186,6 @@ describe('SourceEditor', () => {
       top = target;
       act(() => vi.advanceTimersByTime(200));
       expect(pill()?.classList.contains('raw-comment-marker-flash')).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('puts the scroller scroll-behavior back after a StrictMode double mount', () => {
-    vi.useFakeTimers({ toFake: ['requestAnimationFrame'] });
-    try {
-      const scroller = document.createElement('div');
-      scroller.style.scrollBehavior = 'smooth';
-      document.body.appendChild(scroller);
-      render(
-        <StrictMode>
-          <SourceEditor
-            rawMarkdown={'one\ntwo'}
-            onChange={() => {}}
-            activeCommentId={null}
-            scrollContainerRef={{ current: scroller }}
-            initialPlace={{ scrollTop: 0, line: 1, offset: 0, exact: true }}
-            expandedMarkerIds={new Set()}
-            onToggleMarker={() => {}}
-          />
-        </StrictMode>,
-      );
-      expect(scroller.style.scrollBehavior).toBe('auto');
-      act(() => vi.advanceTimersByTime(2000));
-      expect(scroller.style.scrollBehavior).toBe('smooth');
-      scroller.remove();
     } finally {
       vi.useRealTimers();
     }

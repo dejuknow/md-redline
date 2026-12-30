@@ -7,6 +7,7 @@ import { withMod } from './helpers/shortcuts';
 import { TEST_DOC_2_BASELINE, TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
 import { switchView } from './helpers/strip';
+import { toggleSetting } from './helpers/settings';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_ROOT = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -266,14 +267,7 @@ test.describe('Multi-tab support', () => {
 
     await page.setViewportSize({ width: 900, height: 900 });
     await openFixture(page, FIXTURE_1);
-    await page.locator('button[title*="Settings"]').click();
-    const settingsPanel = page.locator('.fixed.inset-0');
-    await settingsPanel
-      .locator('label', { hasText: 'Enable resolve workflow' })
-      .locator('button[role="switch"]')
-      .click();
-    await page.keyboard.press('Escape');
-    await expect(settingsPanel).not.toBeVisible();
+    await toggleSetting(page, 'Enable resolve workflow');
 
     // The open count has no title; the resolved check is titled "N resolved".
     const tabButton = (scope: Locator, fileName: string) =>

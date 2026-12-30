@@ -9,6 +9,8 @@ import { PathMissingError } from '../path-missing';
 export interface BaselineRoutesDeps {
   /** Same closure the review-session routes use; enforces allowed roots. */
   resolveAndValidate: (path: string) => Promise<string>;
+  /** Whether a canonical path is in the folders trusted now, by its text alone. */
+  isTrustedPath: (path: string) => boolean;
 }
 
 const MAX_AGENT_NAME_LEN = 64;
@@ -29,7 +31,7 @@ export function registerBaselineRoutes(
   store: BaselineStore,
   deps: BaselineRoutesDeps,
 ): void {
-  const { resolveAndValidate } = deps;
+  const { resolveAndValidate, isTrustedPath } = deps;
 
   async function resolveMarkdownPath(
     input: string,
@@ -167,7 +169,10 @@ export function registerBaselineRoutes(
   });
 
   app.get('/api/baselines', (c) => {
-    return c.json({ baselines: store.list() });
+    // The trusted folders can shrink across a restart, which copies survive. One
+    // outside them is kept, in case its folder is allowed again, but not named
+    // (#272). Compared as written: the paths are canonical, and this is polled.
+    return c.json({ baselines: store.list().filter((b) => isTrustedPath(b.path)) });
   });
 
   app.get('/api/baselines/content', async (c) => {

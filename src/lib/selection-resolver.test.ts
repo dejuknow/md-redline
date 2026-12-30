@@ -258,6 +258,51 @@ describe('resolveSelection', () => {
     expect(result.contextBefore).toBe('Step ');
   });
 
+  it('leaves out the footnote numbers and arrows the page adds (#194)', () => {
+    const call = (n: string) => `<sup><a data-footnote-ref="">${n}</a></sup>`;
+    document.body.innerHTML =
+      `<div id="root"><p>See one${call('10')} and 10 two${call('2')}.</p>` +
+      '<section data-footnotes=""><h2 class="sr-only">Footnotes</h2><ol><li>' +
+      '<p>A note. <a data-footnote-backref="">↩<sup>2</sup></a></p></li></ol></section></div>';
+    const container = document.getElementById('root')!;
+    const [para, note] = [...container.querySelectorAll('p')];
+    const [ten] = [...container.querySelectorAll('[data-footnote-ref]')].map((a) => a.firstChild!);
+    const read = (from: Node, a: number, to: Node, b: number, text?: string) => {
+      const range = document.createRange();
+      range.setStart(from, a);
+      range.setEnd(to, b);
+      mockSelection({ text: text ?? range.toString(), range });
+      const info = resolveSelection(container);
+      return info && [info.text, info.shown, info.offset, info.contextBefore, info.contextAfter];
+    };
+    const words = para.childNodes;
+    expect(read(words[0], 4, words[2], 4)).toEqual([
+      'one and',
+      'one10 and',
+      4,
+      'See ',
+      ' 10 two.A note. ',
+    ]);
+    // From, or up to, the middle of a number.
+    expect(read(ten, 1, words[2], 7)).toEqual([
+      'and 10',
+      '0 and 10',
+      8,
+      'See one ',
+      ' two.A note. ',
+    ]);
+    expect(read(words[0], 4, ten, 1)?.slice(0, 3)).toEqual(['one', 'one1', 4]);
+    expect(read(ten, 0, ten, 2)).toBeNull();
+    // The browser's own line breaks are kept, wherever the arrows were.
+    const whole = 'one10 and 10 two2.\n\nFootnotes\nA note. ↩2\n';
+    expect(read(words[0], 4, note, 2, whole)?.slice(0, 2)).toEqual([
+      'one and 10 two.\n\nA note.',
+      whole.trim(),
+    ]);
+    // No number in it: nothing to tell apart.
+    expect(read(words[2], 1, words[2], 4)?.slice(0, 2)).toEqual(['and', undefined]);
+  });
+
   it('says when it takes in text the diff shows as deleted (#211)', () => {
     document.body.innerHTML =
       '<div id="root"><p>First words</p><div class="rendered-diff-removed" data-diff-part="removed"><p>old words</p></div><p>last words</p></div>';

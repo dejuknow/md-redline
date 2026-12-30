@@ -151,6 +151,33 @@ test('New File… on a subfolder opens it in place and creates the file there', 
   await expect(row(page, path)).toBeVisible();
 });
 
+test('a new file refused after its folder was closed says so (#454)', async ({ page }) => {
+  const path = seed('spec.md');
+  const notes = resolve(dir, 'notes');
+  mkdirSync(notes);
+  writeFileSync(resolve(notes, 'old.md'), '# Old\n');
+  await open(page, path);
+  await showExplorer(page);
+  let send!: () => void;
+  const closed = new Promise<void>((resolve) => (send = resolve));
+  await page.route('**/api/files/create', async (route) => {
+    await closed;
+    await route.continue();
+  });
+  const folderRow = panel(page).locator(`[data-folder-path="${notes}"]`);
+  await folderRow.click({ button: 'right' });
+  await menu(page).getByText('New File…').click();
+  await nameField(page).fill('old');
+  await nameField(page).press('Enter');
+  await folderRow.click();
+  await expect(nameField(page)).toHaveCount(0);
+  send();
+  await expect(
+    page.getByText("Couldn't create old.md. A file named old.md already exists."),
+  ).toBeVisible();
+  expect(readFileSync(resolve(notes, 'old.md'), 'utf-8')).toBe('# Old\n');
+});
+
 test('closing the subfolder backs out of its new file without creating one', async ({ page }) => {
   const path = seed('spec.md');
   const notes = resolve(dir, 'notes');

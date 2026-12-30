@@ -1211,3 +1211,64 @@ describe('useSelection clicking away from a locked selection', () => {
     expect(cb).not.toHaveBeenCalled();
   });
 });
+
+describe('useSelection with mouse selections pending (edit mode)', () => {
+  const PART: SelectionInfo = { ...INFO, text: 'selected' };
+  const move = (buttons: number) =>
+    act(() => {
+      document.dispatchEvent(new MouseEvent('mousemove', { buttons, bubbles: true }));
+    });
+
+  beforeEach(() => {
+    cleanup();
+    const containerRef = { current: document.body };
+    ({ result } = renderHook(() => useSelection(containerRef, undefined, { mousePending: true })));
+  });
+
+  it('offers nothing until the mouse is let go, then the whole selection', () => {
+    pointerDown('mouse');
+    mockResolve.mockReturnValue(PART);
+    selectionChange();
+    expect(hook().pendingSelection).toBeNull();
+    mockResolve.mockReturnValue(INFO);
+    mouseUp();
+    expect(hook().pendingSelection).toEqual(INFO);
+    expect(hook().selection).toBeNull();
+  });
+
+  it('takes a drag let go over the comment form', () => {
+    const form = document.createElement('div');
+    form.setAttribute('data-comment-form', '');
+    document.body.appendChild(form);
+    pointerDown('mouse');
+    selectionChange();
+    mouseUp(0, form);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(hook().pendingSelection).toEqual(INFO);
+    form.remove();
+  });
+
+  it('keeps following a selection extended from the keyboard', () => {
+    selectionChange();
+    expect(hook().pendingSelection).toEqual(INFO);
+    mockResolve.mockReturnValue(null);
+    selectionChange();
+    expect(hook().pendingSelection).toBeNull();
+  });
+
+  it('is not left waiting by a press whose release never came', () => {
+    // Dropping dragged text ends the press with no mouseup.
+    pointerDown('mouse');
+    selectionChange();
+    move(1);
+    selectionChange();
+    expect(hook().pendingSelection).toBeNull();
+    move(0);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(hook().pendingSelection).toEqual(INFO);
+  });
+});

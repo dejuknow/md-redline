@@ -60,7 +60,7 @@ import {
   createSessionSaver,
   holdRequestsUntilOpen,
   loadPersistedState,
-  savedOpenSessionIds,
+  sessionsOpenElsewhere,
   sessionsFilePath,
   startPeriodicSave,
 } from './session-persistence';
@@ -942,6 +942,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return reviewSessions.isQuestionClosed(session.id, commentId);
   }
 
+  /** Which of these sessions this server does not know another one has open.
+   *  `running`: see sessionsOpenElsewhere. */
+  function openElsewhere(
+    sessionIds: readonly unknown[],
+    running = false,
+  ): Promise<ReadonlySet<string>> {
+    const unknown = sessionIds.filter(
+      (id): id is string => typeof id === 'string' && !reviewSessions.getSession(id),
+    );
+    return sessionsOpenElsewhere(homeDir, [...new Set(unknown)], new Date(), { running });
+  }
+
   async function sweepStrandedAskMarkers(
     resolved: string,
     content: string,
@@ -956,7 +968,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       asked.filter((cm) => isStrandedAskMarker(resolved, cm.sessionId, cm.id, elsewhere));
     // The other servers' files are read only when something looks stranded.
     if (strandedBy(new Set()).length === 0) return null;
-    const ownedElsewhere = await savedOpenSessionIds(homeDir, new Date());
+    const ownedElsewhere = await openElsewhere(asked.map((cm) => cm.sessionId));
     const stranded = strandedBy(ownedElsewhere);
     if (stranded.length === 0) return null;
     return withWriteLock(resolved, async () => {
@@ -1081,6 +1093,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     isFileActionPending: (p) => fileActions.isBusy(p),
     fileActionClock: () => fileActions.clock(),
     fileActionGeneration: (p) => fileActions.generation(p),
+    openElsewhere: (sessionIds) => openElsewhere(sessionIds, true),
     // The reader's saved setting, so an agent that does not name a mode is
     // instructed in the one the reader is actually looking at. Falls back to
     // the shipped default if preferences cannot be read; a session still has
@@ -1104,7 +1117,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
     notifyFileChanged,
   });
 
-  registerBaselineRoutes(app, baselines, { resolveAndValidate });
+  registerBaselineRoutes(app, baselines, {
+    resolveAndValidate,
+    isTrustedPath: (path) =>
+      allowedRoots.some((root) => isPathInsideRoot(path, root, caseInsensitivePaths)),
+  });
   registerCommentDraftRoutes(app, { homeDir, resolveAndValidate });
   registerFavoriteFileRoutes(app, { homeDir, resolveAndValidate });
 
@@ -1253,7 +1270,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // between readFile and stat yields mismatched content/mtime. Read
       // under the file's lock so the version stamp orders it against saves
       // and watcher frames (see createVersionClock).
-      const read = await withFileLock(resolved, async () => {
+      const readThroughDescriptor = async () => {
         const fd = await open(resolved, 'r');
         try {
           const fileStat = await fd.stat();
@@ -1268,6 +1285,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
         } finally {
           await fd.close();
         }
+      };
+      const read = await withFileLock(resolved, async () => {
+        const version = await readThroughDescriptor();
+        // An open descriptor goes on reading a file that was deleted
+        // meanwhile, and that text would be stamped newer than the watcher's
+        // word that the file is gone. So look for it once more after the
+        // stamp: a deletion noticed from here on is stamped later. Any other
+        // failure says nothing about the file, which was just read.
+        await stat(resolved).catch((err) => {
+          if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') throw err;
+        });
+        return version;
       });
       if ('tooLarge' in read) {
         return c.json(
@@ -1908,9 +1937,12 @@ export function createAppFull(options: CreateAppOptions = {}) {
         if (disposed) return;
         if (content === null) {
           // Don't load gigabyte-scale files into memory on every fs
-          // event. Surface the same "file_gone" channel so the client
-          // shows an error rather than silently stalling.
+          // event. Say so on the "file_gone" channel instead: the tab keeps
+          // its text and shows that the reload failed.
           noteWatch(resolved, 'too-large');
+          // The next version that fits is news to that tab even when it is
+          // the text sent last: it is what takes the notice down.
+          servedSince = true;
           const frame = sseFrame('error', JSON.stringify({ path: resolved, reason: 'too_large' }));
           for (const client of clients) {
             client.write(frame).catch(() => {

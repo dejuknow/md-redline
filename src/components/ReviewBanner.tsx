@@ -72,20 +72,12 @@ interface ReviewBannerProps {
   /** The session whose deck shows its summary, with a Send of its own on it. */
   summarySessionId?: string | null;
   /**
-   * `'banner'` (the default) is a bar of its own with one row per review.
-   * `'header'` sits inside the app header: no bar styling, one row for the
-   * open file's review or the one that needs the reviewer most
-   * (`pickHeaderSessions`), and a "+N"
-   * button that lists the others in a popover with their full actions.
-   */
-  layout?: 'banner' | 'header';
-  /**
    * Moves the actions beside each row's primary one into a "More review
    * actions" menu.
    */
   compact?: boolean;
   /**
-   * Header layout only: told which review the row shows, and whether it is the
+   * Told which review the row shows, and whether it is the
    * reader's turn on it (see `reviewTurn`). Null once no review is shown.
    */
   onShownChange?: (shown: ShownReview | null) => void;
@@ -233,7 +225,6 @@ export function ReviewBanner({
   activeFilePath = null,
   openDeckSessionId,
   summarySessionId,
-  layout = 'banner',
   compact = false,
   onShownChange,
 }: ReviewBannerProps) {
@@ -683,8 +674,7 @@ export function ReviewBanner({
     );
 
   // One review's row. `inline` is the header's single line, whose status
-  // truncates; elsewhere (the standalone banner, the Other reviews popover)
-  // a row may wrap.
+  // truncates; in the Other reviews popover a row may wrap.
   const renderRow = (
     s: ReviewSession,
     opts: {
@@ -729,106 +719,94 @@ export function ReviewBanner({
     );
   };
 
-  if (layout === 'header') {
-    // A live critique waits on the reader like a question does, and fully
-    // answered it still waits: it needs its Send.
-    const asked = (s: ReviewSession) => {
-      const { why } = turnOf(s);
-      return why === 'question' || why === 'critique';
-    };
-    const readersTurn = (s: ReviewSession) => turnOf(s).whose === 'reader';
-    const { primary, others, heldEnded } = pickHeaderSessions(
-      sessions,
-      {
-        asked,
-        readersTurn,
-        readyToSend: (s) => sessionIsReady(s, loadingFiles) && readersTurn(s) && unsentIn(s) > 0,
-      },
-      {
-        id: shownId,
-        hold:
-          rowHovered ||
-          othersOpen ||
-          menuOpen ||
-          rowFocused ||
-          askingEnd !== null ||
-          unsavedEnds.length > 0 ||
-          (shownId !== null && sends.has(shownId)),
-      },
-      activeFilePath,
-    );
-    const primaryId = primary?.id ?? null;
-    shownReviewRef.current = primary
-      ? {
-          filePaths: primary.filePaths,
-          needsReader: readersTurn(primary),
-        }
-      : null;
-    // Remember what the row shows, so the next render can hold it.
-    if (primaryId !== shownId) setShownId(primaryId);
-    // The held review ended with the pointer on its row: whatever took its
-    // place must not take the click meant for it.
-    if (heldEnded && rowHovered && !rowInert) setRowInert(true);
-    const othersWithQuestions = others.filter(asked).length;
-    // The popover went with the last other review.
-    if (others.length === 0 && othersOpen) setOthersOpen(false);
-    const othersButton = others.length > 0 && (
-      <OtherReviews
-        count={others.length}
-        withQuestions={othersWithQuestions}
-        open={othersOpen}
-        onOpenChange={setOthersOpen}
-      >
-        {others.map((s) =>
-          renderRow(s, { compact: false, inline: false, onLeave: () => setOthersOpen(false) }),
-        )}
-      </OtherReviews>
-    );
-    const row = (
-      <div
-        ref={headerRowRef}
-        data-testid="review-banner"
-        className="relative min-w-0 flex-1 flex items-center text-content"
-        onPointerEnter={() => setRowHovered(true)}
-        onPointerLeave={() => {
-          setRowHovered(false);
-          setRowInert(false);
-          pressingRef.current = false;
-        }}
-        onPointerDownCapture={() => (pressingRef.current = true)}
-        onPointerUpCapture={() => (pressingRef.current = false)}
-        onFocus={() => setRowFocused(!pressingRef.current)}
-        onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRowFocused(false);
-        }}
-      >
-        {primary &&
-          renderRow(primary, {
-            compact,
-            inline: true,
-            leading: othersButton,
-            actionsInert: rowInert || (heldEnded && rowHovered),
-            onMenuOpenChange: setMenuOpen,
-          })}
-      </div>
-    );
-    // Beside the row, not in it: a pointer over a dialog is not over the row,
-    // which would go on holding, and then take no clicks, once it closes.
-    return (
-      <>
-        {row}
-        {dialogs}
-      </>
-    );
-  }
-
-  return (
-    <div
-      className="sticky top-0 z-40 border-b border-border bg-surface-secondary px-4 py-2 text-content"
-      data-testid="review-banner"
+  // A live critique waits on the reader like a question does, and fully
+  // answered it still waits: it needs its Send.
+  const asked = (s: ReviewSession) => {
+    const { why } = turnOf(s);
+    return why === 'question' || why === 'critique';
+  };
+  const readersTurn = (s: ReviewSession) => turnOf(s).whose === 'reader';
+  const { primary, others, heldEnded } = pickHeaderSessions(
+    sessions,
+    {
+      asked,
+      readersTurn,
+      readyToSend: (s) => sessionIsReady(s, loadingFiles) && readersTurn(s) && unsentIn(s) > 0,
+    },
+    {
+      id: shownId,
+      hold:
+        rowHovered ||
+        othersOpen ||
+        menuOpen ||
+        rowFocused ||
+        askingEnd !== null ||
+        unsavedEnds.length > 0 ||
+        (shownId !== null && sends.has(shownId)),
+    },
+    activeFilePath,
+  );
+  const primaryId = primary?.id ?? null;
+  shownReviewRef.current = primary
+    ? {
+        filePaths: primary.filePaths,
+        needsReader: readersTurn(primary),
+      }
+    : null;
+  // Remember what the row shows, so the next render can hold it.
+  if (primaryId !== shownId) setShownId(primaryId);
+  // The held review ended with the pointer on its row: whatever took its
+  // place must not take the click meant for it.
+  if (heldEnded && rowHovered && !rowInert) setRowInert(true);
+  const othersWithQuestions = others.filter(asked).length;
+  // The popover went with the last other review.
+  if (others.length === 0 && othersOpen) setOthersOpen(false);
+  const othersButton = others.length > 0 && (
+    <OtherReviews
+      count={others.length}
+      withQuestions={othersWithQuestions}
+      open={othersOpen}
+      onOpenChange={setOthersOpen}
     >
-      {sessions.map((s) => renderRow(s, { compact, inline: false }))}
-      {dialogs}
+      {others.map((s) =>
+        renderRow(s, { compact: false, inline: false, onLeave: () => setOthersOpen(false) }),
+      )}
+    </OtherReviews>
+  );
+  const row = (
+    <div
+      ref={headerRowRef}
+      data-testid="review-banner"
+      className="relative min-w-0 flex-1 flex items-center text-content"
+      onPointerEnter={() => setRowHovered(true)}
+      onPointerLeave={() => {
+        setRowHovered(false);
+        setRowInert(false);
+        pressingRef.current = false;
+      }}
+      onPointerDownCapture={() => (pressingRef.current = true)}
+      onPointerUpCapture={() => (pressingRef.current = false)}
+      onFocus={() => setRowFocused(!pressingRef.current)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRowFocused(false);
+      }}
+    >
+      {primary &&
+        renderRow(primary, {
+          compact,
+          inline: true,
+          leading: othersButton,
+          actionsInert: rowInert || (heldEnded && rowHovered),
+          onMenuOpenChange: setMenuOpen,
+        })}
     </div>
+  );
+  // Beside the row, not in it: a pointer over a dialog is not over the row,
+  // which would go on holding, and then take no clicks, once it closes.
+  return (
+    <>
+      {row}
+      {dialogs}
+    </>
   );
 }

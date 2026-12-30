@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { addComment, clickCardAction, getCard } from './helpers/comments';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
 import { resetTestAppState } from './helpers/test-state';
+import { toggleSetting } from './helpers/settings';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(__dirname, 'fixtures/test-doc.md');
@@ -24,17 +25,6 @@ async function openFixture(page: Page) {
   await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
     timeout: 10_000,
   });
-}
-
-/** Enable a boolean setting via the Settings panel toggle */
-async function toggleSetting(page: Page, settingName: string) {
-  await page.locator('button[title*="Settings"]').click();
-  const panel = page.locator('.fixed.inset-0');
-  await expect(panel.getByText('Settings').first()).toBeVisible({ timeout: 5000 });
-  const settingLabel = panel.locator('label', { hasText: settingName });
-  await settingLabel.locator('button[role="switch"]').click();
-  await page.keyboard.press('Escape');
-  await expect(panel).not.toBeVisible();
 }
 
 // ---------------------------------------------------------------------------

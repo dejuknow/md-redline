@@ -243,6 +243,8 @@ export interface PostReviewResult {
   repliesWritten: number;
   failedComments?: number[];
   failedReplies?: number[];
+  /** Whose session it was posted into. Absent from a server older than #78. */
+  origin?: 'user' | 'agent';
 }
 
 export interface MdrClient {

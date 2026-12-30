@@ -108,14 +108,15 @@ export interface UseContextMenuItemsParams {
  * Falls back to plain text when the richer API is unavailable or rejects.
  */
 function copySelectionToClipboard(sel: SelectionInfo): void {
-  const writePlain = () => void navigator.clipboard.writeText(sel.text).catch(() => {});
+  const text = sel.shown ?? sel.text;
+  const writePlain = () => void navigator.clipboard.writeText(text).catch(() => {});
   if (!sel.html || typeof ClipboardItem === 'undefined' || !navigator.clipboard.write) {
     writePlain();
     return;
   }
   try {
     const item = new ClipboardItem({
-      'text/plain': new Blob([sel.text], { type: 'text/plain' }),
+      'text/plain': new Blob([text], { type: 'text/plain' }),
       'text/html': new Blob([sel.html], { type: 'text/html' }),
     });
     navigator.clipboard.write([item]).catch(writePlain);
@@ -306,7 +307,7 @@ export function useContextMenuItems(params: UseContextMenuItemsParams) {
           } else if (
             !live &&
             sel &&
-            (info.liveText.trim() !== sel.text.trim() ||
+            (info.liveText.trim() !== (sel.shown ?? sel.text).trim() ||
               (info.liveOffset !== undefined && info.liveOffset !== sel.offset))
           ) {
             return false;

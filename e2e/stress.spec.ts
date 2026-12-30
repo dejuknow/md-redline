@@ -173,9 +173,9 @@ test.describe('Large markdown and Mermaid coverage', () => {
       'Document how this endpoint behaves when the reviewed file lives outside the repo.',
     );
 
-    await page.waitForTimeout(500);
+    // Not a fixed wait: under load the save can take longer than any we would pick.
+    await expect.poll(() => readFileSync(FIXTURE, 'utf-8')).toContain('@comment');
     const saved = readFileSync(FIXTURE, 'utf-8');
-    expect(saved).toContain('@comment');
     expect(saved).toContain(WEIRD_ANCHOR);
     expect(saved.match(/^```mermaid$/gm)).toHaveLength(SECTION_COUNT);
   });

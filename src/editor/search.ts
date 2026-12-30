@@ -12,7 +12,7 @@ import { commentVisibility, hiddenCommentRanges } from './hiddenComments';
 import { frontmatterLines } from './frontmatter';
 import { islandTags } from './htmlIslands';
 import { characterReferences, decodeEntity, htmlElements } from './inlineText';
-import { isUndefinedReference, linkTail } from './linkRefs';
+import { footnoteMark, isUndefinedReference, linkTail } from './linkRefs';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { ensureSyntaxTree, language, syntaxTree } from '@codemirror/language';
 import { isHtmlCommentShown } from '../markdown/pipeline';
@@ -156,6 +156,11 @@ function syntaxSwaps(state: EditorState, tree: Tree): Swap[] {
     from: start,
     enter: ({ name, from, to, node }) => {
       if (from < start) return;
+      const note = footnoteMark(state, node);
+      if (note) {
+        swap(note.from, note.to);
+        return false;
+      }
       if (MARKS.has(name)) swap(from, to);
       else if (name === 'Escape') swap(from, from + 1);
       else if (name === 'InlineCode') {
