@@ -329,8 +329,8 @@ export function useSelection(
       // A secondary press ON the selection is spared, and only there. That
       // gesture opens the viewer's context menu, whose items act on the
       // selection, and resolveSelection below would return null for it: the
-      // viewer paints the committed selection itself, after a rebuild that
-      // collapses the native range. So this handler would destroy the
+      // viewer paints the committed selection itself, and collapses the
+      // native range. So this handler would destroy the
       // selection the menu was opened on. It also decouples that from event
       // ordering, since Windows fires contextmenu after mouseup rather than
       // before it.
@@ -589,10 +589,11 @@ export function useSelection(
       const container = containerRef.current;
       // Nothing claimed the click, so the browser's menu opens: hand it back
       // the word it selected for that menu. Settling can clear an old
-      // selection, and the viewer then rebuilds its text, which would take
-      // the word with it. So the word is kept as text offsets, the settle is
-      // flushed through that rebuild, and the word is found again after it,
-      // all before the browser builds its menu.
+      // selection, and where that one was marks in the page, the viewer then
+      // rebuilds its text, which would take the word with it. So the word is
+      // kept as text offsets, the settle is flushed through that rebuild, and
+      // the word is found again after it, all before the browser builds its
+      // menu.
       //
       // Not while another button is held: that is a drag in progress, whose
       // range routeRightClick already put back for its own release to commit.

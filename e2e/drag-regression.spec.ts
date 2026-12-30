@@ -127,6 +127,76 @@ async function dragStartHandleLeft(page: Page, pxLeft: number) {
 // Regression: dragging start handle backwards across formatting boundary
 // ---------------------------------------------------------------------------
 
+test('a drag that ends where it began leaves the page as it was once the comment closes', async ({
+  page,
+}) => {
+  await openFixture(page);
+  await addComment(page, 'followed by regular text', 'There and back');
+  const prose = page.locator('.prose').first();
+  await expect(page.locator('[data-drag-handle]')).toHaveCount(0);
+  const before = await prose.evaluate((el) => el.innerHTML);
+
+  await getCard(page, 'There and back').click();
+  await expect(page.locator('[data-drag-handle]')).toHaveCount(2);
+  await stableHandlePositions(page);
+  const start = (await page.locator('[data-drag-handle]').first().boundingBox())!;
+  const y = start.y + start.height / 2;
+  const marks = page.locator('.prose mark.comment-highlight-active');
+  await page.mouse.move(start.x + start.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(start.x - 120, y, { steps: 5 });
+  await expect(marks).not.toHaveText(['followed by regular text']);
+  await page.mouse.move(start.x + start.width / 2, y, { steps: 5 });
+  await expect(marks).toHaveText(['followed by regular text']);
+  // Marked by hand, so that what is left of the drag shows.
+  await marks.evaluate((el) => el.setAttribute('data-from-the-drag', ''));
+  await page.mouse.up();
+
+  await page.keyboard.press('Escape');
+  await expect(marks).toHaveCount(0);
+  expect(await prose.evaluate((el) => el.innerHTML)).toBe(before);
+});
+
+test('a slow drag takes in each letter as the pointer comes to it', async ({ page }) => {
+  await openFixture(page);
+  await addComment(page, 'followed by regular text', 'Letter by letter');
+  await getCard(page, 'Letter by letter').click();
+  await expect(page.locator('[data-drag-handle]')).toHaveCount(2);
+  await stableHandlePositions(page);
+  const marks = page.locator('.prose mark.comment-highlight-active');
+  // Where each of the ten letters before the comment starts, nearest first.
+  const steps = await marks.first().evaluate((mark) => {
+    const block = mark.closest('p')!;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    const letters: { node: Node; at: number }[] = [];
+    for (let node = walker.nextNode(); node && !mark.contains(node); node = walker.nextNode()) {
+      for (let at = 0; at < node.textContent!.length; at++) letters.push({ node, at });
+    }
+    const lefts = letters.slice(-10).map(({ node, at }) => {
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      return { x: range.getBoundingClientRect().left, letter: node.textContent![at] };
+    });
+    return lefts.reverse();
+  });
+  expect(steps).toHaveLength(10);
+  const box = (await page.locator('[data-drag-handle]').first().boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  let taken = 'followed by regular text';
+  for (const { x, letter } of steps) {
+    taken = letter + taken;
+    await page.mouse.move(x + 1, y);
+    await expect.poll(async () => (await marks.allTextContents()).join('')).toBe(taken);
+  }
+  await page.mouse.up();
+  await expect(getCard(page, 'Letter by letter').locator('[data-anchor-quote]')).toContainText(
+    taken.trim(),
+  );
+});
+
 test.describe('Drag start handle backwards - regression', () => {
   test('dragging start handle left past bold formatting keeps highlight visible', async ({
     page,

@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { renderMarkdown } from '../markdown/pipeline';
+import { resolveSelectionMarkdown } from './copy-as-markdown';
 import { buildNativeCopyFlavors, buildRangeHtml } from './copy-selection-html';
 import { highlightSearchMatches } from './search-highlight';
+import { TEXT_BOX_ATTR, boxListText } from './selection-mark';
 
 function mount(html: string): HTMLElement {
   const container = document.createElement('div');
@@ -24,6 +27,53 @@ function rangeAcross(container: HTMLElement, selector: string): Range {
   range.setEnd(endText, (endText.textContent ?? '').length);
   return range;
 }
+
+describe('the box a list item text gets in WebKit (boxListText)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('changes no copy, whatever is selected', () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 AppleWebKit/605.1.15 Safari/605.1.15' });
+    const source = [
+      'Before **the** list.',
+      '- parent *item* with `code`\n  - child\n  - other child\n    1. deep [link](#x)\n- next\n- [ ] a task\n  - its part',
+      '3. three\n   - under three\n4. **four**\n   ```\n   code\n   ```',
+      'After.',
+    ].join('\n\n');
+    const plain = mount(renderMarkdown(source));
+    const boxed = mount(renderMarkdown(source));
+    boxListText(boxed);
+    expect(boxed.querySelectorAll(`[${TEXT_BOX_ATTR}]`).length).toBeGreaterThan(4);
+    const textsOf = (root: HTMLElement) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const nodes: Text[] = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+      return nodes;
+    };
+    const [a, b] = [textsOf(plain), textsOf(boxed)];
+    expect(b.map((n) => n.data)).toEqual(a.map((n) => n.data));
+    let seed = 11;
+    const upTo = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    for (let i = 0; i < 400; i++) {
+      const from = upTo(a.length);
+      const to = from + upTo(Math.min(8, a.length - from));
+      const start = upTo(3) ? 0 : upTo(a[from].data.length + 1);
+      const end = upTo(3) ? a[to].data.length : upTo(a[to].data.length + 1);
+      if (from === to && end <= start) continue;
+      const copies = [a, b].map((nodes, k) => {
+        const range = document.createRange();
+        range.setStart(nodes[from], start);
+        range.setEnd(nodes[to], end);
+        const root = k ? boxed : plain;
+        return [
+          // A line break before a list's or an item's tag shows nowhere.
+          buildRangeHtml(range, root)?.replace(/\n+(?=<\/?(li|ul|ol|pre)\b)/g, ''),
+          resolveSelectionMarkdown(range, root, source),
+        ];
+      });
+      expect(copies[1], `${from}+${start} to ${to}+${end}`).toEqual(copies[0]);
+    }
+  });
+});
 
 describe('buildRangeHtml', () => {
   it('drops the flag the viewer puts on a code chip its selection covers', () => {

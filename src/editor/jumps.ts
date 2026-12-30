@@ -1,6 +1,7 @@
 import type { RefObject } from 'react';
 import { StateEffect } from '@codemirror/state';
 import { EditorView, ViewPlugin } from '@codemirror/view';
+import { foldedAway } from '../lib/details-state';
 import { pageCoverFor } from '../lib/pageCover';
 import { ACTIVE_MATCH } from '../lib/search-highlight';
 import { revealSideways, smoothScrollTo } from '../lib/smooth-scroll';
@@ -122,13 +123,6 @@ export function jumpToChange(view: EditorView, index: number, pos: number): void
     place: (_top, _bottom, _height, scrollEl) => Math.max(40, pageCoverFor(scrollEl)),
     plain: { y: 'start', yMargin: 40 },
   });
-}
-
-/** Whether `el` is in a closed `<details>`: it has a box there all the same. */
-function foldedAway(el: Element): boolean {
-  for (let d = el.closest('details'); d; d = d.parentElement?.closest('details') ?? null)
-    if (!d.open && el.closest('summary')?.parentElement !== d) return true;
-  return false;
 }
 
 /**

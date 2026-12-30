@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { resolveSelection } from '../lib/selection-resolver';
 import { smoothScrollTo } from '../lib/smooth-scroll';
+import { foldedAway, holdFolds, unfold } from '../lib/details-state';
 import type { MdComment } from '../types';
 import type { DraftSelection } from '../lib/comment-drafts';
 import { getEffectiveStatus, hasNoPlace } from '../types';
@@ -31,7 +32,12 @@ import {
   type MermaidResult,
 } from '../hooks/useMermaidRenderer';
 import { collectVisibleTextNodes } from '../lib/visible-text';
-import { ACTIVE_MATCH, highlightSearchMatches, scrollMarkToCenter } from '../lib/search-highlight';
+import {
+  ACTIVE_MATCH,
+  clearSearchMatches,
+  highlightSearchMatches,
+  scrollMarkToCenter,
+} from '../lib/search-highlight';
 import {
   applyMermaidHighlightStyles,
   applyMermaidSvgTextHighlight,
@@ -41,6 +47,7 @@ import {
   SELECTED_CHIP_ATTR,
   SELECTION_MARK_CLASS,
   SELECTION_MARK_SELECTOR,
+  boxListText,
   canHighlightSelection,
   clearPendingSelection,
   highlightMayNotPaint,
@@ -253,7 +260,7 @@ function liveSelectionOffsets(
   return end > start ? { start, end, text: range.toString() } : null;
 }
 
-/** Re-select the text at `offsets` after the container's subtree was rebuilt. */
+/** Re-select the text at `offsets` after its nodes were replaced. */
 function restoreSelectionOffsets(
   container: HTMLElement,
   offsets: { start: number; end: number; text: string },
@@ -306,6 +313,11 @@ function markToAct(target: HTMLElement): HTMLElement | null {
 
 export interface MarkdownViewerHandle {
   getContainer: () => HTMLElement | null;
+  /**
+   * Says that the caller changed the page by hand (an anchor drag draws its
+   * own marks), so the next pass builds it instead of keeping it.
+   */
+  forgetPage: () => void;
   scrollToComment: (commentId: string) => void;
   getActiveMark: () => HTMLElement | null;
   getActiveMarks: () => HTMLElement[];
@@ -382,6 +394,13 @@ export const MarkdownViewer = memo(
       searchQuery: string | undefined;
       searchActiveIndex: number | undefined;
     } | null>(null);
+    // What the page on screen was built from, and whether that build put the
+    // selection into it. Null when the page is not one this component built:
+    // before the first build, after an unmount, and once an anchor drag has
+    // changed it.
+    const builtRef = useRef<{ from: readonly unknown[]; selectionInPage: boolean } | null>(null);
+    /** Stops the watchers of the tables the last build put in the page. */
+    const stopTablesRef = useRef<Array<() => void>>([]);
 
     // Mermaid rendering. When App hoists useMermaidRenderer and passes the map
     // as a prop, we use that (so both the viewer and fullscreen modal share the
@@ -414,6 +433,9 @@ export const MarkdownViewer = memo(
 
     useImperativeHandle(ref, () => ({
       getContainer: () => containerRef.current,
+      forgetPage: () => {
+        builtRef.current = null;
+      },
       scrollToComment: (commentId: string) => {
         if (!containerRef.current) return;
         const marks = containerRef.current.querySelectorAll(COMMENT_MARK_SELECTOR);
@@ -428,6 +450,13 @@ export const MarkdownViewer = memo(
         // anchor, so the runway belongs below it). Edit mode has the same
         // rule and numbers in jumpToComment (editor/jumps.ts).
         const scroller = containerRef.current.closest<HTMLElement>('.overflow-y-auto');
+        // In a section the reader has folded away it has no place to go to
+        // until that opens, which can move the text: a jump, reported before.
+        const folded = foldedAway(mark);
+        if (folded) {
+          commentJumpCb.current?.();
+          unfold(mark);
+        }
         if (scroller) {
           const markRect = (mark as HTMLElement).getBoundingClientRect();
           const scRect = scroller.getBoundingClientRect();
@@ -442,7 +471,7 @@ export const MarkdownViewer = memo(
           // reach: a jump for Back only when that moves the page.
           const reach = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
           const landing = Math.min(Math.max(0, top), reach);
-          if (Math.abs(landing - scroller.scrollTop) >= scroller.clientHeight / 4) {
+          if (!folded && Math.abs(landing - scroller.scrollTop) >= scroller.clientHeight / 4) {
             commentJumpCb.current?.();
           }
           smoothScrollTo(scroller, top);
@@ -481,6 +510,7 @@ export const MarkdownViewer = memo(
           }
         }
         if (!mark) return;
+        unfold(mark);
         const r = mark.getBoundingClientRect();
         const scroller = container.closest<HTMLElement>('.overflow-y-auto');
         if (!scroller) {
@@ -557,6 +587,18 @@ export const MarkdownViewer = memo(
       return () => container.removeEventListener('error', onImageError, true);
     }, []);
 
+    // Declared before the effect that builds the page, so it is cleaned up
+    // first and the build that follows (StrictMode runs both twice) is whole.
+    useLayoutEffect(() => {
+      const container = containerRef.current;
+      return () => {
+        for (const stop of stopTablesRef.current) stop();
+        stopTablesRef.current = [];
+        if (container) clearPendingSelection(container);
+        builtRef.current = null;
+      };
+    }, []);
+
     // Set innerHTML and apply highlights after React commits.
     // We manage innerHTML ourselves (no dangerouslySetInnerHTML) so React's
     // reconciliation never interferes with our DOM modifications.
@@ -564,17 +606,115 @@ export const MarkdownViewer = memo(
       const container = containerRef.current;
       if (!container) return;
 
+      const scroller = container.closest<HTMLElement>('.overflow-y-auto');
+      const prior = lastRebuildRef.current;
+      const arriving = prior === null || prior.documentKey !== documentKey;
+      const searchChanged =
+        arriving ||
+        (prior.searchQuery ?? '') !== (searchQuery ?? '') ||
+        prior.searchActiveIndex !== searchActiveIndex;
+      const searchMoved = arriving || (!!searchQuery && searchChanged);
+
+      // Every pass that paints the search's matches does it here. Only one
+      // that moved the search (a new query, a step to the next or previous
+      // match) or brought a document in scrolls to the active one. An agent
+      // edit with the find bar open is neither: the reader stays where they
+      // are reading, held there by the correction below.
+      const paintSearch = () => {
+        if (!searchQuery) {
+          searchCountCb.current?.(0);
+          return;
+        }
+        const count = highlightSearchMatches(container, searchQuery, searchActiveIndex ?? 0, false);
+        const active = searchMoved ? container.querySelector(ACTIVE_MATCH) : null;
+        if (active) {
+          // A move through the matches (not an arrival) is a jump for Back,
+          // reported while the reader is still where they were: before the
+          // scroll starts, and before a section opens and moves the text.
+          if (!arriving) searchJumpCb.current?.();
+          unfold(active);
+          scrollMarkToCenter(container, active);
+        }
+        searchCountCb.current?.(count);
+      };
+      const findActiveMark = () => {
+        // For the drag handles.
+        activeMarkRef.current = container.querySelector<HTMLElement>(
+          '.comment-highlight-active, .mermaid-comment-highlight-active',
+        );
+      };
+
+      // A new selection, open comment or search leaves the page as it is, and
+      // changes only its own highlights (#86, #550). Building the same page
+      // again took seconds in WebKit on a long document, and replaced what the
+      // reader pressed before the click came: a link or a highlight clicked
+      // with text selected did nothing. A highlight that is drawn into the
+      // page takes the build below: a selection of marks or on a diagram's
+      // label, now or before, and a comment on such a label.
+      const from = [
+        html,
+        documentKey,
+        comments,
+        strippedDoc,
+        sentCommentIds,
+        mermaidSvgMap,
+        extractableMermaidSources,
+        drafts,
+      ];
+      const built = builtRef.current;
+      let live: ReturnType<typeof liveSelectionOffsets> | undefined;
+      if (prior && built && !built.selectionInPage && from.every((v, i) => v === built.from[i])) {
+        // The matches go first, as a build looks for the selection's form in a
+        // page without them. They move text into other nodes, so a live native
+        // selection is noted before, and put back after, as the build does.
+        if (searchChanged) {
+          live = liveSelectionOffsets(container);
+          clearSearchMatches(container);
+        }
+        const findSelection = (onLabel?: () => void) =>
+          (selectionText &&
+            rangesForText(
+              container,
+              selectionText,
+              selectionOffset ?? undefined,
+              onLabel,
+              true,
+              selectionContextBefore,
+              selectionContextAfter,
+            )) ||
+          [];
+        let ranges = selectionText ? rangesOverPage(findSelection) : [];
+        if (ranges && moveActiveHighlight(container, prior.activeCommentId, activeCommentId)) {
+          findActiveMark();
+          if (searchChanged) {
+            paintSearch();
+            ranges = findSelection();
+            if (live && ranges.length === 0) restoreSelectionOffsets(container, live);
+          }
+          if (ranges.length > 0) collapseNativeSelection(container);
+          paintSelectionOver(container, ranges);
+          lastRebuildRef.current = { ...prior, activeCommentId, searchQuery, searchActiveIndex };
+          // The comments keep their places, and what is placed beside one or
+          // beside the selection measures it again.
+          highlightsPaintedCb.current?.(null);
+          return;
+        }
+      }
+      for (const stop of stopTablesRef.current) stop();
+      stopTablesRef.current = [];
+      paintSelectionOver(container, []);
+
       // Capture each wide table's horizontal scroll BEFORE the innerHTML
       // rebuild below tears the subtree down. This effect re-runs on dep
-      // changes that don't touch table content (search query, active comment,
-      // text selection), so without this a reviewer scrolled into a hidden
-      // column snaps back to the left the moment they type into search.
+      // changes that don't touch table content (a comment added or resolved),
+      // so without this a reviewer scrolled into a hidden column snaps back to
+      // the left the moment they comment.
       // Captured with a content-identity key (not DOM position) so the restore
       // below survives edits/agent rewrites that add or reorder tables.
       // A live native selection inside the container (a word a right-click
       // just selected, a drag not yet committed) dies with the subtree the
       // rebuild replaces; its text offsets are kept so it can be put back.
-      const priorSelection = liveSelectionOffsets(container);
+      const priorSelection = live === undefined ? liveSelectionOffsets(container) : live;
       const priorTableScroll = Array.from(
         container.querySelectorAll<HTMLElement>('.table-scroll__viewport'),
         (vp) => ({ key: tableScrollKey(vp), scrollLeft: vp.scrollLeft }),
@@ -609,17 +749,10 @@ export const MarkdownViewer = memo(
       // is an instant scrollTo, which would abort it. Opening or closing the
       // find bar is not a search move: with no query, nothing scrolls.
       //
-      // Every other pass corrects too: a repaint of the selection or sent
-      // marks. Highlights do not move text, but the rebuild re-inserts every
-      // image and diagram, and one that refetches or collapses while it loads
-      // still shifts what is below it.
-      const scroller = container.closest<HTMLElement>('.overflow-y-auto');
-      const prior = lastRebuildRef.current;
-      const arriving = prior === null || prior.documentKey !== documentKey;
-      const searchMoved =
-        arriving ||
-        (!!searchQuery &&
-          (prior.searchQuery !== searchQuery || prior.searchActiveIndex !== searchActiveIndex));
+      // Every other pass corrects too: a repaint of sent marks, or of a
+      // selection painted into the page. Highlights do not move text, but the
+      // rebuild re-inserts every image and diagram, and one that refetches or
+      // collapses while it loads still shifts what is below it.
       const edited = !arriving && (prior.html !== html || prior.mermaidSvgMap !== mermaidSvgMap);
       const jumping =
         !arriving && !edited && (searchMoved || prior.activeCommentId !== activeCommentId);
@@ -636,20 +769,16 @@ export const MarkdownViewer = memo(
       // the painted mark that showed as several stacked shades of selection
       // spilling into the margins. Collapse it to Chromium's caret first, so
       // both engines end in the same state.
-      const nativeSelection = window.getSelection();
-      if (
-        nativeSelection &&
-        nativeSelection.rangeCount > 0 &&
-        ((nativeSelection.anchorNode && container.contains(nativeSelection.anchorNode)) ||
-          (nativeSelection.focusNode && container.contains(nativeSelection.focusNode)))
-      ) {
-        nativeSelection.collapse(container, 0);
-      }
+      collapseNativeSelection(container);
+
+      // The file says how each <details> stands at first; the reader, after.
+      const restoreFolds = arriving ? null : holdFolds(container);
 
       // Set innerHTML from scratch — guarantees a clean starting state
       // Defense-in-depth: rehype-sanitize is the primary sanitizer, but
       // DOMPurify provides a second layer in case of a remark/rehype bypass.
       container.innerHTML = sanitizeRenderedMarkdown(html);
+      restoreFolds?.();
       // An empty pass (a tab still on its first load) records nothing, so the
       // pass that brings its content is still the arrival.
       lastRebuildRef.current = container.firstElementChild
@@ -668,6 +797,8 @@ export const MarkdownViewer = memo(
 
       // --- Heading IDs ---
       assignHeadingIds(container);
+
+      boxListText(container);
 
       // --- Mermaid blocks ---
       // Tracks whether any diagram in this pass has no SVG yet, which makes
@@ -1047,8 +1178,10 @@ export const MarkdownViewer = memo(
       // inside that text would be pulled back to the match's start.
       // Mirror the comment-highlight treatment so the pending selection
       // stays visible on sequence-diagram labels while the composer is open.
+      let selectionInPage = false;
       const onSelectionSvgText = (textEl: SVGElement, matchStart: number, matchEnd: number) => {
         if (!textEl.closest('.mermaid-block')) return;
+        selectionInPage = true;
         textEl.setAttribute('data-composer-anchor', '');
         applyMermaidSvgTextHighlight(textEl, mermaidTheme, true, matchStart, matchEnd);
       };
@@ -1076,6 +1209,7 @@ export const MarkdownViewer = memo(
             container,
             selectionText,
             (mark) => {
+              selectionInPage = true;
               mark.className = SELECTION_MARK_CLASS;
               mark.dataset.composerAnchor = '';
             },
@@ -1091,35 +1225,8 @@ export const MarkdownViewer = memo(
         }
       }
 
-      // --- Search highlights ---
-      // Every pass with a query repaints the matches, but only a pass that
-      // moved the search (a new query, a step to the next or previous match)
-      // or brought a document in scrolls to the active one. An agent edit
-      // with the find bar open is neither: the reader stays where they are
-      // reading, held there by the correction below.
-      if (searchQuery) {
-        // A move through the matches (not an arrival) is a jump for Back,
-        // reported before the scroll starts, while the reader is still where
-        // they were, and only with a match to scroll to.
-        const reportJump = searchMoved && !arriving && !!searchJumpCb.current;
-        const count = highlightSearchMatches(
-          container,
-          searchQuery,
-          searchActiveIndex ?? 0,
-          searchMoved && !reportJump,
-        );
-        if (reportJump && count > 0) {
-          searchJumpCb.current?.();
-          const active = container.querySelector(ACTIVE_MATCH);
-          if (active) scrollMarkToCenter(container, active);
-        }
-        searchCountCb.current?.(count);
-      } else {
-        searchCountCb.current?.(0);
-      }
+      paintSearch();
 
-      // The rebuild above destroyed the nodes any earlier ranges pointed into.
-      clearPendingSelection(container);
       if (selectionText && paintSelectionRanges) {
         const ranges = rangesForText(
           container,
@@ -1130,16 +1237,11 @@ export const MarkdownViewer = memo(
           selectionContextBefore,
           selectionContextAfter,
         );
-        if (ranges) {
-          setPendingSelection(container, ranges);
-          markCoveredChips(container, ranges);
-        }
+        if (ranges) paintSelectionOver(container, ranges);
       }
+      builtRef.current = { from, selectionInPage };
 
-      // Store reference to the active mark for drag handles
-      activeMarkRef.current = container.querySelector(
-        '.comment-highlight-active, .mermaid-comment-highlight-active',
-      ) as HTMLElement | null;
+      findActiveMark();
 
       // A diagram still loading makes this pass's unpainted report unreliable
       // for any comment anchored inside it, so report nothing rather than a
@@ -1162,7 +1264,6 @@ export const MarkdownViewer = memo(
           tableScrollKey,
         ),
       );
-      const tableCleanups: Array<() => void> = [];
       let tableIndex = 0;
       for (const host of container.querySelectorAll<HTMLElement>('.table-scroll')) {
         const viewport = host.querySelector<HTMLElement>('.table-scroll__viewport');
@@ -1186,7 +1287,7 @@ export const MarkdownViewer = memo(
             viewport.removeAttribute('aria-label');
           }
         });
-        if (stop) tableCleanups.push(stop);
+        if (stop) stopTablesRef.current.push(stop);
       }
 
       // Put back a live selection the rebuild tore down (a word a right-click
@@ -1223,11 +1324,6 @@ export const MarkdownViewer = memo(
           scroller.scrollTo({ top, behavior: 'instant' });
         }
       }
-
-      return () => {
-        for (const fn of tableCleanups) fn();
-        clearPendingSelection(container);
-      };
     }, [
       html,
       documentKey,
@@ -1246,7 +1342,26 @@ export const MarkdownViewer = memo(
       drafts,
     ]);
 
+    // The selection painted when the mouse was last pressed here.
+    const selectionKey = selectionText ? `${selectionOffset ?? ''}:${selectionText}` : null;
+    const pressedWithRef = useRef<string | null>(null);
+
     const handleClick = (e: React.MouseEvent) => {
+      // A drag that starts and ends on one highlight or link ends in a click on
+      // it. The reader selected its words, and did not ask for it to open. (A
+      // click from the keyboard has no press, and no detail.)
+      if (e.detail > 0) {
+        const container = containerRef.current;
+        // The browser's own selection is still up: the drag was over the words
+        // selected already, so nothing was painted anew, or over words the file
+        // cannot place, which are not painted at all.
+        const live = !!container && liveSelectionOffsets(container) !== null;
+        if (live && selectionKey !== null) collapseNativeSelection(container);
+        if (live || (selectionKey !== null && selectionKey !== pressedWithRef.current)) {
+          e.preventDefault();
+          return;
+        }
+      }
       if (
         handleLocalLinkClick(e, {
           onLocalLinkClick,
@@ -1303,9 +1418,8 @@ export const MarkdownViewer = memo(
       // already carried a comment. The comment's own actions stay one
       // right-click away, on its highlight with nothing selected.
       //
-      // Committing a selection rebuilds the viewer, which collapses the
-      // browser's own range, and the viewer paints the selection itself. By
-      // the time a right-click arrives there is no native selection left for
+      // Committing a selection collapses the browser's own range, and the
+      // viewer paints the selection itself. By the time a right-click arrives there is no native selection left for
       // the check below to find, which is why right-clicking one's own
       // selection fell through to the browser's menu. The painted selection
       // IS the selection, so recognize a press on it directly.
@@ -1404,6 +1518,9 @@ export const MarkdownViewer = memo(
       <div
         ref={containerRef}
         className={PROSE_CLASS}
+        onMouseDown={() => {
+          pressedWithRef.current = selectionKey;
+        }}
         onClick={handleClick}
         // A middle click sends no click, only auxclick (WebKit before Safari
         // 18.2 sends a click, which handleClick takes). On a local link (whose
@@ -1731,11 +1848,86 @@ export function rangesForText(
 }
 
 /**
+ * The ranges `find` comes to, when a selection can be painted over the page as
+ * it stands. Null when it has to go into the page (see the build in
+ * MarkdownViewer): it is on a diagram's label, which `find` tells of.
+ */
+function rangesOverPage(find: (onLabel: () => void) => Range[]): Range[] | null {
+  if (!canHighlightSelection()) return null;
+  let inLabel = false;
+  const ranges = find(() => {
+    inLabel = true;
+  });
+  return inLabel || ranges.some(highlightMayNotPaint) ? null : ranges;
+}
+
+/** Paints `ranges` as the container's selection, in place of what it had. */
+function paintSelectionOver(container: HTMLElement, ranges: Range[]): void {
+  for (const chip of container.querySelectorAll(`code[${SELECTED_CHIP_ATTR}]`)) {
+    chip.removeAttribute(SELECTED_CHIP_ATTR);
+  }
+  if (ranges.length === 0) {
+    clearPendingSelection(container);
+    return;
+  }
+  setPendingSelection(container, ranges);
+  markCoveredChips(container, ranges);
+}
+
+/**
+ * Takes the open highlight from one comment to another. False, with nothing
+ * changed, when one of them is on a diagram: that highlight is drawn into the
+ * diagram, for the build to do.
+ */
+function moveActiveHighlight(
+  container: HTMLElement,
+  from: string | null,
+  to: string | null,
+): boolean {
+  if (from === to) return true;
+  const changed: [HTMLElement, boolean][] = [];
+  for (const mark of container.querySelectorAll<HTMLElement>(COMMENT_MARK_SELECTOR)) {
+    const ids = mark.dataset.commentIds?.split(',') ?? [];
+    const isActive = ids.includes(to ?? '');
+    const wasActive = ids.includes(from ?? '');
+    if (!isActive && !wasActive) continue;
+    // Also with both on it: a label's comments each have words of their own.
+    if (mark.closest('.mermaid-block')) return false;
+    if (isActive !== wasActive) changed.push([mark, isActive]);
+  }
+  for (const [mark, isActive] of changed) {
+    // At once, as in a page just built: a mark's own transition is for hover.
+    mark.style.transition = 'none';
+    mark.classList.toggle(
+      mark.classList.contains('comment-highlight-resolved')
+        ? 'comment-highlight-resolved-active'
+        : 'comment-highlight-active',
+      isActive,
+    );
+    void getComputedStyle(mark).backgroundColor;
+    mark.removeAttribute('style');
+  }
+  return true;
+}
+
+/** Collapses the browser's own selection when it is inside the container. */
+function collapseNativeSelection(container: HTMLElement): void {
+  const native = window.getSelection();
+  if (
+    native &&
+    native.rangeCount > 0 &&
+    ((native.anchorNode && container.contains(native.anchorNode)) ||
+      (native.focusNode && container.contains(native.focusNode)))
+  ) {
+    native.collapse(container, 0);
+  }
+}
+
+/**
  * Flag each inline code chip a painted selection covers whole. A highlight
  * paints only behind the chip's glyphs, inside the chip's own inset fill, so
  * the stylesheet lays the selection's fill over the flagged chip instead, as it
- * does for a chip wrapped in a mark. An attribute changes no layout, and the
- * next rebuild drops it with the rest of the DOM.
+ * does for a chip wrapped in a mark. An attribute changes no layout.
  */
 function markCoveredChips(container: HTMLElement, ranges: readonly Range[]): void {
   for (const chip of container.querySelectorAll('code')) {

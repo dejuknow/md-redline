@@ -382,6 +382,7 @@ export function useDragHandles({
 
         // Snapshot DOM before mutation so we can roll back if re-wrapping fails
         const snapshot = container.innerHTML;
+        viewerRef.current?.forgetPage();
 
         // Unwrap all active marks, preserving their children
         const oldMarks = container.querySelectorAll(ACTIVE_MARK_SELECTOR);
@@ -511,7 +512,11 @@ export function useDragHandles({
       /** Put the document back the way it was before the drag touched it. */
       const revert = () => {
         const drag = dragRef.current;
-        if (drag) restoreMarkup(container, drag.initialHtml, drag);
+        // Not over a page the viewer has built since, for an agent's edit: that
+        // one holds none of the drag's marks, and the old text must not return.
+        if (!drag?.markEls.some((mark) => container.contains(mark))) return;
+        restoreMarkup(container, drag.initialHtml, drag);
+        viewerRef.current?.forgetPage();
       };
 
       const handlePointerUp = (e: PointerEvent) => {

@@ -75,7 +75,7 @@ while it lacks a type or an audience and clears the mark once both are set.
 be up to date.
 Admins are exempt, so the release script can push its version commit.
 `checks` only reports whether `static` (format, lint, build, eval fixtures)
-and both halves of the Chromium suite (`e2e`, split with `--shard`) passed, and
+and all four parts of the Chromium suite (`e2e`, split with `--shard`) passed, and
 `webkit` the same for the two `webkit-e2e` halves, so look in those jobs for a
 failure.
 
@@ -2590,15 +2590,10 @@ selection, not from the native range. `handleContextMenu` in `MarkdownViewer`
 checks `isOnPendingSelection` (`src/lib/selection-mark.ts`) before it falls back
 to `window.getSelection()`, because the range is gone by then.
 
-The reason is worth stating precisely, because it decides which layer a fix
-belongs in: committing a selection re-runs the render layout effect, whose deps
-include `selectionText`, and that effect's first act is
-`container.innerHTML = sanitizeRenderedMarkdown(html)`. The whole subtree is
-replaced, so the native Range dies there, before the viewer paints the
-selection. Painting with the CSS Custom Highlight API (see "The pending
-selection highlight" below) changed nothing about that: the native range is
-still destroyed by the rebuild above it. Testing the range alone is what left this menu unreachable
-from March until it was fixed; a reader got the browser's menu instead.
+The viewer collapses it (`collapseNativeSelection`) as it paints a committed
+selection, since two fills would stack. Testing the range alone is what left
+this menu unreachable from March until it was fixed; a reader got the browser's
+menu instead.
 
 Two things keep the selection alive long enough for the menu to act on it, and
 both are load-bearing:
@@ -2772,11 +2767,10 @@ composer and send without rereading.
 Two details are load-bearing:
 
 - The Range comes from `rangeFromPaintedSelection`, rebuilt from the painted
-  selection (its highlight ranges, or the fallback marks). The Range the reader dragged is long gone: committing a selection
-  re-runs the render effect, which replaces the container's innerHTML and takes
-  every live Range with it (see #86). A touch or pen selection is the
-  exception: it stays pending and is never painted, so nothing has re-rendered
-  under it and the native range is still the selection. The menu resolves the
+  selection (its highlight ranges, or the fallback marks). The Range the reader
+  dragged is long gone: the viewer collapses it as it paints a committed
+  selection. A touch or pen selection is the exception: it stays pending and is
+  never painted, so the native range is still the selection. The menu resolves the
   markdown when it opens (`selectionAsMarkdown` in `App.tsx`: the painted
   selection, else `rangeFromLiveSelection`) and the click copies that text. A range kept
   until the click would not survive: the tap can move the native selection,
@@ -2799,13 +2793,46 @@ Reading at run time failed both ways: focusing the palette's input takes the
 browser's live range with it, and the mouseup of a click on the item dropped a
 committed selection, so the item left the list before the click landed.
 
+### When the rendered view builds its page again
+
+`MarkdownViewer` sets the page's HTML and paints every highlight in one layout
+effect. A pass in which only the selection, the open comment or the Find query
+changed keeps the page and changes only that highlight (#86, #550): the
+selection's ranges, the active class on one comment's marks
+(`moveActiveHighlight`), the matches (`clearSearchMatches`, then painted anew).
+Building the same page again took seconds in WebKit on a long document, and
+replaced what the reader had pressed before its click came, so a link or a
+highlight clicked with text selected did nothing.
+
+- `builtRef` says what the page was built from. Anything else that changes (the
+  text, the comments, the drafts, a diagram arriving) builds it again. Code that
+  changes the page from outside, as an anchor drag does with its marks, calls
+  the viewer's `forgetPage`, and the next pass builds it.
+- A highlight drawn into the page is left to the build: a selection of marks or
+  on a diagram's label (see below), as it comes and as it goes, and a comment on
+  a diagram's label.
+- Such a pass still calls `onHighlightsPainted(null)`: what is placed beside a
+  comment or the selection (the margin, the comment box) measures again.
+- The page must come out the same as a build would leave it. A test walks
+  through random changes and compares the two after each.
+- Each `<details>` stays as the reader left it, in a pass that keeps the page
+  and in a build (`holdFolds` in `src/lib/details-state.ts`, by its summary).
+  The file's `open` counts when the document arrives. A jump to a match, a
+  comment or a draft in a folded one opens it (`unfold`), as a fragment link
+  does.
+- With nothing replaced, the browser sends the click that ends a drag made
+  within one highlight or link. `handleClick` ignores it: the selection painted
+  by then is not the one that was there at the press, or the browser's own
+  selection is still up (a drag over the words already selected, or over words
+  the file cannot place).
+
 ### The pending selection highlight
 
 The viewer paints a committed selection with the CSS Custom Highlight API:
 `MarkdownViewer` builds one Range per block the selection spans
 (`rangesForText`, which shares `wrapText`'s matching) and registers them under
 `::highlight(pending-selection)` through `setPendingSelection`
-(`src/lib/selection-mark.ts`). Nothing in the DOM changes. It used to wrap the
+(`src/lib/selection-mark.ts`). Nothing in the DOM changes. The viewer used to wrap the
 text in `mark.selection-highlight`, which split the paragraph's text node at the
 selection's end; the rest of that line was laid out from a new fractional start,
 so its letters shifted by a fraction of a pixel every time a selection was made
@@ -2833,9 +2860,14 @@ or dropped.
   320445, still in Safari 26 and Playwright's WebKit), WebKit painted no
   `::highlight()` on text in an anonymous block box: a tight list item's text
   above its nested list, bare text beside a block sibling, bare text in a flex
-  or grid container. In WebKit only (`isWebKitEngine`), a selection that
-  touches such text (`highlightMayNotPaint`) is painted entirely as marks, so
-  every reader still finds one form. That case keeps the old line shift.
+  or grid container. In WebKit only (`isWebKitEngine`), the build puts a list
+  item's text in a block of its own (`boxListText`, #551): a
+  `span[data-text-box]` that takes the room the anonymous box did and is
+  unwrapped from copies. Not in an item with a paragraph, heading or rule beside
+  the text, whose margins go by their place among the elements. A selection that
+  touches text left without one (`highlightMayNotPaint`) is painted entirely as
+  marks, so every reader still finds one form. That case keeps the old line
+  shift, and builds the page again.
 - **Copy as Markdown** unwraps whitespace-only emphasis in the copied fragment
   (`foo <em> </em>bar` copies as `foo bar`); the mark used to prune it from the
   viewer as a side effect of wrapping.
@@ -2857,9 +2889,8 @@ or dropped.
 
 ### Copying a document selection
 
-Committing a selection rebuilds the rendered view, which collapses the
-browser's own range, and the viewer paints the selection itself (see "The
-pending selection highlight" below), so a plain Cmd/Ctrl+C would copy nothing. The document-level
+Committing a selection collapses the browser's own range, and the viewer paints
+the selection itself (see "The pending selection highlight" above), so a plain Cmd/Ctrl+C would copy nothing. The document-level
 `copy` handler in `App.tsx` restores it:
 
 - `getCopySelectionFallbackText` (`src/lib/copy-selection.ts`) decides whether to
@@ -2982,6 +3013,14 @@ and the window, since a long document runs past the pane, the tab strip sits
 above it and the review band below it) and looks up the caret again: beside a line means that
 line's start or end, past the top or bottom of the pane the first or last
 visible line.
+
+**The handles take no hits during a drag.** A handle follows its end of the
+anchor, so its pad (12px of text on either side) is always under the pointer,
+and the caret lookup found the handle there instead of a letter and dropped the
+move. A slow drag went in jumps of two or three letters and could not come back
+to the letter it began on. `body.anchor-dragging .drag-handle` has
+`pointer-events: none`; the moves are heard on the document. "a slow drag takes
+in each letter" in `e2e/drag-regression.spec.ts` pins it.
 
 A second finger cannot start a competing drag: the handle refuses a
 non-`isPrimary` pointer and the hook refuses to begin while one is in flight.
@@ -3617,7 +3656,7 @@ blocks, by which copy it is, plus its offset from the viewport top. A Mermaid
 diagram is identified by its source instead: it is a `<pre>` of source until
 its SVG renders and SVG text after, with an id minted per render, so neither
 its tag nor its text survives. The viewer rebuilds its subtree with innerHTML
-on every render, so no node is kept for native scroll anchoring to hold onto;
+on every edit, so no node is kept for native scroll anchoring to hold onto;
 the anchor is found again by content instead, at its recorded offset clamped
 to the block's current height (a reader deep in a tall diagram source lands at
 the end of the shorter SVG, not past it). A reader at scrollTop 0 is not
@@ -3852,7 +3891,7 @@ link, which could name a destination other than the real one.
 `CodeCopyButton` (`src/components/CodeCopyButton.tsx`) puts a copy button in
 the top-right corner of the code block under the pointer. It is one button for
 the whole document, portaled to `document.body` with fixed positioning, not a
-button inside each block: the viewer rebuilds its HTML on every highlight pass
+button inside each block: the viewer builds its HTML again on every change
 and comment anchors are text offsets into it, so a button in the block would
 add text to what selections and anchors count. Like the link bubble it listens
 on the prose column (`proseRef`). A block qualifies when it is a `pre` with a

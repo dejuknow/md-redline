@@ -189,9 +189,8 @@ async function scrollTextIntoView(page: Page, text: string) {
 async function addComment(page: Page, anchorText: string, commentText: string) {
   await selectText(page, anchorText);
   const commentBtn = page.locator('[data-comment-form] button', { hasText: 'Comment' });
-  // Committing the selection rebuilds the viewer, which lays out every one of
-  // the fixture's diagrams again: about 8s on a fast laptop, more on a CI
-  // runner, where 10s was not always enough.
+  // The page of this fixture is slow to settle on a CI runner, where 10s was
+  // not always enough.
   await expect(commentBtn).toBeVisible({ timeout: 30_000 });
   await commentBtn.click();
   await page.getByPlaceholder('Add your comment...').fill(commentText);
