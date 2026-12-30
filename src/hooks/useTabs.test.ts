@@ -1937,6 +1937,20 @@ describe('useTabs: saves and the file on disk', () => {
     });
   });
 
+  it('noteRefused holds against a read that began before it', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    act(() => result.current.noteRefused(B));
+    disk.set(B, { content: '# B by the agent\n', mtime: 2100 });
+    // Allowed again, and removed again while the tab reads the file.
+    await act(async () => {
+      const read = result.current.retryAccessDenied(B);
+      result.current.noteRefused(B);
+      await read;
+    });
+    expect(result.current.getTabSnapshot(B)!.errorKind).toBe('access-denied');
+  });
+
   it('recheckAccess says nothing about a file it could not read for another reason', async () => {
     const { disk } = stubDisk('');
     const { result } = await openBoth();

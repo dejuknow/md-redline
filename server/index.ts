@@ -225,6 +225,15 @@ const sseEncoder = new TextEncoder();
 // The client tells a refused folder by the words before the colon.
 const OUTSIDE_TRUSTED = 'Access denied: path outside allowed directories';
 
+/** A path in no trusted folder, and what it leads to on disk. */
+class OutsideTrustedError extends Error {
+  readonly realPath: string;
+  constructor(realPath: string) {
+    super(OUTSIDE_TRUSTED);
+    this.realPath = realPath;
+  }
+}
+
 /** Tells a watch stream that a file of it is in no trusted folder. */
 const refusedFrame = (path: string) =>
   sseFrame('error', JSON.stringify({ path, reason: 'access_denied' }));
@@ -480,7 +489,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
    * its text is given out.
    */
   function assertAllowed(realPath: string): void {
-    if (!isAllowed(realPath)) throw new Error(OUTSIDE_TRUSTED);
+    if (!isAllowed(realPath)) throw new OutsideTrustedError(realPath);
   }
 
   /**
@@ -545,7 +554,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // frontend's isAccessDeniedError helper (src/hooks/useTabs.ts) keys
       // off it to render the trust button. Don't change without updating
       // both call sites.
-      throw new Error(OUTSIDE_TRUSTED);
+      throw new OutsideTrustedError(real);
     }
     return real;
   }
@@ -564,7 +573,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
   }
 
   async function readSessionFile(path: string): Promise<string> {
-    return fsPromises.readFile(await checkSessionFile(path), 'utf8');
+    const real = await checkSessionFile(path);
+    const text = await fsPromises.readFile(real, 'utf8');
+    assertAllowed(real);
+    return text;
   }
 
   const writeLocks = new Map<string, Promise<void>>();
@@ -2042,12 +2054,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
     if (paths.length === 0) return c.json({ error: 'path query parameter is required' }, 400);
 
     const resolvedPaths: string[] = [];
+    // The page's own name for each: a tab that never got its file goes by the one it
+    // was opened with, which may be a link's.
+    const asked = new Map<string, string>();
     // Under an allowed root but with its folder gone: watched for coming
-    // back, like a missing file.
-    const missingPaths: string[] = [];
+    // back, like a missing file. By the page's name, with where it would be.
+    const missingPaths = new Map<string, string>();
     // In no trusted folder: the page is told, and hears of it again once its folder
-    // is allowed, here or in another window.
-    const refusedPaths: string[] = [];
+    // is allowed, here or in another window. By the page's name, with the real path.
+    const refusedPaths = new Map<string, string>();
     for (const p of paths) {
       try {
         const resolved = await resolveAndValidate(p);
@@ -2057,28 +2072,29 @@ export function createAppFull(options: CreateAppOptions = {}) {
           continue;
         }
         resolvedPaths.push(resolved);
+        asked.set(resolved, p);
       } catch (err) {
         if (err instanceof PathMissingError && isMdFile(err.path)) {
-          missingPaths.push(err.path);
+          missingPaths.set(err.path, err.canonicalPath);
           continue;
         }
         const named = resolve(cwd, expandHomePath(p, homeDir));
         if (err instanceof Error && err.message.startsWith('Access denied') && isMdFile(named)) {
-          refusedPaths.push(named);
+          refusedPaths.set(named, err instanceof OutsideTrustedError ? err.realPath : named);
           continue;
         }
         if (paths.length === 1) return c.json({ error: 'File not found' }, 404);
       }
     }
 
-    if (resolvedPaths.length + missingPaths.length + refusedPaths.length === 0) {
+    if (resolvedPaths.length + missingPaths.size + refusedPaths.size === 0) {
       return c.json({ error: 'No valid markdown files to watch' }, 400);
     }
 
     const stream = new TransformStream();
     const writer = stream.writable.getWriter();
     let closed = false;
-    const unwatchable: string[] = [...missingPaths];
+    const unwatchable: string[] = [...missingPaths.keys()];
 
     const subscribe = (resolved: string): boolean => {
       // A reconnecting tab joins the watcher it left behind. If that watcher
@@ -2098,43 +2114,41 @@ export function createAppFull(options: CreateAppOptions = {}) {
     const waiting = new Set<string>();
     const refusedOnce = new Set<string>();
     // `named`: the page's own name for a file it was refused, which may be a link's.
-    const rewatch = (resolved: string, named = false) => {
-      if (closed || waiting.has(resolved)) return;
-      waiting.add(resolved);
+    const rewatch = (path: string, named = path) => {
+      if (closed || waiting.has(named)) return;
+      waiting.add(named);
+      let real = path;
       const later = () => void setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
-      // Neither this file, nor allowed, for now: it may still come back as itself,
-      // so the looking goes on (logged once).
+      // Not this file, or not allowed, for now: it may still come back as itself, so
+      // the looking goes on (logged once).
       const elsewhere = () => {
-        if (!refusedOnce.has(resolved)) noteWatch(resolved, 'rewatch-refused');
-        refusedOnce.add(resolved);
+        if (!refusedOnce.has(named)) noteWatch(named, 'rewatch-refused');
+        refusedOnce.add(named);
         later();
       };
-      let refusedUnder = named ? trustedFolders.accessKey() : null;
       const look = async () => {
         if (closed) return;
-        const access = trustedFolders.accessKey();
-        // Not a look at the disk while its folder is not allowed. Where a link leads
-        // only the disk can say, so that is asked once for each change to the folders.
-        if (named ? refusedUnder === access : !isAllowed(resolved)) return later();
+        // Not a look at the disk while its folder is not allowed.
+        if (!isAllowed(real)) return later();
         // Checked again as a read would be: the path may now lead outside the
         // allowed roots (a folder put back as a symlink), or to another file.
         let again: string;
         try {
-          await stat(resolved);
-          again = await resolveAndValidate(resolved);
+          await stat(named);
+          again = await resolveAndValidate(named);
         } catch (err) {
-          if (!(err instanceof Error && err.message.startsWith('Access denied'))) return later();
-          refusedUnder = access;
-          return elsewhere();
+          if (named !== path && err instanceof OutsideTrustedError) real = err.realPath;
+          const denied = err instanceof Error && err.message.startsWith('Access denied');
+          return denied ? elsewhere() : later();
         }
         if (closed) return;
         // Known to the page by a link's name, it is watched once the page has read it:
         // the tab goes by the file's own name from then on.
-        if (again !== resolved && !named) return elsewhere();
-        if (again === resolved && !subscribe(resolved)) return later();
-        waiting.delete(resolved);
-        noteWatch(resolved, 'rewatch');
-        writer.write(sseFrame('connected', JSON.stringify({ path: resolved }))).catch(() => {});
+        if (again !== named && named === path) return elsewhere();
+        if (again === named && !subscribe(named)) return later();
+        waiting.delete(named);
+        noteWatch(named, 'rewatch');
+        writer.write(sseFrame('connected', JSON.stringify({ path: named }))).catch(() => {});
       };
       later();
     };
@@ -2144,18 +2158,19 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // Nothing to watch (the file is missing, say): the stream goes on for
       // the other files, and this one is reported gone below.
       // Its folder may have been removed since the check above.
-      if (!isAllowed(resolved)) refusedPaths.push(resolved);
+      if (!isAllowed(resolved)) refusedPaths.set(resolved, resolved);
       else if (!subscribe(resolved)) unwatchable.push(resolved);
     }
 
-    for (const path of refusedPaths) {
-      writer.write(refusedFrame(path)).catch(() => {});
-      rewatch(path, true);
+    for (const [named, real] of refusedPaths) {
+      writer.write(refusedFrame(named)).catch(() => {});
+      rewatch(real, named);
     }
 
     const watched = resolvedPaths.filter((p) => !unwatchable.includes(p) && !waiting.has(p));
     for (const resolved of watched) {
-      writer.write(sseFrame('connected', JSON.stringify({ path: resolved }))).catch(() => {});
+      const path = asked.get(resolved) ?? resolved;
+      writer.write(sseFrame('connected', JSON.stringify({ path }))).catch(() => {});
     }
     for (const resolved of unwatchable) {
       // Stamped only when the file is confirmed missing, as fileGone does.
@@ -2175,7 +2190,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
             ),
         )
         .then((frame) => writer.write(frame).catch(() => {}))
-        .then(() => rewatch(resolved));
+        .then(() => rewatch(missingPaths.get(resolved) ?? resolved, resolved));
     }
 
     // One way out, however the stream ends: the request aborted (also before

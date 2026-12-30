@@ -1616,7 +1616,8 @@ export function useTabs(options?: {
     (path: string) => {
       const key = findTabKey(tabDataRef.current, path) ?? path;
       const tab = tabDataRef.current.get(key);
-      if (!tab?.lastSaved || tab.errorKind === 'access-denied') return;
+      if (!tab?.lastSaved) return;
+      // Dated now even when it is up already: a read begun before must not clear it.
       const refusal = readFailure({
         accessDenied: 'Access denied: path outside allowed directories',
       });

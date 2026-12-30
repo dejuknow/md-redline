@@ -482,6 +482,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
       fail(409, COPY.changed(srcName, 'renamed'), 'CHANGED');
     }
     try {
+      deps.assertAllowed(src);
       await unlink(src);
     } catch (err) {
       await unlinkIfStill(dst, srcStat);
@@ -558,6 +559,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
       fail(409, COPY.changed(srcName, 'renamed'), 'CHANGED');
     }
     try {
+      deps.assertAllowed(src);
       await unlink(src);
     } catch (err) {
       await unlinkIfStill(dst, ours);

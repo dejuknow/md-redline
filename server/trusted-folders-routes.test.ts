@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'fs';
-import { rename } from 'fs/promises';
+import { link, rename } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -253,7 +253,12 @@ describe('trusted folders in Settings', () => {
 
   it('gives out no picture and changes no file once the folder is removed meanwhile', async () => {
     const trash = vi.fn(async () => {});
-    const server = start([docs], { fileActionSeams: { trash } });
+    const links = { allowed: true };
+    const linkImpl = async (src: string, dst: string) => {
+      if (!links.allowed) throw Object.assign(new Error('EPERM: simulated'), { code: 'EPERM' });
+      await link(src, dst);
+    };
+    const server = start([docs], { fileActionSeams: { trash, linkImpl } });
     const picture = join(docs, 'map.png');
     writeFileSync(picture, 'secret');
     const names = () => readdirSync(docs).sort();
@@ -269,16 +274,29 @@ describe('trusted folders in Settings', () => {
     const act = (action: string, body = {}) => server.post(`/api/files/${action}`, body);
     const asset = `/api/asset?path=${encodeURIComponent(picture)}`;
     await removedAt(picture, async () => server.app.request(`http://localhost${asset}`));
-    // The first look is at the file as named, the next one under the lock.
-    const underLock = (ask: () => Promise<{ status: number }>) =>
+    // The first look is at the file as named, the second one under the lock.
+    const atLook = (n: number, ask: () => Promise<{ status: number }>) =>
       removedAt(file, () => {
         const { run } = afterLook;
-        afterLook.run = async () => void (afterLook.run = run);
+        let left = n - 1;
+        const wait = async () => {
+          afterLook.run = --left > 0 ? wait : run;
+        };
+        if (left > 0) afterLook.run = wait;
         return ask();
       });
-    await underLock(() => act('trash', { path: file }));
-    await underLock(() => act('duplicate', { path: file }));
-    await underLock(() => act('rename', { path: file, name: 'plan' }));
+    await atLook(2, () => act('trash', { path: file }));
+    await atLook(2, () => act('duplicate', { path: file }));
+    const renameIt = () => act('rename', { path: file, name: 'plan' });
+    await atLook(2, renameIt);
+    // Under its new name already, the old one is still kept.
+    await atLook(3, renameIt);
+    links.allowed = false;
+    await atLook(3, renameIt);
+    await atLook(4, renameIt);
+    // Copied text is not kept either.
+    await atLook(1, () => server.post('/api/baselines', { filePaths: [file] }));
+    expect((await server.get('/api/baselines')).body).toEqual({ baselines: [] });
     expect(trash).not.toHaveBeenCalled();
     expect(names()).toEqual(before);
   });
@@ -347,6 +365,17 @@ describe('trusted folders in Settings', () => {
     await server.post('/api/pick-folder');
     await waitFor(() => frames.length === 2);
     expect(frames[1]).toEqual({ event: 'connected', path: named });
+
+    // One that asks again only then, among others, is answered by the names it has.
+    const other = join(docs, 'other.md');
+    writeFileSync(other, 'other\n');
+    const query = [named, other].map((path) => `path=${encodeURIComponent(path)}`).join('&');
+    const again = follow(await server.app.request(`http://localhost/api/watch?${query}`));
+    await again.waitFor(() => again.frames.length === 2);
+    expect(again.frames.map((f) => [f.event, f.path])).toEqual([
+      ['connected', named],
+      ['connected', other],
+    ]);
   }, 20_000);
 
   it('stops following a file in a removed folder, and follows it again once allowed', async () => {
