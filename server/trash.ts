@@ -2,9 +2,23 @@ import type { execFile } from 'child_process';
 import { link, open, rename, unlink } from 'fs/promises';
 import type { FileHandle } from 'fs/promises';
 import { basename, extname, join } from 'path';
+import { recycleFile } from './recycle-bin';
 
 export class TrashError extends Error {}
 export class TrashUnavailableError extends TrashError {}
+/** The file's drive keeps no Recycle Bin (a network drive), or it is off or too small. */
+export class NoRecycleBinError extends TrashError {}
+/** Another program saved the file while it was on its way. */
+export class TrashChangedError extends TrashError {}
+/** The file is not in the Trash, and not at its old path either. */
+export class TrashStrayError extends TrashError {
+  /** Where it is, or null when it is gone. */
+  readonly at: string | null;
+  constructor(message: string, at: string | null) {
+    super(message);
+    this.at = at;
+  }
+}
 
 export interface TrashDeps {
   execFileImpl: typeof execFile;
@@ -112,8 +126,15 @@ export async function trashFile(path: string, deps: TrashDeps): Promise<void> {
     }
   } else if (deps.platformName === 'linux') {
     await run(deps, 'gio', ['trash', path]);
+  } else if (deps.platformName === 'win32') {
+    const outcome = await recycleFile(path, deps);
+    if (outcome.status === 'no-bin') throw new NoRecycleBinError('This drive has no Recycle Bin');
+    if (outcome.status === 'changed') throw new TrashChangedError('The file changed meanwhile');
+    if (outcome.status === 'failed') {
+      if (outcome.path === path) throw new TrashError(outcome.reason);
+      throw new TrashStrayError(outcome.reason, outcome.path);
+    }
   } else {
-    // Windows recycle APIs can delete for good, so it is refused.
     throw new TrashUnavailableError('Moving to the Trash is not available on this platform');
   }
   if (await deps.exists(path)) {

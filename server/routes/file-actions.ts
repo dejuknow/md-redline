@@ -3,13 +3,18 @@ import { constants as fsConstants } from 'fs';
 import { copyFile, link, lstat, open, readFile, readdir, rename, stat, unlink } from 'fs/promises';
 import type { FileHandle } from 'fs/promises';
 import type { Stats } from 'fs';
-import { basename, dirname, extname, join } from 'path';
+import { basename, dirname, extname, join, resolve } from 'path';
 import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import type { BaselineStore } from '../baselines';
 import { dropDrafts, moveDrafts } from '../comment-drafts';
 import { renameFavoriteFile, removeFavorite } from '../favorite-files';
 import { PathMissingError } from '../path-missing';
-import { TrashUnavailableError } from '../trash';
+import {
+  NoRecycleBinError,
+  TrashChangedError,
+  TrashStrayError,
+  TrashUnavailableError,
+} from '../trash';
 
 /**
  * New, Duplicate, Rename and Move to Trash for Markdown files, behind the
@@ -108,6 +113,8 @@ export interface FileActionDeps {
   trash: (resolved: string) => Promise<void>;
   /** Test seam; defaults to fs.promises.link. */
   linkImpl?: (src: string, dst: string) => Promise<void>;
+  /** What this system calls its Trash. */
+  trashName?: string;
 }
 
 const MAX_NAME_BYTES = 255;
@@ -137,8 +144,15 @@ const COPY = {
   notMarkdown: 'Only Markdown files (.md, .markdown) are supported.',
   symlink: (name: string) => `${name} is a link. Rename or delete it in your file manager.`,
   notAFile: (name: string) => `${name} is not a file.`,
-  trashFailed: (name: string) => `Couldn't move ${name} to the Trash. The file was not deleted.`,
-  trashUnavailable: "Moving to the Trash isn't available on Windows yet. The file was not deleted.",
+  trashFailed: (name: string, bin: string) =>
+    `Couldn't move ${name} to the ${bin}. The file was not deleted.`,
+  trashUnavailable: "Moving to the Trash isn't available on this system. The file was not deleted.",
+  noRecycleBin: (name: string) =>
+    `The Recycle Bin can't take ${name}: its drive has none, or it is turned off or too small. The file was not deleted.`,
+  trashStray: (name: string, bin: string, now: string | null) =>
+    now === null
+      ? `Couldn't move ${name} to the ${bin}, and it is not in its folder any more.`
+      : `Couldn't move ${name} to the ${bin}. Its text is in ${now}, in the same folder.`,
   changed: (name: string, doing: string) =>
     `${name} changed while it was being ${doing}. Try again.`,
 };
@@ -169,6 +183,14 @@ export function copyName(fileName: string, n: number): string {
   const ext = extname(fileName);
   const stem = (ext ? fileName.slice(0, -ext.length) : fileName).replace(COPY_SUFFIX, '');
   return n <= 1 ? `${stem} copy${ext}` : `${stem} copy ${n}${ext}`;
+}
+
+/**
+ * Whether two real paths are one folder. The top of a Windows network share is
+ * written `\\host\share` by realpath and `\\host\share\` by dirname.
+ */
+export function sameFolder(a: string, b: string, resolvePath = resolve): boolean {
+  return resolvePath(a) === resolvePath(b);
 }
 
 /** Two spellings of one name on a volume that ignores case or Unicode normalization. */
@@ -230,6 +252,7 @@ async function unlinkIfStill(dst: string, ours: Stats): Promise<void> {
 
 export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void {
   const linkImpl = deps.linkImpl ?? ((src: string, dst: string) => link(src, dst));
+  const trashName = deps.trashName ?? 'Trash';
 
   async function readJson(c: Context): Promise<Record<string, unknown>> {
     let body: unknown;
@@ -294,7 +317,8 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
   /** `name` in `folder`, which must be its parent: no traversal, no moves. */
   function destIn(folder: string, name: string): string {
     const dest = join(folder, name);
-    if (dirname(dest) !== folder || basename(dest) !== name) fail(400, COPY.badName, 'BAD_NAME');
+    if (!sameFolder(dirname(dest), folder) || basename(dest) !== name)
+      fail(400, COPY.badName, 'BAD_NAME');
     if (!isMarkdownExtension(extname(dest))) fail(400, COPY.notMarkdown, 'NOT_MARKDOWN');
     return dest;
   }
@@ -335,7 +359,8 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
   async function recheckPath(input: string, resolved: string, doing: string): Promise<void> {
     const changed = () => fail(409, COPY.changed(basename(resolved), doing), 'CHANGED');
     if ((await validate(input)) !== resolved) changed();
-    if ((await validate(dirname(deps.rawPath(input)))) !== dirname(resolved)) changed();
+    const folder = await validate(dirname(deps.rawPath(input)));
+    if (!sameFolder(folder, dirname(resolved))) changed();
   }
 
   function refuseIfInReview(resolved: string): void {
@@ -607,7 +632,8 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
         const src = await resolveSource(pathInput);
         const name = basename(src);
         return holding([src], async () => {
-          await recheckPath(pathInput, src, 'moved to the Trash');
+          const moving = `moved to the ${trashName}`;
+          await recheckPath(pathInput, src, moving);
           await recheckSource(src);
           refuseIfInReview(src);
           try {
@@ -616,11 +642,23 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
             if (err instanceof TrashUnavailableError) {
               fail(501, COPY.trashUnavailable, 'TRASH_UNAVAILABLE');
             }
+            if (err instanceof NoRecycleBinError) {
+              fail(501, COPY.noRecycleBin(name), 'TRASH_UNAVAILABLE');
+            }
+            if (err instanceof TrashChangedError) {
+              fail(409, COPY.changed(name, moving), 'CHANGED');
+            }
             console.warn(`[file-actions] trash failed for ${src}:`, err);
-            fail(500, COPY.trashFailed(name), 'TRASH_FAILED');
+            if (err instanceof TrashStrayError) {
+              const now = err.at && basename(err.at);
+              fail(500, COPY.trashStray(name, trashName, now), 'TRASH_FAILED');
+            }
+            fail(500, COPY.trashFailed(name, trashName), 'TRASH_FAILED');
           }
           // A reported success with the file still there is a failure.
-          if (await lstatOrNull(src)) fail(500, COPY.trashFailed(name), 'TRASH_FAILED');
+          if (await lstatOrNull(src)) {
+            fail(500, COPY.trashFailed(name, trashName), 'TRASH_FAILED');
+          }
           const warnings: FileActionWarning[] = [];
           try {
             await dropDrafts(deps.homeDir, src);

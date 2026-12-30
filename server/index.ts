@@ -42,6 +42,8 @@ import {
   type FileActionDeps,
 } from './routes/file-actions';
 import { trashFile } from './trash';
+import { trashNameFor } from '../src/lib/trash-name';
+import { windowsExplorer, windowsPowerShell, windowsPowerShellEnv } from './windows-programs';
 import { createDocumentLock } from './document-lock';
 import { fileLockKey } from './file-lock-key';
 import {
@@ -1096,6 +1098,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
   registerReviewSessionRoutes(app, reviewSessions, {
     resolveAndValidate,
     isFileActionPending: (p) => fileActions.isBusy(p),
+    trashName: trashNameFor(platformName),
     fileActionClock: () => fileActions.clock(),
     fileActionGeneration: (p) => fileActions.generation(p),
     openElsewhere: (sessionIds) => openElsewhere(sessionIds, true),
@@ -1161,6 +1164,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           testTrashDir: options.testTrashDir,
         })),
     linkImpl: options.fileActionSeams?.linkImpl,
+    trashName: trashNameFor(platformName),
   });
 
   registerFocusRoutes(app, reviewSessions, {
@@ -1765,14 +1769,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
           // child's environment so no quote character can break out of it.
           const initialClause = `$p = $env:MDR_PICK_DEFAULT_PATH; if ($p) { $dialog.FileName = $p; $dialog.InitialDirectory = (Split-Path -Parent $p) }; `;
           execFileImpl(
-            'powershell',
+            windowsPowerShell(),
             [
               '-NoProfile',
               '-STA',
               '-Command',
               `${PS_UTF8_OUTPUT}${WIN_PICKER_OWNER}$dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Filter = "Markdown files (*.md;*.markdown)|*.md;*.markdown|All files (*.*)|*.*"; ${initialClause}if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.FileName }`,
             ],
-            { env: { ...process.env, MDR_PICK_DEFAULT_PATH: defaultPath } },
+            { env: windowsPowerShellEnv({ MDR_PICK_DEFAULT_PATH: defaultPath }) },
             (err, stdout) => {
               if (err) return reject(err);
               promiseResolve(stripPickerTerminator(stdout));
@@ -1847,14 +1851,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
           // Fixed script; the default folder travels in the environment.
           const initialClause = `$p = $env:MDR_PICK_DEFAULT_PATH; if ($p) { $dialog.SelectedPath = $p }; `;
           execFileImpl(
-            'powershell',
+            windowsPowerShell(),
             [
               '-NoProfile',
               '-STA',
               '-Command',
               `${PS_UTF8_OUTPUT}${WIN_PICKER_OWNER}$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = "${title}"; ${initialClause}if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`,
             ],
-            { env: { ...process.env, MDR_PICK_DEFAULT_PATH: defaultPath } },
+            { env: windowsPowerShellEnv({ MDR_PICK_DEFAULT_PATH: defaultPath }) },
             (err, stdout) => {
               if (err) return reject(err);
               promiseResolve(stripPickerTerminator(stdout));
@@ -2321,10 +2325,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
   });
 
   app.get('/api/platform', (c) => {
-    // Windows is refused by trashFile (its recycle APIs can delete for good),
-    // so the page hides Move to Trash there. The e2e trash folder works anywhere.
+    // The systems trashFile knows. The e2e trash folder works anywhere.
     const testTrash = Boolean(options.testTrashDir);
-    const canTrash = testTrash || platformName === 'darwin' || platformName === 'linux';
+    const canTrash = testTrash || ['darwin', 'linux', 'win32'].includes(platformName);
     return c.json({ platform: platformName, canTrash, ...(testTrash ? { testTrash: true } : {}) });
   });
 
@@ -2415,7 +2418,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
             },
           );
         } else if (platformName === 'win32') {
-          execFileImpl('explorer', ['/select,', resolved], (err) => {
+          execFileImpl(windowsExplorer(), ['/select,', resolved], (err) => {
             // explorer.exe commonly exits with code 1 even when the window
             // opened. Any other exit code or a spawn failure is an error.
             if (err && (err as { code?: unknown }).code !== 1) {

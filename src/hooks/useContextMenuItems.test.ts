@@ -522,13 +522,14 @@ describe('file actions in the explorer and tab menus', () => {
   const dirInfo = { type: 'directory', path: '/docs/sub', name: 'sub', x: 10, y: 20 } as const;
   const blankInfo = { type: 'blank', path: '/docs', name: 'docs', x: 10, y: 20 } as const;
 
-  function actions(canTrash = true) {
+  function actions(canTrash = true, trashName = 'Trash') {
     return {
       newFile: vi.fn(),
       rename: vi.fn(),
       duplicate: vi.fn(),
       trash: vi.fn(),
       canTrash,
+      trashName,
     };
   }
 
@@ -544,6 +545,14 @@ describe('file actions in the explorer and tab menus', () => {
     } as Partial<UseContextMenuItemsParams>);
     return { result, explorerCtxMenu, tabCtxMenu };
   }
+
+  it('calls the Trash what the host does', () => {
+    const { result } = setupWith(actions(true, 'Recycle Bin'));
+    act(() => result.current.handleExplorerContextMenu(fileInfo));
+    expect(labels(result.current.explorerCtxMenuItems)).toContain('Move to Recycle Bin');
+    act(() => result.current.handleTabContextMenu({ filePath: '/docs/a.md', x: 0, y: 0 }));
+    expect(labels(result.current.tabCtxMenuItems)).toContain('Move to Recycle Bin');
+  });
 
   it('offers none of them while the setting is off', () => {
     const { result } = setupWith(null);
@@ -683,7 +692,14 @@ describe('Add to Favorites in the explorer and tab menus', () => {
       tabs: [{ filePath: '/docs/a.md' }],
       favoriteActions,
       fileActions: withFileActions
-        ? { newFile: vi.fn(), rename: vi.fn(), duplicate: vi.fn(), trash: vi.fn(), canTrash: true }
+        ? {
+            newFile: vi.fn(),
+            rename: vi.fn(),
+            duplicate: vi.fn(),
+            trash: vi.fn(),
+            canTrash: true,
+            trashName: 'Trash',
+          }
         : null,
     } as Partial<UseContextMenuItemsParams>);
     return { result, toggle };

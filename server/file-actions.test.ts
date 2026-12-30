@@ -15,7 +15,7 @@ import {
   writeFile,
 } from 'fs/promises';
 import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'fs';
-import { basename, join } from 'path';
+import { basename, join, posix, win32 } from 'path';
 import { tmpdir } from 'os';
 import { Hono } from 'hono';
 import { createAppFull, type CreateAppOptions } from './index';
@@ -23,6 +23,7 @@ import {
   FileActionTracker,
   copyName,
   isSpellingAlias,
+  sameFolder,
   normalizeNewName,
 } from './routes/file-actions';
 import { registerReviewSessionRoutes } from './routes/review-sessions';
@@ -30,7 +31,13 @@ import { ReviewSessionStore } from './review-sessions';
 import { listDrafts, upsertDraft } from './comment-drafts';
 import type { StoredDraft } from './draft-texts';
 import { listFavoriteFiles, addFavorite } from './favorite-files';
-import { TrashError, TrashUnavailableError } from './trash';
+import {
+  NoRecycleBinError,
+  TrashChangedError,
+  TrashError,
+  TrashStrayError,
+  TrashUnavailableError,
+} from './trash';
 
 // Volume probes for the spelling-alias cases: the default macOS volume
 // ignores case, a Linux one does not.
@@ -159,6 +166,16 @@ describe('copyName', () => {
     expect(copyName('spec copy.md', 2)).toBe('spec copy 2.md');
     expect(copyName('spec copy 7.md', 3)).toBe('spec copy 3.md');
     expect(copyName('spec.MARKDOWN', 1)).toBe('spec copy.MARKDOWN');
+  });
+});
+
+describe('sameFolder', () => {
+  it('takes the two spellings of the top of a network share for one folder', () => {
+    const share = '\\\\nas\\specs';
+    expect(win32.dirname(`${share}\\a.md`)).toBe(`${share}\\`);
+    expect(sameFolder(share, `${share}\\`, win32.resolve)).toBe(true);
+    expect(sameFolder(`${share}\\q3`, `${share}\\q4`, win32.resolve)).toBe(false);
+    expect(sameFolder('/docs', '/docs/sub', posix.resolve)).toBe(false);
   });
 });
 
@@ -857,16 +874,67 @@ describe('POST /api/files/trash', () => {
     await writeFile(src, 'A');
     const { app } = makeApp({
       trash: async () => {
-        throw new TrashUnavailableError('windows');
+        throw new TrashUnavailableError('freebsd');
       },
     });
     const res = await post(app, '/api/files/trash', { path: src });
     expect(res.status).toBe(501);
     expect(res.body).toEqual({
-      error: "Moving to the Trash isn't available on Windows yet. The file was not deleted.",
+      error: "Moving to the Trash isn't available on this system. The file was not deleted.",
       code: 'TRASH_UNAVAILABLE',
     });
     expect(existsSync(src)).toBe(true);
+  });
+
+  it('says so when the drive has no Recycle Bin', async () => {
+    const src = join(root, 'a.md');
+    await writeFile(src, 'A');
+    const { app } = makeApp({
+      trash: async () => {
+        throw new NoRecycleBinError('network drive');
+      },
+    });
+    const res = await post(app, '/api/files/trash', { path: src });
+    expect(res.status).toBe(501);
+    expect(res.body).toEqual({
+      error:
+        "The Recycle Bin can't take a.md: its drive has none, or it is turned off or too small. The file was not deleted.",
+      code: 'TRASH_UNAVAILABLE',
+    });
+  });
+
+  it('says so when the file changed on its way, or is somewhere else now', async () => {
+    const src = join(root, 'a.md');
+    await writeFile(src, 'A');
+    const answers: [TrashError, number, string, string][] = [
+      [
+        new TrashChangedError('saved'),
+        409,
+        'CHANGED',
+        'a.md changed while it was being moved to the Trash. Try again.',
+      ],
+      [
+        new TrashStrayError('lost', join(root, 'a 2.md')),
+        500,
+        'TRASH_FAILED',
+        "Couldn't move a.md to the Trash. Its text is in a 2.md, in the same folder.",
+      ],
+      [
+        new TrashStrayError('lost', null),
+        500,
+        'TRASH_FAILED',
+        "Couldn't move a.md to the Trash, and it is not in its folder any more.",
+      ],
+    ];
+    for (const [thrown, status, code, error] of answers) {
+      const { app } = makeApp({
+        trash: async () => {
+          throw thrown;
+        },
+      });
+      const res = await post(app, '/api/files/trash', { path: src });
+      expect(res).toEqual({ status, body: { error, code } });
+    }
   });
 
   it('refuses a file in review, a link and a folder', async () => {
@@ -1198,16 +1266,21 @@ describe('GET /api/platform', () => {
     const win = createAppFull({ cwd: root, homeDir: home, platformName: 'win32' }).app;
     expect(await (await win.request('http://localhost/api/platform')).json()).toEqual({
       platform: 'win32',
+      canTrash: true,
+    });
+    const other = createAppFull({ cwd: root, homeDir: home, platformName: 'freebsd' }).app;
+    expect(await (await other.request('http://localhost/api/platform')).json()).toEqual({
+      platform: 'freebsd',
       canTrash: false,
     });
     const test = createAppFull({
       cwd: root,
       homeDir: home,
-      platformName: 'win32',
+      platformName: 'freebsd',
       testTrashDir: trashBin,
     }).app;
     expect(await (await test.request('http://localhost/api/platform')).json()).toEqual({
-      platform: 'win32',
+      platform: 'freebsd',
       canTrash: true,
       testTrash: true,
     });

@@ -283,6 +283,8 @@ export interface ReviewSessionRoutesDeps {
    * is not admitted onto a file mid-action. Absent means never.
    */
   isFileActionPending?: (resolvedPath: string) => boolean;
+  /** What a deleted file goes to on this system: "Trash" unless given. */
+  trashName?: string;
   /** How many file actions have started so far. Absent means none ever do. */
   fileActionClock?: () => number;
   /** `fileActionClock`'s value when an action last started on this path, 0 for never. */
@@ -469,7 +471,7 @@ export function registerReviewSessionRoutes(
   }
 
   function busyCopy(input: string): string {
-    return `${input} is being renamed or moved to the Trash.`;
+    return `${input} is being renamed or moved to the ${deps.trashName ?? 'Trash'}.`;
   }
 
   /**
