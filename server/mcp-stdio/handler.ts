@@ -617,8 +617,9 @@ const WAIT_DONE =
   'User has finished engaging. Read the file to see their replies, deletions, and resolutions.';
 
 const WAIT_LEFT_UNSENT =
-  'Some of what they wrote last could not be saved, so the file may be missing replies, ' +
-  'comments or edits. Do not take a missing reply as their agreement: ask them about it.';
+  'Some of what they wrote last had not been saved when they ended the review, so the file ' +
+  'may be missing replies, comments or edits. Do not take a missing reply as their ' +
+  'agreement: ask them about it.';
 
 const WAIT_STILL_REVIEWING = (sessionId: string) =>
   `The user is still reviewing. Call mdr_wait again with sessionId "${sessionId}" to keep waiting.`;

@@ -863,25 +863,25 @@ describe('createSessionSaver', () => {
 });
 
 describe('startPeriodicSave (#116)', () => {
-  it('schedules a save on the interval only while sessions are open', () => {
+  it('schedules a save on the interval only while there are sessions', () => {
     vi.useFakeTimers();
     try {
       const schedule = vi.fn();
-      let open = false;
+      let any = false;
       const { stop } = startPeriodicSave({
         saver: { schedule },
-        hasOpenSessions: () => open,
+        hasSessions: () => any,
         intervalMs: 1_000,
       });
 
       vi.advanceTimersByTime(3_000);
       expect(schedule).not.toHaveBeenCalled();
 
-      open = true;
+      any = true;
       vi.advanceTimersByTime(3_000);
       expect(schedule).toHaveBeenCalledTimes(3);
 
-      open = false;
+      any = false;
       stop();
       vi.advanceTimersByTime(5_000);
       expect(schedule).toHaveBeenCalledTimes(3);

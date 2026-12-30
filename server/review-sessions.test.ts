@@ -374,8 +374,11 @@ describe('ReviewSessionStore', () => {
 
     vi.advanceTimersByTime(23 * 60 * 60_000);
     expect(store.getSession(session.id)?.status).toBe('done');
+    // Until then the saved file has to stay fresh, or a crash would lose it.
+    expect(store.hasSessions()).toBe(true);
     vi.advanceTimersByTime(60 * 60_000);
     expect(store.getSession(session.id)).toBeUndefined();
+    expect(store.hasSessions()).toBe(false);
   });
 
   it("the reader's last comments wait for an agent that takes its time (#527)", async () => {

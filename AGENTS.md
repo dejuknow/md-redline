@@ -506,6 +506,9 @@ boot, leftover `sessions-<port>.json.*.tmp` files for that port are removed
 first (`cleanStaleTempFiles`: a write whose process died before its rename
 could run), then the saved file is restored only if it was saved within
 `RESTORE_WINDOW_MS` (5 minutes), so a reboot or a long outage starts clean.
+The file is written again every minute while the server holds any review, an
+ended one its agent may still come back to included, so it never looks older
+than the outage itself (`startPeriodicSave`).
 Restoring shifts every open session's heartbeat clock, and the silent-agent
 clock `gcSilentAgentSessions` checks it against, forward by the server's
 actual downtime (`now - savedAt`) rather than resetting them to `now`: the

@@ -822,6 +822,11 @@ export class ReviewSessionStore {
     return s ? this.toPublic(s) : undefined;
   }
 
+  /** Whether there is any review to keep, an ended one its agent may return to included. */
+  hasSessions(): boolean {
+    return this.sessions.size > 0;
+  }
+
   listOpenSessions(): ReviewSession[] {
     return [...this.sessions.values()]
       .filter((s) => s.status === 'open')

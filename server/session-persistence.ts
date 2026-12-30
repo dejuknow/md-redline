@@ -591,18 +591,18 @@ export function createSessionSaver(opts: {
  * saved (see PersistedSession.lastHeartbeatAt), a periodic resave carries a
  * current one onto disk on a fixed cadence, independent of whether anything
  * else changed. `.unref()`'d like the debounce timer: this must never be the
- * reason the process stays alive. Cheap by design: `hasOpenSessions` is
- * meant to be a fast check (e.g. `listOpenSessions().length > 0`), skipped
- * entirely (no `schedule()` call, so no write) whenever nothing is open.
+ * reason the process stays alive. An ended review counts too: it can hold
+ * the reader's last comments for an agent that has yet to come back (#527).
+ * Skipped entirely (no `schedule()` call, so no write) while there is none.
  */
 export function startPeriodicSave(opts: {
   saver: Pick<SessionSaver, 'schedule'>;
-  hasOpenSessions: () => boolean;
+  hasSessions: () => boolean;
   intervalMs?: number;
 }): { stop: () => void } {
-  const { saver, hasOpenSessions, intervalMs = 60_000 } = opts;
+  const { saver, hasSessions, intervalMs = 60_000 } = opts;
   const timer = setInterval(() => {
-    if (hasOpenSessions()) saver.schedule();
+    if (hasSessions()) saver.schedule();
   }, intervalMs);
   if (typeof timer === 'object' && 'unref' in timer) {
     (timer as unknown as { unref: () => void }).unref();

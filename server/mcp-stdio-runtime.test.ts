@@ -883,9 +883,9 @@ describe('handleWaitToolCall', () => {
         )
       ).content[0].text;
     expect(await waited({ status: 'done', leftUnsent: true })).toMatch(
-      /finished engaging.*could not be saved.*Do not take a missing reply as their agreement/,
+      /finished engaging.*had not been saved.*Do not take a missing reply as their agreement/,
     );
-    expect(await waited({ status: 'done' })).not.toContain('could not be saved');
+    expect(await waited({ status: 'done' })).not.toContain('had not been saved');
   });
 
   it('returns pending message when timeout elapses', async () => {
