@@ -182,7 +182,7 @@ test.describe('Recent files', () => {
     await expect(page.getByRole('heading', { name: 'Second Test Document' })).toBeVisible({
       timeout: 10_000,
     });
-    // Close the tabs rather than reload: a reload can bring them back.
+    // Close the tabs rather than reload: a reload brings back the open ones.
     await page.getByRole('button', { name: 'Close test-doc-2.md', exact: true }).click();
     await page.getByRole('button', { name: 'Close test-doc.md', exact: true }).click();
     const empty = page.getByTestId('no-file-open');
@@ -191,6 +191,25 @@ test.describe('Recent files', () => {
     await expect(empty.getByRole('button', { name: /^test-doc\.md/ })).toBeVisible();
     return empty;
   }
+
+  // The tabs are saved a moment after they change; leaving sooner saves them then.
+  test('a tab closed right before a reload stays closed', async ({ page }) => {
+    await openFixture(page, FIXTURE_1);
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('md-redline-session') ?? ''))
+      .toContain('test-doc.md');
+    const reloaded = page.waitForEvent('load');
+    // From inside the page: from out here that moment could pass first.
+    await page.evaluate(() => {
+      document.querySelector<HTMLElement>('[aria-label="Close test-doc.md"]')!.click();
+      setTimeout(() => location.reload(), 0);
+    });
+    await reloaded;
+    await expect(
+      page.getByTestId('no-file-open').getByRole('button', { name: /^test-doc\.md/ }),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('button', { name: 'Close test-doc.md' })).toHaveCount(0);
+  });
 
   test('the empty page removes one recent file, and the opener agrees', async ({ page }) => {
     const empty = await emptyPageWithTwoRecents(page);

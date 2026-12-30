@@ -23,21 +23,38 @@ export function loadSession(): SessionState | null {
 
 export function useSessionPersistence() {
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const waitingRef = useRef<SessionState | null>(null);
 
-  const persist = useCallback((state: SessionState) => {
+  const save = useCallback(() => {
     clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      } catch {
-        // Storage full or unavailable — ignore
-      }
-    }, DEBOUNCE_MS);
+    const state = waitingRef.current;
+    waitingRef.current = null;
+    if (!state) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Storage full or unavailable — ignore
+    }
   }, []);
 
+  const persist = useCallback(
+    (state: SessionState) => {
+      waitingRef.current = state;
+      clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(save, DEBOUNCE_MS);
+    },
+    [save],
+  );
+
+  // A page that goes away inside the debounce saves on its way out, or a reload
+  // right after closing a tab would open it again.
   useEffect(() => {
-    return () => clearTimeout(timerRef.current);
-  }, []);
+    window.addEventListener('pagehide', save);
+    return () => {
+      window.removeEventListener('pagehide', save);
+      clearTimeout(timerRef.current);
+    };
+  }, [save]);
 
   return { persist };
 }

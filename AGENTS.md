@@ -39,7 +39,7 @@ An optional MCP stdio server lets AI agents request human review and wait for fe
 - Optional resolve workflow adds `open` / `resolved` status for human review.
 - `MarkdownViewer.tsx` owns highlight DOM imperatively via refs; React does not reconcile the rendered markdown subtree.
 - Overlapping comments are allowed and depend on marker position plus stored anchor/context for rematching.
-- URL boot params: a `?file=` boot opens that file active on top of the restored tab session, and `?dir=` re-roots the explorer with tabs restored as saved; only `?review=` skips session restore.
+- URL boot params: a `?file=` boot opens that file active on top of the restored tab session, and `?dir=` re-roots the explorer with tabs restored as saved; only `?review=` skips session restore. The open tabs are saved (localStorage `md-redline-session`, `useSessionPersistence`) half a second after they change, and at once when the page goes away; a test that sets them does so from a page that is not the app (`e2e/helpers/session.ts`).
 
 ## Filing issues
 
