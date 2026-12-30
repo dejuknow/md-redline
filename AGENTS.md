@@ -4950,10 +4950,10 @@ word; and a mouse selection freezes the set from the press to the release
 (`revealFreeze`), then reveals what it touches, so source never appears
 under the pointer mid-drag. A press with no release (a drag of the
 selected text, a Ctrl+click menu) ends the freeze on dragstart, dragend,
-drop, pointercancel, contextmenu, any key (ahead of the key's command), a
-keyboard selection move or an edit (a move before the press has put its own
-selection is WebKit's: a press that brings the focus back to the editor moves
-the caret there first, and does not end it); one set of window listeners per view
+drop, pointercancel, contextmenu, any key (ahead of the key's command) or an
+edit, but not on a selection move CodeMirror does not call the pointer's:
+WebKit drags its own selection along when the press also brought the focus back
+to the editor, and that arrives as a plain move; one set of window listeners per view
 (`RevealGuard`) is removed on every ending, whichever path ends it, and
 when the view goes. A composition's freeze starts with CodeMirror's
 compose edits and ends on the first selection move or edit while

@@ -151,7 +151,7 @@ test('the words a comment is written on are marked, and the text after them stay
     await page.mouse.down();
     // (Syntax the selection touches opens once it is let go, not under the
     // pointer; WebKit opened it here after the first comment box.)
-    await page.mouse.move(to.right - 1, to.y, { steps: 5 });
+    await page.mouse.move(to.right - 1, to.y, { steps: 20 });
     expect((await placeOf(after)).left).toBe(before.left);
     await page.mouse.up();
     await page.getByTestId('pending-selection-commit').click();

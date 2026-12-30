@@ -913,23 +913,16 @@ describe('a mouse selection whose release never arrives', () => {
     released(v);
     v.destroy();
   });
-  it('ends on a selection the keyboard moves', () => {
-    const v = stuck();
-    v.dispatch({ selection: { anchor: END }, userEvent: 'select' });
-    released(v);
-    v.destroy();
-  });
-  it('goes on when the browser moves the caret before the press does', () => {
-    // WebKit, where the press also brings the focus back to the editor.
+  it('goes on while the browser moves its own selection along', () => {
+    // WebKit, where the press also brought the focus back to the editor.
     const v = make(DOC);
     v.dispatch({ effects: setFocus.of(true), selection: { anchor: 1 } });
     v.dispatch({ effects: setRevealFreeze.of({ drag: true }) });
     v.dispatch({ selection: { anchor: 2 }, userEvent: 'select' });
-    expect(v.state.field(revealField).drag).toBe(true);
     v.dispatch({ selection: { anchor: 2, head: END }, userEvent: 'select.pointer' });
+    v.dispatch({ selection: { anchor: 2, head: END - 1 }, userEvent: 'select' });
+    expect(v.state.field(revealField).drag).toBe(true);
     expect(v.contentDOM.textContent).not.toContain('**');
-    v.dispatch({ selection: { anchor: END }, userEvent: 'select' });
-    released(v);
     v.destroy();
   });
   it('ends on an edit', () => {
@@ -1249,7 +1242,7 @@ describe('the reveal at the edges of quiet entry, composition and drags', () => 
     v.destroy();
   });
 
-  it('a drag ended by a keyboard selection removes its window listeners', () => {
+  it('a drag ended by an edit removes its window listeners', () => {
     const removed: string[] = [];
     const remove = window.removeEventListener.bind(window);
     window.removeEventListener = ((type: string, ...rest: unknown[]) => {
@@ -1261,8 +1254,7 @@ describe('the reveal at the edges of quiet entry, composition and drags', () => 
       v.dispatch({ effects: setFocus.of(true), selection: { anchor: 1 } });
       v.contentDOM.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
       expect(v.state.field(revealField).drag).toBe(true);
-      v.dispatch({ selection: { anchor: 1 }, userEvent: 'select.pointer' });
-      v.dispatch({ selection: { anchor: 2 }, userEvent: 'select' });
+      v.dispatch({ changes: { from: 1, insert: 'x' }, userEvent: 'input.type' });
       expect(v.state.field(revealField).drag).toBe(false);
       expect(removed.filter((t) => t === 'mouseup')).toHaveLength(1);
       v.destroy();
