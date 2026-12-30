@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import type { RecentFile } from '../hooks/useRecentFiles';
 import type { FavoriteFile } from '../hooks/useFavoriteFiles';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
@@ -173,11 +173,34 @@ export function FileOpener({
     classifyRef.current = null;
   }, []);
 
-  useEffect(() => {
-    if (selectedIndex >= itemCount) {
-      setSelectedIndex(Math.max(0, itemCount - 1));
+  // The lists can change under an open opener: another file is opened from
+  // outside and goes to the top of Recent, or a row is removed. Selection stays
+  // on its file rather than its position, so Enter opens the file the reader
+  // picked. Once that file is gone, the row that took its place is selected.
+  const pickedRef = useRef<{ index: number; query: string; path: string | null }>({
+    index: SYSTEM_INDEX,
+    query: '',
+    path: null,
+  });
+  useLayoutEffect(() => {
+    const picked = pickedRef.current;
+    const path = filtered[selectedIndex - RECENT_OFFSET]?.path ?? null;
+    const listChanged =
+      selectedIndex === picked.index && query === picked.query && path !== picked.path;
+    // A toggled file is followed above, under either spelling of its path.
+    if (listChanged && picked.path !== null && followPathRef.current === null) {
+      const index = filtered.findIndex((r) => r.path === picked.path);
+      if (index >= 0) {
+        setSelectedIndex(index + RECENT_OFFSET);
+        return;
+      }
     }
-  }, [itemCount, selectedIndex]);
+    if (selectedIndex >= itemCount) {
+      setSelectedIndex(filtered.length > 0 ? itemCount - 1 : SYSTEM_INDEX);
+      return;
+    }
+    pickedRef.current = { index: selectedIndex, query, path };
+  }, [filtered, selectedIndex, query, itemCount]);
 
   useEffect(() => {
     if (!listRef.current) return;
@@ -531,10 +554,7 @@ export function FileOpener({
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={(e) => {
                           e.stopPropagation();
-                          // Rows below move up one, so a selection below this
-                          // one follows its file rather than landing on the next.
                           stopFollowing();
-                          if (itemIndex < selectedIndex) setSelectedIndex((n) => n - 1);
                           onRemoveRecent(file.path);
                         }}
                         aria-label={`Remove ${file.name} from Recent`}
