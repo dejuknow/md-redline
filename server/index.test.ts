@@ -23,7 +23,7 @@ import {
   writeFile,
 } from 'fs/promises';
 import { createHash } from 'crypto';
-import { dirname, join } from 'path';
+import { basename, dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { readdirSync, rmSync, writeFileSync } from 'fs';
 import {
@@ -7568,11 +7568,58 @@ describe('baselines API', () => {
     expect(response.status).toBe(400);
   });
 
-  it('POST is 404 when the parent directory does not exist', async () => {
-    const missing = join(cwdRoot, 'no-such-dir', 'x.md');
-    const { response, body } = await post({ filePaths: [missing] });
-    expect(response.status).toBe(404);
-    expect(String(body.error)).toContain(missing);
+  describe('POST for a file in a folder that does not exist yet (#305)', () => {
+    const contentOf = async (path: string) =>
+      (await requestJson(app, `/api/baselines/content?path=${encodeURIComponent(path)}`)).body
+        .content;
+
+    it('saves an empty copy, found again once the agent wrote the file', async () => {
+      const planned = join(cwdRoot, 'new-area', 'deeper', 'plan.md');
+      const { response, body } = await post({ filePaths: [planned] });
+      expect(response.status).toBe(201);
+      expect(body.baselines).toMatchObject([{ path: planned, bytes: 0 }]);
+      expect(await contentOf(planned)).toBe('');
+      await mkdir(dirname(planned), { recursive: true });
+      await writeFile(planned, '# Plan\n', 'utf8');
+      expect(await contentOf(planned)).toBe('');
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'keeps it under the real path when the folder is reached through a link',
+      async () => {
+        const link = join(cwdRoot, 'linked-docs');
+        await symlink(dirname(docsFile), link);
+        const { body } = await post({ filePaths: [join(link, 'made-later', 'x.md')] });
+        expect(body.baselines).toMatchObject([
+          { path: join(dirname(docsFile), 'made-later', 'x.md') },
+        ]);
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')(
+      'reads nothing if the folder turns up as a link leading outside',
+      async () => {
+        // The folder is checked, found missing, and made before the capture.
+        const parent = join(cwdRoot, 'soon-a-link');
+        const probe = Promise.all(
+          Array.from({ length: 20 }, () =>
+            post({ filePaths: [join(parent, basename(externalFile))] }),
+          ),
+        );
+        await symlink(dirname(externalFile), parent);
+        for (const { response, body } of await probe) {
+          if (response.status === 201) expect(body.baselines).toMatchObject([{ bytes: 0 }]);
+          else expect(response.status).toBe(403);
+        }
+      },
+    );
+
+    it('still refuses one outside the allowed folders, and one that is not markdown', async () => {
+      const outside = join(dirname(externalFile), 'no-such-dir', 'x.md');
+      expect((await post({ filePaths: [outside] })).response.status).toBe(403);
+      const script = join(cwdRoot, 'no-such-dir', 'x.sh');
+      expect((await post({ filePaths: [script] })).response.status).toBe(400);
+    });
   });
 
   it('POST with onlyIfMissing keeps an existing copy', async () => {

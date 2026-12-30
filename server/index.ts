@@ -643,7 +643,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
           missingAt !== null &&
           allowedRoots.some((root) => isPathInsideRoot(missingAt, root, caseInsensitivePaths))
         ) {
-          throw new PathMissingError(resolved);
+          throw new PathMissingError(resolved, missingAt);
         }
         throw new Error('Access denied: cannot resolve path');
       }

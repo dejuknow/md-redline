@@ -471,7 +471,7 @@ changed in another window. Reopen the deck and send again.' }` with no `retry`. 
 
 **Baselines (agent before copies)**
 
-- `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet (its parent does) is captured as an empty copy, so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots or on a permission error; 404 for a missing parent directory under a root (`PathMissingError`); 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
+- `POST /api/baselines` — `{ filePaths, agentName?, onlyIfMissing? }`, at most 64 paths (400 above that). With `onlyIfMissing: true`, a path whose copy the store already holds is left alone and reported in `kept` instead of being re-read; every other check still applies to it. A non-boolean `onlyIfMissing` is 400. Checks each path with the same allowed-roots rule as session creation, then stats and reads it. A path that does not exist yet, in a folder that may not exist either, is captured as an empty copy under the real path it will have (`PathMissingError.canonicalPath`), so a file the agent is about to create diffs as fully added. All-or-nothing: 403 outside the roots or on a permission error; 400 for a malformed body or `agentName` (non-string, empty, or over 64 characters), non-`.md`, a directory, or another read error; 413 over 2 MiB (checked from the stat, before reading). Nothing is stored on any failure. 201 `{ baselines: [{ path, capturedAt, agentName?, bytes }], kept: [path] }`.
 - `GET /api/baselines` — metadata only, newest first. The browser polls this every 5s.
 - `GET /api/baselines/content?path=` — one full record `{ path, content, capturedAt, agentName?, bytes }`; 400 without a path or for non-`.md`, 403 outside the roots, 404 when nothing is held.
 
@@ -1681,9 +1681,9 @@ worktree a tab was left on), it throws `PathMissingError`
 (`server/path-missing.ts`), so the tab shows its load error rather than an
 Allow card no grant could satisfy. Anything else stays `Access denied: cannot
 resolve path` (403), as before. Statuses for `PathMissingError`: 404 from
-`/api/file` (read and write), `/api/asset`, `/api/files`, `/api/browse`,
-`/api/reveal`, `/api/baselines` and its content
-route; 400 with a `Not found:` message from the review-session and
+`/api/file` (read and write), `/api/asset`, `/api/files`, `/api/browse` and
+`/api/reveal`; `/api/baselines` takes it as a file the agent is about to create,
+in a folder it has yet to make; 400 with a `Not found:` message from the review-session and
 comment-draft routes, whose status rule maps anything but an `Access denied`
 error to 400 (they still answer 403 for a refused path; a 404 there would
 break `mdr_add_files`, which reads an unexpected 404 from
