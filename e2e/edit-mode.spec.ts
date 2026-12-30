@@ -2015,6 +2015,43 @@ test.describe('a selection across the items of a loose list', () => {
   }
 });
 
+// The page joins the lines of a paragraph with a space unless Keep line breaks
+// is on, and the comment box's copy of the selection has what the page shows.
+const WRAPPED = resolve(__dirname, 'fixtures/wrapped-selection-tmp.md');
+
+test.describe('a selection across a line break inside one block', () => {
+  test.afterEach(() => rmSync(WRAPPED, { force: true }));
+
+  for (const keepLineBreaks of [false, true]) {
+    for (const [kind, first, second] of [
+      ['a paragraph', 'Alpha words', 'Bravo words'],
+      ['a list item', 'Charlie words', 'Delta words'],
+      ['a quote', 'Echo words', 'Foxtrot words'],
+    ]) {
+      test(`stays drawn under the comment box in ${kind} (keep line breaks ${keepLineBreaks ? 'on' : 'off'})`, async ({
+        page,
+      }) => {
+        await resetTestAppState(page, { enableEditMode: true, keepLineBreaks });
+        writeFileSync(
+          WRAPPED,
+          'Top line\n\nAlpha words\nBravo words\n\n- Charlie words\n  Delta words\n\n> Echo words\n> Foxtrot words\n',
+        );
+        await page.goto(`/?file=${WRAPPED}`);
+        await expect(page.getByText('Alpha words')).toBeVisible({ timeout: 10_000 });
+        await pencil(page).click();
+        await expect(editor(page)).toBeFocused();
+        await dragSelectInEditor(page, first, second);
+        await page.getByTestId('pending-selection-commit').click();
+        await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
+        for (const words of [first, second])
+          await expect(
+            editor(page).locator('mark.selection-highlight', { hasText: words }),
+          ).toBeVisible();
+      });
+    }
+  }
+});
+
 test('typing over a cell holding a comment keeps the comment', async ({ page }) => {
   await openFixture(page);
   await pencil(page).click();
