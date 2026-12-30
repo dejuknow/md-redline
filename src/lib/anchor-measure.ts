@@ -107,20 +107,34 @@ export function measureComposerAnchorWithin(scope: HTMLElement): AnchorPosition 
   return position;
 }
 
+/** The box around a selection, by the edges a popover is placed from. */
+export interface SelectionBox {
+  top: number;
+  bottom: number;
+  left: number;
+}
+
 /**
- * Viewport top of the pending selection as painted: the topmost of its
- * highlight ranges' first lines and its composer-anchor elements, or null when
- * none is painted.
+ * Viewport box of the pending selection as painted: around its highlight
+ * ranges' lines and its composer-anchor elements, or null when none is painted.
  */
+export function composerAnchorViewportBox(scope: Element): SelectionBox | null {
+  let box: SelectionBox | null = null;
+  const add = ({ top, bottom, left }: SelectionBox) => {
+    box = box
+      ? {
+          top: Math.min(box.top, top),
+          bottom: Math.max(box.bottom, bottom),
+          left: Math.min(box.left, left),
+        }
+      : { top, bottom, left };
+  };
+  for (const el of scope.querySelectorAll(COMPOSER_SELECTOR)) add(el.getBoundingClientRect());
+  for (const range of pendingSelectionRanges(scope)) visibleRects(range).forEach(add);
+  return box;
+}
+
+/** Viewport top of the pending selection as painted, or null when none is. */
 export function composerAnchorViewportTop(scope: Element): number | null {
-  let top: number | null = null;
-  for (const el of scope.querySelectorAll(COMPOSER_SELECTOR)) {
-    const t = el.getBoundingClientRect().top;
-    if (top === null || t < top) top = t;
-  }
-  for (const range of pendingSelectionRanges(scope)) {
-    const first = visibleRects(range)[0];
-    if (first && (top === null || first.top < top)) top = first.top;
-  }
-  return top;
+  return composerAnchorViewportBox(scope)?.top ?? null;
 }

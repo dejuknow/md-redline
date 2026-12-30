@@ -1921,11 +1921,11 @@ behaves like the inline one-tap buttons (prefills the form). Clicking **Comment*
 or any template opens the full form (in the margin when it shows, see Comment
 box in the margin) with the template grid hidden; the footer's
 "Quick templates" toggle still opens the grid on demand. The pill follows its
-selection while the document scrolls or the page changes size (a diagram or an
-image landing above it, #417): the live DOM selection when available, else the
-saved rect moved by as much as the painted selection has moved
-(`composerAnchorViewportTop`), or by the scroll when nothing is painted. It hides
-while the selected text is off-screen. Only the pill hides. A floating form does not follow its text, so
+selection while the document scrolls and while its text or its panel changes
+size (a diagram or an image landing above it, #417; a side panel opened): the
+live DOM selection when available, else the saved rect with each edge moved by as
+much as the painted selection's has (`composerAnchorViewportBox`), or by the
+scroll when nothing is painted. It hides while the selected text is off-screen. Only the pill hides. A floating form does not follow its text, so
 nothing would bring it back: it is clamped into the window instead, wherever
 its selection's saved rect is. A form in the margin scrolls with its passage
 instead, like a card. The **Quick comment** setting skips the pill entirely and opens the
