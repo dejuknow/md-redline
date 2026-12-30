@@ -30,7 +30,7 @@ import {
   releaseAskMarkers,
 } from './routes/review-sessions';
 import { reconcileRestoredSends, registerFocusRoutes } from './routes/focus';
-import { BaselineStore } from './baselines';
+import { BaselineStore, type Baseline } from './baselines';
 import { registerBaselineRoutes } from './routes/baselines';
 import { PathMissingError } from './path-missing';
 import { registerCommentDraftRoutes } from './routes/comment-drafts';
@@ -2412,6 +2412,49 @@ export function createAppFull(options: CreateAppOptions = {}) {
     );
   }
 
+  /** Which of these saved paths this server does not trust now. */
+  async function refusedPaths(paths: string[]): Promise<Set<string>> {
+    // A path outside the roots is refused. One that cannot be resolved right
+    // now (its folder missing, a volume not mounted yet) is judged by where it
+    // was: kept if it still sits under a trusted folder, since it may come
+    // back and checkSessionFile still guards every read and write, refused if
+    // not. Saved paths are the canonical ones the check returned when they
+    // were saved, so comparing them as written is sound.
+    const refused = new Set<string>();
+    await Promise.all(
+      paths.map(async (p) => {
+        try {
+          await checkSessionFile(p);
+        } catch (err) {
+          const unresolvable =
+            err instanceof PathMissingError ||
+            (err instanceof Error && err.message.includes('cannot resolve path'));
+          const underRoot = allowedRoots.some((root) =>
+            isPathInsideRoot(p, root, caseInsensitivePaths),
+          );
+          if (!unresolvable || !underRoot) refused.add(p);
+        }
+      }),
+    );
+    return refused;
+  }
+
+  /**
+   * Restore saved agent before copies (#138), leaving out those outside the
+   * folders this server trusts now (#272). A copy left out loses its saved
+   * file at the next start, as any the store does not hold.
+   */
+  async function restoreBaselines(saved: Baseline[]): Promise<void> {
+    const refused = await refusedPaths(saved.map((entry) => entry.path));
+    if (refused.size > 0) {
+      console.warn(
+        `[baselines] not restoring ${refused.size} before copy(s): ` +
+          'their files are outside the folders this server trusts',
+      );
+    }
+    baselines.restore(saved.filter((entry) => !refused.has(entry.path)));
+  }
+
   /**
    * Restore saved review sessions (#116) against the folders this server
    * trusts now, not the ones it trusted when it saved them (#255): the
@@ -2440,28 +2483,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     for (const ask of state.pendingAsks) {
       for (const q of ask.questions) paths.add(q.filePath);
     }
-    // A path outside the roots is refused. One that cannot be resolved right
-    // now (its folder missing, a volume not mounted yet) is judged by where it
-    // was: kept if it still sits under a trusted folder, since it may come
-    // back and checkSessionFile still guards every read and write, refused if
-    // not. Saved paths are the canonical ones the check returned when they
-    // joined the session, so comparing them as written is sound.
-    const refused = new Set<string>();
-    await Promise.all(
-      [...paths].map(async (p) => {
-        try {
-          await checkSessionFile(p);
-        } catch (err) {
-          const unresolvable =
-            err instanceof PathMissingError ||
-            (err instanceof Error && err.message.includes('cannot resolve path'));
-          const underRoot = allowedRoots.some((root) =>
-            isPathInsideRoot(p, root, caseInsensitivePaths),
-          );
-          if (!unresolvable || !underRoot) refused.add(p);
-        }
-      }),
-    );
+    const refused = await refusedPaths([...paths]);
     if (refused.size > 0) {
       console.warn(
         `[sessions] not restoring ${refused.size} file(s) from saved review sessions: ` +
@@ -2509,6 +2531,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     baselines,
     sweepRestoredFollowUps,
     restoreReviewSessions,
+    restoreBaselines,
     versionClock,
   };
 }
@@ -2576,6 +2599,7 @@ const {
   baselines,
   sweepRestoredFollowUps,
   restoreReviewSessions,
+  restoreBaselines,
   versionClock,
 } = createAppFull({
   staticDir: detectStaticDir(),
@@ -2729,7 +2753,7 @@ if (isMainModule) {
         const savedBaselines = await loadPersistedBaselines(baselinesDir, new Date());
         baselinePersister = createBaselinePersister({ dir: baselinesDir });
         baselines.setListener(baselinePersister);
-        baselines.restore(savedBaselines);
+        await restoreBaselines(savedBaselines);
         // The restored copies' save time is refreshed now, then every minute
         // while any are held (touch does nothing otherwise), so a crash
         // still restores them. flushSync stops the timer at exit.

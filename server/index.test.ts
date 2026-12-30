@@ -8031,6 +8031,21 @@ describe('review sessions restored after the trusted folders shrank (#255)', () 
     after.reviewSessions.dispose();
   });
 
+  it('leaves an agent before copy outside the trusted folders out of the list (#272)', async () => {
+    const { after, inside, outside } = await shrunkRestart({
+      origin: 'agent',
+      answerOutside: false,
+    });
+    const gone = join(dirname(inside), 'gone', 'new.md');
+    const copy = (path: string) => ({ path, content: '# Old', capturedAt: Date.now(), bytes: 5 });
+    await after.restoreBaselines([copy(inside), copy(outside), copy(gone)]);
+    const list = await after.app.request('/api/baselines');
+    const { baselines } = (await list.json()) as { baselines: Array<{ path: string }> };
+    // One in a folder that isn't there right now stays: that is no trust change.
+    expect(baselines.map((b) => b.path).sort()).toEqual([inside, gone].sort());
+    after.reviewSessions.dispose();
+  });
+
   it('keeps a file it cannot resolve right now, since that is not a trust change', async () => {
     const { after, state, savedAt, sessionId, askId, inside } = await shrunkRestart({
       origin: 'agent',
