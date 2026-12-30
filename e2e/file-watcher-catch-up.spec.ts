@@ -103,6 +103,9 @@ test('a page opened during a server restart follows the new server', async ({ pa
   let watches = 0;
   let secondAsked = () => {};
   const second = new Promise<void>((r) => (secondAsked = r));
+  // The third answer takes the title away: not before the test has seen it.
+  let titleSeen = () => {};
+  const seen = new Promise<void>((r) => (titleSeen = r));
   const title = page.getByRole('heading', { name: 'Test Document' });
   page.on('request', (r) => {
     if (r.url().includes('/api/watch')) watches++;
@@ -117,12 +120,13 @@ test('a page opened during a server restart follows the new server', async ({ pa
     }
     if (read === 2) await title.waitFor();
     if (read !== 3) return route.fulfill({ response });
+    await seen;
     const file = await response.json();
     const content = file.content.replace('# Test Document', '# Read again');
     await route.fulfill({ response, json: { ...file, content, rev: 'read again' } });
   });
   await openFixture(page);
-  await expect(title).toBeVisible();
+  titleSeen();
   // It asked again: the stream opened once more, and read the file.
   await expect.poll(() => watches).toBe(2);
   await expect(page.getByRole('heading', { name: 'Read again' })).toBeVisible();
