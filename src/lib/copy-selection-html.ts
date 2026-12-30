@@ -1,9 +1,8 @@
 /**
  * Serializes a document selection as HTML for the clipboard's rich-text flavor.
  *
- * Captured at selection time, before the viewer repaints. Committing the
- * selection rebuilds the rendered view, which collapses the browser's range,
- * so nothing usable survives to copy time. Snapshotting the range here keeps
+ * Captured at selection time, before the viewer paints it. Committing the
+ * selection collapses the browser's range, so nothing usable survives to copy time. Snapshotting the range here keeps
  * the rich flavor independent of whether (or how) the highlight paints.
  */
 

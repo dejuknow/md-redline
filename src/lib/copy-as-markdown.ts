@@ -195,10 +195,8 @@ function unwrapBlankFormatting(html: string): string {
  * The Range the painted selection occupies, rebuilt from what is painted.
  *
  * The Range the reader actually dragged is long gone by the time a menu item is
- * clicked: committing a selection re-runs the render effect, which replaces the
- * container's innerHTML and takes every live Range with it. What the viewer
- * painted afterwards survives, and it is the selection, so it is what the copy
- * is built from: its highlight ranges, or the marks it wraps the selection in
+ * clicked: the viewer collapses it as it paints a committed selection. What it
+ * painted is the selection, so it is what the copy is built from: its highlight ranges, or the marks it wraps the selection in
  * where the browser cannot paint highlights.
  */
 export function rangeFromPaintedSelection(container: HTMLElement): Range | null {

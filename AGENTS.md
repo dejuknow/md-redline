@@ -2594,15 +2594,10 @@ selection, not from the native range. `handleContextMenu` in `MarkdownViewer`
 checks `isOnPendingSelection` (`src/lib/selection-mark.ts`) before it falls back
 to `window.getSelection()`, because the range is gone by then.
 
-The reason is worth stating precisely, because it decides which layer a fix
-belongs in: committing a selection re-runs the render layout effect, whose deps
-include `selectionText`, and that effect's first act is
-`container.innerHTML = sanitizeRenderedMarkdown(html)`. The whole subtree is
-replaced, so the native Range dies there, before the viewer paints the
-selection. Painting with the CSS Custom Highlight API (see "The pending
-selection highlight" below) changed nothing about that: the native range is
-still destroyed by the rebuild above it. Testing the range alone is what left this menu unreachable
-from March until it was fixed; a reader got the browser's menu instead.
+The viewer collapses it (`collapseNativeSelection`) as it paints a committed
+selection, since two fills would stack. Testing the range alone is what left
+this menu unreachable from March until it was fixed; a reader got the browser's
+menu instead.
 
 Two things keep the selection alive long enough for the menu to act on it, and
 both are load-bearing:
@@ -2776,11 +2771,10 @@ composer and send without rereading.
 Two details are load-bearing:
 
 - The Range comes from `rangeFromPaintedSelection`, rebuilt from the painted
-  selection (its highlight ranges, or the fallback marks). The Range the reader dragged is long gone: committing a selection
-  re-runs the render effect, which replaces the container's innerHTML and takes
-  every live Range with it (see #86). A touch or pen selection is the
-  exception: it stays pending and is never painted, so nothing has re-rendered
-  under it and the native range is still the selection. The menu resolves the
+  selection (its highlight ranges, or the fallback marks). The Range the reader
+  dragged is long gone: the viewer collapses it as it paints a committed
+  selection. A touch or pen selection is the exception: it stays pending and is
+  never painted, so the native range is still the selection. The menu resolves the
   markdown when it opens (`selectionAsMarkdown` in `App.tsx`: the painted
   selection, else `rangeFromLiveSelection`) and the click copies that text. A range kept
   until the click would not survive: the tap can move the native selection,
@@ -2809,7 +2803,16 @@ The viewer paints a committed selection with the CSS Custom Highlight API:
 `MarkdownViewer` builds one Range per block the selection spans
 (`rangesForText`, which shares `wrapText`'s matching) and registers them under
 `::highlight(pending-selection)` through `setPendingSelection`
-(`src/lib/selection-mark.ts`). Nothing in the DOM changes. It used to wrap the
+(`src/lib/selection-mark.ts`). Nothing in the DOM changes, so making or dropping
+a selection keeps the page as it stands (#86): when the selection is all that
+changed (`builtRef`), the render effect repaints the ranges, says so through
+`onHighlightsPainted(null)` (the comment box in the margin is placed again) and
+stops there.
+Building the page again took over a second in WebKit on a long document, and
+replaced what the reader had pressed before its click came, so a link or a
+highlight clicked with text selected did nothing. Only a selection that becomes
+part of the page (the marks below, a diagram's labels), and the pass that takes
+one out, still build it. The viewer used to wrap the
 text in `mark.selection-highlight`, which split the paragraph's text node at the
 selection's end; the rest of that line was laid out from a new fractional start,
 so its letters shifted by a fraction of a pixel every time a selection was made
@@ -2850,9 +2853,8 @@ or dropped.
 
 ### Copying a document selection
 
-Committing a selection rebuilds the rendered view, which collapses the
-browser's own range, and the viewer paints the selection itself (see "The
-pending selection highlight" below), so a plain Cmd/Ctrl+C would copy nothing. The document-level
+Committing a selection collapses the browser's own range, and the viewer paints
+the selection itself (see "The pending selection highlight" above), so a plain Cmd/Ctrl+C would copy nothing. The document-level
 `copy` handler in `App.tsx` restores it:
 
 - `getCopySelectionFallbackText` (`src/lib/copy-selection.ts`) decides whether to

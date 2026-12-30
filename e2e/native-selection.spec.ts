@@ -66,6 +66,54 @@ test('a committed selection leaves no native selection painting around it (#228)
   expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('');
 });
 
+/** Drags over `words` with the real mouse and waits for them to be painted. */
+async function dragOver(page: Page, words: string) {
+  let r = await textRect(page, words);
+  // The comments margin opening moves the text for a few frames.
+  await expect(async () => {
+    const last = r;
+    await page.waitForTimeout(100);
+    r = await textRect(page, words);
+    expect(r).toEqual(last);
+  }).toPass();
+  const y = r.top + r.height / 2;
+  await page.mouse.move(r.left + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(r.right - 1, y, { steps: 8 });
+  await page.mouse.up();
+  await expectPendingSelection(page);
+}
+
+test('a link and a comment take the first click while text is selected (#86)', async ({ page }) => {
+  writeFileSync(
+    FIXTURE,
+    [
+      '# Test Document',
+      'Pick these words first.',
+      // Clear of the comment box, which opens under the selection.
+      ...Array.from({ length: 6 }, (_, i) => `Between ${i}.`),
+      'Then [the jump](#far-below) or <!-- @comment{"id":"c1","anchor":"the remark","text":"Why?","author":"Sam","timestamp":"2026-01-01T00:00:00Z"} -->the remark.',
+      ...Array.from({ length: 40 }, (_, i) => `Filler ${i}.`),
+      '## Far below',
+      'The end.',
+    ].join('\n\n'),
+  );
+  await page.goto(`/?file=${FIXTURE}`);
+  const remark = page.locator('.prose mark[data-comment-ids="c1"]');
+  await expect(remark).toBeVisible({ timeout: 10_000 });
+
+  await dragOver(page, 'these words');
+  await remark.click();
+  await expectNoPendingSelection(page);
+  await expect(page.locator('.prose .comment-highlight-active')).toHaveText('the remark');
+
+  await page.goto(`/?file=${FIXTURE}`);
+  await expect(remark).toBeVisible({ timeout: 10_000 });
+  await dragOver(page, 'these words');
+  await page.getByRole('link', { name: 'the jump' }).click();
+  await expect(page.getByRole('heading', { name: 'Far below' })).toBeInViewport();
+});
+
 test("a right-click on a plain word clears the old selection and keeps the word for the browser's menu (#229)", async ({
   page,
   browserName,

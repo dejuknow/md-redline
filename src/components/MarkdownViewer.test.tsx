@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { createRef, type ComponentProps } from 'react';
+import { StrictMode, createRef, type ComponentProps } from 'react';
 import { cleanup, createEvent, fireEvent, render, waitFor } from '@testing-library/react';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COMMENT_MARK_SELECTOR,
   MarkdownViewer,
@@ -2779,5 +2779,131 @@ describe('the right-click menu over a code block', () => {
     expect(onContextMenu).toHaveBeenCalledTimes(1);
     expect(onContextMenu.mock.calls[0][0].codeText).toBeUndefined();
     window.getSelection()?.removeAllRanges();
+  });
+});
+
+describe('MarkdownViewer: a selection leaves the page as it is (#86)', () => {
+  const md = 'The quick brown fox.\n\nRun `npm test` now.\n\n- parent words\n  - child\n';
+  let painted: Map<string, Range[]>;
+
+  beforeEach(() => {
+    painted = new Map();
+    class FakeHighlight {
+      ranges: Range[];
+      constructor(...ranges: Range[]) {
+        this.ranges = ranges;
+      }
+    }
+    vi.stubGlobal('Highlight', FakeHighlight);
+    vi.stubGlobal('CSS', {
+      highlights: {
+        set: (name: string, h: FakeHighlight) => painted.set(name, h.ranges),
+        delete: (name: string) => painted.delete(name),
+      },
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const texts = () => (painted.get('pending-selection') ?? []).map((r) => r.toString());
+
+  /** The viewer, shown again with other props each time; its props keep their identity. */
+  function show(source = md, wrapper?: typeof StrictMode) {
+    const base: ComponentProps<typeof MarkdownViewer> = {
+      html: renderMarkdown(source),
+      cleanMarkdown: source,
+      documentKey: 'a.md',
+      comments: [],
+      activeCommentId: null,
+      selectionText: null,
+      selectionOffset: null,
+      onHighlightClick: vi.fn(),
+      mermaidSvgMap: new Map(),
+    };
+    const view = render(<MarkdownViewer {...base} />, { wrapper });
+    const prose = view.container.querySelector('.prose') as HTMLElement;
+    return {
+      ...view,
+      prose,
+      select: (text: string | null, over: Partial<typeof base> = {}) =>
+        view.rerender(
+          <MarkdownViewer
+            {...base}
+            selectionText={text}
+            selectionOffset={text === null ? null : prose.textContent!.indexOf(text)}
+            {...over}
+          />,
+        ),
+    };
+  }
+
+  it('is painted, replaced and dropped over the same elements', () => {
+    const { prose, select } = show();
+    const before = [...prose.children];
+    const native = document.createRange();
+    native.selectNodeContents(prose.querySelector('p')!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(native);
+
+    select('quick brown');
+    expect(texts()).toEqual(['quick brown']);
+    // One fill, the viewer's: the browser's own selection is collapsed.
+    expect(window.getSelection()!.isCollapsed).toBe(true);
+    select('npm test');
+    expect(texts()).toEqual(['npm test']);
+    expect(prose.querySelectorAll('code[data-selected-chip]')).toHaveLength(1);
+    select(null);
+    expect(texts()).toEqual([]);
+    expect(prose.querySelectorAll('[data-selected-chip]')).toHaveLength(0);
+    expect([...prose.children]).toEqual(before);
+    before.forEach((el, i) => expect(prose.children[i]).toBe(el));
+  });
+
+  it('leaves a selection being made alone when the last one goes', () => {
+    const { prose, select } = show();
+    select('quick brown');
+    const next = document.createRange();
+    next.selectNodeContents(prose.querySelectorAll('p')[1]);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(next);
+    select(null);
+    expect(window.getSelection()!.toString()).toBe('Run npm test now.');
+  });
+
+  it('is painted again when the page is built for another reason', () => {
+    const { prose, select } = show();
+    select('quick brown');
+    const before = prose.firstElementChild;
+    select('quick brown', { sentCommentIds: ['c1'] });
+    expect(prose.firstElementChild).not.toBe(before);
+    expect(texts()).toEqual(['quick brown']);
+    expect(prose.contains(painted.get('pending-selection')![0].startContainer)).toBe(true);
+  });
+
+  it('goes into the page as marks where WebKit cannot paint it, and out again', () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 AppleWebKit/605.1.15 Safari/605.1.15' });
+    const { prose, select } = show();
+    const marks = () => [...prose.querySelectorAll('mark')].map((m) => m.textContent);
+    select('parent words');
+    expect(marks()).toEqual(['parent words']);
+    expect(texts()).toEqual([]);
+    select('quick brown');
+    expect(marks()).toEqual([]);
+    expect(texts()).toEqual(['quick brown']);
+    select('parent words');
+    select(null);
+    expect(marks()).toEqual([]);
+    expect(prose.querySelector('li')!.firstChild!.textContent).toContain('parent words');
+  });
+
+  it('is gone with the viewer, and shown by one mounted twice', () => {
+    const { select, prose, unmount } = show(md, StrictMode);
+    expect(prose.querySelectorAll('p').length).toBeGreaterThan(0);
+    select('quick brown');
+    expect(texts()).toEqual(['quick brown']);
+    unmount();
+    expect(texts()).toEqual([]);
   });
 });

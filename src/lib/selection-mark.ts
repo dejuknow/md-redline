@@ -4,8 +4,9 @@ import { highlightRegistry } from './highlight-registry';
  * How the viewer paints a committed selection, and how the rest of the app
  * finds it again.
  *
- * Committing a selection rebuilds the viewer's DOM, which collapses the
- * browser's own range, so the viewer paints the selection itself. It paints it
+ * Focus moves to the comment box once a selection is made, and takes the
+ * browser's own selection with it, so the viewer paints the selection itself
+ * and collapses the browser's (two fills would stack). It paints it
  * with the CSS Custom Highlight API: ranges registered under
  * SELECTION_HIGHLIGHT_NAME, drawn by `::highlight()` without touching the DOM.
  * Wrapping the text in a <mark> instead split the paragraph's text in two at

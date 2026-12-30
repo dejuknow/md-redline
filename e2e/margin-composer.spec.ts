@@ -10,6 +10,7 @@ import {
   expectNoPendingSelection,
   expectPendingSelection,
   pendingSelectionRect,
+  pendingSelectionText,
 } from './helpers/pending-selection';
 
 /**
@@ -383,6 +384,30 @@ test.describe('in the margin', () => {
     });
     const overlaps = box.x < next.right && box.right > next.x && box.y < next.bottom;
     expect(overlaps).toBe(false);
+  });
+
+  test('a triple click moves the box from the word to the start of its paragraph', async ({
+    page,
+  }) => {
+    await page.request.put('/api/preferences', { data: { settings: { quickComment: true } } });
+    const words = Array.from({ length: 70 }, (_, i) => (i === 50 ? 'zebra' : `word${i}`)).join(' ');
+    await openDoc(page, ONE_COMMENT_DOC.replace('## Section Two', `${words}\n\n## Section Two`));
+    const word = (await settledTextEnds(page, 'zebra')).start;
+    const line = (await settledTextEnds(page, 'word0')).start;
+    expect(word.y).toBeGreaterThan(line.y + 40);
+
+    await page.mouse.dblclick(word.x + 4, word.y);
+    await expect(field(page)).toBeVisible();
+    const boxTop = async () => (await rectOf(page, '[data-comment-form]'))!.y;
+    await expect.poll(boxTop).toBeGreaterThan(line.y);
+    const besideWord = await boxTop();
+    // The press that makes it a triple click takes in the whole paragraph.
+    await page.mouse.down({ clickCount: 3 });
+    await page.mouse.up({ clickCount: 3 });
+    await expect.poll(() => pendingSelectionText(page)).toContain('word0');
+    await expect
+      .poll(async () => Math.round(besideWord - (await boxTop())))
+      .toBe(Math.round(word.y - line.y));
   });
 
   for (const scenario of ['comment-free', 'no comments yet', 'crowded'] as const) {

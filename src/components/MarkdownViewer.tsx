@@ -382,6 +382,12 @@ export const MarkdownViewer = memo(
       searchQuery: string | undefined;
       searchActiveIndex: number | undefined;
     } | null>(null);
+    // What the page on screen was built from, besides the selection, and
+    // whether that build put the selection into the page's own elements. Null
+    // before the first build and after an unmount.
+    const builtRef = useRef<{ from: readonly unknown[]; selectionInPage: boolean } | null>(null);
+    /** Stops the watchers of the tables the last build put in the page. */
+    const stopTablesRef = useRef<Array<() => void>>([]);
 
     // Mermaid rendering. When App hoists useMermaidRenderer and passes the map
     // as a prop, we use that (so both the viewer and fullscreen modal share the
@@ -557,6 +563,18 @@ export const MarkdownViewer = memo(
       return () => container.removeEventListener('error', onImageError, true);
     }, []);
 
+    // Declared before the effect that builds the page, so it is cleaned up
+    // first and the build that follows (StrictMode runs both twice) is whole.
+    useLayoutEffect(() => {
+      const container = containerRef.current;
+      return () => {
+        for (const stop of stopTablesRef.current) stop();
+        stopTablesRef.current = [];
+        if (container) clearPendingSelection(container);
+        builtRef.current = null;
+      };
+    }, []);
+
     // Set innerHTML and apply highlights after React commits.
     // We manage innerHTML ourselves (no dangerouslySetInnerHTML) so React's
     // reconciliation never interferes with our DOM modifications.
@@ -564,11 +582,54 @@ export const MarkdownViewer = memo(
       const container = containerRef.current;
       if (!container) return;
 
+      // Making or dropping a selection leaves the page as it is (#86). Building
+      // the same page again took over a second in WebKit on a long document,
+      // and replaced what the reader pressed before the click came: a link or
+      // a highlight clicked with text selected did nothing. Only a selection
+      // that is part of the page (marks, a diagram's labels), now or before,
+      // takes the build below.
+      const from = [
+        html,
+        documentKey,
+        comments,
+        activeCommentId,
+        strippedDoc,
+        sentCommentIds,
+        searchQuery,
+        searchActiveIndex,
+        mermaidSvgMap,
+        extractableMermaidSources,
+        drafts,
+      ];
+      const built = builtRef.current;
+      if (built && !built.selectionInPage && from.every((v, i) => v === built.from[i])) {
+        const ranges = selectionText
+          ? rangesOverPage(
+              container,
+              selectionText,
+              selectionOffset ?? undefined,
+              selectionContextBefore,
+              selectionContextAfter,
+            )
+          : [];
+        if (ranges) {
+          if (ranges.length > 0) collapseNativeSelection(container);
+          paintSelectionOver(container, ranges);
+          // The comments keep their marks, and what is placed beside the
+          // selection (the comment box in the margin) measures it again.
+          highlightsPaintedCb.current?.(null);
+          return;
+        }
+      }
+      for (const stop of stopTablesRef.current) stop();
+      stopTablesRef.current = [];
+      paintSelectionOver(container, []);
+
       // Capture each wide table's horizontal scroll BEFORE the innerHTML
       // rebuild below tears the subtree down. This effect re-runs on dep
-      // changes that don't touch table content (search query, active comment,
-      // text selection), so without this a reviewer scrolled into a hidden
-      // column snaps back to the left the moment they type into search.
+      // changes that don't touch table content (search query, active comment),
+      // so without this a reviewer scrolled into a hidden column snaps back to
+      // the left the moment they type into search.
       // Captured with a content-identity key (not DOM position) so the restore
       // below survives edits/agent rewrites that add or reorder tables.
       // A live native selection inside the container (a word a right-click
@@ -609,10 +670,10 @@ export const MarkdownViewer = memo(
       // is an instant scrollTo, which would abort it. Opening or closing the
       // find bar is not a search move: with no query, nothing scrolls.
       //
-      // Every other pass corrects too: a repaint of the selection or sent
-      // marks. Highlights do not move text, but the rebuild re-inserts every
-      // image and diagram, and one that refetches or collapses while it loads
-      // still shifts what is below it.
+      // Every other pass corrects too: a repaint of sent marks, or of a
+      // selection painted into the page. Highlights do not move text, but the
+      // rebuild re-inserts every image and diagram, and one that refetches or
+      // collapses while it loads still shifts what is below it.
       const scroller = container.closest<HTMLElement>('.overflow-y-auto');
       const prior = lastRebuildRef.current;
       const arriving = prior === null || prior.documentKey !== documentKey;
@@ -636,15 +697,7 @@ export const MarkdownViewer = memo(
       // the painted mark that showed as several stacked shades of selection
       // spilling into the margins. Collapse it to Chromium's caret first, so
       // both engines end in the same state.
-      const nativeSelection = window.getSelection();
-      if (
-        nativeSelection &&
-        nativeSelection.rangeCount > 0 &&
-        ((nativeSelection.anchorNode && container.contains(nativeSelection.anchorNode)) ||
-          (nativeSelection.focusNode && container.contains(nativeSelection.focusNode)))
-      ) {
-        nativeSelection.collapse(container, 0);
-      }
+      collapseNativeSelection(container);
 
       // Set innerHTML from scratch — guarantees a clean starting state
       // Defense-in-depth: rehype-sanitize is the primary sanitizer, but
@@ -1118,8 +1171,6 @@ export const MarkdownViewer = memo(
         searchCountCb.current?.(0);
       }
 
-      // The rebuild above destroyed the nodes any earlier ranges pointed into.
-      clearPendingSelection(container);
       if (selectionText && paintSelectionRanges) {
         const ranges = rangesForText(
           container,
@@ -1130,11 +1181,12 @@ export const MarkdownViewer = memo(
           selectionContextBefore,
           selectionContextAfter,
         );
-        if (ranges) {
-          setPendingSelection(container, ranges);
-          markCoveredChips(container, ranges);
-        }
+        if (ranges) paintSelectionOver(container, ranges);
       }
+      builtRef.current = {
+        from,
+        selectionInPage: !!container.querySelector(SELECTION_IN_PAGE_SELECTOR),
+      };
 
       // Store reference to the active mark for drag handles
       activeMarkRef.current = container.querySelector(
@@ -1162,7 +1214,6 @@ export const MarkdownViewer = memo(
           tableScrollKey,
         ),
       );
-      const tableCleanups: Array<() => void> = [];
       let tableIndex = 0;
       for (const host of container.querySelectorAll<HTMLElement>('.table-scroll')) {
         const viewport = host.querySelector<HTMLElement>('.table-scroll__viewport');
@@ -1186,7 +1237,7 @@ export const MarkdownViewer = memo(
             viewport.removeAttribute('aria-label');
           }
         });
-        if (stop) tableCleanups.push(stop);
+        if (stop) stopTablesRef.current.push(stop);
       }
 
       // Put back a live selection the rebuild tore down (a word a right-click
@@ -1223,11 +1274,6 @@ export const MarkdownViewer = memo(
           scroller.scrollTo({ top, behavior: 'instant' });
         }
       }
-
-      return () => {
-        for (const fn of tableCleanups) fn();
-        clearPendingSelection(container);
-      };
     }, [
       html,
       documentKey,
@@ -1303,9 +1349,8 @@ export const MarkdownViewer = memo(
       // already carried a comment. The comment's own actions stay one
       // right-click away, on its highlight with nothing selected.
       //
-      // Committing a selection rebuilds the viewer, which collapses the
-      // browser's own range, and the viewer paints the selection itself. By
-      // the time a right-click arrives there is no native selection left for
+      // Committing a selection collapses the browser's own range, and the
+      // viewer paints the selection itself. By the time a right-click arrives there is no native selection left for
       // the check below to find, which is why right-clicking one's own
       // selection fell through to the browser's menu. The painted selection
       // IS the selection, so recognize a press on it directly.
@@ -1730,12 +1775,62 @@ export function rangesForText(
   });
 }
 
+/** A selection that is part of the page: marks, or a diagram label's fill. */
+const SELECTION_IN_PAGE_SELECTOR = `${SELECTION_MARK_SELECTOR}, [data-composer-anchor]`;
+
+/**
+ * The selection's ranges when it can be painted over the page as it stands,
+ * none when the page does not have its text. Null when it has to go into the
+ * page (see the build in MarkdownViewer).
+ */
+function rangesOverPage(
+  container: HTMLElement,
+  text: string,
+  offset?: number,
+  contextBefore?: string,
+  contextAfter?: string,
+): Range[] | null {
+  if (!canHighlightSelection()) return null;
+  let inLabel = false;
+  const onLabel = () => {
+    inLabel = true;
+  };
+  const ranges = rangesForText(container, text, offset, onLabel, true, contextBefore, contextAfter);
+  if (!ranges) return [];
+  return inLabel || ranges.some(highlightMayNotPaint) ? null : ranges;
+}
+
+/** Paints `ranges` as the container's selection, in place of what it had. */
+function paintSelectionOver(container: HTMLElement, ranges: Range[]): void {
+  for (const chip of container.querySelectorAll(`code[${SELECTED_CHIP_ATTR}]`)) {
+    chip.removeAttribute(SELECTED_CHIP_ATTR);
+  }
+  if (ranges.length === 0) {
+    clearPendingSelection(container);
+    return;
+  }
+  setPendingSelection(container, ranges);
+  markCoveredChips(container, ranges);
+}
+
+/** Collapses the browser's own selection when it is inside the container. */
+function collapseNativeSelection(container: HTMLElement): void {
+  const native = window.getSelection();
+  if (
+    native &&
+    native.rangeCount > 0 &&
+    ((native.anchorNode && container.contains(native.anchorNode)) ||
+      (native.focusNode && container.contains(native.focusNode)))
+  ) {
+    native.collapse(container, 0);
+  }
+}
+
 /**
  * Flag each inline code chip a painted selection covers whole. A highlight
  * paints only behind the chip's glyphs, inside the chip's own inset fill, so
  * the stylesheet lays the selection's fill over the flagged chip instead, as it
- * does for a chip wrapped in a mark. An attribute changes no layout, and the
- * next rebuild drops it with the rest of the DOM.
+ * does for a chip wrapped in a mark. An attribute changes no layout.
  */
 function markCoveredChips(container: HTMLElement, ranges: readonly Range[]): void {
   for (const chip of container.querySelectorAll('code')) {
