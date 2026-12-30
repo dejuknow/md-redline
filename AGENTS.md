@@ -3078,8 +3078,14 @@ accent:
   `unreadReplyIds`; when a card has any, the line counts and attributes only
   those, reading "1 new reply from Claude" in the accent color with
   `data-unread="true"`. The line names at most two authors and counts the rest
-  ("3 replies from Claude, Dennis +1"); the author dots come from the same cap,
-  so every dot belongs to a name on the line. All three paths that take content
+  ("3 replies from Claude, Dennis +1"); the author marks come from the same cap,
+  so every mark belongs to a name on the line. A mark (`AuthorMark.tsx`) is a dot
+  for a person and a small robot for an agent, both in the color hashed from the
+  author's name, on comment bylines, reply bylines and this line. Shape carries the
+  role because two names can hash to the same color. Only mdr's stamps count
+  (`agentInitiated` on a comment, `agent` on a reply), never the name, so an entry
+  with no stamp shows the dot. The summary line has one mark per name, so it shows
+  the robot only when every reply it counts under that name is stamped as an agent's. All three paths that take content
   from disk mark arriving replies, through `applyExternalContent` in App, which
   `installFromDisk` calls whenever the sync store puts disk text into a tab
   (active or background, a watcher frame, a read on reconnect or focus, an
