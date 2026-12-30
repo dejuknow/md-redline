@@ -1,43 +1,19 @@
 import { readFile, rename, writeFile, chmod } from 'fs/promises';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { join } from 'path';
 import { atomicWriteFile, retryTransient } from './fs-retry';
 import { acquireFileLock } from '../bin/file-lock.js';
 import { mkdirIfNeeded } from './session-persistence';
-
-/**
- * Server mirror of `StoredDraft` in src/lib/comment-drafts.ts. The server does
- * not import from `src/` for this module, so the fields are repeated and the
- * request validator below checks each one.
- */
-export interface DraftSelection {
-  text: string;
-  contextBefore: string;
-  contextAfter: string;
-  offset: number;
-}
-
-export interface StoredDraft {
-  id: string;
-  commentId: string;
-  file: string;
-  author: string;
-  text: string;
-  prefillPristine: boolean;
-  failed: boolean;
-  selection: DraftSelection;
-  underDiff: boolean;
-  docHash: string;
-  rev: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface DraftsFile {
-  version: 1;
-  drafts: Record<string, StoredDraft>;
-  tombstones: Record<string, { rev: number; at: number }>;
-}
+import {
+  bury,
+  deleteTexts,
+  putText,
+  reached,
+  remember,
+  type DraftsFile,
+  type PutResult,
+  type StoredDraft,
+} from './draft-texts';
 
 /** A tombstone only has to outlive a late in-flight write, so a day is plenty. */
 export const TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -49,7 +25,7 @@ export function draftsFilePath(homeDir: string): string {
   return join(homeDir, DRAFTS_DIRNAME, DRAFTS_FILENAME);
 }
 
-/** A draft never moves files; an upsert or delete naming another file is refused. */
+/** The write would reach a draft of another file, which the caller did not name. */
 export class DraftFileMismatchError extends Error {
   constructor() {
     super('Draft belongs to a different file');
@@ -62,6 +38,30 @@ export interface DraftStoreOptions {
   now?: () => number;
 }
 
+/** What a page that goes by texts sends along (draft-texts.ts). */
+export interface ByTextOptions extends DraftStoreOptions {
+  /** Absent from a page older than it. */
+  basedOn?: string[];
+  /**
+   * Whether the caller may open `file`. A draft follows its file's new name,
+   * so a write can reach one stored under another file than it names.
+   */
+  mayOpen?: (file: string) => Promise<boolean>;
+}
+
+/** Refuses a write that reaches a draft of a file the caller may not open. */
+async function checkReach(
+  data: DraftsFile,
+  file: string,
+  id: string,
+  texts: readonly string[],
+  mayOpen: ByTextOptions['mayOpen'],
+): Promise<void> {
+  for (const d of reached(data, id, texts)) {
+    if (d.file !== file && mayOpen && !(await mayOpen(d.file))) throw new DraftFileMismatchError();
+  }
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -70,7 +70,15 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-/** Field-by-field validation of an untrusted body. Returns null when malformed. */
+/** A list of comment ids, or null for anything else. */
+export function parseTextIds(input: unknown): string[] | null {
+  return Array.isArray(input) && input.every((id) => typeof id === 'string') ? input : null;
+}
+
+/**
+ * Field-by-field validation of an untrusted body. Returns null when malformed.
+ * `seen` is the server's own and never taken from one.
+ */
 export function parseStoredDraft(input: unknown): StoredDraft | null {
   if (!isPlainObject(input)) return null;
   const sel = input.selection;
@@ -131,13 +139,16 @@ function sanitizeFile(parsed: unknown): DraftsFile | null {
   if (isPlainObject(parsed.drafts)) {
     for (const [id, value] of Object.entries(parsed.drafts)) {
       const draft = parseStoredDraft(value);
-      if (draft && draft.id === id) out.drafts[id] = draft;
+      if (!draft || draft.id !== id) continue;
+      const seen = parseTextIds((value as Record<string, unknown>).seen);
+      out.drafts[id] = seen ? { ...draft, seen } : draft;
     }
   }
   if (isPlainObject(parsed.tombstones)) {
     for (const [id, value] of Object.entries(parsed.tombstones)) {
       if (isPlainObject(value) && isFiniteNumber(value.rev) && isFiniteNumber(value.at)) {
-        out.tombstones[id] = { rev: value.rev, at: value.at };
+        const seen = parseTextIds(value.seen);
+        out.tombstones[id] = { rev: value.rev, at: value.at, ...(seen && { seen }) };
       }
     }
   }
@@ -227,66 +238,89 @@ function serialized<T>(homeDir: string, fn: (file: DraftsFile) => T | Promise<T>
   });
 }
 
-export async function listDrafts(homeDir: string, files: string[]): Promise<StoredDraft[]> {
+/**
+ * The drafts of `files`, or null when there is no readable drafts file. That is
+ * not the same as none: a page that has some must not take them for deleted.
+ */
+export async function listDrafts(homeDir: string, files: string[]): Promise<StoredDraft[] | null> {
   let raw: string;
   try {
     raw = await retryTransient(() => readFile(draftsFilePath(homeDir), 'utf-8'));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return [];
+    return null;
   }
   const file = sanitizeFile(parsed);
-  if (!file) return [];
+  if (!file) return null;
   const wanted = new Set(files);
   return Object.values(file.drafts).filter((d) => wanted.has(d.file));
 }
 
+/** Without `basedOn`, from a page older than it, the higher `rev` wins. */
 export async function upsertDraft(
   homeDir: string,
   draft: StoredDraft,
-  opts: DraftStoreOptions = {},
-): Promise<{ applied: boolean; current: StoredDraft | null }> {
+  opts: ByTextOptions = {},
+): Promise<PutResult> {
   const now = (opts.now ?? Date.now)();
+  const { basedOn, mayOpen } = opts;
   return serialized(
     homeDir,
-    (file) => {
+    async (file) => {
+      if (basedOn) {
+        await checkReach(file, draft.file, draft.id, [draft.commentId, ...basedOn], mayOpen);
+        return putText(file, draft, basedOn);
+      }
       const stored = file.drafts[draft.id];
       if (stored && stored.file !== draft.file) throw new DraftFileMismatchError();
       const tombstone = file.tombstones[draft.id];
       if (tombstone && draft.rev <= tombstone.rev) return { applied: false, current: null };
       if (stored && draft.rev <= stored.rev) return { applied: false, current: stored };
-      file.drafts[draft.id] = draft;
+      const past = remember([stored?.seen ?? tombstone?.seen, stored && [stored.commentId]]);
+      let current: StoredDraft = past.length > 0 ? { ...draft, seen: past } : draft;
+      if (stored?.text === draft.text) {
+        current = { ...draft, commentId: stored.commentId, seen: stored.seen };
+      } else if (stored || past.includes(draft.commentId)) {
+        // Such a page keeps the comment id when it rewords a draft, also one
+        // that another window posted or discarded meanwhile. The new text gets
+        // an id of its own here, so no page of today takes it for the old one.
+        const seen = remember([past, [draft.commentId]]);
+        current = { ...draft, commentId: randomUUID(), seen };
+      }
+      file.drafts[draft.id] = current;
       delete file.tombstones[draft.id];
-      return { applied: true, current: draft };
+      return { applied: true, current };
     },
     now,
   );
 }
 
+/** Without `basedOn`, from a page older than it, whatever is stored goes. */
 export async function deleteDraft(
   homeDir: string,
   id: string,
   file: string,
   rev: number,
-  opts: DraftStoreOptions = {},
-): Promise<number> {
+  opts: ByTextOptions = {},
+): Promise<{ rev: number; other: StoredDraft | null }> {
   const now = (opts.now ?? Date.now)();
+  const { basedOn, mayOpen } = opts;
   return serialized(
     homeDir,
-    (data) => {
+    async (data) => {
+      if (basedOn) {
+        await checkReach(data, file, id, basedOn, mayOpen);
+        return deleteTexts(data, id, rev, basedOn, now);
+      }
       const stored = data.drafts[id];
       if (stored && stored.file !== file) throw new DraftFileMismatchError();
-      const prior = data.tombstones[id];
-      const topRev = Math.max(rev, stored?.rev ?? rev, prior?.rev ?? rev);
-      delete data.drafts[id];
-      data.tombstones[id] = { rev: topRev, at: now };
-      return topRev;
+      return deleteTexts(data, id, rev, stored ? [stored.commentId] : [], now);
     },
     now,
   );
@@ -331,10 +365,9 @@ export async function dropDrafts(
     homeDir,
     (data) => {
       let dropped = 0;
-      for (const [id, stored] of Object.entries(data.drafts)) {
+      for (const stored of Object.values(data.drafts)) {
         if (stored.file !== file) continue;
-        delete data.drafts[id];
-        data.tombstones[id] = { rev: stored.rev, at: now };
+        bury(data, stored, stored.rev, now);
         dropped += 1;
       }
       return dropped;

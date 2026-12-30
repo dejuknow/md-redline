@@ -111,4 +111,25 @@ describe('useUndoSlot', () => {
     });
     expect(run).toHaveBeenCalledTimes(1);
   });
+
+  it("a draft's discard follows its file through a rename, a delete does not", () => {
+    const { result, rerender } = renderHook(({ path }) => useUndoSlot(path), {
+      initialProps: { path: 'a.md' },
+    });
+    const run = vi.fn();
+    act(() =>
+      result.current.offer({ kind: 'draft-discard', what: 'draft', filePath: 'a.md', run }),
+    );
+    act(() => result.current.renameFile('other.md', 'x.md'));
+    act(() => result.current.renameFile('a.md', 'b.md'));
+    rerender({ path: 'b.md' });
+    expect(result.current.available?.what).toBe('draft');
+    expect(result.current.undoLast()).toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.offer(entry('b.md')));
+    act(() => result.current.renameFile('b.md', 'c.md'));
+    rerender({ path: 'c.md' });
+    expect(result.current.undoLast()).toBe(false);
+  });
 });

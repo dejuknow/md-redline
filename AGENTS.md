@@ -383,22 +383,30 @@ chooses, not about every byte that can reach disk during a request.
 - `GET /api/baselines/content?path=`: one file's before copy, 404 when none.
 
 **Comment drafts** (`server/routes/comment-drafts.ts`, store in
-`server/comment-drafts.ts`; see Unsent comment drafts)
+`server/comment-drafts.ts`, what two windows make of one draft in
+`server/draft-texts.ts`; see Unsent comment drafts)
 
 - `GET /api/comment-drafts?path=&path=`: the stored drafts of the given files,
   `{ drafts, skipped }`. Each path goes through the same folder trust check as
   `GET /api/file` and is matched by its canonical path; a refused or missing
-  path is listed in `skipped` without hiding the others' drafts.
-- `PUT /api/comment-drafts/:id`: create or update one draft (the whole
-  `StoredDraft` as the body). `{ applied, draft }`: `applied: false` when the
-  stored revision is equal or newer, or a tombstone blocks it (then `draft` is
-  the stored record, or null). 400 for an id not starting `draft:`, a malformed
-  body, or a body id other than the URL's; 403 for an untrusted path; 409 when
-  the draft is stored under another file (a draft never moves files).
-- `POST /api/comment-drafts/:id/delete`: `{ file, rev }`, leaves a tombstone
-  and returns `{ ok, rev }` with the tombstone's revision, which a later undo
-  writes above. Same 400, 403 and 409 rules. POST rather than DELETE, so the
-  Content-Type guard covers it.
+  path is listed in `skipped` without hiding the others' drafts. Every path is
+  in `skipped` when the drafts file is missing or unreadable: that is not the
+  same as no drafts, and a page keeps the ones it shows.
+- `PUT /api/comment-drafts/:id`: store one text of a draft: the whole
+  `StoredDraft`, plus `basedOn`, the comment ids of the texts it was made from.
+  `{ applied, draft, other }`. `applied: false` when a newer text came of it,
+  or it was deleted (then `draft` is that newer record, or null). `other` is
+  true when the record was stored beside another window's text of the same
+  draft; it then has another id than the one asked for. 400 for an id not
+  starting `draft:`, a malformed body, or a body id other than the URL's; 403
+  for an untrusted path; 409 when the write would reach a draft stored under
+  another file that is not trusted. Without `basedOn` (a page older than it) the
+  higher `rev` wins, and any other file is a 409.
+- `POST /api/comment-drafts/:id/delete`: `{ file, rev, basedOn }`, removes the
+  record holding one of those texts and leaves a tombstone. `{ ok, rev, other }`:
+  `other` is true when another window put a text in its place, which stays.
+  Same 400, 403 and 409 rules; without `basedOn` whatever is stored goes. POST rather than
+  DELETE, so the Content-Type guard covers it.
 
 **Review sessions**
 
@@ -2227,13 +2235,14 @@ are `draft:<uuid>`, checked with `isDraftId` wherever ids mix.
 The pieces:
 
 - `src/lib/comment-drafts.ts`: the `StoredDraft` record (id, the comment id it
-  will post as, file, author, text, `prefillPristine`, `failed` (only the #191
+  will post as, which names its text: see Two windows below, file, author, text, `prefillPristine`, `failed` (only the #191
   anchor failure: the file could not place the selection), the selection's
   text, offset and context, `underDiff`, `docHash`, `rev`, timestamps), the
   fingerprint hash (`hashDocKey`), `isMeaningfulDraftText`, `draftStaleReason`
   and `draftPostBlocker`.
 - `src/hooks/useDraftStore.ts`: the drafts of every open tab, loaded from the
-  server when a tab opens and written back per draft (see Storage below).
+  server when a tab opens, read again when the window gets the focus, and
+  written back per draft (see Two windows and Storage below).
 - `src/hooks/useDraftSession.ts`: binds the one composer to at most
   one draft at a time, and owns set aside, resume, post, discard and
   retargeting. Its `views` (one `DraftView` per draft of the active file:
@@ -2290,9 +2299,9 @@ record's comment id is minted then, so a post is recognizable later.
   the record and offers undo through the shared undo slot (kind
   `draft-discard`, `useDraftDiscardUndo`): a "Draft discarded." toast with
   Undo, or `Cmd+Z`. The slot stays single, so a discard replaces any pending
-  undo, as a delete does. An undone discard is written back with a newer
-  revision and judged against the file like any restored draft, so it can
-  come back stale. Closing a composer whose text was emptied, or replaced by an
+  undo, as a delete does, and it follows the file through a rename. An undone
+  discard is a new draft with the same words (new ids), judged against the file
+  like any restored draft, so it can come back stale. Closing a composer whose text was emptied, or replaced by an
   untouched template, goes the same way as a Discard, undo included.
 
 **Cards.** In the Anchored density a draft not open in the composer is a
@@ -2425,12 +2434,60 @@ no-op for it, as is the hand-back on returning to the file). After a reload
 drops that comment, an unchanged file makes the draft postable straight away.
 `failed` is only ever the #191 anchor failure. A draft whose comment id is already in the file
 (the save went through but the answer, or the draft's delete, was lost) is
-dropped when the file loads instead of posting twice. A post whose anchor
+dropped when the file loads instead of posting twice. For that, a post sends
+the draft's queued write ahead of the file's own save. A post whose anchor
 cannot be placed marks the draft `failed` with the toast "Couldn't anchor that
 draft. It is still in the margin." Posting goes through the usual anchor
 search over the source, which can pick another copy where the rendered text
 and the source disagree (a table cell, HTML the renderer strips); that is true
 of every comment and is tracked as its own issue.
+
+**Two windows (#284).** The same file can be open in two windows or tabs, and
+both may be working on one draft. Three rules keep what is typed in each:
+
+- **A comment id names one text.** `upsert` gives a reworded draft a new
+  `commentId`; a new place, a flag or a renamed file keeps it. So an id found in
+  the file means exactly those words were posted, and never drops a draft
+  reworded since. Code that holds on to a draft across a change holds its draft
+  id, not its comment id.
+- **The server goes by texts, not by draft id or `rev`** (`putText` and
+  `deleteTexts`, pure functions in `server/draft-texts.ts`). Each record and
+  tombstone remembers the texts it took the place of (`seen`, the last 1000:
+  every debounced save while typing is one; not sent to pages), and each write
+  says which texts it was made from (`basedOn`). A text made from the stored one
+  replaces it. One made from a text that another window has reworded, posted or
+  discarded meanwhile is stored as a record of its own. One that something newer
+  came of, or that was deleted, is left out, however late or often it arrives.
+  Of two moves of one text the later wins, by `updatedAt`. `rev` is only for
+  pages older than this. Such a page keeps the comment id when it rewords a
+  draft, so the server gives the new text an id of its own, also when the text
+  it knew was posted or discarded meanwhile.
+- **In a page, a draft id never changes hands.** Another window's text comes in
+  as a draft of its own (`letIn`), under an id not used here, so the composer, a
+  card or a post never ends up on words the reader did not see. The ids of the
+  page and the server can differ: requests name the server's (`serverIds`), for
+  a server older than the page, which goes by it. An answer that says another
+  window's words are there (`other`, or not `applied`) only starts a refresh:
+  the answer can be older than what this page read since.
+
+`DraftStore.refresh` reads the drafts of the open files again: when the window
+gets the focus, when a closed tab is opened again, and when a comment comes into
+the open file (it may be a draft posted elsewhere). A file that cannot be read
+then (still loading, held for a rename or a trash, a failed request) stays `due`
+and is read once it can be. A draft that is no longer
+stored goes here too, unless this window has words for it that are not stored
+yet. So a reader who moves between two windows goes on from the latest text, and
+two drafts are left only when both windows had unsaved words. The composer
+remembers the words it opened on: when its record is gone, those are not kept
+again on close, but changed words are, and a submit posts what it shows. A draft
+moved elsewhere to another passage while open here closes the composer and
+becomes a card there (`movedElsewhere`). An `upsert` that changes nothing stores
+nothing, so closing an untouched composer does not count as the latest change.
+
+`src/hooks/useDraftStore.windows.test.ts` runs several copies of the store
+against the real server rules over a network that holds, loses and reorders
+requests, on fixed schedules and in a seeded random run (every text a reader
+last typed is stored, and nothing else).
 
 **Storage.** Drafts are kept in `~/.md-redline/drafts.json` (under
 `MD_REDLINE_HOME` when set; `server/comment-drafts.ts`), created with mode
@@ -2438,9 +2495,8 @@ of every comment and is tracked as its own issue.
 file to, so a symlink or another spelling of a path shares one set. Every
 write is a read-modify-write of the fresh file under the same cross-process
 lock preferences use (`bin/file-lock.js`), since two servers can share the
-home directory. A higher `rev` wins; an equal or older one is not applied. A
-delete leaves a tombstone (id and rev) for a day, so a delayed older write
-cannot bring a discarded draft back. A corrupt file is moved aside and
+home directory. A delete leaves a tombstone (rev and the texts deleted) for a
+day, so a delayed older write cannot bring a discarded draft back. A corrupt file is moved aside and
 replaced. There is no expiry: a draft is deleted only by Discard or once its
 comment is in the file and saved. A draft whose file is gone or no longer
 trusted stays on disk and shows again when the file can be opened.
@@ -2457,12 +2513,10 @@ saved. Retrying.` (`DraftSaveNotice`). A write the server refuses (400,
 403, 409) is not retried. `pagehide` flushes pending writes with `keepalive`
 requests. Writes for one draft otherwise go out one at a time, but a flush
 (`pagehide`, `__mdrFlushDrafts`) sends a write queued behind a put still in
-flight at once rather than after it answers: the server ignores a put whose
-rev is not above the stored one, and `__mdrDraftsPending` counts the earlier
-attempt until it settles. Never behind a delete, since the server's delete is
-unconditional (it removes whatever is stored, at any rev): a restore (undo of
-a discard) waits for its delete to answer, still within the flush, and goes
-out with `keepalive` after it. In the desktop app, the app menu's Quit (Cmd+Q) is a custom item
+flight at once rather than after it answers: the later one names the earlier
+one's text, so the server leaves that out if it lands last, and
+`__mdrDraftsPending` counts the earlier attempt until it settles. In the desktop
+app, the app menu's Quit (Cmd+Q) is a custom item
 (`MENU_QUIT`, not `PredefinedMenuItem::quit`, whose `terminate:` tao turns
 straight into `RunEvent::Exit`): it calls `window.__mdrFlushDrafts` and
 `window.__mdrFlushDocs` (App: sends the document writes waiting out their
@@ -2508,7 +2562,7 @@ menu) is not asked about. An exit request that reaches `RunEvent::ExitRequested`
 the same hold and question. Quit from
 the Dock and logout still send `terminate:` and skip both; on Windows and
 Linux, closing the last window relies on `pagehide` and `keepalive`. Drafts
-load per open tab when it opens; the stale check runs once the file's text is
+load per open tab when it opens, and again when the window gets the focus; the stale check runs once the file's text is
 ready. The browser and the desktop app read the same store, so a draft
 started in one shows in the other.
 
