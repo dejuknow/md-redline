@@ -1452,6 +1452,7 @@ describe('handleFocusToolCall', () => {
         ],
         comments: [
           { commentId: 'k1', anchor: 'the cap', text: 'also check this', replies: ['r1'] },
+          { commentId: 'k2', anchor: 'the fee', text: 'reworded', replies: [], revisit: true },
         ],
       }),
     });
@@ -1466,6 +1467,9 @@ describe('handleFocusToolCall', () => {
     expect(text).toContain('(overrides your suggestion)');
     expect(text).toContain('Comments the user left while deciding:');
     expect(text).toContain('also check this');
+    // Only the second one had an answer before.
+    expect(text.match(/An answer of yours does not settle this one/g)).toHaveLength(1);
+    expect(text).toMatch(/reworded\n +An answer of yours does not settle this one/);
     expect(text).toContain(
       'Handle the comments above like any review comment: make the change, or reply with mdr_comment. They will not be sent to you again.',
     );

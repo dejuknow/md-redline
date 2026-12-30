@@ -9,8 +9,10 @@ import { renderMarkdown } from '../markdown/pipeline';
 
 function state(doc: string) {
   const s = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage })] });
-  ensureSyntaxTree(s, s.doc.length, 5000);
-  return s;
+  // A state is created with as much of the tree as 20 ms and 3000 characters
+  // allow. The parse goes on outside it, and the next state takes the result.
+  while (!ensureSyntaxTree(s, s.doc.length, 1000));
+  return s.update({}).state;
 }
 
 describe('extractHeadings', () => {
@@ -20,6 +22,10 @@ describe('extractHeadings', () => {
     expect(h.map((x) => x.level)).toEqual([1, 2, 1]);
     expect(h.map((x) => x.id)).toEqual(uniqueSlugs(['Intro', 'Intro', 'Setext']));
     expect(h[1].pos).toBe('# Intro\n\ntext\n\n'.length);
+  });
+  it('reads the whole document, past what a new editor parses at first', () => {
+    const h = extractHeadings(state(`# First\n\n${'Some words.\n\n'.repeat(1000)}## Last\n`));
+    expect(h.map((x) => x.text)).toEqual(['First', 'Last']);
   });
   it('strips inline formatting from the text', () => {
     const h = extractHeadings(state('## **Bold** and `code` ##'));

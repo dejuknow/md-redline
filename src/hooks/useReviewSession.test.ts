@@ -420,6 +420,62 @@ describe('useReviewSession', () => {
     expect(result.current.sessions[0].sentReplyIds).toEqual(['r1']);
   });
 
+  describe('answers in whatever order they arrive', () => {
+    const [before, after] = [mkSession({}), mkSession({ sentCommentIds: ['c1'] })];
+    let answers: ((sessions: ReviewSession[]) => void)[];
+    beforeEach(() => {
+      answers = [];
+      fetchMock.mockImplementation((url: string) =>
+        url === '/api/review-sessions'
+          ? new Promise((resolve) =>
+              answers.push((sessions) => resolve({ ok: true, json: async () => ({ sessions }) })),
+            )
+          : Promise.resolve({ ok: true, json: async () => ({ ok: true }) }),
+      );
+    });
+    const answer = (poll: number, sessions: ReviewSession[]) =>
+      act(async () => answers[poll](sessions));
+
+    it('keeps the list of the poll asked last', async () => {
+      const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+      act(() => void result.current.refresh());
+      await answer(1, [after]);
+      await answer(0, [before]);
+      expect(result.current.sessions).toEqual([after]);
+    });
+
+    // A send waits for this one before it offers anything again.
+    it('is done refreshing once its own answer is in, not one asked before it', async () => {
+      const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+      let refreshed = false;
+      act(() => void result.current.refresh().then(() => (refreshed = true)));
+      await answer(0, [before]);
+      expect(refreshed).toBe(false);
+      await answer(1, [after]);
+      expect(refreshed).toBe(true);
+      expect(result.current.sessions).toEqual([after]);
+    });
+  });
+
+  // Until then what was just sent would read as not sent.
+  it('is done refreshing only once the server has answered', async () => {
+    const { result } = renderHook(() => useReviewSession(['/tmp/a.md']));
+    await act(async () => {});
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/review-sessions') throw new Error('offline');
+      return { ok: true, json: async () => ({ ok: true }) };
+    });
+    let refreshed = false;
+    await act(async () => void result.current.refresh().then(() => (refreshed = true)));
+    expect(refreshed).toBe(false);
+
+    const sent = mkSession({ sentCommentIds: ['c1'] });
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ sessions: [sent] }) });
+    await act(async () => void vi.advanceTimersByTime(5_000));
+    expect(refreshed).toBe(true);
+    expect(result.current.sessions).toEqual([sent]);
+  });
+
   it('exposes session.origin from GET /api/review-sessions response', async () => {
     fetchMock.mockResolvedValue({
       ok: true,

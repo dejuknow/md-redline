@@ -671,3 +671,46 @@ test.describe('An unsent comment draft and other changes to its file', () => {
     await expect(form(page).getByRole('button', { name: 'Comment' })).toBeEnabled();
   });
 });
+
+// A click away cancels an empty form, so only the keyboard leaves one behind.
+test.describe('A form opened from the keyboard and left empty', () => {
+  for (const [way, leave] of [
+    [
+      'the raw view',
+      async (page: Page) => {
+        await runPaletteCommand(page, 'Switch to raw markdown');
+        await expect(page.locator('.raw-view-table')).toBeVisible();
+        await runPaletteCommand(page, 'Switch to rendered view');
+      },
+    ],
+    [
+      'another tab',
+      async (page: Page) => {
+        await page.keyboard.press(withMod('Shift+BracketRight'));
+        await expect(page.getByRole('heading', { name: 'Second Test Document' })).toBeVisible();
+        await page.keyboard.press(withMod('Shift+BracketLeft'));
+      },
+    ],
+  ] as const) {
+    test(`leaves the next selection at its button after ${way}`, async ({ page }) => {
+      await openFixture(page);
+      await openFile(page, FIXTURE_2, 'Second Test Document');
+      await tab(page, 'test-doc.md').click();
+      const title = page.getByRole('heading', { name: 'Test Document', exact: true });
+      await expect(title).toBeVisible();
+
+      await selectText(page, 'brute force attacks');
+      await expect(form(page).getByRole('button', { name: 'Comment' })).toBeVisible();
+      await page.keyboard.press(withMod('Enter'));
+      await expect(draftField(page)).toBeVisible();
+
+      await leave(page);
+      await expect(title).toBeVisible();
+      await expect(form(page)).toHaveCount(0);
+
+      await selectText(page, 'valid credentials');
+      await expect(form(page)).toBeVisible();
+      await expect(draftField(page)).toHaveCount(0);
+    });
+  }
+});

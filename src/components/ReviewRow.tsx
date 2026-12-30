@@ -157,7 +157,7 @@ function TurnReason({ session, turn }: { session: ReviewSession; turn: ReviewTur
 interface ReviewRowProps {
   session: ReviewSession;
   turn: ReviewTurn;
-  /** The reader's comments this review has not sent; null until every file has loaded. */
+  /** The reader's comments this review has not sent; null while one of its files is opening. */
   unsent: number | null;
   /** A send or an end of this review is out, so nothing else can be sent. */
   busy: boolean;

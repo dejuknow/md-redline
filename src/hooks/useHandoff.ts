@@ -33,8 +33,6 @@ export interface UseHandoffParams {
   draftCountFor?: (filePaths: string[]) => number;
   /** Where a review's send is remembered, so Hand off does not count it again. */
   giveHandedOff?: HandedOff['give'];
-  /** The same for one the agent is still too busy to take. */
-  holdHandedOff?: HandedOff['hold'];
   /** The file's text on disk, for one whose own text could not be saved. */
   diskTextOf?: (path: string) => string | undefined;
 }
@@ -43,8 +41,8 @@ export interface UseHandoffParams {
 export interface PreparedSend {
   /** Files whose latest changes are not on disk, so the agent would miss them. */
   unsaved: readonly string[];
-  /** The files' comments as the agent will find them, on disk. */
-  onDisk: readonly MdComment[];
+  /** Each file's comments as the agent will find them, on disk. */
+  onDisk: ReadonlyMap<string, readonly MdComment[]>;
   /**
    * Run once comments went out: they are remembered as given, and the diff
    * reference moves to the text the agent has. Queued ones are not given yet:
@@ -89,7 +87,6 @@ export function useHandoff({
   showToast,
   draftCountFor,
   giveHandedOff,
-  holdHandedOff,
   diskTextOf,
 }: UseHandoffParams) {
   /** Waits for the files' writes, for at most `atMostMs`, and names those that did not land. */
@@ -213,7 +210,7 @@ export function useHandoff({
       }));
       return {
         unsaved: [...failed],
-        onDisk: readable.flatMap(({ comments }) => comments),
+        onDisk: new Map(readable.map(({ path, comments }) => [path, comments])),
         commit: (sentIds, queued = false) => {
           captureReferences(new Map([...atClick].filter(([path]) => !failed.has(path))), 'handoff');
           const sent = new Set(sentIds);
@@ -225,12 +222,11 @@ export function useHandoff({
               byReview: true,
             }))
             .filter(({ comments }) => comments.length > 0);
-          if (queued) holdHandedOff?.(given.flatMap(({ comments }) => comments));
-          else giveHandedOff?.(given);
+          if (!queued) giveHandedOff?.(given);
         },
       };
     },
-    [contentsOf, settleSaves, captureReferences, giveHandedOff, holdHandedOff, diskTextOf],
+    [contentsOf, settleSaves, captureReferences, giveHandedOff, diskTextOf],
   );
 
   return { handOff, ensureSaved, prepareSend };

@@ -20,10 +20,13 @@ import {
 } from '../../src/lib/comment-parser';
 import { compactSentDecisions } from '../../src/lib/decision-records';
 import {
-  computeUserRepliedLast,
+  againKeysById,
   isAgentReply,
   isCommentSent,
   replyKey,
+  sentInSession,
+  standingKeys,
+  toRevisit,
 } from '../../src/lib/answered-comments';
 import {
   decisionVerdict,
@@ -421,7 +424,7 @@ export function registerFocusRoutes(
     const id = c.req.param('id');
     const session = reviewSessions.getSession(id);
     if (!session) return c.json({ error: 'Session not found' }, 404);
-    let body: { askId?: unknown; expected?: unknown; retry?: unknown };
+    let body: { askId?: unknown; expected?: unknown; again?: unknown; retry?: unknown };
     try {
       body = await c.req.json();
     } catch {
@@ -430,6 +433,8 @@ export function registerFocusRoutes(
     if (typeof body.askId !== 'string' || body.askId.length === 0)
       return c.json({ error: 'askId must be a non-empty string' }, 400);
     const askId = body.askId;
+    const again = parseAgain(body.again);
+    if (!again) return c.json({ error: 'again must be an array of strings' }, 400);
 
     // A repeat of a send that already went out answers with its counts.
     const settled = reviewSessions.getSettledAsk(id, askId);
@@ -470,7 +475,7 @@ export function registerFocusRoutes(
           return null;
         }
         const sentAt = new Date().toISOString();
-        const carried = carriedComments(comments, ask, session.id, reviewSessions);
+        const carried = carriedComments(comments, ask, session.id, reviewSessions, again);
         const result: DecidedResult = {
           status: 'decided',
           decisions: buildDecidedResult(ask.questions, comments),
@@ -484,7 +489,7 @@ export function registerFocusRoutes(
           result,
           sentAt,
           sentCommentIds: carried.commentIds,
-          sentReplyIds: [...carried.replyKeys, ...verdictReplyKeys(compacted, questionIds)],
+          sentReplyIds: [...carried.keys, ...verdictReplyKeys(compacted, questionIds)],
         });
         await reviewSessions.persistNow();
         return compacted;
@@ -546,6 +551,13 @@ function verdictReplyKeys(compacted: string, questionIds: readonly string[]): st
 function deckCounts(result: DecidedResult): { decided: number; skipped: number } {
   const skipped = result.decisions.filter((d) => 'skipped' in d.verdict).length;
   return { decided: result.decisions.length - skipped, skipped };
+}
+
+/** The optional `again` body field: the comments the reader wants looked at again (`againKey`), by id. */
+function parseAgain(raw: unknown): Map<string, string> | null {
+  if (raw === undefined) return new Map();
+  if (!Array.isArray(raw) || raw.some((key) => typeof key !== 'string')) return null;
+  return againKeysById(raw as string[]);
 }
 
 interface ExpectedAnswer {
@@ -627,15 +639,17 @@ function matchesDisk(expected: ExpectedAnswer[], comments: MdComment[]): boolean
  * Comments the reader left in the deck's file while the deck was live, so
  * they reach the agent with it: open, top-level, not the agent's, not a
  * decision, written at or after the deck was posted, and not already sent.
- * Also returns what to mark sent for them: the ids, and the key of each
- * thread's last reader reply.
+ * Also returns what to mark sent for them: the ids, and how they stand
+ * (`standingKeys`). Only the page knows which the reader wants looked at
+ * `again`.
  */
 function carriedComments(
   comments: MdComment[],
   ask: PendingAsk,
   sessionId: string,
   store: ReviewSessionStore,
-): { comments: CarriedComment[]; commentIds: string[]; replyKeys: string[] } {
+  again: ReadonlyMap<string, string>,
+): { comments: CarriedComment[]; commentIds: string[]; keys: string[] } {
   const session: ReviewSession | undefined = store.getSession(sessionId);
   // Another open session on this file may have been the one the reader meant
   // these comments for: they stay for its ordinary Send.
@@ -643,19 +657,18 @@ function carriedComments(
   const otherOpen = store
     .listOpenSessions()
     .some((s) => s.id !== sessionId && deckFile !== undefined && s.filePaths.includes(deckFile));
-  if (otherOpen) return { comments: [], commentIds: [], replyKeys: [] };
+  if (otherOpen) return { comments: [], commentIds: [], keys: [] };
   const since = Date.parse(ask.createdAt);
-  const sentIds = new Set(session?.sentCommentIds ?? []);
-  const sentKeys = new Set(session?.sentReplyIds ?? []);
-  const repliedLast = computeUserRepliedLast(comments);
+  const sent = sentInSession(session ?? { sentCommentIds: [] });
+  const standing = standingKeys(comments, deckFile ?? '', (c) => again.get(c.id) ?? null);
   const out: CarriedComment[] = [];
-  const replyKeys: string[] = [];
+  const keys: string[] = [];
   for (const c of comments) {
     if (c.agentInitiated === true || c.decision !== undefined || c.decided !== undefined) continue;
     if (getEffectiveStatus(c) !== 'open') continue;
     const at = Date.parse(c.timestamp);
     if (!Number.isFinite(at) || !Number.isFinite(since) || at < since) continue;
-    if (isCommentSent(c.id, sentIds, sentKeys, repliedLast)) continue;
+    if (isCommentSent(c.id, [sent], standing)) continue;
     out.push({
       commentId: c.id,
       anchor: c.anchor,
@@ -664,10 +677,15 @@ function carriedComments(
         .filter((r) => !isAgentReply(r, c.author))
         .map((r) => (typeof r.text === 'string' ? r.text : '')),
     });
-    const key = repliedLast.get(c.id);
-    if (key) replyKeys.push(key);
+    keys.push(...(standing.get(c.id) ?? []));
   }
-  return { comments: out, commentIds: out.map((c) => c.commentId), replyKeys };
+  const commentIds = out.map((c) => c.commentId);
+  const revisit = new Set(toRevisit(commentIds, keys, sent));
+  return {
+    comments: out.map((c) => (revisit.has(c.commentId) ? { ...c, revisit: true } : c)),
+    commentIds,
+    keys,
+  };
 }
 
 /**
