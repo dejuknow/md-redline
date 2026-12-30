@@ -64,6 +64,16 @@ describe('mermaid block helpers', () => {
     expect(hint).toBe(toPlainOffset(block.sourceStart + block.source.indexOf('Profile')));
   });
 
+  it('points at a label with an escaped character in it', () => {
+    const markdown = ['A & B', fence('graph TD\nX[one]-->Y[A #amp; B]')].join('\n\n');
+    const [block] = collectMermaidBlocks(markdown);
+    const { toPlainOffset } = stripInlineFormatting(markdown);
+
+    expect(mermaidPlainHint(markdown, block, 'A & B')).toBe(
+      toPlainOffset(markdown.indexOf('A #amp;')),
+    );
+  });
+
   it('falls back to the start of the block when the anchor is not in its source', () => {
     const markdown = ['intro', fence('graph TD\nA-->B')].join('\n\n');
     const [block] = collectMermaidBlocks(markdown);

@@ -50,7 +50,7 @@ import {
   inlineTextsAt,
   type InlineText,
 } from './inlineText';
-import { isUndefinedReference, linkTail } from './linkRefs';
+import { footnoteMark, isUndefinedReference, linkTail } from './linkRefs';
 import { listNumbers } from './listNumbers';
 import { renumberOnDelete } from './listRenumber';
 import { markersIn } from './comments';
@@ -2416,6 +2416,10 @@ export function buildRichDecorations(view: EditorView): RichDecorations {
           if (tail) hideLines(tail.from, tail.to);
         };
         const literal = LINKS.has(name) && isUndefinedReference(state, node);
+        // No look of its own: it says what a selection's words leave out.
+        const note = footnoteMark(state, node);
+        if (note)
+          decos.push(Decoration.mark({ class: 'cm-md-footnote' }).range(note.from, note.to));
 
         if (name === 'StrongEmphasis')
           decos.push(Decoration.mark({ class: 'cm-md-strong' }).range(n.from, n.to));

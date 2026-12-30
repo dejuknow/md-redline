@@ -2041,9 +2041,29 @@ the text comes back; the pill offers Comment instead. A form with a typed draft
 is never collapsed and keeps its text when its selection changes. The Mermaid
 fullscreen modal runs the same check before commenting (`mermaidPlainHint` in
 `mermaid-blocks.ts`, a `canPlace` prop that `App` keeps stable between file
-changes, so the modal checks a selection once). Footnote
-references and Mermaid label escaping still fail to match and are tracked in
-#194.
+changes, so the modal checks a selection once).
+
+**Footnotes (#194).** What a footnote shows that is not the document's words is
+left out of the text a selection, a highlight and Find read
+(`FOOTNOTE_EXTRAS_SELECTOR` in `visible-text.ts`): on the page a call's number, the
+arrows back to it and the hidden "Footnotes" heading; in edit mode a call and a
+note's label as they are written (`[^1]`, `[^1]: `; the `cm-md-footnote` class,
+from `footnoteMark` in `linkRefs.ts`). `stripInlineFormatting` drops the same from
+the source. So a selection across a call has the words on both sides as its anchor,
+which outlives a new footnote that moves the numbers on. The highlight still runs
+over the number, and copying keeps it (`shown` on `SelectionInfo`). `insertComment`
+puts no marker in a call, nor before or in a note's label (`footnoteSyntaxAt`): on
+GitHub either would be drawn as written and the note lost.
+
+**Diagram labels (#194).** Mermaid spells some characters its own way (`#amp;`,
+`#quot;`, `#35;`). Inside a `mermaid` fence, `stripInlineFormatting` and
+`extractMermaidText` read them, and `&amp;`, as the character drawn, an anchor that
+quotes the source is read both ways (`stripAnchorFormatting`), and edit mode
+matches its labels by the same reading (`decodeDiagramText`). Mermaid draws
+`&quot;` and `&#35;` as written in the plain SVG text of a flowchart, a state and a
+class diagram, so `renderMermaidBlock` puts the characters in (`decodeLabels`)
+before it sanitizes. A label is measured before that, so its box can be a little
+wide.
 
 The check can still pass and the submit fail, when the file changes after the
 selection. Then the full comment form stays open with its draft (#191).

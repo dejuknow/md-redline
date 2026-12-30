@@ -94,7 +94,7 @@ export async function renderMermaidBlock(
       // the geometric centre of their boxes. Replace with `dominant-baseline`
       // (which Chrome honours on <text>) so labels are vertically centred.
       const baselineFixed = svg.replace(/\salignment-baseline=/g, ' dominant-baseline=');
-      const cleanSvg = DOMPurify.sanitize(baselineFixed, {
+      const cleanSvg = DOMPurify.sanitize(decodeLabels(baselineFixed), {
         USE_PROFILES: { html: true, svg: true, svgFilters: true },
         // DOMPurify's SVG profile strips dominant-baseline by default; we need
         // it to vertically centre actor labels in sequence diagrams.
@@ -112,6 +112,19 @@ export async function renderMermaidBlock(
     () => undefined,
   );
   return queuedRender;
+}
+
+/**
+ * A label's `#quot;` and `#35;` as the characters they stand for. Mermaid turns
+ * them into `&quot;` and `&#35;` and, for the plain SVG text of a flowchart, a
+ * state or a class diagram, reads only `&amp;`, `&lt;` and `&gt;` back, so the
+ * others were drawn as written. The text stays escaped here, and what comes out
+ * is sanitized.
+ */
+function decodeLabels(svg: string): string {
+  return svg.replace(/>[^<>]+</g, (text) =>
+    text.replace(/&amp;(#\d{1,7}|(?!(?:amp|lt|gt);)[a-zA-Z][a-zA-Z0-9]*);/g, '&$1;'),
+  );
 }
 
 /** Quick check if clean markdown contains any mermaid fenced code blocks */

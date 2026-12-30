@@ -17,6 +17,14 @@ const HIDDEN_TEXT_ANCESTOR_TAGS = new Set([
 export const EDITOR_MARGIN_MARK_SELECTOR =
   '.cm-md-mark-margin, .cm-md-bullet-source, .cm-md-num, .cm-md-gutter, .cm-md-loose-strut';
 
+/** What a document's footnotes show that is not its words. On the page: a call's
+ *  number, the arrows back to it, and the heading over the notes that only a
+ *  screen reader gets. The file has none of it, and a number is given in the
+ *  order of the calls, so it would not even stay the same. In the live editor: a
+ *  call and a note's label as they are written (`[^1]`). */
+export const FOOTNOTE_EXTRAS_SELECTOR =
+  '[data-footnote-ref], [data-footnote-backref], [data-footnotes] > h2.sr-only, .cm-md-footnote';
+
 function isHiddenTextContainer(el: Element): boolean {
   // SVG tag names keep their case (`desc`, `defs`), HTML ones are upper case.
   if (HIDDEN_TEXT_ANCESTOR_TAGS.has(el.tagName.toUpperCase())) return true;
@@ -25,7 +33,10 @@ function isHiddenTextContainer(el: Element): boolean {
   // flow; the rendered view never shows them, so neither does the
   // visible text a selection is resolved against. The loose item's strut is
   // the editor's own, with nothing of the document in it.
-  return el.matches(EDITOR_MARGIN_MARK_SELECTOR);
+  if (el.matches(EDITOR_MARGIN_MARK_SELECTOR)) return true;
+  // Shown, but the page's own: a selection across a footnote's number is of
+  // the words around it, which is what the file has.
+  return el.matches(FOOTNOTE_EXTRAS_SELECTOR);
 }
 
 /** Whether `node` is, or sits inside, an element whose text never shows. */
@@ -40,7 +51,8 @@ function inHiddenTextContainer(node: Node): boolean {
 }
 
 /**
- * Walks the text nodes under `root` a reader can see. A hidden container
+ * Walks the text nodes under `root` a reader can see, but for a footnote's
+ * number and arrows, which are not the document's text. A hidden container
  * (`<style>`, SVG `<defs>`) is rejected as an element, which skips its whole
  * subtree, so a walk costs one visit per node. Testing each text node's
  * ancestors instead cost a climb to the root per node, and the comment

@@ -7387,7 +7387,7 @@ export default function App() {
           : null;
       const fallbackText = getCopySelectionFallbackText({
         nativeSelectionText: window.getSelection()?.toString() ?? '',
-        viewerSelectionText: selectionRef.current?.text ?? null,
+        viewerSelectionText: selectionRef.current?.shown ?? selectionRef.current?.text ?? null,
         activeElement: active,
         viewMode,
         inCommentComposer: composer !== null,

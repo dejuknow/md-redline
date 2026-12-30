@@ -272,18 +272,48 @@ test('selecting SVG text in fullscreen opens the floating comment form', async (
   await expect(form.getByRole('button', { name: 'Comment' })).toBeVisible();
 });
 
+test('takes a comment on a label with an escaped character in it (#194)', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  const doc = FIXTURE_MARKDOWN.replace('Profile[Profile]', 'Profile["Q#amp;A#quot;x#quot;#35;1"]');
+  writeFileSync(FIXTURE_PATH, doc);
+  await openMermaidFixture(page);
+  const label = 'Q&A"x"#1';
+  await expect(page.locator('.mermaid-block svg text', { hasText: label })).toHaveCount(1);
+  await openFullscreenModal(page);
+  const drawn = page.locator('.mermaid-fullscreen-canvas-inner svg text', { hasText: label });
+  await drawn.first().waitFor({ timeout: 10_000 });
+  await selectSubstringInFullscreenSvg(page, label, 'A"x"#1');
+
+  const form = page.locator('[data-comment-form]');
+  await form.getByRole('button', { name: 'Comment' }).click();
+  await page.getByPlaceholder('Add your comment...').fill('which one');
+  await form.getByRole('button', { name: 'Comment' }).click();
+  await expect
+    .poll(() => readFileSync(FIXTURE_PATH, 'utf8'))
+    .toMatch(/<!-- @comment\{[^\n]*"anchor":"A\\"x\\"#1"[^\n]*\} -->\n```mermaid/);
+  await expect(drawn.first()).toHaveClass(/mermaid-comment-highlight/);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.mermaid-block svg text', { hasText: label })).toHaveClass(
+    /mermaid-comment-highlight/,
+  );
+  await expect(page.getByText(/Needs re-anchoring/)).not.toBeVisible();
+  await page.getByTestId('live-edit-toggle').click();
+  await expect(page.locator('.cm-content svg text', { hasText: label })).toHaveClass(
+    /mermaid-comment-highlight/,
+  );
+});
+
 test('flags an unplaceable label in the fullscreen view', async ({ page }) => {
-  // Mermaid renders the entity code `#amp;` as `&`, and the anchor search
-  // reads diagram source verbatim, so this label has no match in the file.
-  const doc = FIXTURE_MARKDOWN.replace('Profile[Profile]', 'Profile["Tom#amp;Jerry"]');
+  // A pie's percentages are worked out, so this one has no match in the file.
+  const doc = '# Diagram\n\n```mermaid\npie\n  "Cats" : 3\n  "Dogs" : 1\n```\n';
   writeFileSync(FIXTURE_PATH, doc);
   await openMermaidFixture(page);
   await openFullscreenModal(page);
   await page
-    .locator('.mermaid-fullscreen-canvas-inner svg text', { hasText: 'Tom&Jerry' })
+    .locator('.mermaid-fullscreen-canvas-inner svg text', { hasText: '75%' })
     .first()
     .waitFor({ timeout: 10_000 });
-  await selectSubstringInFullscreenSvg(page, 'Tom&Jerry', 'Tom&Jerry');
+  await selectSubstringInFullscreenSvg(page, '75%', '75%');
 
   const form = page.locator('[data-comment-form]');
   await expect(form.getByRole('status')).toContainText('Can’t comment on this text.', {

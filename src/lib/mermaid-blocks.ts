@@ -122,6 +122,8 @@ export function mermaidPlainHint(
   block: MermaidBlock,
   anchor: string,
 ): number {
-  const cleanHint = block.sourceStart + Math.max(0, block.source.indexOf(anchor));
-  return stripInlineFormatting(cleanMarkdown).toPlainOffset(cleanHint);
+  const { plain, toPlainOffset } = stripInlineFormatting(cleanMarkdown);
+  const start = toPlainOffset(block.sourceStart);
+  const labels = plain.slice(start, toPlainOffset(block.sourceEnd));
+  return start + Math.max(0, labels.indexOf(anchor));
 }
