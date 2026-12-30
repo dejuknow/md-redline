@@ -320,7 +320,8 @@ test.describe('Footnotes (#194)', () => {
     });
     await page.mouse.move(from.x + 1, from.y);
     await page.mouse.down();
-    await page.mouse.move(to.x, to.y, { steps: 5 });
+    // Onto the number after them, which is no part of the words.
+    await page.mouse.move(to.x + 3, to.y, { steps: 5 });
     await page.mouse.up();
     // The words stay marked while the comment is written.
     const form = page.locator('[data-comment-form]');

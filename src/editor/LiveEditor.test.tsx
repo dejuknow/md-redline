@@ -315,6 +315,39 @@ describe('LiveEditor', () => {
     expect(container.querySelector('mark.selection-highlight')).toBeNull();
   });
 
+  it.each([
+    [
+      'with bold and a link',
+      'one **two** [three](https://x.example) `4`',
+      [0, 42],
+      'one two three 4',
+    ],
+    ['that ends inside bold', 'one **two three** four', [0, 9], 'one two'],
+    ['over numbered items', '1) one **two**\n2) three', [3, 23], 'one two\n\nthree'],
+    ['of signs alone', 'so **✅** → **🚀** then', [3, 17], '✅ → 🚀'],
+    ['that ends in the call to a note', 'one two[^ab], three\n\n[^ab]: Note', [0, 10], 'one two'],
+    ['that begins in one', 'one two[^ab], three\n\n[^ab]: Note', [10, 19], ', three'],
+  ])(
+    'paints a selection %s, whose text has none of their marks',
+    (_, doc, [anchor, head], said) => {
+      const props = { onChange: () => {}, activeCommentId: null, onHighlightClick: () => {} };
+      const { container, rerender } = render(
+        <LiveEditor rawMarkdown={doc} {...props} selectionText={null} selectionOffset={null} />,
+      );
+      const view = viewOf(container);
+      act(() => view.dispatch({ selection: { anchor, head } }));
+      act(() => {
+        view.contentDOM.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      });
+      rerender(
+        <LiveEditor rawMarkdown={doc} {...props} selectionText={said} selectionOffset={0} />,
+      );
+      const marks = [...container.querySelectorAll('mark.selection-highlight')];
+      const painted = marks.map((m) => m.textContent).join('');
+      for (const word of said.split(/\s+/)) expect(painted).toContain(word);
+    },
+  );
+
   it('does not paint when selectionText does not match the mouse-recorded range', () => {
     // A selectionText from somewhere the editor never saw (e.g. a Mermaid
     // SVG label) must not paint over whatever the mouse last selected here.

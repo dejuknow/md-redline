@@ -101,6 +101,7 @@ import {
   createCommentMarkerRegex,
   parseComments,
   rawToCleanOffset as rawToCleanPos,
+  stripInlineFormatting,
 } from '../lib/comment-parser';
 import {
   pageHeightOf,
@@ -316,6 +317,32 @@ function visibleText(doc: string, span: Span): string {
     pos = Math.min(Math.max(marker.to, pos), span.to);
   }
   return out + doc.slice(pos, span.to);
+}
+
+/** `span`'s text as the page shows it: without the marks of bold, code and links
+ *  either, also where it begins or ends inside one. */
+function renderedText(doc: string, span: Span): string {
+  const { plain, toPlainOffset } = stripInlineFormatting(parseComments(doc).cleanMarkdown);
+  const at = (pos: number) => toPlainOffset(rawToCleanPos(doc, pos));
+  return plain.slice(at(span.from), at(span.to));
+}
+
+/** What is left of a call to a footnote where a selection begins or ends in it. */
+const CUT_CALL = /^[^\s[\]]*\]|\[\^?[^\s[\]]*$/g;
+
+/** Whether two readings of a selection are of the same words, however each has
+ *  the spaces and signs between them. */
+function sameWords(a: string, b: string): boolean {
+  const words = (text: string) => {
+    const said = text
+      .replace(LINE_SYNTAX, '')
+      .replace(NOTE_SYNTAX, '')
+      .replace(CUT_CALL, '')
+      .replace(/\s+/g, '');
+    // (All signs, an emoji for one: those are the words.)
+    return said.replace(/[^\p{L}\p{N}]+/gu, '') || said;
+  };
+  return words(a) !== '' && words(a) === words(b);
 }
 
 /** CodeMirror's synchronous layout pass: not in the public typings, but it is
@@ -1391,9 +1418,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
       // line break the page joins, and the indent after it, is one space there.
       const plain = (text: string) =>
         text.replace(LINE_SYNTAX, '').replace(NOTE_SYNTAX, '').replace(/\s+/g, ' ').trim();
+      const doc = view.state.doc.toString();
       if (
         candidate &&
-        plain(visibleText(view.state.doc.toString(), candidate)) === plain(selectionText)
+        (plain(visibleText(doc, candidate)) === plain(selectionText) ||
+          sameWords(renderedText(doc, candidate), selectionText))
       ) {
         span = candidate;
       }
