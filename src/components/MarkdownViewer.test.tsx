@@ -2468,6 +2468,30 @@ describe('MarkdownViewer draft highlights', () => {
     expect(ref.current?.getDraftRect('draft:plain')).not.toBeNull();
     expect(ref.current?.getDraftRect('draft:missing')).toBeNull();
   });
+  it('revealDraft opens the section its mark is folded away in', () => {
+    const ref = createRef<MarkdownViewerHandle>();
+    const { container, offsetOf, setDrafts } = renderForDrafts(
+      '<details><summary>Notes</summary>\n\nHello brave world.\n\n</details>\n',
+      { ref },
+    );
+    setDrafts([
+      {
+        id: 'draft:folded',
+        selection: {
+          text: 'brave',
+          contextBefore: 'Hello ',
+          contextAfter: ' world',
+          offset: offsetOf('brave'),
+        },
+      },
+    ]);
+    const details = container.querySelector('details')!;
+    expect(details.querySelector('mark.comment-highlight-draft')).not.toBeNull();
+    expect(details.open).toBe(false);
+    ref.current!.revealDraft('draft:folded');
+    expect(details.open).toBe(true);
+  });
+
   it('revealDraft scrolls an offscreen mark to the middle at once, and leaves a visible one', () => {
     const markdown = '# Notes\n\nHello brave world.\n';
     const ref = createRef<MarkdownViewerHandle>();
@@ -2992,6 +3016,21 @@ describe('MarkdownViewer: a highlight leaves the page as it is (#86, #550)', () 
     expect(window.getSelection()!.isCollapsed).toBe(true);
   });
 
+  it('a drag over words that are not painted does not open the comment they are in', () => {
+    const source = insertComment(md, 'quick brown', 'Why?', 'Sam', '', '', 4);
+    const { cleanMarkdown, comments } = parseComments(source);
+    const onHighlightClick = vi.fn();
+    const { prose, select } = show(cleanMarkdown);
+    select(null, { cleanMarkdown, comments, onHighlightClick });
+    const mark = prose.querySelector('mark')!;
+    fireEvent.mouseDown(mark);
+    window.getSelection()!.selectAllChildren(mark);
+    fireEvent.click(mark, { detail: 1 });
+    expect(onHighlightClick).not.toHaveBeenCalled();
+    // The reader still has it, to copy.
+    expect(window.getSelection()!.toString()).toBe('quick brown');
+  });
+
   it('is built again for the next comment on the same label of a diagram', () => {
     const diagram = 'sequenceDiagram\n  A->>B: POST /checkout';
     const svg = '<svg><text x="1" y="1">POST /checkout</text></svg>';
@@ -3071,6 +3110,25 @@ describe('MarkdownViewer: a highlight leaves the page as it is (#86, #550)', () 
     expect(section.open).toBe(true);
     expect(over.onCommentJump).toHaveBeenCalledTimes(1);
     expect(prose.querySelector('details')).toBe(section);
+  });
+
+  it('a build leaves each section as the reader left it, also one an agent wrote in', () => {
+    const doc = (words: string) =>
+      `<details><summary>Notes</summary>\n\n${words}\n\n</details>\n\n` +
+      '<details open><summary>More</summary>\n\nOne.\n\n</details>\n\n' +
+      '<details open><summary>More</summary>\n\nTwo.\n\n</details>\n';
+    const { prose, select } = show(doc('First words.'));
+    const stand = () => [...prose.querySelectorAll('details')].map((d) => d.open);
+    expect(stand()).toEqual([false, true, true]);
+    const [notes, more] = prose.querySelectorAll('details');
+    notes.open = true;
+    more.open = false;
+    select(null, { html: renderMarkdown(doc('Other words.')) });
+    expect(prose.contains(notes)).toBe(false);
+    expect(stand()).toEqual([true, false, true]);
+    // Another file starts as it says.
+    select(null, { html: renderMarkdown(doc('First words.')), documentKey: 'b.md' });
+    expect(stand()).toEqual([false, true, true]);
   });
 
   it('comes to the same page as a build, whatever changed on the way', () => {

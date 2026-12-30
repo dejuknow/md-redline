@@ -2814,15 +2814,17 @@ highlight clicked with text selected did nothing.
 - Such a pass still calls `onHighlightsPainted(null)`: what is placed beside a
   comment or the selection (the margin, the comment box) measures again.
 - The page must come out the same as a build would leave it. A test walks
-  through random changes and compares the two after each. One thing is better
-  than in a build, which puts every `<details>` back as the file has it: a
-  section the reader opened or folded stays so. A jump to a match or a comment
-  in a folded one opens it (`unfold` in `src/lib/details-state.ts`), as a
-  fragment link does.
+  through random changes and compares the two after each.
+- Each `<details>` stays as the reader left it, in a pass that keeps the page
+  and in a build (`holdFolds` in `src/lib/details-state.ts`, by its summary).
+  The file's `open` counts when the document arrives. A jump to a match, a
+  comment or a draft in a folded one opens it (`unfold`), as a fragment link
+  does.
 - With nothing replaced, the browser sends the click that ends a drag made
   within one highlight or link. `handleClick` ignores it: the selection painted
   by then is not the one that was there at the press, or the browser's own
-  selection is still up (a drag over the words already selected).
+  selection is still up (a drag over the words already selected, or over words
+  the file cannot place).
 
 ### The pending selection highlight
 

@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { resolveSelection } from '../lib/selection-resolver';
 import { smoothScrollTo } from '../lib/smooth-scroll';
-import { foldedAway, unfold } from '../lib/details-state';
+import { foldedAway, holdFolds, unfold } from '../lib/details-state';
 import type { MdComment } from '../types';
 import type { DraftSelection } from '../lib/comment-drafts';
 import { getEffectiveStatus, hasNoPlace } from '../types';
@@ -510,6 +510,7 @@ export const MarkdownViewer = memo(
           }
         }
         if (!mark) return;
+        unfold(mark);
         const r = mark.getBoundingClientRect();
         const scroller = container.closest<HTMLElement>('.overflow-y-auto');
         if (!scroller) {
@@ -770,10 +771,14 @@ export const MarkdownViewer = memo(
       // both engines end in the same state.
       collapseNativeSelection(container);
 
+      // The file says how each <details> stands at first; the reader, after.
+      const restoreFolds = arriving ? null : holdFolds(container);
+
       // Set innerHTML from scratch — guarantees a clean starting state
       // Defense-in-depth: rehype-sanitize is the primary sanitizer, but
       // DOMPurify provides a second layer in case of a remark/rehype bypass.
       container.innerHTML = sanitizeRenderedMarkdown(html);
+      restoreFolds?.();
       // An empty pass (a tab still on its first load) records nothing, so the
       // pass that brings its content is still the arrival.
       lastRebuildRef.current = container.firstElementChild
@@ -1345,13 +1350,14 @@ export const MarkdownViewer = memo(
       // A drag that starts and ends on one highlight or link ends in a click on
       // it. The reader selected its words, and did not ask for it to open. (A
       // click from the keyboard has no press, and no detail.)
-      if (e.detail > 0 && selectionKey !== null) {
+      if (e.detail > 0) {
         const container = containerRef.current;
-        // Over the words selected already: nothing is painted anew, and the
-        // browser's own selection stays up, over the painted one.
-        const again = !!container && liveSelectionOffsets(container) !== null;
-        if (again) collapseNativeSelection(container);
-        if (again || selectionKey !== pressedWithRef.current) {
+        // The browser's own selection is still up: the drag was over the words
+        // selected already, so nothing was painted anew, or over words the file
+        // cannot place, which are not painted at all.
+        const live = !!container && liveSelectionOffsets(container) !== null;
+        if (live && selectionKey !== null) collapseNativeSelection(container);
+        if (live || (selectionKey !== null && selectionKey !== pressedWithRef.current)) {
           e.preventDefault();
           return;
         }

@@ -41,6 +41,35 @@ export function restoreDetails(root: ParentNode, path?: string): void {
   }
 }
 
+/** Each `<details>` under `root`, by its summary and which of those alike it is. */
+function byTitle(root: ParentNode): Map<string, HTMLDetailsElement> {
+  const found = new Map<string, HTMLDetailsElement>();
+  const alike = new Map<string, number>();
+  for (const d of root.querySelectorAll('details')) {
+    const title = d.querySelector('summary')?.textContent?.trim() ?? '';
+    const nth = alike.get(title) ?? 0;
+    alike.set(title, nth + 1);
+    found.set(`${nth} ${title}`, d);
+  }
+  return found;
+}
+
+/**
+ * Notes how each `<details>` under `root` stands, and returns what puts them
+ * back so once the page is built again. Found by title, not by text as above:
+ * the reader can be in one whose text an agent has just changed.
+ */
+export function holdFolds(root: ParentNode): () => void {
+  const stood = new Map([...byTitle(root)].map(([title, d]) => [title, d.open]));
+  return () => {
+    if (stood.size === 0) return;
+    for (const [title, d] of byTitle(root)) {
+      const open = stood.get(title);
+      if (open !== undefined && open !== d.open) d.open = open;
+    }
+  };
+}
+
 /** The closed `<details>` that hide `el`: not one whose summary it is in. */
 function foldsOver(el: Element): HTMLDetailsElement[] {
   const folds: HTMLDetailsElement[] = [];
