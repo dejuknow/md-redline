@@ -12,7 +12,8 @@ import { EditorView, drawSelection, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { commentGuards, activeCommentFacet, markerRanges, type Span } from './comments';
 import { searchConfig, searchExtension, searchField } from './search';
-import { externalSync, minimalReplace } from './sync';
+import { externalSync, minimalReplaces } from './sync';
+import { keepMarkersOnUndo, outsideHistory } from './undoMarkers';
 import { EMPTY_FORMAT_STATE } from './blockCommands';
 import {
   expandedMarkersFacet,
@@ -288,6 +289,7 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
     if (!host) return;
     const view = new EditorView({
       parent: host,
+      dispatchTransactions: keepMarkersOnUndo,
       // A view switch while editing hands over the text, caret and history.
       state: initialState({
         doc: rawMarkdown,
@@ -304,6 +306,7 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
           rawLineNumbers(),
           EditorView.lineWrapping,
           commentGuards(),
+          outsideHistory,
           rawSourceDecorations(),
           expandedCompartment.current.of(expandedMarkersFacet.of(expandedMarkerIds)),
           // One stable function, so a new callback identity never rebuilds
@@ -409,15 +412,15 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // External text lands as the smallest replace, kept out of the undo
+  // External text lands as the smallest replaces, kept out of the undo
   // history, as in LiveEditor.
   const syncText = useCallback((text: string) => {
     const view = viewRef.current;
     if (!view) return;
-    const change = minimalReplace(view.state.doc.toString(), text);
-    if (!change) return;
+    const changes = minimalReplaces(view.state.doc.toString(), text);
+    if (!changes) return;
     view.dispatch({
-      changes: change,
+      changes,
       annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
     });
   }, []);

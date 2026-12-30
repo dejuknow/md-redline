@@ -2,6 +2,7 @@ import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { addReply, parseComments } from '../src/lib/comment-parser';
 import { addComment, commentsDrawer, openCommentsDrawer } from './helpers/comments';
 import { RAW_EDIT_DOC_BASELINE } from './helpers/fixture-baselines';
 import { differingRows } from './helpers/layout-parity';
@@ -919,4 +920,43 @@ test('a view switch while editing keeps a deep caret in view, both ways', async 
   await expectCaretInView(page);
   expect(await caretLineText(page)).toContain('ends here 76.');
   expect(readFileSync(WRAP_FIXTURE, 'utf-8')).toBe(WRAP_TEXT);
+});
+
+test("undo after an agent's reply keeps the reply and the comment's marker whole (#394)", async ({
+  page,
+}) => {
+  const words = parseComments(BASELINE).comments[0].anchor;
+  await openRaw(page);
+  await startEditing(page);
+  const saved = () => {
+    const { cleanMarkdown, comments } = parseComments(readFileSync(FIXTURE, 'utf-8'));
+    const c = comments.find((x) => x.id === 'raw-edit-c1');
+    return [cleanMarkdown, c?.anchor, c?.replies?.map((r) => r.text)];
+  };
+  // Typing in the commented words rewrites the marker as well.
+  await editorLine(page, words).click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('XX');
+  const typed = `${words.slice(0, 2)}XX${words.slice(2)}`;
+  await expect.poll(() => saved()[1]).toBe(typed);
+  writeFileSync(
+    FIXTURE,
+    addReply(readFileSync(FIXTURE, 'utf-8'), 'raw-edit-c1', 'Noted, thanks.', 'Claude'),
+  );
+  await expect(page.getByText(/1 reply added/)).toBeVisible();
+  const before = parseComments(BASELINE);
+  const had = (before.comments[0].replies ?? []).map((r) => r.text);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(saved).toEqual([before.cleanMarkdown, words, [...had, 'Noted, thanks.']]);
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect
+    .poll(saved)
+    .toEqual([before.cleanMarkdown.replace(words, typed), typed, [...had, 'Noted, thanks.']]);
+  // The rendered editor takes the history over, and the same goes for its undo.
+  await switchView(page, 'rendered');
+  await expect(richText(page)).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(saved).toEqual([before.cleanMarkdown, words, [...had, 'Noted, thanks.']]);
 });

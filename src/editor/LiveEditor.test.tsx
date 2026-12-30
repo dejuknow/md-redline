@@ -570,7 +570,14 @@ describe('LiveEditor', () => {
               activeCommentId={null}
               onHighlightClick={() => {}}
               scrollContainerRef={scrollRef}
-              handoff={{ doc, caret: doc.indexOf('Two'), caretTop: 40, topPos: 0, history: null }}
+              handoff={{
+                doc,
+                caret: doc.indexOf('Two'),
+                caretTop: 40,
+                topPos: 0,
+                history: null,
+                outside: null,
+              }}
             />
           </div>
         );
@@ -599,7 +606,7 @@ describe('LiveEditor', () => {
         onChange={() => {}}
         activeCommentId={null}
         scrollContainerRef={{ current: scrollEl }}
-        handoff={{ doc, caret, caretTop: 0, topPos: 0, history: null }}
+        handoff={{ doc, caret, caretTop: 0, topPos: 0, history: null, outside: null }}
       />,
     );
     const view = viewOf(container);
