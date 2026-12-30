@@ -438,6 +438,28 @@ test('rename onto an existing name shows an inline alert and changes nothing', a
   await expect(tabFor(page, path)).toBeVisible();
 });
 
+test('on a Windows host it is the Recycle Bin, everywhere it is named', async ({ page }) => {
+  await page.route('**/api/platform', (route) =>
+    route.fulfill({ json: { platform: 'win32', canTrash: true, testTrash: true } }),
+  );
+  const path = seed('spec.md');
+  await open(page, path);
+  await showExplorer(page);
+  await page.keyboard.press(withMod('k'));
+  await page.getByPlaceholder('Type a command...').fill('recycle');
+  await expect(page.getByText('Move file to Recycle Bin')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await row(page, path).click({ button: 'right' });
+  await expect(menu(page).getByText('Move to Trash')).toHaveCount(0);
+  await menu(page).getByText('Move to Recycle Bin').click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog.getByText('Move spec.md to the Recycle Bin?')).toBeVisible();
+  await expect(dialog.getByText('You can restore it from the Recycle Bin.')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Move to Recycle Bin' }).click();
+  await expect(page.getByText('Moved spec.md to the Recycle Bin')).toBeVisible();
+});
+
 test('Move to Trash asks first, then closes the tab and forgets the file', async ({ page }) => {
   const path = seed('spec.md');
   const keep = seed('keep.md', '# Keep\n');
