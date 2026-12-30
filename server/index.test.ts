@@ -107,9 +107,14 @@ const saveStatGate = vi.hoisted(() => ({
 //   while the handle is open (Windows refuses to replace an open file).
 // - 'write-in-place-after-stat': an in-place write between a descriptor's
 //   first fstat and its read, one queued version per descriptor.
+// - 'write-in-place-after-empty-read': an in-place write once a read that
+//   found the file empty has closed it.
 const readRaceGate = vi.hoisted(() => ({
   target: null as string | null,
-  mode: 'replace-after-read' as 'replace-after-read' | 'write-in-place-after-stat',
+  mode: 'replace-after-read' as
+    | 'replace-after-read'
+    | 'write-in-place-after-stat'
+    | 'write-in-place-after-empty-read',
   versions: [] as { content: string; mtimeMs: number }[],
   // Mute the file's watch events once the last version has landed.
   muteAfter: false,
@@ -178,9 +183,26 @@ vi.mock('fs/promises', async (importOriginal) => {
         }) as typeof handle.stat;
         return handle;
       }
-      if (!armed(path, 'replace-after-read')) return handle;
       const read = handle.readFile.bind(handle);
       const close = handle.close.bind(handle);
+      if (armed(path, 'write-in-place-after-empty-read')) {
+        let empty = false;
+        handle.readFile = (async (...a: Parameters<typeof handle.readFile>) => {
+          const out = await read(...a);
+          empty = out.length === 0;
+          return out;
+        }) as typeof handle.readFile;
+        handle.close = async () => {
+          await close();
+          if (!empty || !armed(path, 'write-in-place-after-empty-read')) return;
+          const { content, mtimeMs } = readRaceGate.versions[0];
+          landed();
+          await actual.writeFile(String(path), content);
+          await actual.utimes(String(path), new Date(mtimeMs), new Date(mtimeMs));
+        };
+        return handle;
+      }
+      if (!armed(path, 'replace-after-read')) return handle;
       let deferred = false;
       handle.readFile = (async (...a: Parameters<typeof handle.readFile>) => {
         const out = await read(...a);
@@ -1804,6 +1826,34 @@ describe('/api/watch', () => {
       if (t.only) expect(frames()).toEqual([{ content: final, mtime: mtimeOf(final) }]);
     } finally {
       stream.cancel();
+    }
+  });
+
+  it('sends an empty file only when it is still empty a moment later', async () => {
+    const file = join(docsDir, 'watched-emptied.md');
+    await writeFile(file, 'v0\n');
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(file)}`,
+    );
+    const { changes, nextChange, cancel } = followChanges(response);
+    onTestFinished(() => {
+      readRaceGate.target = null;
+      readRaceGate.versions = [];
+    });
+    try {
+      // A write caught between emptying the file and writing its text.
+      readRaceGate.mode = 'write-in-place-after-empty-read';
+      readRaceGate.versions = [{ content: 'v1\n', mtimeMs: Date.now() - 60_000 }];
+      readRaceGate.target = file;
+      await writeFile(file, '');
+      await nextChange('v1\n');
+      expect(readRaceGate.versions).toEqual([]);
+      expect(changes().map((c) => c.content)).not.toContain('');
+      // Emptied for good.
+      await writeFile(file, '');
+      await nextChange('');
+    } finally {
+      cancel();
     }
   });
 

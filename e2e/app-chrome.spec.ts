@@ -565,6 +565,19 @@ test.describe('Review band and window chrome', () => {
     await expect(explorer).toBeVisible();
     await expect(commentsToggle).toHaveAttribute('aria-pressed', 'false');
     await expect(page.locator('[data-margin-notes]')).toHaveCount(0);
+
+    // A reload leaves the mode too, and must not find the panes closed (#521).
+    await page.keyboard.press(withMod('.'));
+    await expect(explorer).toHaveCount(0);
+    // The open tabs are saved a moment after they change; a reload before that
+    // would come back with no file.
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('md-redline-session') ?? ''))
+      .toContain(FIXTURE);
+    await page.reload();
+    await expect(explorer).toBeVisible();
+    await expect(exit).toHaveCount(0);
+    await expect(commentsToggle).toHaveAttribute('aria-pressed', 'false');
   });
 
   test('with the shell inset on the sidebar row, the Explorer and Outline switches drop to icons and fit', async ({
