@@ -3999,6 +3999,7 @@ the app reads it.
   Back leaves md-redline as it would any page. The desktop app keeps them from
   the web view regardless (WebView2 takes the mouse button and `Alt+Left` as
   its own Back), so the app's page never navigates back to the loading page.
+  A Back that gets past it is refused by the shell (`classify_navigation`, #287).
   A held key repeats the move.
 - macOS desktop app: WKWebView does nothing with a swipe between pages (its
   back-forward gestures stay off, or a swipe at the first entry would return
