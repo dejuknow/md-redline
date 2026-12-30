@@ -5,6 +5,7 @@ import { BLOCK_LABEL, BlockPickerMenu } from './BlockPickerMenu';
 import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { getPrimaryModifierLabel } from '../lib/platform';
+import { composerAnchorViewportTop } from '../lib/anchor-measure';
 import { isOnPendingSelection } from '../lib/selection-mark';
 import { isMeaningfulDraftText } from '../lib/comment-drafts';
 import { useAuthorColor } from '../contexts/AuthorColorsContext';
@@ -154,6 +155,14 @@ const getDocScroller = () =>
   (document.querySelector('[data-doc-page]')?.parentElement as HTMLElement | null) ?? null;
 const getDocPage = () => document.querySelector<HTMLElement>('[data-doc-page]');
 
+/** How far the document is scrolled, and where on screen the selection is painted, if it is. */
+function selectionPlace(): { scrollTop: number; painted: number | null } | null {
+  const scroller = getDocScroller();
+  return (
+    scroller && { scrollTop: scroller.scrollTop, painted: composerAnchorViewportTop(scroller) }
+  );
+}
+
 /**
  * The way back from a failed post where Escape keeps the draft. Cancel keeps
  * it as a card too, so "copy it and cancel" would end in a duplicate.
@@ -225,15 +234,17 @@ export function CommentForm({
     !initialDraft && settings.quickComment ? settings.showTemplatesByDefault : false,
   );
   const [showPillMenu, setShowPillMenu] = useState(false);
-  // The selection rect is a snapshot from selection time; on scroll the pill
-  // follows its text instead of floating over whatever scrolled underneath.
+  // The selection rect is a snapshot from selection time; the pill follows its
+  // text from there instead of floating over whatever moved underneath.
   // Preferred source is the live DOM selection; when that has been collapsed
-  // (locked selections survive as SelectionInfo only), fall back to shifting
-  // the snapshot by how far the document scroller moved since capture.
+  // (locked selections survive as SelectionInfo only), the snapshot shifts by
+  // how far the painted selection has moved since. That is not always how far
+  // the document scrolled: a diagram or an image landing above moves the text,
+  // or the scroller under it (#417). With nothing painted, the scroll decides.
   const [liveRect, setLiveRect] = useState<{ top: number; bottom: number; left: number } | null>(
     null,
   );
-  const scrollBaselineRef = useRef<number | null>(null);
+  const baselineRef = useRef<{ scrollTop: number; painted: number | null } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLDivElement>(null);
   // The pill's status region (role="status") stays in the page for as long as
@@ -376,7 +387,7 @@ export function CommentForm({
       // sits changes.
       if (wasMovedFrom(selection, prevKey, movedFrom)) {
         setLiveRect(null);
-        scrollBaselineRef.current = getDocScroller()?.scrollTop ?? null;
+        baselineRef.current = selectionPlace();
         return;
       }
       // A form that stays open over a typed draft keeps the draft.
@@ -407,7 +418,7 @@ export function CommentForm({
       setShowPillMenu(false);
       setShowBlockMenu(false);
       setLiveRect(null);
-      scrollBaselineRef.current = getDocScroller()?.scrollTop ?? null;
+      baselineRef.current = selectionPlace();
       setFormSize(null);
     }
   }, [
@@ -493,15 +504,15 @@ export function CommentForm({
     isPending,
   ]);
 
-  // Baseline for the scroll-delta fallback, captured once per mount (the
+  // Where the snapshot was taken, captured once per mount (the
   // selection-change effect above refreshes it for subsequent selections).
   useEffect(() => {
-    scrollBaselineRef.current = getDocScroller()?.scrollTop ?? null;
+    baselineRef.current = selectionPlace();
   }, []);
 
-  // Follow the selection while the pill is showing. Capture-phase listener
-  // catches the document panel's inner scroll container without needing a ref
-  // to it.
+  // Follow the selection while the pill is showing: as the document scrolls,
+  // and as the page changes size. Capture-phase listener catches the document
+  // panel's inner scroll container without needing a ref to it.
   useEffect(() => {
     if (isExpanded) return;
     // Coalesce into one measurement per frame. Touch scrolling fires scroll
@@ -509,40 +520,48 @@ export function CommentForm({
     // them lands the repositioned pill a frame out of step with the text it is
     // tracking, which reads as jitter on a tablet.
     let frame = 0;
+    const follow = (next: { top: number; bottom: number; left: number }) =>
+      setLiveRect((prev) => {
+        const at = prev ?? selection.rect;
+        return at.top === next.top && at.bottom === next.bottom && at.left === next.left
+          ? prev
+          : next;
+      });
     const measure = () => {
       frame = 0;
       const sel = window.getSelection();
       if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
         const r = sel.getRangeAt(0).getBoundingClientRect();
-        setLiveRect((prev) =>
-          prev && prev.top === r.top && prev.bottom === r.bottom && prev.left === r.left
-            ? prev
-            : { top: r.top, bottom: r.bottom, left: r.left },
-        );
+        follow({ top: r.top, bottom: r.bottom, left: r.left });
         return;
       }
-      const scroller = getDocScroller();
-      if (!scroller || scrollBaselineRef.current === null) return;
-      const delta = scroller.scrollTop - scrollBaselineRef.current;
-      const next = {
-        top: selection.rect.top - delta,
-        bottom: selection.rect.bottom - delta,
+      const from = baselineRef.current;
+      const now = selectionPlace();
+      if (!from || !now) return;
+      const scrolled = from.scrollTop - now.scrollTop;
+      // First painted after the baseline: where it was then, by the scroll.
+      if (from.painted === null && now.painted !== null) from.painted = now.painted - scrolled;
+      const moved =
+        from.painted !== null && now.painted !== null ? now.painted - from.painted : scrolled;
+      follow({
+        top: selection.rect.top + moved,
+        bottom: selection.rect.bottom + moved,
         left: selection.rect.left,
-      };
-      setLiveRect((prev) =>
-        prev && prev.top === next.top && prev.bottom === next.bottom && prev.left === next.left
-          ? prev
-          : next,
-      );
+      });
     };
     const remeasure = () => {
       if (frame) return;
       frame = requestAnimationFrame(measure);
     };
     document.addEventListener('scroll', remeasure, { capture: true, passive: true });
+    const page = getDocPage();
+    const observer =
+      page && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(remeasure) : null;
+    if (page) observer?.observe(page);
     return () => {
       if (frame) cancelAnimationFrame(frame);
       document.removeEventListener('scroll', remeasure, { capture: true } as EventListenerOptions);
+      observer?.disconnect();
     };
   }, [isExpanded, selection.rect]);
 

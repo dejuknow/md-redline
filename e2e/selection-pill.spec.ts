@@ -181,6 +181,71 @@ test.describe('Selection pill', () => {
 
     await expect(page.locator('[data-comment-form]')).toHaveCount(0);
   });
+
+  // Something slow above the selection lands once the pill is showing (#417).
+  for (const [what, block, url] of [
+    [
+      'a diagram finishes drawing',
+      '```mermaid\ngraph LR\n  A[Start] --> B[End]\n```',
+      /\/deps\/mermaid/,
+    ],
+    ['an image loads', '![A slow picture](https://pictures.test/slow.svg)', /pictures\.test/],
+  ] as const) {
+    test(`stays beside its text when ${what} above it`, async ({ page }) => {
+      const lines = (from: number, n: number) =>
+        Array.from({ length: n }, (_, i) => `Line ${from + i} of the document.`).join('\n\n');
+      writeFileSync(
+        fixturePath,
+        `# Slow\n\n${block}\n\n${lines(1, 4)}\n\nThe words to select here.\n\n${lines(5, 40)}\n`,
+      );
+      let release!: () => void;
+      const released = new Promise<void>((r) => (release = r));
+      await page.route(url, async (route) => {
+        await released;
+        if (what === 'an image loads') {
+          await route.fulfill({
+            contentType: 'image/svg+xml',
+            body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="140"><rect width="300" height="140" fill="#888"/></svg>',
+          });
+        } else await route.continue();
+      });
+      await openFixture(page);
+      await selectText(page, 'words to select');
+      const pill = page.locator('[data-comment-form]');
+      await expect(pill.getByRole('button', { name: /Comment/ })).toBeVisible();
+
+      /** How far below its words the pill sits, and where they are on the page. */
+      const place = () =>
+        page.evaluate(() => {
+          const prose = document.querySelector('.prose')!;
+          const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+          const range = document.createRange();
+          let node: Text | null;
+          while ((node = walker.nextNode() as Text | null)) {
+            const at = node.data.indexOf('words to select');
+            if (at < 0) continue;
+            range.setStart(node, at);
+            range.setEnd(node, at + 'words to select'.length);
+            break;
+          }
+          const words = range.getBoundingClientRect();
+          const form = document.querySelector('[data-comment-form]')!.getBoundingClientRect();
+          return {
+            gap: Math.round(form.top - words.bottom),
+            down: Math.round(words.top - prose.getBoundingClientRect().top),
+          };
+        });
+      const before = await place();
+      expect(before.gap).toBe(8);
+
+      release();
+      await expect
+        .poll(async () => (await place()).down, { timeout: 15_000 })
+        .not.toBe(before.down);
+      await expect.poll(async () => (await place()).gap).toBe(8);
+      await expect(pill.getByRole('button', { name: /Comment/ })).toBeVisible();
+    });
+  }
 });
 
 test.describe('triple-click with quick comment on', () => {
