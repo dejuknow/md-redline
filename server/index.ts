@@ -531,24 +531,24 @@ export function createAppFull(options: CreateAppOptions = {}) {
   }
   persistedRoots = persistedRoots ?? [];
 
-  const survivingRoots: string[] = [];
+  // Where each saved root resolved to, or null for one that did not resolve.
+  const resolvedRoots = new Map<string, string | null>();
   for (const persisted of persistedRoots) {
     let canon: string;
     try {
       canon = realpathSync(persisted);
     } catch {
+      resolvedRoots.set(persisted, null);
       continue;
     }
-    survivingRoots.push(canon);
+    resolvedRoots.set(persisted, canon);
     if (allowedRoots.some((root) => isPathInsideRoot(canon, root, caseInsensitivePaths))) {
       continue;
     }
     allowedRoots.push(canon);
   }
 
-  const prunedSomething =
-    survivingRoots.length !== persistedRoots.length ||
-    survivingRoots.some((p, i) => p !== persistedRoots[i]);
+  const prunedSomething = [...resolvedRoots].some(([saved, canon]) => canon !== saved);
   // Never persist roots derived from a prefs file we could not read. An
   // unreadable file looks exactly like "trustedRoots was never written", which
   // sends us down the first-launch seed above; writing that back replaces
@@ -558,7 +558,22 @@ export function createAppFull(options: CreateAppOptions = {}) {
   if (prefsUnreadable) {
     console.error('Not persisting derived trustedRoots: preferences were unreadable at startup.');
   } else if (migratedFromRecent || prunedSomething) {
-    void writePreferences(homeDir, { trustedRoots: survivingRoots }).catch((err) => {
+    // Applied to the list as it stands under the write lock, not to the copy
+    // read above: another server sharing this file may have saved a folder
+    // since, or written the first list (an empty one from `mdr --restrict`).
+    const tidy = (list: string[]) => [
+      ...new Set(
+        list.flatMap((saved) => {
+          const canon = resolvedRoots.get(saved);
+          return canon === undefined ? [saved] : canon === null ? [] : [canon];
+        }),
+      ),
+    ];
+    void writePreferences(homeDir, ({ trustedRoots: now }) => {
+      if (now === undefined)
+        return migratedFromRecent ? { trustedRoots: tidy(persistedRoots) } : {};
+      return migratedFromRecent ? {} : { trustedRoots: tidy(now) };
+    }).catch((err) => {
       console.error('Failed to persist trustedRoots:', err);
     });
   }

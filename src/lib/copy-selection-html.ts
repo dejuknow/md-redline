@@ -352,6 +352,18 @@ function owningList(range: Range): Element | null {
 }
 
 /**
+ * Whether `range` takes in any of the live editor. Its lines are the editor's
+ * own elements (`cm-line`, margin marks, the strut with its zero-width space)
+ * whose look is all in the app's stylesheet: pasted elsewhere they carry no
+ * bold, heading or list, only the wrappers and an invisible character. The
+ * plain-text flavor already holds the words, so there is no rich one (#468).
+ */
+function inLiveEditor(range: Range, container: Element): boolean {
+  const editor = container.closest('.cm-editor') ?? container.querySelector('.cm-editor');
+  return !!editor && range.intersectsNode(editor);
+}
+
+/**
  * Snapshot `range` as clipboard-ready HTML, or null when it holds no markup
  * worth carrying. Never mutates the live document beyond a transient tag that
  * is always removed: the passed range is cloned before its boundaries widen.
@@ -405,7 +417,7 @@ export function buildNativeCopyFlavors(
 }
 
 function serializeRange(range: Range, container: Element | null): string | null {
-  if (!container) return null;
+  if (!container || inLiveEditor(range, container)) return null;
   const doc = container.ownerDocument;
   if (!doc) return null;
 
