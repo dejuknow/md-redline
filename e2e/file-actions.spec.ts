@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { EDIT_MODE_DOC_BASELINE } from './helpers/fixture-baselines';
-import { selectText } from './helpers/comments';
+import { insertComment, parseComments } from '../src/lib/comment-parser';
+import { addComment, getCard, selectText } from './helpers/comments';
 import { MOD_LABEL, withMod } from './helpers/shortcuts';
 import { TEST_TRASH_DIR } from './helpers/test-trash';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
@@ -207,6 +208,95 @@ test('Duplicate twice lists spec copy.md then spec copy 2.md and leaves the orig
   expect(readFileSync(resolve(dir, 'spec copy 2.md'), 'utf-8')).toBe(SPEC_DOC);
   // Nothing opens: the original is still the only tab.
   await expect(page.locator('[data-doc-strip] button[title^="/"]')).toHaveCount(1);
+});
+
+// A save refused over an agent's write: the app takes the agent's version in and
+// makes the reader's comment work again on it by itself (#517).
+test.describe("a file action chosen while a save is refused over an agent's write", () => {
+  const NOTED = insertComment(SPEC_DOC, 'first paragraph', 'Which one?', 'Dana');
+
+  /** Opens the noted file, runs `write`, and holds its save until the agent has written. */
+  async function refuseSaveOf(page: Page, write: () => Promise<void>) {
+    const path = seed('spec.md', NOTED);
+    await open(page, path);
+    await showExplorer(page);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let saving = false;
+    await page.route('**/api/file', async (route) => {
+      if (route.request().method() !== 'PUT' || saving) return route.continue();
+      saving = true;
+      await gate;
+      await route.continue();
+    });
+    await write();
+    await expect.poll(() => saving).toBe(true);
+    const agentWrites = () => {
+      writeFileSync(path, NOTED.replace('A second paragraph here.', 'A second one by the agent.'));
+      release();
+    };
+    return { path, agentWrites };
+  }
+
+  const reply = (page: Page) => async () => {
+    const card = getCard(page, 'Which one?');
+    await card.getByText('Which one?').click();
+    await card.getByRole('button', { name: 'Write a reply...' }).click();
+    await card.locator('textarea').fill('The short one.');
+    await card.locator('textarea').press(withMod('Enter'));
+  };
+  const choose = async (page: Page, path: string, item: string) => {
+    await row(page, path).click({ button: 'right' });
+    await menu(page).getByText(item, { exact: true }).click();
+  };
+  const refusal = (page: Page) => page.getByText(/^Save or resolve the changes/);
+
+  for (const action of ['Duplicate', 'Rename'] as const) {
+    test(`${action} waits for a reply to be put back`, async ({ page }) => {
+      const { path, agentWrites } = await refuseSaveOf(page, reply(page));
+      await choose(page, path, action === 'Rename' ? 'Rename…' : action);
+      if (action === 'Rename') {
+        await nameField(page).fill('renamed.md');
+        await nameField(page).press('Enter');
+      }
+      agentWrites();
+      const result = resolve(dir, action === 'Rename' ? 'renamed.md' : 'spec copy.md');
+      await expect(row(page, result)).toBeVisible({ timeout: 10_000 });
+      const text = readFileSync(result, 'utf-8');
+      expect(text).toContain('A second one by the agent.');
+      const [comment] = parseComments(text).comments;
+      expect(comment.replies?.map((r) => r.text)).toEqual(['The short one.']);
+      await expect(refusal(page)).toHaveCount(0);
+    });
+  }
+
+  test('Move to Trash does not warn of a reply that was put back', async ({ page }) => {
+    const { path, agentWrites } = await refuseSaveOf(page, reply(page));
+    await choose(page, path, 'Move to Trash');
+    agentWrites();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toBeVisible({ timeout: 10_000 });
+    await expect(dialog).not.toContainText('Unsaved changes');
+    expect(readFileSync(path, 'utf-8')).toContain('The short one.');
+  });
+
+  for (const action of ['Duplicate', 'Move to Trash'] as const) {
+    test(`${action} still minds a new comment that is only a draft again`, async ({ page }) => {
+      const { path, agentWrites } = await refuseSaveOf(page, () =>
+        addComment(page, 'second paragraph', 'Drop this one?'),
+      );
+      await choose(page, path, action);
+      agentWrites();
+      if (action === 'Duplicate') {
+        await expect(refusal(page)).toBeVisible({ timeout: 10_000 });
+        expect(readdirSync(dir)).toEqual(['spec.md']);
+      } else {
+        const dialog = page.getByRole('alertdialog');
+        await expect(dialog).toContainText('Unsaved changes', { timeout: 10_000 });
+      }
+      expect(readFileSync(path, 'utf-8')).not.toContain('Drop this one?');
+    });
+  }
 });
 
 test('rename keeps the tab, edit mode, a held keystroke, a reply and an unsent draft', async ({

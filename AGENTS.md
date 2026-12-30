@@ -5267,6 +5267,15 @@ Duplicate would otherwise copy it without the reader's reply. A reply's time
 and agent mark, which the app puts right by itself, never count as someone
 else's change.
 
+A refused save settles `whenIdle` before the yield has begun, so a file action
+(Duplicate, Rename, Move to Trash) and a critique's Send check the file through
+`flushSaves` in App, which waits for a yield under way or due and then for the
+save it ends with, up to three times (#517). When the yield could not put all of
+the reader's work back into the file (a new comment that is a draft again, a
+reply kept aside), the refusal stands: a copy would lack it, the Trash would take
+the draft along, and the agent would not find it. A review's Send and End, Hand
+off and a resumed deck's Copy do not wait: they say the file didn't save.
+
 A failed save can have landed, with only its answer lost. FileSync keeps the
 texts of failed writes over the current base (`unheardOf`), and `builtOn` picks
 the one the disk shows to have arrived as what the reader's work is built on:
