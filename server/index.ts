@@ -2740,13 +2740,13 @@ if (isMainModule) {
           // the shift and treating the sessions as freshly seen again.
           saver.schedule();
         }
-        // onChange only fires on a state mutation, so an idle live review's
+        // onChange only fires on a state mutation, so an idle review's
         // savedAt would otherwise go stale forever; this refreshes it on a
         // fixed cadence regardless of whether anything else changed (see
         // startPeriodicSave's own doc comment).
         periodicSave = startPeriodicSave({
           saver,
-          hasOpenSessions: () => reviewSessions.listOpenSessions().length > 0,
+          hasSessions: () => reviewSessions.hasSessions(),
         });
       }
 

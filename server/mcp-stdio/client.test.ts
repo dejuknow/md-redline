@@ -303,4 +303,49 @@ describe('a server that is gone (#116)', () => {
       expect(attempts).toBeGreaterThanOrEqual(1);
     }, 8_000);
   });
+
+  describe('naming a wait until it has its answer (#506)', () => {
+    /** A server that drops the requests `drop` says to, and lists the poll of each. */
+    async function server(session: string, drop: (nth: number) => boolean) {
+      const polls: string[] = [];
+      const base = await listen((req, res) => {
+        // Only this review's: see the ephemeral port note above.
+        if (!req.url?.includes(`/${session}/`)) return void res.end('{}');
+        polls.push(new URL(req.url, 'http://x').searchParams.get('poll') ?? '');
+        if (drop(polls.length)) return void req.socket.destroy();
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ status: 'pending' }));
+      });
+      return { base, polls };
+    }
+
+    it('retries under the same name, and gives the next wait a new one', async () => {
+      const { base, polls } = await server('rev_poll_a', (nth) => nth === 1);
+      const client = createMdrClient(base);
+      await client.waitForSession('rev_poll_a', 30);
+      await client.waitForSession('rev_poll_a', 30);
+      expect(polls).toHaveLength(3);
+      expect(polls[0]).toMatch(/^[0-9a-f-]{36}$/);
+      expect(polls[1]).toBe(polls[0]);
+      expect(polls[2]).not.toBe(polls[0]);
+    }, 8_000);
+
+    it('carries the name of a call that gave up over to the next call, whose client is new', async () => {
+      const { base, polls } = await server('rev_poll_b', (nth) => nth === 1);
+      const once = { reconnectWindowMs: 0 };
+      await expect(createMdrClient(base, once).waitForSession('rev_poll_b', 30)).rejects.toThrow(
+        ServerUnreachableError,
+      );
+      await createMdrClient(base, once).waitForSession('rev_poll_b', 30);
+      expect(polls).toHaveLength(2);
+      expect(polls[1]).toBe(polls[0]);
+    });
+
+    it('keeps two waits on one review apart', async () => {
+      const { base, polls } = await server('rev_poll_c', () => false);
+      const client = createMdrClient(base);
+      await Promise.all([client.waitForSession('rev_poll_c'), client.waitForSession('rev_poll_c')]);
+      expect(new Set(polls).size).toBe(2);
+    });
+  });
 });

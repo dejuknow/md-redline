@@ -89,6 +89,12 @@ const STILL_WAITING = (sessionId: string) =>
   `and wait. Only act on comments delivered to you in a "batch" or "done" ` +
   `tool result.`;
 
+const LOST_WHILE_WAITING = (sessionId: string) =>
+  `mdr_request_review: lost the connection while waiting for the user and could not ` +
+  `reconnect. The review is still there once the server is back: call ` +
+  `mdr_request_review again with sessionId "${sessionId}" (no filePaths) to keep ` +
+  `waiting. Anything the user sent meanwhile comes with that call.`;
+
 const PROGRESS_INTERVAL_MS = 10_000;
 
 /**
@@ -253,6 +259,15 @@ export async function handleRequestReviewToolCall(
     // request already in flight still runs to the server's own timeout;
     // cancellation here is handled by abortSession above instead.
     result = await ctx.client.waitForSession(session.sessionId, POLL_TIMEOUT_SECONDS, ctx.signal);
+  } catch (err) {
+    if (!(err instanceof ServerUnreachableError)) throw err;
+    // The agent has not been told the id yet. Called with filePaths again, it
+    // would get a new review once the reader has ended this one, and miss what
+    // they sent.
+    return {
+      isError: true,
+      content: [{ type: 'text', text: LOST_WHILE_WAITING(session.sessionId) }],
+    };
   } finally {
     if (progressTimer) clearInterval(progressTimer);
     ctx.signal?.removeEventListener('abort', cancelListener);
@@ -601,6 +616,11 @@ export async function handleAskToolCall(
 const WAIT_DONE =
   'User has finished engaging. Read the file to see their replies, deletions, and resolutions.';
 
+const WAIT_LEFT_UNSENT =
+  'Some of what they wrote last had not been saved when they ended the review, so the file ' +
+  'may be missing replies, comments or edits. Do not take a missing reply as their ' +
+  'agreement: ask them about it.';
+
 const WAIT_STILL_REVIEWING = (sessionId: string) =>
   `The user is still reviewing. Call mdr_wait again with sessionId "${sessionId}" to keep waiting.`;
 
@@ -706,7 +726,15 @@ export async function handleWaitToolCall(
 
   if (result.status === 'done') {
     return {
-      content: [{ type: 'text', text: withEditedNote(WAIT_DONE, result.editedFiles) }],
+      content: [
+        {
+          type: 'text',
+          text: withEditedNote(
+            result.leftUnsent ? `${WAIT_DONE} ${WAIT_LEFT_UNSENT}` : WAIT_DONE,
+            result.editedFiles,
+          ),
+        },
+      ],
     };
   }
 
