@@ -187,6 +187,7 @@ import {
   removedMessage,
   removedUnsent,
   stillKept,
+  type Removed,
 } from './lib/removed-comments';
 import {
   keepUnheardWords,
@@ -370,6 +371,7 @@ function findCommentMark(root: HTMLElement, commentId: string): HTMLElement | nu
 }
 const NO_DRAFT_VIEWS: DraftView[] = [];
 const NO_COMMENTS: readonly MdComment[] = [];
+const NONE_REMOVED: readonly Removed[] = [];
 
 /**
  * How long a timestamp backfill waits before writing.
@@ -5890,6 +5892,8 @@ export default function App() {
     saveFileAt(path, text, { delay });
   }
   putRemovedBackRef.current = (removed) => {
+    // Read: what became of them takes the notice's place.
+    accRemovedRef.current.clear();
     const back: { path: string; comment: MdComment }[] = [];
     let left = 0;
     const closed = new Set<string>();
@@ -8708,11 +8712,13 @@ export default function App() {
     [comments, activeHandedOff, sentCommentIdSet, activeFileOnOffer],
   );
   // The comments taken out of the open file that can be put back, the last one first.
-  const activeRemoved = activeFilePath ? removedRecords.get(activeFilePath) : undefined;
+  const activeRemoved = stillKept(
+    (activeFilePath && removedRecords.get(activeFilePath)) || NONE_REMOVED,
+  );
   const removedShown = useMemo(() => {
-    if (!activeFilePath || !activeRemoved) return NO_COMMENTS;
+    if (!activeFilePath || activeRemoved.length === 0) return NO_COMMENTS;
     const there = new Set(comments.map((c) => c.id));
-    return stillKept(activeRemoved)
+    return activeRemoved
       .map((r) => r.comment)
       .filter(
         (c) =>

@@ -196,6 +196,27 @@ test('one added since the hand-off is told apart from those the agent addressed'
   await expect(page.getByText('Comment deleted. Diff reset.')).toBeVisible();
 });
 
+test('one put back is the last one like any other before it has saved', async ({ page }) => {
+  await open(page);
+  await comment(page, 'week one', 'Which week is that?');
+  await handOff(page);
+  const copy = onDisk();
+  await comment(page, 'Monday', 'Why Monday?');
+  writeFileSync(file, removeComment(copy, comments()[0].id));
+  await expect(page.getByText(/A comment you had not handed off was removed/)).toBeVisible();
+  let letGo!: () => void;
+  const held = new Promise<void>((done) => (letGo = done));
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() === 'PUT') await held;
+    await route.continue();
+  });
+  await putBack(page).click();
+  await clickCardAction(page, 'Why Monday?', 'Delete');
+  await expect(page.getByText('Comment deleted. Diff reset.')).toBeVisible();
+  letGo();
+  await expect.poll(onDisk).toBe(PLAN);
+});
+
 test('the list has the keys to itself, and says over it what came back', async ({ page }) => {
   await open(page);
   await comment(page, 'Launch', 'Whose launch?');

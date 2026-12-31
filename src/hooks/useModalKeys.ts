@@ -16,7 +16,8 @@ export function useModalKeys(panelRef: RefObject<HTMLElement | null>, onClose: (
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (open.at(-1) !== panelRef) return;
+      // Handled: the one on top can be gone by now, with this one next to hear it.
+      if (e.defaultPrevented || open.at(-1) !== panelRef) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();

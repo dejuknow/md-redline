@@ -28,7 +28,8 @@ export function AlertDialog({
   useModalKeys(panelRef, onCancel);
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center" onClick={onCancel}>
+    // Over the other dialogs, and over a notice that is over one of them.
+    <div className="fixed inset-0 z-[120] flex items-center justify-center" onClick={onCancel}>
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/40 overlay-backdrop-enter" />
 

@@ -55,16 +55,17 @@ describe('ConfirmDialog', () => {
     expect(button('Delete')).toHaveFocus();
   });
 
-  // The one under it can have its keys bound before it or after, as its caller renders.
-  it.each([true, false])('has the keys to itself over another dialog (%s)', (sameEachTime) => {
+  // The one under it hears a key before the one on top, or, rendered again since, after it.
+  it.each([false, true])('has the keys to itself over another dialog (%s)', (renderedAgain) => {
     const [under, over] = [vi.fn(), vi.fn()];
+    let onClose = () => under();
     const page = (open: boolean) => (
       <>
         <RemovedCommentsDialog
           fileName="plan.md"
           comments={[]}
           onPutBack={vi.fn()}
-          onClose={sameEachTime ? under : () => under()}
+          onClose={onClose}
         />
         <ConfirmDialog
           open={open}
@@ -78,6 +79,10 @@ describe('ConfirmDialog', () => {
     const { rerender } = render(page(false));
     over.mockImplementation(() => rerender(page(false)));
     rerender(page(true));
+    if (renderedAgain) {
+      onClose = () => under();
+      rerender(page(true));
+    }
     tab();
     expect(button('Cancel')).toHaveFocus();
     // Not fireEvent, which has it close only after everything heard the key.

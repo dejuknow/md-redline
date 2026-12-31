@@ -155,7 +155,7 @@ export function withRemoved(
 /** Those of `list` that are not too old, for a page left open longer than they are kept. */
 export function stillKept(list: readonly Removed[]): readonly Removed[] {
   const since = Date.now() - KEPT_MS;
-  return list.filter((r) => r.at >= since);
+  return list.every((r) => r.at >= since) ? list : list.filter((r) => r.at >= since);
 }
 
 /**

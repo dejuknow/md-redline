@@ -250,6 +250,9 @@ describe('what is kept', () => {
   it('is not shown past a week in a page left open', () => {
     const [old, recent] = [list(1, 1)[0], { ...list(1, Date.now())[0] }];
     expect(stillKept([old, recent])).toEqual([recent]);
+    // The same list while there is nothing to leave out: it is asked at every render.
+    const all = [recent];
+    expect(stillKept(all)).toBe(all);
   });
 
   it('comes back from storage as it was, for a week', () => {

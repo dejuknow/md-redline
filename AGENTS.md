@@ -4461,7 +4461,7 @@ them, else near where it was. "The comment is back." offers **Show**; the page d
 move by itself. With the list still open for others that notice is over it, and Show closes
 it.
 
-While a comment of the active file is in the notice and not back, the diff does not reset when the last
+While a comment of the active file is in the notice (until one is put back), the diff does not reset when the last
 open comment goes (see Auto-advance): the round is not over.
 
 Known limits: a file no page had open when it was saved; two copies of one marker of which
