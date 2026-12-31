@@ -1,5 +1,5 @@
 type HighlightRegistry = { set(name: string, h: unknown): void; delete(name: string): void };
-type HighlightCtor = new (...ranges: Range[]) => unknown;
+type HighlightCtor = new (...ranges: AbstractRange[]) => { add(range: AbstractRange): void };
 
 /**
  * The CSS Custom Highlight API, when the browser has it: the registry that
