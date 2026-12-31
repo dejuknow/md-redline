@@ -4307,7 +4307,8 @@ how its comments read, which `recordSending` notes at every save that changes on
 puts what the reader did back in the version that came, beside the agent's own changes:
 
 - words on record as `replaced`: the newest text and replies go back, with any answer the
-  agent added. One it finished in that copy opens again, unless it was given the newest
+  agent added. A reply that is missing there goes before the next one that is not, else
+  last (`asLeft`). One it finished in that copy opens again, unless it was given the newest
   words;
 - a comment that is open as it was before the reader resolved or deleted it is `resolved` or
   `deleted` again. The record has the ids of the answers it had then (`finishedBy`): with a
@@ -4326,12 +4327,16 @@ A comment can also read as it once did because someone wants it to. That is only
 
 - the whole file is as it once was: git did it, say, and may want it left so (`git stash
   pop` refuses a file changed since). `HandedOffRecord.versions` has the versions the
-  reader's saves went over. Nothing in such a file is news, so no reply in it is given its
-  time or marked unread, either. An older copy that was put right is on that list with a
-  `!`, as none: saved the same way again, it is put right again;
+  reader's saves went over. An older copy that one went over, to put it right or by *Keep
+  my edits*, is on that list with a `!`, as none: saved the same way again, it is put right
+  again, until a save of the reader's brings the file to the same;
 - nothing else in the file is new (`isAlone`), as when the reader reopens the comment in
   another app, which has its own record. An agent working from an older copy has changed
   something. This also ends what two browsers could otherwise keep undoing.
+
+Nothing in such a file is news, so no reply in it is marked unread or given its time. And
+from then on the comments are the reader's as they read there (`recordUndone`), so an even
+older copy is put right to that.
 
 One that waits in a review's queue also stays finished, when that batch tells the agent to
 look at it again (`queuedRevisitIds`, `waitsInReview`) and its marker there reads as it does
@@ -4348,6 +4353,8 @@ Known limits:
 - an answer of the agent's that the reader deleted comes back with an older copy;
 - a comment reopened in another app counts as an older copy when that app's save has other
   changes in it too;
+- a reply the reader has seen counts as new once more when `git stash pop` brings it back:
+  the file as it was last is not on that list until a save goes over it;
 - a file no page has open, or none that has seen the newest words;
 - a comment moved since an older copy was read goes back to where that has it, and a new one
   that is not in it is gone, unless it was given to an agent and changed since;

@@ -1,5 +1,5 @@
 import { getEffectiveStatus, type CommentReply, type MdComment } from '../types';
-import { isAgentReply, isCommentSent, sentInSession, standingKeys } from './answered-comments';
+import { isCommentSent, sentInSession, standingKeys } from './answered-comments';
 import { carriedOffset, placeAt, wordsOf } from './comment-yield';
 import {
   insertComment,
@@ -17,9 +17,10 @@ import {
   givenReplyIds,
   isGiven,
   isOpen,
+  isReaderReply,
   isReplaced,
   revisitKey,
-  wasPutRight,
+  wasOlderCopy,
   wasVersion,
   wordsKey,
   type HandedOffRecord,
@@ -88,7 +89,10 @@ export function keepUnheardWords(
   let { text, opened, restored } = putRight(disk, known, unread);
   const lost: MdComment[] = [];
   let undone = 0;
-  if (restored.size > 0 && (wasVersion(record, disk) || isAlone(base, disk, known))) {
+  if (wasVersion(record, disk)) {
+    undone = opened.size + restored.size;
+    ({ text, opened, restored } = putRight(disk, known, undefined, false));
+  } else if (restored.size > 0 && isAlone(base, disk, known)) {
     undone = restored.size;
     ({ text, opened, restored } = putRight(disk, known, unread, false));
   }
@@ -158,7 +162,7 @@ function putRight(
 /** Whether `disk` differs from `base` in nothing but what `putRight` would undo. */
 function isAlone(base: string, disk: string, known: Known): boolean {
   // The same older copy, saved once more.
-  if (wasPutRight(known.record, disk)) return false;
+  if (wasOlderCopy(known.record, disk)) return false;
   const { text, opened } = putRight(disk, { ...known, comments: known.before });
   const plain = (raw: string) =>
     transformCommentMarkers(raw, (c) =>
@@ -202,9 +206,14 @@ function leftSince(
   // Changed again or deleted in another window, which this one has not heard of: left to
   // that one.
   if (isReplaced(settled[wordsKey(mine)])) return undefined;
-  const how = isKnown(mine) ? finishedBy(record, mine) : undefined;
+  const has = new Set(mine.replies?.map((r) => r.id));
+  const news = (read.replies ?? []).filter((r) => !isReaders(r, c) && !has.has(r.id));
+  const answered = { ...mine, replies: [...(mine.replies ?? []), ...news] };
+  const how = isKnown(mine) ? finishedBy(record, answered) : undefined;
   if (how === 'deleted') return undefined;
-  return how === 'resolved' ? { ...mine, resolved: true, status: 'resolved' } : mine;
+  if (how === 'resolved') return { ...mine, resolved: true, status: 'resolved' };
+  // An answer they have not seen opens it again, as with the same words.
+  return news.length > 0 && isOpen(c) ? { ...mine, resolved: false, status: 'open' } : mine;
 }
 
 /**
@@ -254,10 +263,16 @@ function asLeft(
     .filter((r) => left.has(r.id) || !as.isDeleted(r))
     .map((r) => {
       const here = left.get(r.id);
-      left.delete(r.id);
       return here && isReaders(here, mine) ? here : r;
     });
-  replies.push(...left.values());
+  // Ones that are missing go before the next one that is there, else last: what is new
+  // was said without them.
+  let at = replies.length;
+  for (const r of [...left.values()].reverse()) {
+    const there = replies.findIndex((x) => x.id === r.id);
+    if (there === -1) replies.splice(at, 0, r);
+    else at = there;
+  }
   // From an older copy only its place is theirs: they can have rewritten the text there.
   const { anchor, contextBefore, contextAfter } = theirs;
   const next: MdComment = {
@@ -271,7 +286,7 @@ function asLeft(
   return { ...next, resolved: !as.open, status: as.open ? 'open' : 'resolved' };
 }
 
-const isReaders = (r: CommentReply, c: MdComment) => !isAgentReply(r, c.author);
+const isReaders = (r: CommentReply, c: MdComment) => isReaderReply(c, r);
 
 /** What the reader wrote on `c`, their replies included. */
 export const readersWords = (c: MdComment): string =>

@@ -54,9 +54,9 @@ export interface HandedOffRecord {
   settled?: Record<string, string>;
   /**
    * The versions of the file with comments in them that the reader's saves went over
-   * (`versionKey`), oldest first. One of these on disk again was put back by something
+   * (`hashDocKey`), oldest first. One of these on disk again was put back by something
    * that knew it, such as git: an older copy an agent saves has its own changes in it.
-   * With a `!`, one of those that was put right (`recordPutRight`), so not one of these.
+   * With a `!`, one of those older copies, so not one of these.
    */
   versions?: string[];
 }
@@ -111,7 +111,7 @@ export function lastReaderReply(c: MdComment): string | null {
   return c.agentInitiated || !isAgentReply(last, c.author) ? replyKey(last) : null;
 }
 
-const isReaderReply = (c: MdComment, r: CommentReply): boolean =>
+export const isReaderReply = (c: MdComment, r: CommentReply): boolean =>
   c.agentInitiated ? r.agent !== true : !isAgentReply(r, c.author);
 
 /** Every reply of the reader's on a thread, by key, oldest first. */
@@ -217,8 +217,8 @@ export function finishedBy(
 export const wasVersion = (record: HandedOffRecord | undefined, raw: string): boolean =>
   record?.versions?.includes(hashDocKey(raw)) ?? false;
 
-/** Whether `raw` came from an older copy once and was put right (`recordPutRight`). */
-export const wasPutRight = (record: HandedOffRecord, raw: string): boolean =>
+/** Whether `raw` was an older copy that a save of the reader's went over. */
+export const wasOlderCopy = (record: HandedOffRecord, raw: string): boolean =>
   record.versions?.includes(`!${hashDocKey(raw)}`) ?? false;
 
 /** Whether the reader has written something else since a comment read as this entry's key. */
@@ -385,9 +385,18 @@ export function recordSending(
   if (before === after) return record;
   const [was, is] = [before, after].map(commentsIn);
   // One without comments has nothing older in it.
-  const next =
-    was.length > 0 ? withVersion(record ?? { comments: {}, replies: [] }, before) : record;
+  let next = record;
+  if (was.length > 0) {
+    next ??= { comments: {}, replies: [] };
+    const { settled = {} } = next;
+    const isOld = was.some(
+      (c) => isReplaced(settled[wordsKey(c)]) || (isOpen(c) && finishedBy(next!, c)),
+    );
+    next = withVersion(next, before, isOld ? '!' : '');
+  }
   if (!next) return record;
+  // The reader's own now, whoever saved the same before.
+  next = withoutOlderCopy(next, after);
   const added: Settled = {};
   for (const c of was) {
     // More than one where someone copied words with their marker.
@@ -408,41 +417,51 @@ export function recordSending(
       added[key] = wasOpened ? 'opened' : 'finished';
     }
   }
-  // Only what this save brings back: a window that has not heard of a finish yet
-  // sends the comment open as it was.
+  return withSettled(next, newlyIn(was, is), added);
+}
+
+/**
+ * For `withSettled`: what is noted once comments that read as `was` read as `is`. Only
+ * what that brings back counts: a window that has not heard of a finish yet sends the
+ * comment open as it was.
+ */
+function newlyIn(was: readonly MdComment[], is: readonly MdComment[]) {
   const reads = (c: MdComment) => `${wordsKey(c)} ${isOpen(c)}`;
   const touched = is.filter((c) => !was.some((x) => reads(x) === reads(c)));
   const open = is.filter((c) => isOpen(c) && !was.some((x) => x.id === c.id && isOpen(x)));
   const current = new Set(is.map(wordsKey).filter((key) => !was.some((c) => wordsKey(c) === key)));
-  return withSettled(
-    next,
-    (key, how) => {
-      if (how === 'opened') return how;
-      if (current.has(key)) return how === 'opened-replaced' ? 'opened' : null;
-      if (isReplaced(how)) return how;
-      return isAnyOf(key, isDelete(how) ? touched : open) ? null : how;
-    },
-    added,
-  );
+  return (key: string, how: string): string | null => {
+    if (how === 'opened') return how;
+    if (current.has(key)) return how === 'opened-replaced' ? 'opened' : null;
+    if (isReplaced(how)) return how;
+    return isAnyOf(key, isDelete(how) ? touched : open) ? null : how;
+  };
 }
 
-/** `record` with the text `raw` among the versions the reader's saves went over. */
+/** `record` with the text `raw` among its `versions`, as what it was first. */
 function withVersion(record: HandedOffRecord, raw: string, mark = ''): HandedOffRecord {
   const key = hashDocKey(raw);
   const { versions = [] } = record;
-  if (versions.includes(mark + key) || versions.includes(`!${key}`)) return record;
-  const others = versions.filter((v) => v !== key);
-  return { ...record, versions: [...others, mark + key].slice(-MAX_VERSIONS) };
+  if (versions.includes(key) || versions.includes(`!${key}`)) return record;
+  return { ...record, versions: [...versions, mark + key].slice(-MAX_VERSIONS) };
+}
+
+function withoutOlderCopy(record: HandedOffRecord, raw: string): HandedOffRecord {
+  if (!wasOlderCopy(record, raw)) return record;
+  const old = `!${hashDocKey(raw)}`;
+  return { ...record, versions: record.versions!.filter((v) => v !== old) };
 }
 
 /**
- * `record` once `raw`, a version saved from an older copy, was put right. The save that
- * does so goes over it, but saved once more it is no version the reader wants back.
+ * `record` once the file went from `before` to `after` by someone who meant to undo what
+ * the reader did on its comments: as it reads now is how they are.
  */
-export const recordPutRight = (
+export const recordUndone = (
   record: HandedOffRecord | undefined,
-  raw: string,
-): HandedOffRecord | undefined => record && withVersion(record, raw, '!');
+  before: string,
+  after: string,
+): HandedOffRecord | undefined =>
+  record && withVersion(withSettled(record, newlyIn(commentsIn(before), commentsIn(after))), after);
 
 /** `record` when the save that took it there from `before` did not land. */
 export function recordNotSent(

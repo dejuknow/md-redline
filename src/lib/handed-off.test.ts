@@ -19,12 +19,12 @@ import {
   recordGiven,
   recordNotSent,
   recordOpenedAgain,
-  recordPutRight,
   recordReopened,
   recordReworded,
   recordSending,
+  recordUndone,
   recordWrite,
-  wasPutRight,
+  wasOlderCopy,
   wasVersion,
   wordsKey,
   type HandedOffRecord,
@@ -404,19 +404,45 @@ describe('what stays finished', () => {
     expect(recordSending(undefined, 'A', file(comment('b')))).toBeUndefined();
   });
 
-  it('keeps no version that was put right, nor one saved the same way again', () => {
-    const [copy, right] = [file(comment('a')), file(reworded)];
-    for (const record of [given(comment('a')), recordSending(undefined, copy, right)!]) {
-      const put = recordPutRight(record, copy)!;
-      expect(wasVersion(put, copy)).toBe(false);
-      expect(wasPutRight(put, copy)).toBe(true);
-      const saved = recordSending(put, copy, right)!;
-      expect(wasVersion(saved, copy)).toBe(false);
-      expect(recordPutRight(saved, copy)).toBe(saved);
-      expect(saved.versions).toHaveLength(1);
-      expect(wasPutRight(saved, right)).toBe(false);
-    }
-    expect(recordPutRight(undefined, copy)).toBeUndefined();
+  it('keeps no older copy a save went over, until the reader saves the same', () => {
+    const record = recordSending(undefined, file(comment('a')), file(reworded))!;
+    // Someone saved it from before those words, with something of their own.
+    const copy = file(comment('a'), comment('b'));
+    const right = file(reworded, comment('b'));
+    const put = recordSending(record, copy, right)!;
+    expect(wasVersion(put, copy)).toBe(false);
+    expect(wasOlderCopy(put, copy)).toBe(true);
+    expect(recordSending(put, copy, right)).toBe(put);
+    // One from before they deleted a comment.
+    const gone = recordSending(record, file(reworded), file())!;
+    expect(wasOlderCopy(recordSending(gone, right, file())!, right)).toBe(true);
+    // Theirs, and gone over again.
+    const own = recordSending(recordSending(put, right, copy)!, copy, right)!;
+    expect(wasVersion(own, copy)).toBe(true);
+    expect(wasOlderCopy(own, copy)).toBe(false);
+  });
+
+  it('is not what someone else undid on purpose', () => {
+    const last = comment('a', { text: 'newest words' });
+    const steps = [file(comment('a')), file(reworded), file(last), file(closed)];
+    const record = steps
+      .slice(1)
+      .reduce<
+        HandedOffRecord | undefined
+      >((r, text, i) => recordSending(r, steps[i], text), given());
+    expect(isReplaced(record!.settled![key])).toBe(false);
+    const back = recordUndone(
+      recordSending(record, file(closed), file())!,
+      file(),
+      file(reworded),
+    )!;
+    expect(back.settled).toEqual({
+      [wordsKey(comment('a'))]: 'replaced',
+      [wordsKey(last)]: 'replaced',
+    });
+    expect(finishedBy(back, reworded)).toBeUndefined();
+    expect(wasVersion(back, file(reworded))).toBe(true);
+    expect(recordUndone(undefined, file(), file(reworded))).toBeUndefined();
   });
 
   it('is not what they brought back', () => {

@@ -5405,7 +5405,9 @@ export default function App() {
     },
     [keepUnheard, readHandedOff],
   );
-  const saveUnheardRef = useRef<(path: string, kept: KeptWords, disk: string) => void>(() => {});
+  const saveUnheardRef = useRef<
+    (path: string, kept: KeptWords, base: string, disk: string) => void
+  >(() => {});
   /** Per file whose comment work is being put back: the version it was built on. */
   const yieldBaseRef = useRef(new Map<string, string>());
   /**
@@ -5551,10 +5553,10 @@ export default function App() {
 
       // Persist the corrected timestamps back to disk so reloads see the right
       // values.
-      if (kept) {
+      if (kept && base !== undefined) {
         const ids = new Set(kept.opened.map((c) => c.id));
         const opened = parseComments(nextContent).comments.filter((c) => ids.has(c.id));
-        saveUnheardRef.current(path, { ...kept, text: nextContent, opened }, content);
+        saveUnheardRef.current(path, { ...kept, text: nextContent, opened }, base, content);
       }
       if (taken === content && nextContent !== content) scheduleBackfillWrite(path, nextContent);
 
@@ -5599,14 +5601,16 @@ export default function App() {
     if (work) queueMicrotask(() => void yieldCommentsToDiskRef.current(path));
   };
   /** Saves them: the reader's words, so not dropped for a newer version. */
-  saveUnheardRef.current = (path, kept, disk) => {
-    noteKept(path, kept, disk);
-    if (kept.opened.length + kept.restored === 0) return;
-    // Not at once, so the agent can finish a batch first.
-    saveFileAt(path, kept.text, { delay: BACKFILL_WRITE_DELAY_MS });
+  saveUnheardRef.current = (path, kept, base, disk) => {
+    noteKept(path, kept, base, disk);
+    if (hasPutBack(kept)) saveFileAt(path, kept.text, { delay: BACKFILL_WRITE_DELAY_MS });
   };
-  function noteKept(path: string, kept: KeptWords, disk: string): void {
-    if (kept.opened.length + kept.restored > 0) handedOff.notePutRight(path, disk);
+  /** Whether to save them, and not at once, so the agent can finish a batch first. */
+  function hasPutBack(kept: KeptWords | null): boolean {
+    return kept !== null && kept.opened.length + kept.restored > 0;
+  }
+  function noteKept(path: string, kept: KeptWords, base: string, disk: string): void {
+    if (kept.undone > 0) handedOff.noteUndone(path, base, disk);
     if (kept.opened.length > 0) handedOff.noteOpenedAgain(path, kept.opened);
     // No place left for the marker: the words stay as an unsaved edit does.
     if (kept.lost.length === 0) return;
@@ -5700,7 +5704,7 @@ export default function App() {
       // The install can have put right the time of a reply that came with it.
       const now = fileSync.textOf(path) ?? disk;
       const { kept, work } = now === disk ? carried : onto(now);
-      if (kept) noteKept(path, kept, disk);
+      if (kept) noteKept(path, kept, base, disk);
       return showCarriedWork(path, work, work.text !== now, base === local, kept);
     };
   };
@@ -5721,7 +5725,8 @@ export default function App() {
       }
       updateTab(path, { rawMarkdown: carried.text });
       // As for what a plain install puts back: not between two writes of the agent's.
-      saveFileAt(path, carried.text, kept ? { delay: BACKFILL_WRITE_DELAY_MS } : undefined);
+      const delay = hasPutBack(kept) ? BACKFILL_WRITE_DELAY_MS : undefined;
+      saveFileAt(path, carried.text, { delay });
     }
     if (carried.stranded.length > 0) {
       const { comments: there } = parseComments(carried.text);

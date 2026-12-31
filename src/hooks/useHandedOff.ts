@@ -14,10 +14,10 @@ import {
   recordGiven,
   recordNotSent,
   recordOpenedAgain,
-  recordPutRight,
   recordReopened,
   recordReworded,
   recordSending,
+  recordUndone,
   recordWrite,
   revisitKey,
   type Given,
@@ -80,8 +80,8 @@ export interface HandedOff {
   noteReworded: (path: string, comment: MdComment) => void;
   /** The page opened comments again for them (`keepUnheardWords`). */
   noteOpenedAgain: (path: string, comments: readonly MdComment[]) => void;
-  /** The page put the reader's words back in `raw`, a version from disk. */
-  notePutRight: (path: string, raw: string) => void;
+  /** Someone else's save undid what the reader did on comments, and meant to. */
+  noteUndone: (path: string, before: string, after: string) => void;
   rename: (from: string, to: string) => void;
   forget: (path: string) => void;
 }
@@ -175,8 +175,8 @@ export function useHandedOff(): HandedOff {
         update((map) => change(map, path, (r) => recordReworded(r, comment, Date.now()))),
       noteOpenedAgain: (path: string, comments: readonly MdComment[]) =>
         update((map) => change(map, path, (r) => recordOpenedAgain(r, comments, Date.now()))),
-      notePutRight: (path: string, raw: string) =>
-        update((map) => change(map, path, (r) => recordPutRight(r, raw))),
+      noteUndone: (path: string, before: string, after: string) =>
+        update((map) => change(map, path, (r) => recordUndone(r, before, after))),
       rename: (from: string, to: string) =>
         update((map) => {
           const moved = map.get(from);
