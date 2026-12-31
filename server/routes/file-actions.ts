@@ -7,6 +7,7 @@ import { basename, dirname, extname, join, resolve } from 'path';
 import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import type { BaselineStore } from '../baselines';
 import { dropDrafts, moveDrafts } from '../comment-drafts';
+import { retryTransient } from '../fs-retry';
 import { renameFavoriteFile, removeFavorite } from '../favorite-files';
 import { PathMissingError } from '../path-missing';
 import {
@@ -478,10 +479,10 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     deps.assertAllowed(src);
     await rename(src, dst);
     const after = await readdir(folder);
+    if (after.includes(dstName) && !after.includes(srcName)) return;
     // Windows takes such a rename on exFAT and FAT32, and does nothing (#557).
-    if (!after.includes(dstName) || after.includes(srcName)) {
-      fail(400, COPY.sameButSpelling, 'BAD_NAME');
-    }
+    if (after.includes(srcName)) fail(400, COPY.sameButSpelling, 'BAD_NAME');
+    throw new Error(`renaming ${srcName} to ${dstName} did not change the listing`);
   }
 
   /**
@@ -544,11 +545,22 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     };
     try {
       await claim.close();
-      if (!(await stillClaimed())) changed();
-      deps.assertAllowed(src);
-      await rename(src, dst);
+      // Again while a virus scanner holds the new file open, as on Windows.
+      await retryTransient(async () => {
+        if (!(await stillClaimed())) changed();
+        deps.assertAllowed(src);
+        await rename(src, dst);
+      });
     } catch (err) {
-      if (await stillClaimed().catch(() => false)) await unlink(dst).catch(() => undefined);
+      // Only while the document is under its old name: a rename that went
+      // through can still answer with an error, on a network share.
+      try {
+        if ((await lstatOrNull(src)) && (await stillClaimed())) {
+          await retryTransient(() => unlink(dst));
+        }
+      } catch (rollbackErr) {
+        console.warn(`[file-actions] could not roll back ${dst}:`, rollbackErr);
+      }
       if (errnoOf(err) === 'ENOENT') changed();
       throw err;
     }

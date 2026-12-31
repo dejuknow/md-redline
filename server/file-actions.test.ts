@@ -584,11 +584,10 @@ describe('POST /api/files/rename', () => {
     },
   );
 
-  it('leaves no empty file behind when the old name goes meanwhile', async () => {
+  it('says so when the old name goes meanwhile on a volume without hard links', async () => {
     const res = await renameWithoutLinks((src) => unlinkSync(src));
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('CHANGED');
-    expect(await readdir(root)).toEqual([]);
   });
 
   it('answers success with a warning when the drafts cannot follow', async () => {
