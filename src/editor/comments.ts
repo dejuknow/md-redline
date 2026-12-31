@@ -417,6 +417,12 @@ const MARKER_HEAD = '<!-- @comment';
 const MARKER_TAIL = ' -->';
 const CONTEXT_CHARS = 40;
 
+/** What a comment on `from`..`to` of the text without markers keeps of what is around it. */
+export const contextAround = (clean: string, from: number, to: number) => ({
+  contextBefore: clean.slice(Math.max(0, from - CONTEXT_CHARS), from),
+  contextAfter: clean.slice(to, to + CONTEXT_CHARS),
+});
+
 /** The marker's JSON object, or null when it does not parse. */
 export function markerData(text: string, m: Span): Record<string, unknown> | null {
   try {
@@ -497,6 +503,26 @@ function editsOutsideMarkers(tr: Transaction, layer: Layer) {
 
 /** Whether a change goes on with that typing: more letters where it stands, or
  *  the last ones taken back. */
+/**
+ * Of `spans`, markers of the text before `tr`, the ones it left whole, with where they
+ * are in the new text. The parser may read none there: the edit can have put them in a
+ * code block (markersInCode.ts).
+ */
+export function markersKept(
+  tr: Transaction,
+  spans: readonly Span[],
+  newText: string,
+): Array<{ was: Span; at: Span }> {
+  return spans.flatMap((was) => {
+    const at = { from: tr.changes.mapPos(was.from, 1), to: tr.changes.mapPos(was.to, -1) };
+    const isWhole =
+      at.from < at.to &&
+      newText.startsWith(MARKER_HEAD, at.from) &&
+      newText.startsWith(MARKER_TAIL, at.to - MARKER_TAIL.length);
+    return isWhole ? [{ was, at }] : [];
+  });
+}
+
 function continuesTyping(tr: Transaction): boolean {
   const at = tr.startState.field(typedOver, false)?.at;
   if (at === undefined) return false;
@@ -546,7 +572,13 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
   }
   if (touched.length === 0) return tr;
   const newText = tr.newDoc.toString();
-  const markers = markerRanges(newText);
+  const live = markerRanges(newText);
+  const seen = new Set(live.map((m) => m.from));
+  // With the ones the edit puts in a code block, which are moved out of it next.
+  const hidden = markersKept(tr, layer.markers, newText).flatMap(({ at }) =>
+    seen.has(at.from) ? [] : [at],
+  );
+  const markers = [...live, ...hidden].sort((a, b) => a.from - b.from);
   // Anchor and contexts are read from the clean document, the text the
   // parser matches against, so a slice never starts or ends inside a marker.
   let cleanDoc = '';
@@ -584,12 +616,9 @@ const anchorSync = EditorState.transactionFilter.of((tr) => {
     if (layer.rendered.has(id) && !findRenderedAnchor(cleanDoc, anchor, cleanFrom)?.atMarker)
       continue;
     const next: Record<string, unknown> = { ...data, anchor };
-    if (typeof data.contextBefore === 'string') {
-      next.contextBefore = cleanDoc.slice(Math.max(0, cleanFrom - CONTEXT_CHARS), cleanFrom);
-    }
-    if (typeof data.contextAfter === 'string') {
-      next.contextAfter = cleanDoc.slice(cleanTo, cleanTo + CONTEXT_CHARS);
-    }
+    const around = contextAround(cleanDoc, cleanFrom, cleanTo);
+    if (typeof data.contextBefore === 'string') next.contextBefore = around.contextBefore;
+    if (typeof data.contextAfter === 'string') next.contextAfter = around.contextAfter;
     changes.push({ from: marker.from, to: marker.to, insert: markerText(next) });
   }
   if (changes.length === 0) return tr;
@@ -827,7 +856,7 @@ export function moveGluedMarkers(view: EditorView, budget = 20): boolean {
  *  (a cell that replaced its words, a paste or a drag), where a bare pipe
  *  would split the row. The escapes change only how the JSON is spelled, not
  *  what JSON.parse reads. A marker left where it is keeps its bytes. */
-function movedMarker(marker: string): string {
+export function movedMarker(marker: string): string {
   const json = marker.slice(MARKER_HEAD.length, marker.length - MARKER_TAIL.length);
   return `${MARKER_HEAD}${escapeMarkerJson(json)}${MARKER_TAIL}`;
 }

@@ -11,6 +11,7 @@ import { Compartment, EditorState, Transaction, type Text } from '@codemirror/st
 import { EditorView, drawSelection, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { commentGuards, activeCommentFacet, markerRanges, type Span } from './comments';
+import { markersOutOfCode } from './markersInCode';
 import { searchConfig, searchExtension, searchField } from './search';
 import { externalSync, minimalReplaces } from './sync';
 import { keepMarkersOnUndo, outsideHistory } from './undoMarkers';
@@ -325,6 +326,7 @@ export const SourceEditor = forwardRef<LiveEditorHandle, SourceEditorProps>(func
           rawLineNumbers(),
           EditorView.lineWrapping,
           commentGuards(),
+          markersOutOfCode,
           outsideHistory,
           rawSourceDecorations(),
           expandedCompartment.current.of(expandedMarkersFacet.of(expandedMarkerIds)),

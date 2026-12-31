@@ -610,6 +610,7 @@ describe('LiveEditor', () => {
                 topPos: 0,
                 history: null,
                 outside: null,
+                homes: null,
               }}
             />
           </div>
@@ -637,7 +638,7 @@ describe('LiveEditor', () => {
         onChange={() => {}}
         activeCommentId={null}
         scrollContainerRef={{ current: scrollEl }}
-        handoff={{ doc, caret, caretTop: 0, topPos: 0, history: null, outside: null }}
+        handoff={{ doc, caret, caretTop: 0, topPos: 0, history: null, outside: null, homes: null }}
       />,
     );
     const view = viewOf(container);
