@@ -249,6 +249,15 @@ class OutsideTrustedError extends Error {
   }
 }
 
+/** Why a watch stream cannot follow a path, as the answer to a request for it alone. */
+class NotFollowed extends Error {
+  readonly status: 400 | 404;
+  constructor(message: string, status: 400 | 404) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /** Tells a watch stream that a file of it is in no trusted folder. */
 const refusedFrame = (path: string) =>
   sseFrame('error', JSON.stringify({ path, reason: 'access_denied' }));
@@ -2270,48 +2279,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
     const paths = c.req.queries('path') ?? [];
     if (paths.length === 0) return c.json({ error: 'path query parameter is required' }, 400);
 
-    const resolvedPaths: string[] = [];
-    // The page's own name for each: a tab that never got its file goes by the one it
-    // was opened with, which may be a link's.
-    const asked = new Map<string, string>();
-    // Under an allowed root but with its folder gone: watched for coming
-    // back, like a missing file. By the page's name, with where it would be.
-    const missingPaths = new Map<string, string>();
-    // In no trusted folder: the page is told, and hears of it again once its folder
-    // is allowed, here or in another window. By the page's name, with the real path.
-    const refusedPaths = new Map<string, string>();
-    for (const p of paths) {
-      try {
-        const resolved = await resolveAndValidate(p);
-        if (!isMdFile(resolved)) {
-          if (paths.length === 1)
-            return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
-          continue;
-        }
-        resolvedPaths.push(resolved);
-        asked.set(resolved, p);
-      } catch (err) {
-        if (err instanceof PathMissingError && isMdFile(err.path)) {
-          missingPaths.set(err.path, err.canonicalPath);
-          continue;
-        }
-        const named = resolve(cwd, expandHomePath(p, homeDir));
-        if (err instanceof Error && err.message.startsWith('Access denied') && isMdFile(named)) {
-          refusedPaths.set(named, err instanceof OutsideTrustedError ? err.realPath : named);
-          continue;
-        }
-        if (paths.length === 1) return c.json({ error: 'File not found' }, 404);
-      }
-    }
-
-    if (resolvedPaths.length + missingPaths.size + refusedPaths.size === 0) {
-      return c.json({ error: 'No valid markdown files to watch' }, 400);
-    }
-
     const stream = new TransformStream();
     const writer = stream.writable.getWriter();
     let closed = false;
-    const unwatchable: string[] = [...missingPaths.keys()];
+    const say = (frame: Uint8Array) => writer.write(frame).catch(() => {});
 
     const subscribe = (resolved: string): boolean => {
       // A reconnecting tab joins the watcher it left behind. If that watcher
@@ -2351,8 +2322,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // allowed roots (a folder put back as a symlink), or to another file.
         let again: string;
         try {
-          await stat(named);
           again = await resolveAndValidate(named);
+          await stat(named);
         } catch (err) {
           if (named !== path && err instanceof OutsideTrustedError) real = err.realPath;
           const denied = err instanceof Error && err.message.startsWith('Access denied');
@@ -2365,50 +2336,61 @@ export function createAppFull(options: CreateAppOptions = {}) {
         if (again === named && !subscribe(named)) return later();
         waiting.delete(named);
         noteWatch(named, 'rewatch');
-        writer.write(sseFrame('connected', JSON.stringify({ path: named }))).catch(() => {});
+        say(sseFrame('connected', JSON.stringify({ path: named })));
       };
       later();
     };
     rewatchers.set(writer, rewatch);
 
-    for (const resolved of resolvedPaths) {
-      // Nothing to watch (the file is missing, say): the stream goes on for
-      // the other files, and this one is reported gone below.
-      // Its folder may have been removed since the check above.
-      if (!isAllowed(resolved)) refusedPaths.set(resolved, resolved);
-      else if (!subscribe(resolved)) unwatchable.push(resolved);
-    }
-
-    for (const [named, real] of refusedPaths) {
-      writer.write(refusedFrame(named)).catch(() => {});
+    const refuse = (named: string, real: string) => {
+      say(refusedFrame(named));
       rewatch(real, named);
-    }
-
-    const watched = resolvedPaths.filter((p) => !unwatchable.includes(p) && !waiting.has(p));
-    for (const resolved of watched) {
-      const path = asked.get(resolved) ?? resolved;
-      writer.write(sseFrame('connected', JSON.stringify({ path }))).catch(() => {});
-    }
-    for (const resolved of unwatchable) {
+    };
+    // Not there to be watched: reported gone, and looked for from then on. `named` is
+    // the page's name for it, `real` where it would be.
+    const reportGone = async (named: string, real = named) => {
+      const missing = await stat(named).then(
+        () => false,
+        (err: NodeJS.ErrnoException) => err.code === 'ENOENT',
+      );
       // Stamped only when the file is confirmed missing, as fileGone does.
-      void stat(resolved)
-        .then(
-          () => sseFrame('error', JSON.stringify({ path: resolved, reason: 'file_gone' })),
-          (err: NodeJS.ErrnoException) =>
-            sseFrame(
-              'error',
-              JSON.stringify({
-                path: resolved,
-                reason: 'file_gone',
-                ...(err?.code === 'ENOENT'
-                  ? { seq: versionClock.next(), boot: versionClock.boot }
-                  : {}),
-              }),
-            ),
-        )
-        .then((frame) => writer.write(frame).catch(() => {}))
-        .then(() => rewatch(missingPaths.get(resolved) ?? resolved, resolved));
-    }
+      const stamp = missing ? { seq: versionClock.next(), boot: versionClock.boot } : {};
+      say(sseFrame('error', JSON.stringify({ path: named, reason: 'file_gone', ...stamp })));
+      rewatch(real, named);
+    };
+
+    /** Looks one of the page's files up and has the stream follow it. Throws the
+     *  answer to a request that names nothing else, when it is not one to follow. */
+    const takeOn = async (path: string): Promise<void> => {
+      const named = resolve(cwd, expandHomePath(path, homeDir));
+      let resolved: string;
+      try {
+        resolved = await resolveAndValidate(path);
+      } catch (err) {
+        // Under an allowed root but with its folder gone: watched for coming
+        // back, like a missing file.
+        if (err instanceof PathMissingError && isMdFile(err.path)) {
+          return void reportGone(err.path, err.canonicalPath);
+        }
+        // In no trusted folder: the page is told, and hears of it again once its
+        // folder is allowed, here or in another window.
+        if (err instanceof Error && err.message.startsWith('Access denied') && isMdFile(named)) {
+          return refuse(named, err instanceof OutsideTrustedError ? err.realPath : named);
+        }
+        throw new NotFollowed('File not found', 404);
+      }
+      if (!isMdFile(resolved)) {
+        throw new NotFollowed('Only markdown files (.md, .markdown) are supported', 400);
+      }
+      if (closed) return;
+      // Its folder may have been removed since the check above.
+      if (!isAllowed(resolved)) return refuse(resolved, resolved);
+      // Nothing to watch (the file is missing, say): the stream goes on for the others.
+      if (!subscribe(resolved)) return void reportGone(resolved);
+      // By the page's own name: a tab that never got its file goes by the one it
+      // was opened with, which may be a link's.
+      say(sseFrame('connected', JSON.stringify({ path })));
+    };
 
     // One way out, however the stream ends: the request aborted (also before
     // this point), or the response body cancelled or failed.
@@ -2430,6 +2412,17 @@ export function createAppFull(options: CreateAppOptions = {}) {
     if (signal.aborted) teardown();
     else signal.addEventListener('abort', teardown, { once: true });
     writer.closed.then(teardown, teardown);
+
+    // The stream opens with the first file it can follow, and the others join it as
+    // they are found: one on a drive that does not answer holds up none of them (#571).
+    try {
+      await Promise.any(paths.map(takeOn));
+    } catch (err) {
+      teardown();
+      const [only] = (err as AggregateError).errors as NotFollowed[];
+      if (paths.length === 1) return c.json({ error: only.message }, only.status);
+      return c.json({ error: 'No valid markdown files to watch' }, 400);
+    }
 
     return new Response(stream.readable, {
       headers: {

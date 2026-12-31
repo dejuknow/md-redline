@@ -383,10 +383,13 @@ describe('trusted folders in Settings', () => {
     const query = [named, other].map((path) => `path=${encodeURIComponent(path)}`).join('&');
     const again = follow(await server.app.request(`http://localhost/api/watch?${query}`));
     await again.waitFor(() => again.frames.length === 2);
-    expect(again.frames.map((f) => [f.event, f.path])).toEqual([
-      ['connected', named],
-      ['connected', other],
-    ]);
+    // In the order they are found.
+    expect(again.frames.map((f) => [f.event, f.path]).sort()).toEqual(
+      [
+        ['connected', named],
+        ['connected', other],
+      ].sort(),
+    );
   }, 20_000);
 
   it('stops following a file in a removed folder, and follows it again once allowed', async () => {
