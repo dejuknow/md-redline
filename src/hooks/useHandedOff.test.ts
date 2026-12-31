@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { useMemo } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { replyKey, standingKeys } from '../lib/answered-comments';
+import { serializeComment } from '../lib/comment-parser';
 import { givenMark, isGiven, revisitKey } from '../lib/handed-off';
 import { textKeyOf } from '../lib/reader-edits';
 import type { MdComment } from '../types';
@@ -75,6 +76,54 @@ describe('useHandedOff', () => {
     expect(result.current.records).toBe(before);
     act(() => result.current.noteWrite('/a.md', `${marker}A plan.`, `${marker}A better plan.`));
     expect(result.current.read('/a.md')?.edit).toBeDefined();
+  });
+
+  it('notes a save once, or again when it landed after all', () => {
+    const { result } = renderHook(() => useHandedOff());
+    const file = (text: string) => serializeComment(comment('c1', { text })) + 'A plan.';
+    const [one, two, three] = ['one', 'two', 'three'].map(file);
+    const read = () => result.current.read('/a.md');
+    act(() => void result.current.noteSending('/a.md', one, two));
+    act(() => result.current.noteWrite('/a.md', one, two));
+    act(() => void result.current.noteSending('/a.md', two, three));
+    // Someone put the file back before the answer to that save came in.
+    act(() => result.current.noteUndone('/a.md', three, two));
+    const undone = read();
+    act(() => result.current.noteWrite('/a.md', two, three));
+    expect(read()).toBe(undone);
+
+    let takeBack = () => {};
+    act(() => void (takeBack = result.current.noteSending('/b.md', one, two)));
+    const sent = result.current.read('/b.md');
+    act(() => takeBack());
+    expect(result.current.read('/b.md')?.settled).toBeUndefined();
+    act(() => result.current.noteWrite('/b.md', one, two));
+    expect(result.current.read('/b.md')).toEqual(sent);
+  });
+
+  it('counts how often it put the same older copy right', () => {
+    const [here, there] = [renderHook(() => useHandedOff()), renderHook(() => useHandedOff())];
+    const file = (text: string, words = 'A plan.') =>
+      serializeComment(comment('c1', { text })) + words;
+    const [copy, right] = [file('one', 'New.'), file('two', 'New.')];
+    const send = (before: string, after: string, { result } = here) => {
+      let takeBack = () => {};
+      act(() => void (takeBack = result.current.noteSending('/a.md', before, after)));
+      return () => act(() => takeBack());
+    };
+    const isTwice = ({ result } = here) => result.current.isPutRightTwice('/a.md', copy);
+    send(file('one'), file('two'));
+    // Another window does so too, once each time, and one save is refused.
+    send(copy, right, there);
+    send(copy, right);
+    send(copy, right)();
+    expect([isTwice(), isTwice(there)]).toEqual([false, false]);
+    send(copy, right);
+    expect([isTwice(), isTwice(there)]).toEqual([true, false]);
+    expect(here.result.current.isPutRightTwice('/b.md', copy)).toBe(false);
+    // Any other text a save goes over is no older copy.
+    for (let i = 0; i < 3; i++) send(file('two', 'More.'), file('three', 'More.'));
+    expect(here.result.current.isPutRightTwice('/a.md', file('two', 'More.'))).toBe(false);
   });
 
   it('follows a renamed file and forgets a trashed one', () => {

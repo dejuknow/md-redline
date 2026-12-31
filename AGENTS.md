@@ -114,7 +114,7 @@ failure.
 - `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
 - `src/lib/reader-edits.ts`: `textWithoutMarkers`, `textKeyOf` (that text named by hash) and `mergeReaderEdit`, what is remembered of the reader's own edits until an agent is told, by the server for a review and by the page for Hand off. Both name a text the same way, so the page can tell which edits a review passed on
 - `src/lib/handed-off.ts`: what the agent has been given from each file and what the reader changed since (`HandedOffRecord`), and what that leaves Hand off to offer (`handoffState`); `src/hooks/useHandedOff.ts` keeps it in localStorage (see "What it counts" under Handoff button)
-- `src/lib/unheard-words.ts`: `keepUnheardWords`, which opens a comment again when the agent finished it before the reader's newest words on it were sent (#531, see "What it counts")
+- `src/lib/unheard-words.ts`: `keepUnheardWords`, which opens a comment again when the agent finished it before the reader's newest words on it were sent (#531), and undoes what an older copy of the file did to the reader's comment work (#561, see "What it counts")
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
 - `server/document-lock.ts`: `createDocumentLock`, one change to a document at a time across every mdr server of this user (#332)
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
@@ -4294,9 +4294,53 @@ again as well. What stays finished is on the record as the comment reads
   `recordSending`), so another window knows by the time it sees the file change. What
   that noted is taken back when the save did not land (`recordNotSent`);
 - `replaced`: words the reader has written something else for since, noted by the same
-  comparison. A window that missed the new ones would put its old ones over them;
+  comparison. A window that missed the new ones would put its old ones over them. An
+  answer that was only marked as an agent's or given its time is nothing new;
 - `opened`: what was opened again once already and saved. By then the words were there to
-  be read.
+  be read. `opened-replaced` once the reader wrote something else, and `opened` again if
+  they go back to it.
+
+An agent can also save the whole file from a copy it read before the reader's last
+change to a comment (#561), given to it or not. `keepUnheardWords` knows such a copy by
+how its comments read, which `recordSending` notes at every save that changes one, and
+puts what the reader did back in the version that came, beside the agent's own changes:
+
+- words on record as `replaced`: the newest text and replies go back, with any answer the
+  agent added. A reply that is missing there goes before the next one that is not, else
+  last (`asLeft`). One it finished in that copy opens again, unless it was given the newest
+  words;
+- a comment that is open as it was before the reader resolved or deleted it is `resolved` or
+  `deleted` again. The record has the ids of the answers it had then (`finishedBy`): with a
+  new one on it, as a question that opens it again, it stays as it came.
+
+Nothing is done where the last version the page knew read the same (what the reader did
+since is unsaved then, and `carryCommentWork`'s to put back), nor in a window whose own
+words are on record as replaced or finished: the one that has the newest does it. The toast
+says so ("An older copy of this file was saved over your change to a comment. Your change
+is back."). What the version holds of news (the counts in the toast, the unread replies,
+the agent notifications) is worked out from the text once it is put right, so an answer in
+a thread the reader deleted is none.
+
+A comment can also read as it once did because someone wants it to. That is only told of
+("Your change to a comment was undone in the file."), and the file stays as it is:
+
+- the whole file is as it once was: git did it, say, and may want it left so (`git stash
+  pop` refuses a file changed since). `HandedOffRecord.versions` has the versions the
+  reader's saves went over. An older copy that one went over, to put it right or by *Keep
+  my edits*, is on that list with a `!`, as none: saved the same way again, it is put right
+  again, until a save of the reader's brings the file to the same. Comments given to an agent and changed since go back even so when taking them out is all that
+  sets the file apart (`isOnlyWithout`): an agent that finished them leaves just that;
+- nothing else in the file is new (`isAlone`), as when the reader reopens the comment in
+  another app, which has its own record. An agent working from an older copy has changed
+  something;
+- this window put the very same version right twice already (`isPutRightTwice`), or two
+  browsers, each with a record that has the other's words for old, would go on for ever.
+
+Nothing in such a file is news, so no reply in it is marked unread or given its time. And
+from then on the comments are the reader's as they read there (`recordUndone`), so an even
+older copy is put right to that. What the reader had done stays on the record as `undone-`:
+the version the file went back from is then the latest on the list, so when it comes back
+(`git stash pop`, `wentOn`) nothing is said or changed, and older copies are known as before.
 
 One that waits in a review's queue also stays finished, when that batch tells the agent to
 look at it again (`queuedRevisitIds`, `waitsInReview`) and its marker there reads as it does
@@ -4311,12 +4355,20 @@ Known limits:
 - a queued batch the agent cancels: a comment it finished meanwhile stays finished, with
   the words in it;
 - an answer of the agent's that the reader deleted comes back with an older copy;
+- a comment reopened in another app counts as an older copy when that app's save has other
+  changes in it too;
 - a file no page has open, or none that has seen the newest words;
-- an agent's older copy that leaves the comment open puts its old words over the newest
-  ones (#561);
+- words the reader took back with git or in another app stay when an agent's older copy
+  brings them again: they are the last ones the reader wrote, and a `git stash pop` onto a
+  file changed since brings them the same way;
+- a comment moved since an older copy was read goes back to where that has it, and a new one
+  that is not in it is gone, unless it was given to an agent and changed since;
+- an answer the server wrote, to a question an agent waits for, is not on this record;
 - two windows changing the same comment at once, where the last save wins;
 - a marker gone for another reason (another branch checked out, say) reads as finished,
-  so a comment changed since it was handed off goes into the file as it is now;
+  so a comment changed since it was handed off goes into the file as it is now, once. So
+  it does on a version on record when nothing but that comment is different. An older text
+  of the file reads as an older copy the same way, unless it is one on record;
 - a queued batch is known to be picked up at the next poll (five seconds), so a comment
   taken out within that time opens again although its words were read;
 - a window from before this was added drops the list, so one can open again once more.

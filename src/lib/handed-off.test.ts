@@ -3,6 +3,7 @@ import type { MdComment } from '../types';
 import {
   canHandOff,
   changedSinceGiven,
+  finishedBy,
   copiedMessage,
   formatGivenAt,
   givenMark,
@@ -10,7 +11,9 @@ import {
   handoffState,
   hasEditsToTell,
   isGiven,
+  isReplaced,
   isSendNews,
+  isUndone,
   revisitKey,
   parseRecord,
   recordEditTold,
@@ -20,11 +23,16 @@ import {
   recordReopened,
   recordReworded,
   recordSending,
+  recordUndone,
   recordWrite,
+  wasOlderCopy,
+  wasVersion,
+  wentOn,
   wordsKey,
   type HandedOffRecord,
 } from './handed-off';
 import { replyKey } from './answered-comments';
+import { hashDocKey } from './comment-drafts';
 import { serializeComment } from './comment-parser';
 import { textKeyOf } from './reader-edits';
 
@@ -319,14 +327,154 @@ describe('what stays finished', () => {
 
   it('is what the reader resolved or deleted, once their save goes out', () => {
     const record = given(comment('a'));
-    for (const after of [file(closed), file()]) {
-      expect(recordSending(record, file(reworded), after)!.settled).toEqual({ [key]: 'finished' });
+    for (const [after, how] of [
+      [file(closed), 'resolved'],
+      [file(), 'deleted'],
+    ]) {
+      const sent = recordSending(record, file(reworded), after)!;
+      expect(sent.settled![key]).toBe('finished');
+      expect(finishedBy(sent, reworded)).toBe(how);
     }
-    // An agent has it as it stands, or never had it, or it is open still.
-    expect(recordSending(record, file(comment('a')), file())).toBe(record);
-    expect(recordSending(record, file(comment('b')), file())).toBe(record);
+    // One an agent has as it stands, or never had, comes back only from an older copy.
+    const [a, b] = [comment('a'), comment('b')];
+    for (const [had, c] of [
+      [record, a],
+      [record, b],
+      [undefined, closed],
+    ] as const) {
+      const sent = recordSending(had, file(c), file())!;
+      expect(finishedBy(sent, c)).toBe('deleted');
+      expect(sent.settled![wordsKey(c)]).toBeUndefined();
+    }
+    // Nothing was saved, or it is open still.
     expect(recordSending(record, file(reworded), file(reworded))).toBe(record);
-    expect(recordSending(undefined, file(reworded), file())).toBeUndefined();
+    expect(recordSending(undefined, file(reworded), file(reworded, b))!.settled).toBeUndefined();
+  });
+
+  it('is told by the reader’s words, and by the answers it had', () => {
+    const [r1, r2, r3] = [
+      reply('r1', 'Done', true),
+      reply('r2', 'Or June?', false),
+      reply('r3', 'June', true),
+    ];
+    const [asked, all] = [comment('a', { replies: [r2] }), comment('a', { replies: [r1, r2, r3] })];
+    for (const [after, how] of [
+      [file({ ...all, status: 'resolved' as const }), 'resolved'],
+      [file(), 'deleted'],
+    ]) {
+      const record = recordSending(undefined, file(all), after)!;
+      expect(finishedBy(record, all)).toBe(how);
+      expect(finishedBy(record, asked)).toBe(how);
+      const more = { ...all, replies: [...all.replies!, reply('r4', 'Or May', true)] };
+      expect(finishedBy(record, more)).toBeUndefined();
+      expect(finishedBy(record, comment('a'))).toBeUndefined();
+      expect(finishedBy(record, comment('b'))).toBeUndefined();
+    }
+    // Reworded before they deleted it.
+    const old = comment('a', { text: 'old' });
+    const record = recordSending(
+      recordSending(undefined, file(old), file(all)),
+      file(all),
+      file(),
+    )!;
+    expect(finishedBy(record, old)).toBe('deleted');
+    expect(finishedBy(record, { ...old, replies: [r1] })).toBe('deleted');
+    expect(finishedBy(record, { ...old, replies: [reply('r4', 'Or May', true)] })).toBeUndefined();
+    // Not once they brought it back.
+    expect(finishedBy(recordSending(record, file(), file(all))!, all)).toBeUndefined();
+  });
+
+  it('keeps the versions the file had, the newest hundred', () => {
+    const texts = Array.from({ length: 120 }, (_, i) => file(comment('b')) + i);
+    const record = texts
+      .slice(1)
+      .reduce<HandedOffRecord | undefined>((r, text, i) => recordSending(r, texts[i], text), {
+        comments: {},
+        replies: [],
+      })!;
+    expect(record.versions).toEqual(texts.slice(19, 119).map(hashDocKey));
+    expect(texts.map((text) => wasVersion(record, text)).indexOf(true)).toBe(19);
+    expect(wasVersion(undefined, texts[50])).toBe(false);
+    expect(recordSending(record, texts[118], texts[119])).toBe(record);
+    expect(recordSending(record, texts[50], texts[51])!.versions?.at(-1)).toBe(
+      hashDocKey(texts[50]),
+    );
+    // An edit undone again leaves them.
+    const [was, now] = texts;
+    const edited = recordWrite(recordSending(undefined, was, now), was, now);
+    expect(edited?.edit).toBeDefined();
+    const versions = [hashDocKey(was)];
+    expect(recordWrite(edited, now, was)).toEqual({ comments: {}, replies: [], versions });
+    // Without comments there is nothing in it to come back.
+    expect(recordSending(undefined, 'A', file(comment('b')))).toBeUndefined();
+  });
+
+  it('keeps no older copy a save went over, until the reader saves the same', () => {
+    const record = recordSending(undefined, file(comment('a')), file(reworded))!;
+    // Someone saved it from before those words, with something of their own.
+    const copy = file(comment('a'), comment('b'));
+    const right = file(reworded, comment('b'));
+    const put = recordSending(record, copy, right)!;
+    expect(wasVersion(put, copy)).toBe(false);
+    expect(wasOlderCopy(put, copy)).toBe(true);
+    expect(recordSending(put, copy, right)).toBe(put);
+    // Until whoever saves it means it.
+    expect(wasVersion(recordUndone(put, right, copy)!, copy)).toBe(true);
+    // One from before they deleted a comment.
+    const gone = recordSending(record, file(reworded), file())!;
+    expect(wasOlderCopy(recordSending(gone, right, file())!, right)).toBe(true);
+    // Theirs, and gone over again.
+    const own = recordSending(recordSending(put, right, copy)!, copy, right)!;
+    expect(wasVersion(own, copy)).toBe(true);
+    expect(wasOlderCopy(own, copy)).toBe(false);
+  });
+
+  it('is not what someone else undid on purpose', () => {
+    const last = comment('a', { text: 'newest words' });
+    const steps = [file(comment('a')), file(reworded), file(last), file(closed)];
+    const record = steps
+      .slice(1)
+      .reduce<
+        HandedOffRecord | undefined
+      >((r, text, i) => recordSending(r, steps[i], text), given());
+    expect(isReplaced(record!.settled![key])).toBe(false);
+    const back = recordUndone(
+      recordSending(record, file(closed), file())!,
+      file(),
+      file(reworded),
+    )!;
+    expect(back.settled).toMatchObject({
+      [wordsKey(comment('a'))]: 'replaced',
+      [wordsKey(last)]: 'replaced',
+    });
+    expect(finishedBy(back, reworded, { stands: true })).toBeUndefined();
+    expect(finishedBy(back, reworded)).toBe('deleted');
+    expect(recordUndone(back, file(), file(reworded))).toBe(back);
+    // Old again once the reader writes something else, or brings back what they had.
+    const undone = recordUndone(
+      recordSending(undefined, file(reworded), file(last)),
+      file(last),
+      file(reworded),
+    )!;
+    expect(isUndone(undone.settled![key])).toBe(true);
+    expect(recordSending(undone, file(reworded), file(last))!.settled![key]).toBe('replaced');
+    expect(recordGiven(undone, { comments: [last] }, 5).settled![key]).toBe('replaced');
+    expect(recordGiven(undone, { comments: [reworded] }, 5).settled).toBeUndefined();
+    expect(wasVersion(back, file(reworded))).toBe(true);
+    // What it went back from comes after it, however long ago the file was first that.
+    expect(wentOn(back, file(reworded), file())).toBe(true);
+    expect(wentOn(back, file(), file(reworded))).toBe(false);
+    expect(wentOn(back, file(comment('b')), file())).toBe(false);
+    expect(recordUndone(undefined, file(), file(reworded))).toBeUndefined();
+    // Forward and back again.
+    const forward = recordUndone(back, file(reworded), file());
+    expect(forward).toBe(back);
+    expect(wentOn(forward!, file(), file(reworded))).toBe(false);
+    // Loaded once more as it is.
+    expect(recordUndone(back, file(reworded), file(reworded))).toBe(back);
+    // An older copy is one still.
+    const copy = file(comment('a'), comment('b'));
+    expect(wasOlderCopy(recordSending(back, copy, file(comment('b')))!, copy)).toBe(true);
   });
 
   it('is not what they brought back', () => {
@@ -338,27 +486,70 @@ describe('what stays finished', () => {
     expect(recordGiven(done, { comments: [comment('b')] }, 6).settled).toEqual(done.settled);
   });
 
+  it('is not brought back by word of it going out that comes once it is resolved', () => {
+    const done = recordSending(given(comment('a')), file(reworded), file(closed))!;
+    expect(finishedBy(done, reworded)).toBe('resolved');
+    const told = recordGiven(done, { comments: [closed], byReview: true }, 6);
+    expect(finishedBy(told, reworded)).toBe('resolved');
+  });
+
+  it('is no answer that was only marked as an agent’s, or given another time', () => {
+    // Signed as a person's, as an agent can.
+    const plain = { ...reply('r1', 'Done', false), agent: undefined };
+    const answered = comment('a', { replies: [plain] });
+    const time = '2026-01-02T00:00:00.000Z';
+    const marked = comment('a', { replies: [{ ...plain, timestamp: time, agent: true }] });
+    expect(wordsKey(marked)).not.toBe(wordsKey(answered));
+    expect(recordSending(undefined, file(answered), file(marked))!.settled).toBeUndefined();
+  });
+
+  it('takes other words for the newest once they are, and for old ones after that', () => {
+    const last = comment('a', { text: 'newest words' });
+    const opened = recordOpenedAgain(given(comment('a')), [reworded], 5)!;
+    const later = recordSending(opened, file(reworded), file(last))!;
+    expect(later.settled).toEqual({ [key]: 'opened-replaced' });
+    // Opened once for these words already.
+    const back = recordSending(later, file(last), file(reworded))!;
+    expect(back.settled).toEqual({ [key]: 'opened', [wordsKey(last)]: 'replaced' });
+    expect(isReplaced(later.settled![key])).toBe(true);
+    expect(isReplaced(back.settled![key])).toBe(false);
+  });
+
   it('is not what a save that never landed was to finish', () => {
     const record = given(comment('a'));
     const sent = recordSending(record, file(reworded), file())!;
     expect(recordNotSent(sent, record, sent)!.settled).toBeUndefined();
     // Another window had finished it before: that stands, whatever becomes of this save.
     const again = recordSending(sent, file(reworded), file(closed));
-    expect(again).toBe(sent);
-    expect(recordNotSent(again, sent, again)).toBe(sent);
+    expect(again!.settled![key]).toBe('finished');
+    expect(recordNotSent(again, sent, again)!.settled).toEqual(sent.settled);
     // A window that has not heard of it yet saves something else, with it open still.
     const [one, two] = [comment('b'), comment('b', { text: 'more' })];
     const late = recordSending(sent, file(reworded, one), file(reworded, two))!;
-    expect(late.settled).toEqual(sent.settled);
+    expect(late.settled).toEqual({ ...sent.settled, [wordsKey(one)]: 'replaced' });
     // An undo that never landed leaves it finished.
     const undone = recordSending(sent, file(closed), file(reworded))!;
     expect(undone.settled).toBeUndefined();
     expect(recordNotSent(undone, sent, undone)!.settled).toEqual(sent.settled);
   });
 
+  it('knows the versions as before a save that never landed', () => {
+    const copy = file(comment('a'), comment('b'));
+    const right = file(reworded, comment('b'));
+    const first = recordSending(undefined, file(comment('a')), file(reworded))!;
+    expect(recordNotSent(first, undefined, first)!.versions).toBeUndefined();
+    const put = recordSending(first, copy, right)!;
+    const refused = recordSending(put, right, copy)!;
+    expect(wasOlderCopy(refused, copy)).toBe(false);
+    expect(wasOlderCopy(recordNotSent(refused, put, refused)!, copy)).toBe(true);
+    // Another window's save since then stays.
+    const other = recordSending(refused, copy, file(reworded))!;
+    expect(recordNotSent(other, put, refused)!.versions).toEqual(other.versions);
+  });
+
   it('stays opened once, whatever the reader writes there and takes back', () => {
     const opened = recordOpenedAgain(given(comment('a')), [reworded], 5)!;
-    expect(recordSending(opened, file(reworded), file())).toBe(opened);
+    expect(recordSending(opened, file(reworded), file())!.settled![key]).toBe('opened');
     const other = file(comment('a', { text: 'other' }));
     const back = recordSending(
       recordSending(opened, file(reworded), other),
@@ -383,6 +574,24 @@ describe('what stays finished', () => {
     expect(back.settled).toEqual({ [wordsKey(first)]: 'replaced', [wordsKey(last)]: 'replaced' });
   });
 
+  it('knows an older copy by all the reader has written over', () => {
+    const [first, last] = [comment('a'), comment('a', { text: 'newest' })];
+    const [old, now] = [wordsKey(first), wordsKey(last)];
+    const later = (r: HandedOffRecord | undefined) => recordSending(r, file(reworded), file(last))!;
+    // One opened again once, reworded then, and opened again.
+    let record = later(recordOpenedAgain(given(first), [reworded], 5));
+    record = recordOpenedAgain(record, [last], 6)!;
+    expect(record.settled).toEqual({ [key]: 'replaced', [now]: 'opened' });
+    expect(recordGiven(record, { comments: [last] }, 7).settled).toEqual({ [key]: 'replaced' });
+    // One finished, reworded while it was, and reopened.
+    const done = { ...last, status: 'resolved' as const };
+    record = recordSending(given(first), file(reworded), file(closed))!;
+    record = recordSending(record, file(closed), file(done))!;
+    record = recordSending(record, file(done), file(last))!;
+    expect(record.settled).toEqual({ [key]: 'replaced' });
+    expect(record.settled![old]).toBeUndefined();
+  });
+
   it('is what was opened again once, which still has to go out', () => {
     // The agent has the last word, so the comment itself does not show it.
     const thread = comment('a', {
@@ -396,7 +605,7 @@ describe('what stays finished', () => {
     expect(handoffState(opened, [thread], '').fresh).toBe(1);
     // The save that opens it does not count as the reader bringing it back.
     const save = file({ ...thread, status: 'resolved', resolved: true });
-    expect(recordSending(opened, save, file(thread))).toBe(opened);
+    expect(recordSending(opened, save, file(thread))!.settled).toEqual(opened.settled);
     expect(recordReopened(opened, thread, 6)!.settled).toBeUndefined();
   });
 });
@@ -523,6 +732,7 @@ describe('parseRecord', () => {
       heard: AT,
       again: { a: 'r' },
       settled: { 'a~k': 'finished' },
+      versions: ['v'],
     };
     expect(parseRecord(JSON.parse(JSON.stringify(record)))).toEqual(record);
   });

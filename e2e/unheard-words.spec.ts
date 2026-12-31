@@ -8,6 +8,7 @@ import {
   parseComments,
   removeComment,
   resolveComment,
+  unresolveComment,
 } from '../src/lib/comment-parser';
 import { grantClipboard } from './helpers/clipboard';
 import { addComment, clickCardAction, getCard } from './helpers/comments';
@@ -317,4 +318,194 @@ test('a comment finished as it was handed over stays finished', async ({ page })
   agent((text) => editComment(text, id, 'Done.'));
   await page.waitForTimeout(500);
   await expect(openAgain(page)).toHaveCount(0);
+});
+
+test.describe('an older copy an agent saves over the newest words (#561)', () => {
+  const changesBack = (page: Page) =>
+    page.getByText(/An older copy of this file was saved over your changes? to/);
+  const changeUndone = (page: Page) =>
+    page.getByText('Your change to a comment was undone in the file.');
+  /** Rewrites the file from `copy`, as an agent that read it a while ago does. */
+  const saveOver = (copy: string) =>
+    writeFileSync(file, copy.replaceAll('Invites go out on Monday.', 'Invites go out on Tuesday.'));
+
+  test('gets them back, beside what the agent wrote', async ({ page }) => {
+    // Nothing was handed off: the agent was told of the file some other way.
+    await open(page);
+    await addComment(page, 'week one', 'Which week is that?');
+    await expect.poll(() => comments().length).toBe(1);
+    const copy = onDisk();
+    await reword(page);
+    await expect.poll(() => comments()[0].text).toBe('Make it week two.');
+
+    saveOver(copy);
+    await expect(changesBack(page)).toBeVisible();
+    await expect(page.getByText('Invites go out on Tuesday.')).toBeVisible();
+    await expect(getCard(page, 'Make it week two.')).toBeVisible();
+    await expect.poll(() => comments()[0].text).toBe('Make it week two.');
+    expect(onDisk()).toContain('Invites go out on Tuesday.');
+
+    // Also when it does so again.
+    writeFileSync(file, copy.replace('Launch plan', 'Launch plan, revised'));
+    await expect(page.getByRole('heading', { name: 'Launch plan, revised' })).toBeVisible();
+    await expect.poll(() => comments()[0].text).toBe('Make it week two.');
+  });
+
+  test('gets a reply back, and the agent’s answer stays', async ({ page }) => {
+    await handOff(page);
+    const id = comments()[0].id;
+    const copy = onDisk();
+    const card = getCard(page, 'Which week is that?');
+    await card.getByText('Which week is that?').click();
+    await card.getByRole('button', { name: 'Write a reply...' }).click();
+    await card.getByPlaceholder('Write a reply...').fill('Or week two?');
+    await page.keyboard.press('ControlOrMeta+Enter');
+    await expect.poll(() => comments()[0].replies?.length).toBe(1);
+
+    writeFileSync(file, addReply(copy, id, 'Week one it is.', 'Claude'));
+    await expect(changesBack(page)).toBeVisible();
+    await expect
+      .poll(() =>
+        comments()[0]
+          .replies?.map((r) => r.text)
+          .sort(),
+      )
+      .toEqual(['Or week two?', 'Week one it is.']);
+    await expect(getCard(page, 'Week one it is.')).toBeVisible();
+    await expect(getCard(page, 'Or week two?')).toBeVisible();
+    await expect(page.getByTestId('handoff-button')).toHaveText(/Hand off\s*1$/);
+  });
+
+  test('does not bring back what the reader deleted or resolved', async ({ page }) => {
+    await handOff(page);
+    await addComment(page, 'Monday', 'Why Monday?');
+    await expect.poll(() => comments().length).toBe(2);
+    const [first, second] = comments();
+    const copy = onDisk();
+    await clickCardAction(page, first.text, 'Delete');
+    await expect.poll(() => comments().length).toBe(1);
+    await clickCardAction(page, second.text, 'Resolve');
+    await expect.poll(() => comments()[0].status).toBe('resolved');
+
+    writeFileSync(file, copy.replace('Launch plan', 'Launch plan, revised'));
+    await expect(page.getByText(/saved over your changes to 2 comments/)).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Launch plan, revised' })).toBeVisible();
+    await expect(getCard(page, first.text)).toHaveCount(0);
+    await expect.poll(comments).toMatchObject([{ id: second.id, status: 'resolved' }]);
+    expect(comments()).toHaveLength(1);
+  });
+
+  test('is told apart from the file put back as it was', async ({ page }) => {
+    await handOff(page);
+    const copy = onDisk();
+    await reword(page);
+    await expect.poll(() => comments()[0].text).toBe('Make it week two.');
+    // git stash, say, and git stash pop, which wants the file as git left it.
+    const after = onDisk();
+    writeFileSync(file, copy);
+    await expect(changeUndone(page)).toBeVisible();
+    await expect(getCard(page, 'Which week is that?')).toBeVisible();
+    await pastTheNextSave(page);
+    expect(onDisk()).toBe(copy);
+    writeFileSync(file, after);
+    await expect(getCard(page, 'Make it week two.')).toBeVisible();
+    await pastTheNextSave(page);
+    expect(onDisk()).toBe(after);
+
+    // An older copy is still one after that.
+    saveOver(copy);
+    await expect(changesBack(page)).toBeVisible();
+    await expect.poll(() => comments()[0].text).toBe('Make it week two.');
+  });
+
+  test('is told apart from a change made in another app', async ({ page }) => {
+    await handOff(page);
+    await addComment(page, 'Monday', 'Why Monday?');
+    await expect.poll(() => comments().length).toBe(2);
+    const [{ id }] = comments();
+    await clickCardAction(page, 'Which week is that?', 'Resolve');
+    await expect.poll(() => comments()[0].status).toBe('resolved');
+    await clickCardAction(page, 'Why Monday?', 'Delete');
+    await expect.poll(() => comments().length).toBe(1);
+
+    // Reopened there: the file never read like this, and nothing else in it is new.
+    agent((text) => unresolveComment(text, id));
+    const reopened = onDisk();
+    await expect(changeUndone(page)).toBeVisible();
+    await expect(getCard(page, 'Which week is that?')).toBeVisible();
+    await pastTheNextSave(page);
+    expect(onDisk()).toBe(reopened);
+  });
+
+  test('has no news in a thread that was brought back in another app', async ({ page }) => {
+    await handOff(page);
+    await addComment(page, 'Monday', 'Why Monday?');
+    await expect.poll(() => comments().length).toBe(2);
+    const [first, second] = comments();
+    agent((text) => addReply(text, first.id, 'Week one it is.', 'Claude'));
+    await expect(getCard(page, first.text)).toContainText('1 new reply');
+    await pastTheNextSave(page);
+    const had = onDisk();
+    await clickCardAction(page, first.text, 'Delete');
+    await expect.poll(() => comments().length).toBe(1);
+    await clickCardAction(page, second.text, 'Delete');
+    await expect.poll(() => comments().length).toBe(0);
+
+    const back = removeComment(had, second.id);
+    writeFileSync(file, back);
+    await expect(changeUndone(page)).toBeVisible();
+    await expect(getCard(page, first.text)).toContainText('1 reply');
+    // The answer keeps the time it had.
+    await pastTheNextSave(page);
+    expect(onDisk()).toBe(back);
+  });
+
+  test('two windows with the file open agree on it', async ({ page, context }) => {
+    await handOff(page);
+    const copy = onDisk();
+    const other = await context.newPage();
+    await open(other);
+    await reword(page);
+    await expect(getCard(other, 'Make it week two.')).toBeVisible();
+
+    saveOver(copy);
+    for (const window of [page, other]) {
+      await expect(getCard(window, 'Make it week two.')).toBeVisible();
+      await expect(window.getByText('Invites go out on Tuesday.')).toBeVisible();
+    }
+    await expect.poll(() => comments()[0].text).toBe('Make it week two.');
+    const settled = onDisk();
+    await pastTheNextSave(page);
+    expect(onDisk()).toBe(settled);
+    for (const window of [page, other]) {
+      await expect(getCard(window, 'Make it week two.')).toBeVisible();
+      await expect(window.getByText(/changed on disk|Couldn't save/)).toHaveCount(0);
+    }
+    await other.close();
+  });
+
+  test('gets words back that were saved, and ones that were not yet', async ({ page }) => {
+    await handOff(page);
+    await addComment(page, 'Monday', 'Why Monday?');
+    await expect.poll(() => comments().length).toBe(2);
+    const copy = onDisk();
+    await reword(page);
+    await expect.poll(() => comments()[0].text).toBe('Make it week two.');
+    let letGo!: () => void;
+    const held = new Promise<void>((done) => (letGo = done));
+    await page.route('**/api/file', async (route) => {
+      if (route.request().method() === 'PUT') await held;
+      await route.continue();
+    });
+    await clickCardAction(page, 'Why Monday?', 'Delete');
+    writeFileSync(file, copy.replace('Launch plan', 'Launch plan, revised'));
+    letGo();
+
+    await expect(page.getByRole('heading', { name: 'Launch plan, revised' })).toBeVisible();
+    await expect(getCard(page, 'Make it week two.')).toBeVisible();
+    await expect(getCard(page, 'Why Monday?')).toHaveCount(0);
+    await expect.poll(comments).toMatchObject([{ text: 'Make it week two.' }]);
+    expect(comments()).toHaveLength(1);
+    expect(onDisk()).toContain('Launch plan, revised');
+  });
 });

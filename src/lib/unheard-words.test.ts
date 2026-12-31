@@ -6,6 +6,7 @@ import {
   insertComment,
   parseComments,
   removeComment,
+  removeReply,
   resolveComment,
 } from './comment-parser';
 import {
@@ -13,10 +14,11 @@ import {
   recordOpenedAgain,
   recordReopened,
   recordSending,
+  recordUndone,
   type HandedOffRecord,
 } from './handed-off';
 import { standingKeys } from './answered-comments';
-import { keepUnheardWords, keptWordsMessage, waitsInReview } from './unheard-words';
+import { keepUnheardWords, keptWordsMessages, waitsInReview } from './unheard-words';
 
 const DOC = '# Plan\n\nThe beta opens in week one.\n\nInvites go out on Monday.\n';
 const READER = 'Sam';
@@ -286,6 +288,365 @@ describe('a comment that stays finished', () => {
   });
 });
 
+describe('an older copy saved over what the reader did since', () => {
+  const later = editComment(SENT, 'a', 'week two');
+  /** `text` as an agent leaves it that read it a while ago. */
+  const stale = (text: string) => text.replace('Monday', 'Tuesday');
+  const saved = (...texts: string[]) =>
+    texts.slice(1).reduce<HandedOffRecord | undefined>((r, text, i) => {
+      return recordSending(r, texts[i], text);
+    }, undefined);
+
+  it('gets their newest words back, whether an agent was given the comment or not', () => {
+    for (const record of [saved(SENT, later), recordSending(given(SENT), SENT, later)]) {
+      const kept = keep(later, stale(SENT), record)!;
+      expect(kept).toMatchObject({ opened: [], lost: [], restored: 1, undone: 0 });
+      expect(kept.text).toBe(stale(later));
+    }
+    // From before any of several changes, too.
+    const last = editComment(later, 'a', 'week three');
+    expect(keep(last, stale(SENT), saved(SENT, later, last))!.text).toBe(stale(last));
+    expect(keep(last, stale(later), saved(SENT, later, last))!.text).toBe(stale(last));
+  });
+
+  it('gets their replies back beside what the agent answered', () => {
+    const replied = addReply(SENT, 'a', 'Or week two?', READER);
+    const kept = keep(replied, transform(SENT, 'a', REPLY), saved(SENT, replied))!;
+    expect(kept.restored).toBe(1);
+    const back = inFile(kept.text, 'a')!;
+    expect(back.status).toBeUndefined();
+    expect(back.replies?.map((r) => r.text)).toEqual(['Done.', 'Or week two?']);
+    // Also when it signs its answer as a person's.
+    const signed = addReply(stale(SENT), 'a', 'Week one it is.', READER);
+    expect(
+      inFile(keep(replied, signed, saved(SENT, replied))!.text, 'a')?.replies?.map((r) => r.text),
+    ).toEqual(['Week one it is.', 'Or week two?']);
+    expect(keep(replied, signed, saved(SENT, replied), { base: SENT })).toBeNull();
+    // One they changed, and one they deleted.
+    const { id } = inFile(replied, 'a')!.replies![0];
+    const changed = editReply(replied, 'a', id, 'Or week four?');
+    const one = keep(changed, stale(replied), saved(SENT, replied, changed))!;
+    expect(one.text).toBe(stale(changed));
+    expect(keep(SENT, stale(replied), saved(replied, SENT))!.text).toBe(stale(SENT));
+  });
+
+  it('gets an answer to a question of the agent’s back', () => {
+    const asked = insertComment(
+      DOC,
+      'week one',
+      'Which week?',
+      'Claude',
+      undefined,
+      undefined,
+      0,
+      'q',
+    ).replace('"id":"q"', '"id":"q","agentInitiated":true');
+    const answered = addReply(asked, 'q', 'The first.', READER);
+    const kept = keep(answered, stale(asked), saved(asked, answered))!;
+    expect(kept.text).toBe(stale(answered));
+  });
+
+  it('keeps what they finished finished, unless the agent said something new', () => {
+    for (const after of [resolveComment(SENT, 'a'), removeComment(SENT, 'a')]) {
+      const record = saved(SENT, after);
+      const kept = keep(after, stale(SENT), record)!;
+      expect(kept).toMatchObject({ opened: [], restored: 1 });
+      expect(kept.text).toBe(stale(after));
+      // An answer on it, or a question that opens it again.
+      expect(keep(after, transform(SENT, 'a', REPLY), record)).toBeNull();
+    }
+    // Deleted once it was resolved: it comes back either way.
+    const [closed, none] = [resolveComment(SENT, 'a'), removeComment(SENT, 'a')];
+    for (const copy of [SENT, closed]) {
+      expect(keep(none, stale(copy), saved(closed, none))!.text).toBe(stale(none));
+    }
+    // Reworded first and resolved then.
+    const done = resolveComment(later, 'a');
+    expect(keep(done, stale(SENT), saved(SENT, later, done))!.text).toBe(stale(done));
+    // Reworded first and deleted then, unless the agent said something on it.
+    const gone = saved(SENT, later, none);
+    expect(keep(none, stale(SENT), gone)!.text).toBe(stale(none));
+    expect(keep(none, transform(SENT, 'a', REPLY), gone)).toBeNull();
+    // Finished once the agent had answered, in a copy from before it did.
+    const answered = transform(SENT, 'a', REPLY);
+    for (const after of [resolveComment(answered, 'a'), none]) {
+      const record = saved(answered, after);
+      for (const copy of [SENT, answered]) {
+        expect(keep(after, stale(copy), record)!.text).toBe(stale(after));
+      }
+    }
+    // Reworded first and resolved then, with a question on it from before those words.
+    const asked = keep(done, transform(SENT, 'a', REPLY), saved(SENT, later, done))!;
+    expect(inFile(asked.text, 'a')).toMatchObject({
+      text: 'week two',
+      replies: [{ text: 'Done.' }],
+    });
+    expect(inFile(asked.text, 'a')?.status).toBeUndefined();
+    // The agent finished it as well.
+    expect(keep(done, stale(closed), saved(SENT, later, done))!.text).toBe(stale(done));
+  });
+
+  it('opens one again that the agent finished in it, unless it was given the newest words', () => {
+    const closed = stale(resolveComment(SENT, 'a'));
+    const kept = keep(later, closed, saved(SENT, later))!;
+    expect(ids(kept)).toEqual(['a']);
+    expect(kept.restored).toBe(0);
+    expect(kept.text).toBe(
+      stale(resolveComment(later, 'a')).replace(
+        /"resolved":true,"status":"resolved"/,
+        '"resolved":false,"status":"open"',
+      ),
+    );
+    // It was: only the words go back.
+    const told = recordGiven(saved(SENT, later), { comments: parseComments(later).comments }, 5);
+    const back = keep(later, closed, told)!;
+    expect(back).toMatchObject({ opened: [], restored: 1 });
+    expect(back.text).toBe(stale(resolveComment(later, 'a')));
+  });
+
+  it('is not one that reads as the last version did', () => {
+    // Another program saved the text, and the reader has not saved the comment yet.
+    expect(keep(later, stale(SENT), saved(SENT, later), { base: SENT })).toBeNull();
+    expect(keep(DOC, stale(SENT), saved(SENT, DOC), { base: SENT })).toBeNull();
+    // What they have not saved yet goes in with the rest.
+    const last = editComment(later, 'a', 'week three');
+    expect(keep(last, stale(SENT), saved(SENT, later), { base: later })!.text).toBe(stale(last));
+    // Deleted on the page only: as it was saved, for that delete to be made on.
+    expect(keep(DOC, stale(SENT), saved(SENT, later), { base: later })!.text).toBe(stale(later));
+  });
+
+  it('is no words the reader never wrote, nor any they went back to', () => {
+    expect(keep(later, stale(editComment(SENT, 'a', 'Done.')), saved(SENT, later))).toBeNull();
+    expect(keep(SENT, stale(later), saved(SENT, later, SENT))!.text).toBe(stale(SENT));
+    expect(keep(later, stale(SENT), saved(SENT, later, SENT))).toBeNull();
+    // Brought back by an undo.
+    expect(keep(DOC, stale(SENT), saved(SENT, DOC, SENT))).toBeNull();
+    expect(keep(DOC, stale(SENT), undefined)).toBeNull();
+  });
+
+  it('is left to the window that has the newest words', () => {
+    const last = editComment(later, 'a', 'week three');
+    const record = saved(SENT, later, last);
+    expect(keep(later, stale(SENT), record)).toBeNull();
+    // Finished in another window, which this one has not heard of.
+    const gone = recordSending(recordSending(given(SENT), SENT, later), later, DOC);
+    expect(keep(later, stale(SENT), gone)).toBeNull();
+    // Resolved there, both do the same.
+    const done = resolveComment(later, 'a');
+    for (const mine of [later, done]) {
+      expect(keep(mine, stale(SENT), saved(SENT, later, done))!.text).toBe(stale(done));
+    }
+    // One this window never had: another one resolved it, and this copy has it so.
+    expect(keep(DOC, resolveComment(SENT, 'a'), saved(SENT, resolveComment(SENT, 'a')))).toBeNull();
+  });
+
+  it('is told apart from the file put back as it was, which is only said', () => {
+    const two = commented(later, 'Monday', 'b');
+    const record = saved(SENT, later, two);
+    for (const version of [SENT, later]) {
+      const kept = keep(two, version, record);
+      if (version === later) expect(kept).toBeNull();
+      else expect(kept).toMatchObject({ text: version, opened: [], restored: 0, undone: 1 });
+    }
+    // Resolved in it, whether an agent had the comment or not.
+    const closed = resolveComment(SENT, 'a');
+    for (const first of [undefined, given(SENT)]) {
+      const steps = [closed, SENT, later].slice(1);
+      const r = steps.reduce((x, text, i) => recordSending(x, [closed, SENT][i], text), first);
+      expect(keep(later, closed, r)).toMatchObject({ text: closed, opened: [], undone: 1 });
+    }
+    // One an agent saved, and saved the same way again once it was put right.
+    const copy = stale(SENT);
+    const put = recordSending(saved(SENT, later), copy, stale(later));
+    expect(keep(stale(later), copy, put)).toMatchObject({ restored: 1, undone: 0 });
+  });
+
+  it('is only told of once it was put right often enough, whatever else it did', () => {
+    const two = commented(SENT, 'Monday', 'b');
+    const [one, own] = [resolveComment(two, 'b'), resolveComment(two, 'a')].map((text) =>
+      text.replace('Invites go', 'Invites went'),
+    );
+    const mine = editComment(editComment(own, 'a', 'new a'), 'b', 'new b');
+    const record = saved(own, mine);
+    const texts = { base: mine, mine, disk: one };
+    expect(keepUnheardWords(texts, record)?.text).not.toBe(one);
+    expect(keepUnheardWords({ ...texts, isMeant: true }, record)).toEqual({
+      text: one,
+      opened: [],
+      lost: [],
+      restored: 0,
+      undone: 2,
+    });
+    // What the agent finished without having read it opens still, which it does once.
+    const finished = resolveComment(own, 'b');
+    const next = editComment(own, 'b', 'new b');
+    const after = recordSending(given(own), own, next);
+    const last = { base: next, mine: next, disk: finished, isMeant: true };
+    expect(ids(keepUnheardWords(last, after))).toEqual(['b']);
+  });
+
+  it('stays out of a file put back as it was before there was a comment', () => {
+    const two = commented(SENT, 'Monday', 'b');
+    const own = editComment(two, 'b', 'or Friday');
+    const record = recordSending(recordSending(given(two), SENT, two), two, own);
+    // That is also all an agent leaves that only takes out what it finished.
+    expect(ids(keep(own, SENT, record))).toEqual(['b']);
+    const cases = [
+      [editComment(own, 'a', 'week two'), 2],
+      [own.replace('Invites go', 'Invites went'), 1],
+    ] as const;
+    for (const [now, undone] of cases) {
+      const kept = keep(now, SENT, recordSending(record, own, now));
+      expect(kept).toEqual({ text: SENT, opened: [], lost: [], restored: 0, undone });
+    }
+  });
+
+  it('leaves out a reply they deleted, whoever signed the answer below it', () => {
+    const texts = (raw: string) => inFile(raw, 'a')?.replies?.map((r) => r.text);
+    /** Without word of whose the last reply is, as in older files or by an agent. */
+    const plain = (raw: string) => {
+      const at = raw.lastIndexOf(',"agent":false');
+      return raw.slice(0, at) + raw.slice(at + ',"agent":false'.length);
+    };
+    for (const [older, newer] of [
+      [String, String],
+      [String, plain],
+      [plain, plain],
+    ]) {
+      const replied = older(addReply(SENT, 'a', 'Or week two?', READER));
+      const both = newer(addReply(stale(replied), 'a', 'Week two it is.', READER));
+      expect(texts(both)).toEqual(['Or week two?', 'Week two it is.']);
+      const kept = keep(SENT, both, saved(SENT, replied, SENT))!;
+      expect(texts(kept.text)).toEqual(['Week two it is.']);
+    }
+  });
+
+  it('is told apart from the one change another app of theirs made, which is only said', () => {
+    const none = removeComment(SENT, 'a');
+    const done = resolveComment(later, 'a');
+    // Reworded back, reopened, and brought back: nothing else in the file is new.
+    for (const [mine, disk, record] of [
+      [later, SENT, saved(SENT, later)],
+      [done, later, saved(later, done)],
+      [none, SENT, saved(SENT, none)],
+    ] as const) {
+      expect(keep(mine, disk, record)).toMatchObject({ text: disk, restored: 0, undone: 1 });
+    }
+    // The same with the marker written another way.
+    const closed = '"resolved":true,"status":"resolved"';
+    expect(done).toContain(closed);
+    const older = done.replace(closed, '"status":"resolved"');
+    expect(keep(older, later, saved(later, older))).toMatchObject({ restored: 0, undone: 1 });
+    // With unsaved work on another comment, too.
+    const two = commented(later, 'Monday', 'b');
+    const mine = editComment(two, 'b', 'or Friday');
+    const back = editComment(two, 'a', 'about week one');
+    const kept = keep(mine, back, saved(SENT, later, two), { base: two });
+    expect(kept).toMatchObject({ text: back, restored: 0, undone: 1 });
+  });
+
+  it('keeps what the reader undid in another app, after it was told of', () => {
+    const last = editComment(later, 'a', 'week three');
+    const told = recordGiven(
+      saved(SENT, later, last),
+      { comments: parseComments(last).comments },
+      5,
+    );
+    const record = recordUndone(told, last, later);
+    // Words from before those are old still, and the agent has not read these.
+    expect(keep(later, stale(SENT), record)!.text).toBe(stale(later));
+    expect(ids(keep(later, resolveComment(later, 'a'), record))).toEqual(['a']);
+    // A comment they brought back there is not finished in yet another window.
+    const none = removeComment(later, 'a');
+    const brought = recordUndone(saved(SENT, later, none), none, later);
+    expect(keep(later, stale(SENT), brought)!.text).toBe(stale(later));
+  });
+
+  it('knows older copies still once git took the file back and forward', () => {
+    const none = removeComment(later, 'a');
+    const done = resolveComment(later, 'a');
+    const cases = [editComment(later, 'a', 'week three'), done, none].flatMap((now) =>
+      [undefined, given(SENT)].map((first) => ({ now, first })),
+    );
+    for (const { now, first } of cases) {
+      const record = recordSending(recordSending(first, SENT, later), later, now)!;
+      expect(keep(now, SENT, record)).toMatchObject({ text: SENT, undone: 1 });
+      const back = recordUndone(record, now, SENT)!;
+      expect(keep(SENT, now, back)).toBeNull();
+      expect(recordUndone(back, SENT, now)).toBe(back);
+      for (const copy of [SENT, later]) {
+        expect(keep(now, stale(copy), back)!.text).toBe(stale(now));
+      }
+      expect(keep(now, SENT, back)).toMatchObject({ text: SENT, undone: 1 });
+    }
+  });
+
+  it('is known by the marks its answers have since, when it has none', () => {
+    const texts = (raw: string) => inFile(raw, 'a')?.replies?.map((r) => [r.text, r.agent]);
+    // An agent's answer, signed as the reader and marked as its own once it came in.
+    const plain = transform(SENT, 'a', { id: 'r-agent', text: 'Done.', author: READER });
+    const marked = transform(SENT, 'a', { ...REPLY, author: READER });
+    const own = editComment(marked, 'a', 'week two');
+    const kept = keep(own, stale(plain), saved(marked, own))!;
+    expect(kept).toMatchObject({ restored: 1, undone: 0 });
+    expect(inFile(kept.text, 'a')?.text).toBe('week two');
+    expect(texts(kept.text)).toEqual([['Done.', true]]);
+    // One they resolved or deleted since stays so, unless there is another answer.
+    for (const now of [resolveComment(marked, 'a'), removeComment(marked, 'a')]) {
+      const record = saved(marked, now);
+      expect(keep(now, stale(plain), record)!.text).toBe(stale(now));
+      const more = addReply(stale(plain), 'a', 'And this.', READER);
+      expect(keep(now, more, record)).toBeNull();
+    }
+  });
+
+  it('leaves the replies in the order they were in', () => {
+    const replied = addReply(later, 'a', 'Or week two?', READER);
+    const both = addReply(replied, 'a', 'Two it is.', 'Claude').replace(
+      /("author":"Claude","timestamp":"[^"]*","agent":)false/,
+      '$1true',
+    );
+    const [own, answer] = inFile(both, 'a')!.replies!;
+    const record = saved(SENT, later, replied);
+    // Theirs deleted in another app: nothing else is new, answer below it or not.
+    const without = removeReply(both, 'a', own.id);
+    expect(inFile(without, 'a')?.replies).toEqual([{ ...answer, agent: true }]);
+    expect(keep(both, without, record)).toMatchObject({ restored: 0, undone: 1 });
+    expect(inFile(keep(both, stale(without), record)!.text, 'a')?.replies).toEqual([own, answer]);
+  });
+
+  it('has the answer the reader gave to a decision, although the words with it stayed', () => {
+    const verdict = (raw: string, how: string) =>
+      raw.replace(/"verdict":"[^"]*"/, `"verdict":"${how}"`);
+    const asked = SENT.replace('"id":"a"', '"id":"a","agentInitiated":true');
+    const yes = addReply(asked, 'a', 'As we said.', READER).replace(
+      '"text":"As we said."',
+      '"text":"As we said.","verdict":"approved"',
+    );
+    const no = verdict(yes, 'rejected');
+    expect(no).not.toBe(yes);
+    expect(keep(no, stale(yes), saved(yes, no))!.text).toBe(stale(no));
+  });
+
+  it('opens a comment again for its newest words, not once more for older ones', () => {
+    const last = editComment(later, 'a', 'week three');
+    const opened = recordOpenedAgain(given(SENT), parseComments(later).comments, 5)!;
+    const record = recordSending(opened, later, last);
+    // The words it was opened for are old now, so a copy that has them is older.
+    const kept = keep(last, stale(resolveComment(later, 'a')), record)!;
+    expect(ids(kept)).toEqual(['a']);
+    expect(inFile(kept.text, 'a')?.text).toBe('week three');
+  });
+
+  it('is judged marker by marker', () => {
+    const two = commented(SENT, 'Monday', 'b');
+    const mine = removeComment(editComment(two, 'a', 'week two'), 'b');
+    const kept = keep(mine, two.replace('# Plan', '# The plan'), saved(two, mine))!;
+    expect(kept.restored).toBe(2);
+    expect(kept.text).toBe(mine.replace('# Plan', '# The plan'));
+  });
+});
+
 it('leaves the comments beside it as the agent left them', () => {
   const two = commented(SENT, 'Monday', 'b');
   const mine = editComment(two, 'a', 'week two');
@@ -295,9 +656,25 @@ it('leaves the comments beside it as the agent left them', () => {
   expect(inFile(kept.text, 'b')?.status).toBe('resolved');
 });
 
-it('says how many', () => {
-  expect(keptWordsMessage(1)).toMatch(/^The agent finished a comment .* It's open again\.$/);
-  expect(keptWordsMessage(2)).toMatch(/^The agent finished 2 comments .* They're open again\.$/);
+it('says what it did, and to how many', () => {
+  const said = (opened: number, restored = 0, undone = 0) =>
+    keptWordsMessages({ opened: { length: opened }, restored, undone });
+  expect(said(1)).toEqual([
+    "The agent finished a comment before you sent your change to it. It's open again.",
+  ]);
+  expect(said(2)).toEqual([
+    "The agent finished 2 comments before you sent your changes to them. They're open again.",
+  ]);
+  expect(said(0, 1)).toEqual([
+    'An older copy of this file was saved over your change to a comment. Your change is back.',
+  ]);
+  expect(said(0, 3)).toEqual([
+    'An older copy of this file was saved over your changes to 3 comments. Your changes are back.',
+  ]);
+  expect(said(0, 0, 1)).toEqual(['Your change to a comment was undone in the file.']);
+  expect(said(0, 0, 2)).toEqual(['Your changes to 2 comments were undone in the file.']);
+  expect(said(1, 1)).toHaveLength(2);
+  expect(keptWordsMessages(null)).toEqual([]);
 });
 
 /** `raw` with `reply` put on comment `id`, as an agent writes it. */
