@@ -6,6 +6,7 @@ import {
   standingKeys,
   wentOut,
 } from '../lib/answered-comments';
+import { hashDocKey } from '../lib/comment-drafts';
 import {
   isSendNews,
   lastReaderReply,
@@ -17,8 +18,10 @@ import {
   recordReopened,
   recordReworded,
   recordSending,
+  recordUndone,
   recordWrite,
   revisitKey,
+  wasOlderCopy,
   type Given,
   type HandedOffRecord,
 } from '../lib/handed-off';
@@ -32,6 +35,8 @@ export const HANDED_OFF_STORAGE_KEY = 'md-redline-handed-off';
 const MAX_FILES = 200;
 
 type Records = ReadonlyMap<string, HandedOffRecord>;
+
+const versionKey = (path: string, raw: string) => `${path}\n${hashDocKey(raw)}`;
 
 /** What is stored, or null when storage cannot be read. */
 function load(): Records | null {
@@ -79,6 +84,10 @@ export interface HandedOff {
   noteReworded: (path: string, comment: MdComment) => void;
   /** The page opened comments again for them (`keepUnheardWords`). */
   noteOpenedAgain: (path: string, comments: readonly MdComment[]) => void;
+  /** Someone else's save undid what the reader did on comments, and meant to. */
+  noteUndone: (path: string, before: string, after: string) => void;
+  /** Whether this window put `raw` right twice already, as an older copy of the file. */
+  isPutRightTwice: (path: string, raw: string) => boolean;
   rename: (from: string, to: string) => void;
   forget: (path: string) => void;
 }
@@ -94,6 +103,11 @@ export function useHandedOff(): HandedOff {
   const latestRef = useRef(records);
   // The last write did not reach storage, so what is there is behind.
   const unstoredRef = useRef(false);
+  // The save last noted for a file (`noteSending`), unless it was taken back.
+  const notedRef = useRef(new Map<string, { before: string; after: string }>());
+  // How often a save of this window's went over an older copy, by file and version: two
+  // browsers could go on for ever putting each other's right.
+  const wentOverRef = useRef(new Map<string, number>());
 
   const update = useCallback((change: (records: Map<string, HandedOffRecord>) => boolean) => {
     // From storage, where another window may have written since this one did.
@@ -156,22 +170,43 @@ export function useHandedOff(): HandedOff {
             return (noted = recordSending(r, before, after));
           }),
         );
-        return () => update((map) => change(map, path, (r) => recordNotSent(r, was, noted)));
+        const save = { before, after };
+        notedRef.current.set(path, save);
+        const overCopy = noted && wasOlderCopy(noted, before) ? versionKey(path, before) : null;
+        const count = (by: number) => {
+          if (overCopy === null) return;
+          wentOverRef.current.set(overCopy, (wentOverRef.current.get(overCopy) ?? 0) + by);
+        };
+        count(1);
+        return () => {
+          count(-1);
+          if (notedRef.current.get(path) === save) notedRef.current.delete(path);
+          update((map) => change(map, path, (r) => recordNotSent(r, was, noted)));
+        };
       },
-      noteWrite: (path: string, before: string | null, after: string) =>
+      noteWrite: (path: string, before: string | null, after: string) => {
+        // Noted once: by the time its answer is here, someone may have undone it on disk.
+        // One taken back whose text turned out to be there is noted again.
+        const noted = notedRef.current.get(path);
+        const isNoted = noted?.before === before && noted.after === after;
+        notedRef.current.delete(path);
         update((map) =>
           change(map, path, (r) => {
-            // Again, for one taken back whose text turned out to be on disk.
-            const sent = before === null ? r : recordSending(r, before, after);
+            const sent = before === null || isNoted ? r : recordSending(r, before, after);
             return recordWrite(sent, before, after);
           }),
-        ),
+        );
+      },
       noteReopened: (path: string, comment: MdComment) =>
         update((map) => change(map, path, (r) => recordReopened(r, comment, Date.now()))),
       noteReworded: (path: string, comment: MdComment) =>
         update((map) => change(map, path, (r) => recordReworded(r, comment, Date.now()))),
       noteOpenedAgain: (path: string, comments: readonly MdComment[]) =>
         update((map) => change(map, path, (r) => recordOpenedAgain(r, comments, Date.now()))),
+      noteUndone: (path: string, before: string, after: string) =>
+        update((map) => change(map, path, (r) => recordUndone(r, before, after))),
+      isPutRightTwice: (path: string, raw: string) =>
+        (wentOverRef.current.get(versionKey(path, raw)) ?? 0) >= 2,
       rename: (from: string, to: string) =>
         update((map) => {
           const moved = map.get(from);

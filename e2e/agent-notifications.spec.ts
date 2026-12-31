@@ -1,9 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE, TEST_DOC_2_BASELINE } from './helpers/fixture-baselines';
-import { getCard } from './helpers/comments';
+import { clickCardAction, getCard } from './helpers/comments';
 import { resetTestAppState } from './helpers/test-state';
 
 // Agent notifications (#244). The desktop shell takes ripe notifications
@@ -219,6 +219,27 @@ test.describe('Agent notifications (desktop app)', () => {
     expect((await take(page, true))?.items).toEqual([]);
     // Seen on screen, so leaving the window afterwards does not notify it.
     await setFocused(page, false);
+    expect((await take(page, false))?.items).toEqual([]);
+  });
+
+  test('a thread the reader deleted does not notify from an older copy of the file', async ({
+    page,
+  }) => {
+    writeFileSync(FIXTURE, withComment([agentReply]));
+    setNotificationsPref(true);
+    await asDesktopApp(page);
+    await openFixture(page);
+    await clickCardAction(page, 'Should we say "active credentials"?', 'Delete');
+    await expect.poll(() => readFileSync(FIXTURE, 'utf8')).not.toContain('@comment');
+
+    await setFocused(page, false);
+    writeFileSync(
+      FIXTURE,
+      withComment([agentReply]).replace('# Test Document', '# Test Document, revised'),
+    );
+    await expect(page.getByRole('heading', { name: 'Test Document, revised' })).toBeVisible();
+    await expect.poll(() => readFileSync(FIXTURE, 'utf8')).not.toContain('@comment');
+    await page.waitForTimeout(3_500);
     expect((await take(page, false))?.items).toEqual([]);
   });
 
