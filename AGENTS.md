@@ -3573,6 +3573,22 @@ accent:
   component backs the comments drawer (below), so behavior is identical in
   both places.
 
+  After the comments, whatever the filter and search show, and under the empty
+  state too, comes **Elsewhere in this review** (#504, `ElsewhereInReview.tsx`):
+  the other files of the review the open file is in (the one the review row
+  shows, when the file is in several), each with its open comments, an agent's
+  included, as its tab badge counts them. A file with none is left out, one
+  still opening is left out until it is read, and one with no tab says "Tab
+  closed", since it may have some this page cannot see. Files of the same name
+  carry the folder that tells them apart, as tabs do. A click goes to the first
+  open comment there, in the order of the text: the document scrolls to it, it is
+  the current one, and its card takes the focus (`jumpOnceLoaded` with
+  `firstOpen`). A closed file is opened first, a file coming out of the diff is
+  waited for, and one Back returns, since the scroll belongs to the same jump
+  (`commentJumpKindRef`). There is nothing for the open tabs that are not in the review, whose
+  badges say it, and nothing in Anchored density, where a card stands beside its
+  text and one of another file has no place.
+
 **Geometry and thresholds** (`src/lib/page-geometry.ts`): `PAD_L` 48,
 `COL_MAX` 672, `COL_MIN` 480, `GAP` 56 (rail-to-column gutter), `RAIL` 280,
 `PAD_R` 24. The prose column shrinks continuously from `COL_MAX` down to

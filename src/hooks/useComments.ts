@@ -846,6 +846,7 @@ export function useComments(params: UseCommentsParams) {
     handleBulkResolve,
     handleBulkDeleteResolved,
     handleCopyAgentPrompt,
+    orderedComments,
     handleHighlightClick,
     handleSidebarActivate,
     handleAnchorChange,

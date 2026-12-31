@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, type ReactNode } from 'react';
 import type { CommentStatus, MdComment } from '../types';
 import type { DraftView } from '../hooks/useDraftSession';
 import type { CommentFocusOrigin } from '../hooks/useComments';
@@ -81,6 +81,8 @@ interface Props {
   draftsLoading?: boolean;
   /** The open file: a confirm opened for one file never deletes another's. */
   filePath?: string | null;
+  /** Comes after the comments whatever the filter and search show (ElsewhereInReview). */
+  after?: ReactNode;
 }
 
 const NO_DRAFTS: DraftView[] = [];
@@ -156,6 +158,7 @@ export function CommentListSurface({
   fileDraftCount,
   draftsLoading,
   filePath = null,
+  after,
 }: Props) {
   const activeRef = useRef<HTMLDivElement>(null);
   const commentRefs = useRef(new Map<string, HTMLDivElement>());
@@ -348,24 +351,27 @@ export function CommentListSurface({
 
   if (comments.length === 0 && listedDrafts.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center h-full text-content-muted px-6">
-        <svg
-          className="w-12 h-12 mb-3 text-content-faint"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          strokeWidth={1.5}
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"
-          />
-        </svg>
-        <p className="text-sm font-medium text-content-secondary mb-1">No comments yet</p>
-        <p className="text-xs text-center leading-relaxed">
-          Select text in the document to add your first comment
-        </p>
+      <div data-comment-list-scroll className="flex flex-col h-full overflow-y-auto px-3 pb-3">
+        <div className="flex-1 flex flex-col items-center justify-center text-content-muted px-3 py-6">
+          <svg
+            className="w-12 h-12 mb-3 text-content-faint"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={1.5}
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"
+            />
+          </svg>
+          <p className="text-sm font-medium text-content-secondary mb-1">No comments yet</p>
+          <p className="text-xs text-center leading-relaxed">
+            Select text in the document to add your first comment
+          </p>
+        </div>
+        {after}
       </div>
     );
   }
@@ -600,6 +606,7 @@ export function CommentListSurface({
             </p>
           </div>
         )}
+        {after}
       </div>
 
       {/* Footer: the summary, then the bulk actions as quiet text buttons on

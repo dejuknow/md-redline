@@ -100,6 +100,8 @@ The agent calls `mdr_request_review` and pauses. md-redline opens the file, you 
 
 **Whose turn it is.** While a review is open, the bar at the bottom of the page says so. **Your turn.** (on red) means the agent is waiting for you. **Claude's turn.** (plain) means it has what you sent, and says when you sent it. The app cannot see whether an agent is working, only whether it has come back. Each comment that went out is marked **Sent** (or **Handed off**, if you used **Hand off**) until the agent replies.
 
+**A review of several files.** With the comments shown as a list, the list ends with **Elsewhere in this review**: the other files that still have open comments, and how many. Click one to go to its first open comment.
+
 **Automatic before copies.** A capable agent calls `mdr_baseline` on its own, but a smaller or hurried one skips it, and then the diff button is greyed out on the round you most want it. A hook makes it automatic. Add this to `~/.claude/settings.json`:
 
 ```json
