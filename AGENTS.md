@@ -553,14 +553,12 @@ them, so a held Release cannot end an answered question. Saves go through
 (`noteReaderEdit`, `deliverRepliesIn`), except to a file that says whether a
 deck's send the restart cut short had been written (`sendsToSettle`): that one
 waits. A read leaves `expectsReply` flags for later, and the reviews' files
-cannot be renamed or trashed. The restore asks three drives at once, each one
-thing at a time (`server/bounded-lookups.ts`: which drive a file is on goes by
-its name), since a call that is stuck keeps one of the four threads all file
-reads share. After 25 seconds in all it gives up on what has not answered, which
-then counts as not there; what was to be done with the file keeps its place and
-is done when the drive answers. That settles a deck's send later than the
-reviews came back (its file waits until then: `settledLate`), and finds answers
-that were in the file (`sweepRestoredReplies`). The saved file is not written before the reviews are
+cannot be renamed or trashed. After 25 seconds in all the restore gives up on
+what has not answered, which then counts as not there, and what was to be done
+with the file is done when the drive answers. Until then a deck's send the
+restart cut short goes on being sent, which holds an end of the review like any
+send, and its file waits (`settledLate`); answers the file held reach the agent
+(`sweepReplies`). The saved file is not written before the reviews are
 back. A server stopped earlier leaves it for the next start, or saves it with
 the reader's edits in it if there were any (`bringBackForNextStart`); answers
 are found in the files again. Accepted limit: a crash during the wait loses
@@ -1814,6 +1812,17 @@ over the sheet (`variant="page"`), the explorer renders the quieter
 whenever the card is up. Three surfaces shouting the same absolute path in
 `text-danger` was the state this replaced; if a fourth surface ever needs to
 report a refused folder, give it a variant here rather than its own copy.
+
+**Paths are looked up in turns.** Every route that names a path starts with
+`resolveAndValidate`, which touches the disk first, so a drive that does not
+answer (asleep, unplugged, off the network) is found out there. A call the
+system is stuck on cannot be cancelled and keeps one of the four threads all
+file reads share, so `createTurns` (`server/slow-drives.ts`) gives a drive one
+such call at a time, and three at once in all. Which drive a path is on goes by
+its name (`driveOf`: `/Volumes/X`, `/mnt/X`, `C:`, a network share, a macOS
+cloud folder); a path whose name does not say has a turn of its own, since it can
+be a link to anywhere. Accepted limit: three such paths on one silent drive still
+stop everything.
 
 **A missing folder is not a refusal.** `resolveAndValidate` cannot resolve a
 path whose folder does not exist, so it cannot check the real path against the

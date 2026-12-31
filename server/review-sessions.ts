@@ -2086,13 +2086,11 @@ export class ReviewSessionStore {
    * re-poll keeps parking on it, and the session's closes are held (End
    * review, finish, cancel, tab close, expiry all queue) until settleSend or
    * cancelSend. False when the ask is not a pending deck of this session, is
-   * already being sent, was being sent when the server stopped and is not
-   * settled yet, or the session is not open.
+   * already being sent, or the session is not open.
    */
   beginSend(sessionId: string, askId: string): boolean {
     const ask = this.pendingAsks.get(askId);
-    if (!ask || ask.sessionId !== sessionId || ask.kind !== 'focus') return false;
-    if (ask.sending || ask.sendRecord) return false;
+    if (!ask || ask.sessionId !== sessionId || ask.kind !== 'focus' || ask.sending) return false;
     const release = this.holdClose(sessionId);
     if (!release) return false;
     ask.sending = true;
@@ -2163,10 +2161,11 @@ export class ReviewSessionStore {
    */
   endLostSend(askId: string): boolean {
     const ask = this.pendingAsks.get(askId);
-    if (!ask || ask.sending) return false;
+    if (!ask) return false;
     this.pendingAsks.delete(askId);
     ask.resolver({ status: 'no_reply', reason: 'send_state_lost' });
     this.onChange?.();
+    ask.sendHold?.();
     return true;
   }
 
@@ -2253,7 +2252,7 @@ export class ReviewSessionStore {
     if (!ask || ask.sessionId !== sessionId) return false;
     // The deck is going out: the send delivers it, or, if it fails,
     // cancelSend honours this release.
-    if (ask.sending || ask.sendRecord) {
+    if (ask.sending) {
       ask.releaseRequested = true;
       return true;
     }
@@ -2823,6 +2822,7 @@ export class ReviewSessionStore {
         this.oweHandBacks(ask.sessionId, ask.questions, result);
         settle(named);
       };
+      const sendRecord = (ask.kind === 'focus' && ask.sendResult) || null;
       this.pendingAsks.set(ask.askId, {
         askId: ask.askId,
         sessionId: ask.sessionId,
@@ -2839,11 +2839,12 @@ export class ReviewSessionStore {
             : now.toISOString(),
         resolver,
         waiter,
-        // Nothing is mid-send after a restart. A stored result stays for
-        // reconcileRestoredSends, which settles or clears it against the file.
-        sending: false,
-        sendHold: null,
-        sendRecord: ask.kind === 'focus' && ask.sendResult ? ask.sendResult : null,
+        // A stored result means the restart cut its send short. It goes on being
+        // sent, and holds the session's closes, until reconcileRestoredSends
+        // settles or clears it against the file.
+        sending: sendRecord !== null,
+        sendHold: sendRecord && this.holdClose(ask.sessionId),
+        sendRecord,
         releaseRequested: false,
       });
     }

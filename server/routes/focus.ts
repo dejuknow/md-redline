@@ -10,7 +10,6 @@ import type {
   ReviewSession,
   ReviewSessionStore,
 } from '../review-sessions';
-import { lookupNow, type Lookup } from '../bounded-lookups';
 import type { ReviewSessionRoutesDeps } from './review-sessions';
 import {
   insertComment,
@@ -718,26 +717,27 @@ function carriedComments(
  * durable save before the write should prevent) ends as no_reply
  * `send_state_lost` rather than staying pending and unsendable.
  *
- * Each deck is settled in its turn (`inTurn`). One whose drive has no answer
- * yet stays as it is, and is settled when it has.
+ * A deck whose file is not read yet when `waitFor` stops waiting is settled
+ * once it is.
  */
 export async function reconcileRestoredSends(
   store: ReviewSessionStore,
   readFileText: (path: string) => Promise<string>,
-  inTurn: Lookup = lookupNow,
+  waitFor: (path: string, settling: Promise<void>) => Promise<void> = (_, settling) => settling,
 ): Promise<void> {
   for (const ask of store.listPendingAsks()) {
     if (ask.kind !== 'focus') continue;
-    const settling = inTurn(ask.questions[0].filePath, () =>
-      reconcileRestoredSend(store, ask, readFileText),
-    );
-    await settling.catch(() => {});
+    // One the restart cut short; it goes on being sent (see restoreState).
+    const stored = store.getSendRecord(ask.askId) !== null;
+    const settling = reconcileRestoredSend(store, ask, stored, readFileText);
+    await waitFor(ask.questions[0].filePath, settling).catch(() => {});
   }
 }
 
 async function reconcileRestoredSend(
   store: ReviewSessionStore,
   ask: PendingAsk,
+  stored: boolean,
   readFileText: (path: string) => Promise<string>,
 ): Promise<void> {
   const ids = new Set(ask.questions.map((q) => q.commentId));
@@ -750,9 +750,9 @@ async function reconcileRestoredSend(
   } catch (err) {
     console.warn(`[focus] could not read the deck file for ${ask.askId} on restore:`, err);
   }
-  // The reader is sending it, for the first time: that is not ours to settle.
-  if (store.isSending(ask.askId)) return;
-  if (store.getSendRecord(ask.askId)) {
+  // The file answered late, and the reader is sending the deck by now.
+  if (!stored && store.isSending(ask.askId)) return;
+  if (stored) {
     if (!readOk) {
       // The file could not be read, so whether the write landed is unknown.
       // Reopening could resend over a compacted file (409 forever) and lose
