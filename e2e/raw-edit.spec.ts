@@ -2,8 +2,8 @@ import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { addReply, parseComments } from '../src/lib/comment-parser';
-import { addComment, commentsDrawer, openCommentsDrawer } from './helpers/comments';
+import { addReply, insertComment, parseComments } from '../src/lib/comment-parser';
+import { addComment, commentsDrawer, getCard, openCommentsDrawer } from './helpers/comments';
 import { RAW_EDIT_DOC_BASELINE } from './helpers/fixture-baselines';
 import { differingRows } from './helpers/layout-parity';
 import { clearPersistedPreferences, resetTestAppState } from './helpers/test-state';
@@ -974,4 +974,66 @@ test("undo after an agent's reply keeps the reply and the comment's marker whole
   await expect(richText(page)).toBeFocused();
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(saved).toEqual([before.cleanMarkdown, words, [...had, 'Noted, thanks.']]);
+});
+
+test('a code fence typed around commented lines keeps their comments, above the block (#395)', async ({
+  page,
+}) => {
+  const comment = (raw: string, words: string, text: string, id: string) =>
+    insertComment(raw, words, text, 'Dennis', undefined, undefined, undefined, id);
+  const noted = comment(
+    comment(BASELINE, 'most light', 'By how much?', 'light'),
+    'second quoted line',
+    'Quoted from where?',
+    'quoted',
+  );
+  writeFileSync(FIXTURE, noted);
+  /** The file, with each comment's marker as its id. */
+  const saved = () => fileText().replace(/<!-- @comment\{.*?"id":"([^"]*)".*?\} -->/g, '[$1]');
+  const before = saved();
+  expect(before).toContain('get the [light]most light in the afternoon.\n[raw-edit-c1]\nWater');
+
+  await openRaw(page);
+  await startEditing(page);
+  await editorLine(page, 'an indented item under bed three').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Home');
+  await page.keyboard.type('```');
+  await page.keyboard.press('Enter');
+  // Until it is closed the block runs on to the next fence, and takes in the quote too.
+  await expect
+    .poll(saved)
+    .toContain('\n[light]\n[raw-edit-c1]\n[quoted]\n```\nThe north beds get the most light');
+  // A comment has its pill; its JSON would lie open in the code otherwise.
+  const pill = (id: string) =>
+    sourceText(page).locator(`[data-comment-id="${id}"] .raw-marker-pill`);
+  for (const id of ['light', 'raw-edit-c1', 'quoted']) await expect(pill(id)).toBeVisible();
+
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('```');
+  const fenced = before
+    .replace(
+      'The north beds get the [light]most light in the afternoon.\n[raw-edit-c1]\nWater',
+      '[light]\n[raw-edit-c1]\n```\nThe north beds get the most light in the afternoon.\nWater',
+    )
+    .replace('before the sun is high.\n', 'before the sun is high.\n```\n');
+  await expect.poll(saved).toBe(fenced);
+  await expect(pill('light')).toBeVisible();
+
+  // The markers go with the fences, both ways.
+  for (let i = 0; i < 12; i++) await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(fileText).toBe(noted);
+  for (let i = 0; i < 12; i++) await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect.poll(saved).toBe(fenced);
+
+  // Read as comments on the words in the block.
+  await stopEditing(page);
+  await switchView(page, 'rendered');
+  await expect(page.locator('pre mark.comment-highlight', { hasText: 'most light' })).toBeVisible();
+  await expect(getCard(page, 'By how much?')).toBeVisible();
+  await expect(page.getByText('Re-anchored')).toHaveCount(0);
 });

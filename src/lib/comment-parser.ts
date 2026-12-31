@@ -419,18 +419,23 @@ function getInlineCodeRanges(markdown: string): ParsedInlineCode[] {
   return getParsedCode(markdown).inline;
 }
 
+/**
+ * Whether a line of `text` starts at `offset`. Right after a leading byte-order
+ * mark is the start of the first line too: placement puts an own-line marker
+ * there rather than ahead of the mark.
+ */
+export function isLineStart(text: string, offset: number): boolean {
+  return (
+    offset === 0 || text[offset - 1] === '\n' || (offset === 1 && text.charCodeAt(0) === 0xfeff)
+  );
+}
+
 function getStandaloneStripEnd(
   rawMarkdown: string,
   markerStart: number,
   markerEnd: number,
 ): number {
-  // Right after a leading byte-order mark is the start of the first line too:
-  // placement puts an own-line marker there rather than ahead of the mark.
-  const isStartOfLine =
-    markerStart === 0 ||
-    rawMarkdown[markerStart - 1] === '\n' ||
-    (markerStart === 1 && rawMarkdown.charCodeAt(0) === 0xfeff);
-  if (!isStartOfLine) return markerEnd;
+  if (!isLineStart(rawMarkdown, markerStart)) return markerEnd;
   // A CRLF document's own-line marker ends in \r\n (placement writes the
   // document's own line ending), and both characters go with the marker.
   if (rawMarkdown.startsWith('\r\n', markerEnd)) return markerEnd + 2;
@@ -1650,7 +1655,7 @@ export function insertComment(
   // then map the position back to the raw markdown.
   const { cleanMarkdown, cleanToRawOffset } = parseComments(rawMarkdown);
 
-  let insertionCleanOffset = resolveAnchorOffset(cleanMarkdown, anchor, {
+  const insertionCleanOffset = resolveAnchorOffset(cleanMarkdown, anchor, {
     contextBefore,
     contextAfter,
     hintOffset,
@@ -1659,74 +1664,74 @@ export function insertComment(
 
   if (insertionCleanOffset === null) return rawMarkdown;
 
-  // Some containers cannot hold an inline marker: it is literal text inside a
-  // fenced code block, illegal nesting inside an HTML comment (the first
-  // `-->` closes the outer comment and the rest becomes visible text), and
-  // invalid syntax inside frontmatter (a comment body containing `: ` breaks
-  // the YAML parse outright). When the resolved insertion point lands in one,
-  // relocate it to the nearest legal position outside the container. The
-  // anchor is unaffected: it stays the real text, so highlighting, orphan
-  // detection, and agent handoff all keep working.
-  //
-  // Code spans (#123) and code blocks the regex misses (#136) come from the
-  // renderer's parse, but only to decide where NOT to write: detection keeps
-  // its regexes, and #30's rewrite, which let the parse decide where detection
-  // looks, corrupted documents six ways. Each pass below can only move the
-  // offset to a position outside every container the passes before it
-  // protect, and the code-block loop repeats until that holds for all of them.
-  let ownLine = false;
-  let leadingNewline = false;
-  {
-    // Fences as detection finds them (the regex), plus every code block the
-    // parser finds (#136): nested in a blockquote or list item, indented, or
-    // after a line that only looks like a fence. The parser also knows where
-    // an unclosed fence really ends (at the end of its list item, say), so
-    // the regex is not told to run one to EOF here.
-    const fencedRanges = getCodeBlockRanges(cleanMarkdown);
-    const { blocks: codeBlocks, topLevel } = getParsedCode(cleanMarkdown);
-    const frontmatter = getFrontmatterRange(cleanMarkdown);
-    // Moved until nothing moves. A regex move lands at a raw line start with
-    // no idea of containers, and a marker on its own line inside a list,
-    // blockquote or paragraph splits it; the last rule snaps any own-line
-    // marker to the start of the top-level block around it. Each move can
-    // land inside another range (a mis-paired regex fence covering a list's
-    // start, say), and a marker must end up outside all of them or detection,
-    // which reads the regex's ranges, would not find it. Offsets only ever
-    // decrease, so this ends.
-    for (let moved = true; moved; ) {
-      moved = false;
-      for (const range of fencedRanges) {
-        if (insertionCleanOffset >= range.start && insertionCleanOffset <= range.end) {
-          if (insertionCleanOffset !== range.start) moved = true;
-          insertionCleanOffset = range.start;
-          ownLine = true;
-        }
-      }
-      for (const block of codeBlocks) {
-        if (insertionCleanOffset >= block.start && insertionCleanOffset < block.end) {
-          if (insertionCleanOffset !== block.target) moved = true;
-          insertionCleanOffset = block.target;
-          ownLine = true;
-        }
-      }
-      if (ownLine) {
-        for (const block of topLevel) {
-          if (insertionCleanOffset > block.start && insertionCleanOffset < block.end) {
-            insertionCleanOffset = block.start;
-            moved = true;
-          }
-        }
-      }
-    }
+  // The anchor is unaffected by where the marker goes: it stays the real text,
+  // so highlighting, orphan detection, and agent handoff all keep working.
+  const place = markerPlacement(cleanMarkdown)(insertionCleanOffset);
+
+  // Insert marker BEFORE the anchor text in the raw markdown.
+  // When relocated out of a container, place the marker on its own line so the
+  // opening fence stays at column 0 (otherwise other renderers won't parse it).
+  const rawInsertionPoint = cleanToRawOffset(place.offset);
+
+  const marker = serializeComment(comment);
+  // The document's own line ending, so a CRLF file stays CRLF.
+  const newline = cleanMarkdown.includes('\r\n') ? '\r\n' : '\n';
+  const before = place.leadingNewline ? newline : '';
+  const after = place.ownLine ? newline : '';
+  return (
+    rawMarkdown.slice(0, rawInsertionPoint) +
+    before +
+    marker +
+    after +
+    rawMarkdown.slice(rawInsertionPoint)
+  );
+}
+
+/** Where a marker is written, and whether it takes a line of its own there. */
+interface MarkerPlace {
+  offset: number;
+  ownLine: boolean;
+  /** The line it goes below has no break yet, so it brings one. */
+  leadingNewline?: boolean;
+}
+
+/**
+ * Where a marker meant for an offset of `cleanMarkdown` is written.
+ *
+ * Some containers cannot hold an inline marker: it is literal text inside a
+ * fenced code block, illegal nesting inside an HTML comment (the first
+ * `-->` closes the outer comment and the rest becomes visible text), and
+ * invalid syntax inside frontmatter (a comment body containing `: ` breaks
+ * the YAML parse outright). An offset in one goes to the nearest legal
+ * position outside the container.
+ *
+ * Code spans (#123) and code blocks the regex misses (#136) come from the
+ * renderer's parse, but only to decide where NOT to write: detection keeps
+ * its regexes, and #30's rewrite, which let the parse decide where detection
+ * looks, corrupted documents six ways. Each pass below can only move the
+ * offset to a position outside every container the passes before it
+ * protect, and codePlacement repeats until that holds for all code blocks.
+ */
+export function markerPlacement(cleanMarkdown: string): (offset: number) => MarkerPlace {
+  const fencedRanges = getCodeBlockRanges(cleanMarkdown);
+  const { blocks: codeBlocks } = getParsedCode(cleanMarkdown);
+  const frontmatter = getFrontmatterRange(cleanMarkdown);
+  const outsideCode = codePlacement(cleanMarkdown);
+  const nonHtmlRegions = [...fencedRanges, ...codeBlocks, ...(frontmatter ? [frontmatter] : [])];
+  // Code spans are scanned first and excluded from the comment pass: a
+  // `<!--` inside backticks is text, not an unclosed comment running to EOF
+  // that would drag every later marker up to it.
+  const codeSpans = getInlineCodeRanges(cleanMarkdown);
+  const htmlComments = getHtmlCommentRanges(cleanMarkdown, [...nonHtmlRegions, ...codeSpans]);
+  const protectedRanges = [...nonHtmlRegions, ...htmlComments];
+  return (from) => {
+    let { offset, ownLine } = outsideCode(from);
+    let leadingNewline = false;
     // Frontmatter: after the closing fence. It cannot go before, since
     // frontmatter is only recognized at offset 0, so this is the one
     // container the marker trails rather than leads.
-    if (
-      frontmatter &&
-      insertionCleanOffset >= frontmatter.start &&
-      insertionCleanOffset < frontmatter.end
-    ) {
-      insertionCleanOffset = frontmatter.end;
+    if (frontmatter && offset >= frontmatter.start && offset < frontmatter.end) {
+      offset = frontmatter.end;
       ownLine = true;
       // A frontmatter-only document has no newline after the closing fence,
       // so break the line first or the marker lands on the `---` itself.
@@ -1738,15 +1743,9 @@ export function insertComment(
     // move the offset to a `<!--` that lies outside every fence and outside
     // the frontmatter, so it can never undo the two passes above. Reordering
     // these three, or dropping the exclusions, breaks that.
-    const nonHtmlRegions = [...fencedRanges, ...codeBlocks, ...(frontmatter ? [frontmatter] : [])];
-    // Code spans are scanned first and excluded from the comment pass: a
-    // `<!--` inside backticks is text, not an unclosed comment running to EOF
-    // that would drag every later marker up to it.
-    const codeSpans = getInlineCodeRanges(cleanMarkdown);
-    const htmlComments = getHtmlCommentRanges(cleanMarkdown, [...nonHtmlRegions, ...codeSpans]);
     for (const range of htmlComments) {
-      if (insertionCleanOffset >= range.start && insertionCleanOffset < range.end) {
-        insertionCleanOffset = range.start;
+      if (offset >= range.start && offset < range.end) {
+        offset = range.start;
         ownLine = range.start === 0 || cleanMarkdown[range.start - 1] === '\n';
       }
     }
@@ -1756,42 +1755,82 @@ export function insertComment(
     // check below holds that even where our scanners and the parser disagree
     // (an unclosed inline `<!--`, which only our scanner runs to EOF): a move
     // that would land in a protected range is not made.
-    const protectedRanges = [...nonHtmlRegions, ...htmlComments];
     for (const range of codeSpans) {
       if (
-        insertionCleanOffset > range.start &&
-        insertionCleanOffset < range.end &&
+        offset > range.start &&
+        offset < range.end &&
         !isInsideCodeBlock(range.start, protectedRanges)
       ) {
-        insertionCleanOffset = range.start;
+        offset = range.start;
         ownLine = false;
       }
     }
     // A footnote's syntax: a marker in a call (`[^1]`), or before or in the
     // label a note opens with, leaves both to be drawn as written. One on a
     // line of its own above the label does not.
-    const note = ownLine ? null : footnoteSyntaxAt(cleanMarkdown, insertionCleanOffset);
-    if (note !== null && !isInsideCodeBlock(insertionCleanOffset, protectedRanges))
-      insertionCleanOffset = note;
-  }
+    const note = ownLine ? null : footnoteSyntaxAt(cleanMarkdown, offset);
+    if (note !== null && !isInsideCodeBlock(offset, protectedRanges)) offset = note;
+    return { offset, ownLine, leadingNewline };
+  };
+}
 
-  // Insert marker BEFORE the anchor text in the raw markdown.
-  // When relocated out of a container, place the marker on its own line so the
-  // opening fence stays at column 0 (otherwise other renderers won't parse it).
-  const rawInsertionPoint = cleanToRawOffset(insertionCleanOffset);
+/**
+ * Where a marker meant for an offset of `cleanMarkdown` goes so that no code block
+ * holds it: that offset itself, or on a line of its own above the block it is in.
+ */
+export function codePlacement(cleanMarkdown: string): (offset: number) => MarkerPlace {
+  // Fences as detection finds them (the regex), plus every code block the
+  // parser finds (#136): nested in a blockquote or list item, indented, or
+  // after a line that only looks like a fence. The parser also knows where
+  // an unclosed fence really ends (at the end of its list item, say), so
+  // the regex is not told to run one to EOF here.
+  const fencedRanges = getCodeBlockRanges(cleanMarkdown);
+  const { blocks: codeBlocks, topLevel } = getParsedCode(cleanMarkdown);
+  // Moved until nothing moves. A regex move lands at a raw line start with
+  // no idea of containers, and a marker on its own line inside a list,
+  // blockquote or paragraph splits it; the last rule snaps any own-line
+  // marker to the start of the top-level block around it. Each move can
+  // land inside another range (a mis-paired regex fence covering a list's
+  // start, say), and a marker must end up outside all of them or detection,
+  // which reads the regex's ranges, would not find it. Offsets only ever
+  // decrease, so this ends.
+  return (offset) => {
+    let ownLine = false;
+    for (let moved = true; moved; ) {
+      moved = false;
+      for (const range of fencedRanges) {
+        if (offset >= range.start && offset <= range.end) {
+          if (offset !== range.start) moved = true;
+          offset = range.start;
+          ownLine = true;
+        }
+      }
+      for (const block of codeBlocks) {
+        if (offset >= block.start && offset < block.end) {
+          if (offset !== block.target) moved = true;
+          offset = block.target;
+          ownLine = true;
+        }
+      }
+      if (ownLine) {
+        for (const block of topLevel) {
+          if (offset > block.start && offset < block.end) {
+            offset = block.start;
+            moved = true;
+          }
+        }
+      }
+    }
+    return { offset, ownLine };
+  };
+}
 
-  const marker = serializeComment(comment);
-  // The document's own line ending, so a CRLF file stays CRLF.
-  const newline = cleanMarkdown.includes('\r\n') ? '\r\n' : '\n';
-  const before = leadingNewline ? newline : '';
-  const after = ownLine ? newline : '';
-  return (
-    rawMarkdown.slice(0, rawInsertionPoint) +
-    before +
-    marker +
-    after +
-    rawMarkdown.slice(rawInsertionPoint)
+/** Whether an offset of `cleanMarkdown` is in a fenced block, as the page draws them. */
+export function fencedCodeIn(cleanMarkdown: string): (offset: number) => boolean {
+  const fenced = getParsedCode(cleanMarkdown).blocks.filter((b) =>
+    /^(?:`{3}|~{3})/.test(cleanMarkdown.slice(b.start, b.start + 3)),
   );
+  return (offset) => fenced.some((b) => offset > b.start && offset <= b.end);
 }
 
 export function removeComment(rawMarkdown: string, commentId: string): string {

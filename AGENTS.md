@@ -172,6 +172,7 @@ failure.
 - `src/editor/codeScroll.ts`: scrolls a fenced block with a long line sideways in edit mode, as the reading view does (see Edit mode)
 - `src/editor/readBlock.ts`: which rendered block an editor line belongs to, for keeping the reader's place on the switch back to reading (see Edit mode)
 - `src/editor/comments.ts`: hides comment markers as atomic ranges and protects them from a single-character nibble
+- `src/editor/markersInCode.ts`: moves a comment's marker above a code fence typed around it, and back (#395, see Edit mode)
 - `src/editor/anchorWrapGaps.ts`: keeps a comment highlight off the space its words wrap at in edit mode (see Edit mode)
 - `src/editor/paintedSelection.ts`: draws the selection a comment is being written on in edit mode (see The pending selection highlight)
 - `src/editor/markNesting.ts`: puts a highlight inside or around inline code and links in edit mode, as the reading view does (see Edit mode)
@@ -5366,6 +5367,47 @@ anchor's edge stay outside it, and an anchor deleted entirely is left to the
 parser's recovery. A recovered comment is drawn on its recovered text, as in
 the reading view, and `anchorSync` leaves its marker alone, so the stored
 anchor stays the original until the reader keeps the new text from the card.
+
+A fenced block hides the markers in it, so fences put around commented text would take
+the comment off the page and leave its JSON open in the code (#395). `keepOutOfCode`
+(`markersInCode.ts`, in both editors) adds a move to every edit that touches a line with
+a fence, or a `---` (frontmatter opens no block, so its end changes what is one): each marker the edit put in a block goes above it, on its own line, where the
+one of a comment on code stands, and so does one a fence was typed right behind. It is in
+the same transaction, so one Undo takes back both. What is code is the page's own reading
+(`codePlacement`: a fence in a quote or a list counts, and one nothing closes runs on to
+the end), and a marker is written only where `insertComment` would write it
+(`markerPlacement`, which both use). All of it is worked out on the text without the
+markers, and they are told apart by where they stand, not by id: copied text can have a
+comment twice.
+
+A fence just opened takes in every comment below it until it is closed. So the place a
+moved marker had is kept (`homesField`, handed to the other editor on a view switch), and
+with each later edit to a fence the marker goes back there, or above the block that holds
+that place by then. Undo and Redo move markers without the filter, so a marker is known by
+standing where it was put, at its place, or where this rule would have put it. One moved
+since, by hand or by an agent, stands at none of them and stays. A marker with no such
+place known (the file was closed before the fence was, or the comment was made on code)
+goes by its words as the parser finds them (`wordsAt`). Where several go to one place, the
+ones inside a line go behind those with a line of their own: in front, they would share
+that line, and its end would stay in the text. In front of its words a marker
+needs no context to tell them from the same ones earlier in the block; one that has none
+is given it on the way up (`withContext`).
+
+Only what the edit itself did is put right. A marker that was in code before and is still
+read (`getCodeBlockRanges` knows no fence in a quote) stays, and so does an example: the
+text of a block whose fence is being changed, which the parser reads as a comment for as
+long as the fences do not match (`isExample`).
+
+Known limits:
+
+- An example whose opening fence is deleted is a comment from then on, and goes above the
+  block when the fence is typed again. Undo keeps it.
+- Undo and Redo go past the filter. Where an agent wrote a fence of its own inside the
+  reader's new block, undoing the reader's can bring a marker back into code.
+- A fence typed right above another one ("```" over "```js") ends at that line for
+  `getCodeBlockRanges`, which moves the blocks after it by one, so a comment below can
+  read "Needs re-anchoring" until the fences are sorted out.
+
 Each comment's anchor text paints as
 `mark.comment-highlight[data-comment-ids]`, the same class and attribute the
 rendered view uses, with `comment-highlight-active` / `comment-highlight-sent`
@@ -5771,6 +5813,8 @@ Architecture, all under `src/editor/`:
   `anchorSync`, and `keepComments`, which keeps a marker an edit covers.
   `commentGuards()` exports those protections without the hiding or
   painting, for the plain source editor.
+- `markersInCode.ts`: `markersOutOfCode`, in both editors, which moves a marker
+  above a code block typed around it and back when the fences go.
 - `SourceEditor.tsx`: the raw view's editor (RawView's layout and colouring,
   pills, no rich layer); `rawMarkers.ts`: its pills, fold facets and
   line-number gutter; `handoff.ts`: caret, place and undo history carried
