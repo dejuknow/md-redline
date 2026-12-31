@@ -37,6 +37,7 @@ import {
   isFollowUp,
   registerReviewSessionRoutes,
   endedQuestionsOf,
+  endQuestionMarker,
   releaseAskMarkers,
 } from './routes/review-sessions';
 import { reconcileRestoredSends, registerFocusRoutes } from './routes/focus';
@@ -62,7 +63,7 @@ import {
   type BaselinePersister,
 } from './baseline-persistence';
 import { DEFAULT_ENABLE_RESOLVE } from '../src/lib/settings';
-import { parseComments, removeComment, transformCommentMarkers } from '../src/lib/comment-parser';
+import { parseComments, transformCommentMarkers } from '../src/lib/comment-parser';
 import { isMarkdownExtension } from '../src/lib/markdown-path';
 import type { MdComment } from '../src/types';
 import { resolveApiPort, resolveHomeDir, resolveStrictApiPort, resolveVitePort } from './env';
@@ -661,13 +662,14 @@ export function createAppFull(options: CreateAppOptions = {}) {
   const fileActions = new FileActionTracker(lockKey);
 
   // A session can end while asks are still open (heartbeat sweep, abort,
-  // finish). Plain asks are throwaway questions, so their markers go. A
-  // focus deck is not: its markers carry the agent's decision spec and the
-  // user's verdicts, which are the user's own work. Deleting those on an
-  // abort would silently eat answers the user typed, so a deck gets the
-  // same treatment as the Done path: keep the markers, drop the pending
-  // flag. A question asked on an existing thread is not the asker's marker
-  // either: the thread stays, only its flags go.
+  // finish). Plain asks are throwaway questions, so their markers go, except
+  // those the reader has answered (#572). A focus deck is not: its markers
+  // carry the agent's decision spec and the user's verdicts, which are the
+  // user's own work. Deleting those on an abort would silently eat answers
+  // the user typed, so a deck gets the same treatment as the Done path: keep
+  // the markers, drop the pending flag. A question asked on an existing
+  // thread is not the asker's marker either: the thread stays, only its
+  // flags go.
   reviewSessions.setOnSessionAborted((_sessionId, asks) => {
     const plain = asks.filter((a) => a.kind !== 'focus');
     if (plain.some((a) => a.questions.some((q) => !isFollowUp(q)))) {
@@ -714,53 +716,17 @@ export function createAppFull(options: CreateAppOptions = {}) {
     }
     for (const [filePath, commentIds] of byFile) {
       try {
-        const real = await checkSessionFile(filePath);
-        // Route through the per-file writeLock + atomic temp+rename so the
-        // cleanup serializes with concurrent user edits and the agent-comments
-        // route. Without this, a Done-while-ask cleanup can clobber a user
-        // edit landed via PUT /api/file under writeLocks.
-        const result = await withWriteLock(real, async () => {
-          // A writer outside the server (an agent) can change the file while
-          // the rewrite is staged; then the cleanup is worked out again on
-          // the new text rather than put over it.
-          for (let attempt = 0; ; attempt++) {
-            const bytes = await fsPromises.readFile(real);
-            const original = bytes.toString('utf8');
-            const readRev = revOf(bytes);
-            // This runs after the ask ended, so another session may have asked
-            // on the marker since. Leave one another live question holds, or
-            // one whose session is no longer the ended ask's.
-            const sessions = new Map(
-              parseComments(original).comments.map((c) => [c.id, c.sessionId]),
-            );
-            let updated = original;
-            for (const [id, askSessionId] of commentIds) {
-              if (sessions.get(id) !== askSessionId) continue;
-              if (reviewSessions.isThreadAsked(filePath, id)) continue;
-              updated = removeComment(updated, id);
-            }
-            if (updated === original) return { original, updated };
-            try {
-              await atomicWriteFile(real, updated, {
-                beforeRename: async () => {
-                  if (revOf(await fsPromises.readFile(real)) !== readRev) {
-                    throw new VersionConflict(null);
-                  }
-                  assertAllowed(real);
-                },
-              });
-              return { original, updated };
-            } catch (err) {
-              if (!(err instanceof VersionConflict) || attempt >= 2) throw err;
-            }
-          }
-        });
-        // Broadcast SSE only if the file actually changed and the browser
-        // is still present (Done path). For abort paths the SSE channel is
-        // closed by the heartbeat sweep anyway — extra frames are harmless.
-        if (result.updated !== result.original) {
-          notifyFileChanged(filePath);
-        }
+        const { original, updated } = await transformFile(filePath, (current) =>
+          transformCommentMarkers(current, (cm) => {
+            // This runs after the ask ended, so another session may have asked on
+            // the marker since. Leave one another live question holds, or one whose
+            // session is no longer the ended ask's.
+            const ours = cm?.id && cm.sessionId && commentIds.get(cm.id) === cm.sessionId;
+            if (!ours || reviewSessions.isThreadAsked(filePath, cm.id)) return { type: 'keep' };
+            return endQuestionMarker(cm);
+          }),
+        );
+        if (updated !== null && updated !== original) notifyFileChanged(filePath);
       } catch (err) {
         // Log the path + error code so a stale-marker bug has a trail.
         const code = (err as NodeJS.ErrnoException | undefined)?.code ?? 'unknown';
