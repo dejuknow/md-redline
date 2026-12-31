@@ -112,6 +112,7 @@ type StandingByFile = ReadonlyMap<string, Standing>;
  */
 interface Unsent {
   id: string;
+  path: string;
   keys: readonly string[];
 }
 const NO_KEYS: Standing = new Map();
@@ -145,22 +146,40 @@ function unsentComments(
     const inFile = standing.get(file) ?? NO_KEYS;
     return (commentIdsByFile.get(file) ?? [])
       .filter((id) => !isCommentSent(id, sent, inFile))
-      .map((id) => ({ id, keys: inFile.get(id) ?? [] }));
+      .map((id) => ({ id, path: file, keys: inFile.get(id) ?? [] }));
   });
 }
+
+/** The deleted files that hold some of these. */
+const deletedWith = (unsent: readonly Unsent[], { deleted }: PreparedSend) =>
+  deleted.filter((path) => unsent.some((c) => c.path === path));
 
 /** The server puts an end off while the agent is writing to a file. */
 const endedMessage = (done: boolean) => (done ? 'Review ended' : 'Ending the review');
 
 const countComments = (n: number) => `${n} comment${n === 1 ? '' : 's'}`;
 
-const NOTHING_TO_PREPARE: PreparedSend = { unsaved: [], onDisk: new Map(), commit: () => {} };
+const NOTHING_TO_PREPARE: PreparedSend = {
+  unsaved: [],
+  deleted: [],
+  onDisk: new Map(),
+  commit: () => {},
+};
+
+const nameFiles = (files: readonly string[]) =>
+  new Intl.ListFormat('en').format(files.map(getPathBasename));
+const wereDeleted = (files: readonly string[]) =>
+  files.length === 1 ? 'was deleted' : 'were deleted';
+const nothingSentMessage = (deleted: readonly string[]) =>
+  `${nameFiles(deleted)} ${wereDeleted(deleted)}, so nothing was sent.`;
 
 /** An end the reader has to confirm, since files of the review didn't save. */
 interface UnsavedEnd {
   sessionId: string;
   /** All of them: End anyway goes ahead without these and no others. */
   files: readonly string[];
+  /** Whether that is because they were all deleted. */
+  deleted: boolean;
   send: boolean;
 }
 
@@ -407,6 +426,8 @@ export function ReviewBanner({
       unsent: readonly Unsent[],
       commit: (sentIds: readonly string[], queued: boolean) => void,
       filePaths?: string[],
+      /** Deleted files whose comments stay behind. */
+      without: readonly string[] = [],
     ) => {
       const unsentIds = unsent.map((c) => c.id);
       const prompt = buildPromptForSession(s, unsentIds, true, filePaths);
@@ -443,11 +464,14 @@ export function ReviewBanner({
       commit(unsentIds, data.queued === true);
       onHandoffSuccess?.(s);
       const sent = countComments(unsentIds.length);
+      const stayed =
+        without.length > 0 && `Not those in ${nameFiles(without)}, which ${wereDeleted(without)}.`;
+      const went = data.queued
+        ? `Sent ${sent}. ${s.author ?? 'The agent'} gets ${unsentIds.length === 1 ? 'it' : 'them'} on coming back.`
+        : `Sent ${sent} to ${agentName(s)}`;
       showToast?.(
-        data.queued
-          ? `Sent ${sent}. ${s.author ?? 'The agent'} gets ${unsentIds.length === 1 ? 'it' : 'them'} on coming back.`
-          : `Sent ${sent} to ${agentName(s)}`,
-        'success',
+        stayed ? `${went}${data.queued ? '' : '.'} ${stayed}` : went,
+        stayed ? 'info' : 'success',
       );
       await onBatchSent?.();
     },
@@ -463,11 +487,20 @@ export function ReviewBanner({
       try {
         const prepared = await waitForSaves(s, own);
         if (!prepared || isStopped(prepared)) return;
-        if (prepared.unsaved.length > 0) {
-          showToast?.(didntSaveMessage(prepared.unsaved[0]), 'error');
+        const { deleted } = prepared;
+        const unsaved = prepared.unsaved.find((path) => !deleted.includes(path));
+        if (unsaved !== undefined) {
+          showToast?.(didntSaveMessage(unsaved), 'error');
           return;
         }
-        await postBatch(s, unsent, prepared.commit);
+        const without = deletedWith(unsent, prepared);
+        const going = unsent.filter((c) => !without.includes(c.path));
+        if (going.length === 0) {
+          showToast?.(nothingSentMessage(without), 'error');
+          return;
+        }
+        const there = s.filePaths.filter((path) => !deleted.includes(path));
+        await postBatch(s, going, prepared.commit, deleted.length > 0 ? there : undefined, without);
       } finally {
         release(s.id, own);
       }
@@ -494,6 +527,10 @@ export function ReviewBanner({
       try {
         const prepared = await waitForSaves(s, own, { filePaths: [one.path] });
         if (!prepared || isStopped(prepared)) return;
+        if (prepared.deleted.length > 0) {
+          showToast?.(nothingSentMessage(prepared.deleted), 'error');
+          return;
+        }
         if (prepared.unsaved.length > 0) {
           showToast?.(didntSaveMessage(one.path), 'error');
           return;
@@ -548,8 +585,12 @@ export function ReviewBanner({
         if (!prepared) return;
         // Not what the reader asked to send: the review stays open for them to look.
         if (send && unsent.length > 0 && isStopped(prepared)) return;
-        if (prepared.unsaved.some((file) => !endWithout.includes(file))) {
-          askAboutUnsaved({ sessionId: s.id, files: prepared.unsaved, send });
+        const { deleted } = prepared;
+        const behind = send ? deletedWith(unsent, prepared) : [];
+        const files = [...new Set([...prepared.unsaved, ...behind])];
+        if (files.some((file) => !endWithout.includes(file))) {
+          const areDeleted = files.every((file) => deleted.includes(file));
+          askAboutUnsaved({ sessionId: s.id, files, deleted: areDeleted, send });
           return;
         }
         if (prepared.unsaved.length > 0) {
@@ -574,19 +615,22 @@ export function ReviewBanner({
         // may hold some this page cannot see.
         const leftUnsent =
           (!send && unsent.length > 0) ||
-          prepared.unsaved.length > 0 ||
+          files.length > 0 ||
           unopenedFiles(s, commentCounts).length > 0;
-        if (!send) unsent = [];
+        unsent = send ? unsent.filter((c) => !behind.includes(c.path)) : [];
         const unsentIds = unsent.map((c) => c.id);
         // A batch queued behind a busy agent is delivered with the finish, so
         // the server needs the counts to rebuild the prompt even when there
         // are no unsent ids of our own.
+        const there =
+          deleted.length > 0 ? s.filePaths.filter((path) => !deleted.includes(path)) : undefined;
         const body = {
           commentCounts: commentCountsRecord(s, commentCounts),
+          filePaths: there,
           ...(leftUnsent ? { leftUnsent } : {}),
           ...(unsentIds.length > 0
             ? {
-                prompt: buildPromptForSession(s, unsentIds, false),
+                prompt: buildPromptForSession(s, unsentIds, false, there),
                 commentIds: unsentIds,
                 replyIds: unsent.flatMap((c) => c.keys),
               }
@@ -664,8 +708,12 @@ export function ReviewBanner({
         // Replies, verdicts and edits reach the agent through the file.
         const prepared = await waitForSaves(s, own, { atMostMs: endSaveWait(endWithout) });
         if (!prepared) return;
-        if (prepared.unsaved.some((file) => !endWithout.includes(file))) {
-          askAboutUnsaved({ sessionId: s.id, files: prepared.unsaved, send: false });
+        const { deleted } = prepared;
+        // It cannot read a deleted one, whatever the reader answered there.
+        const files = [...new Set([...prepared.unsaved, ...deleted])];
+        if (files.some((file) => !endWithout.includes(file))) {
+          const areDeleted = files.every((file) => deleted.includes(file));
+          askAboutUnsaved({ sessionId: s.id, files, deleted: areDeleted, send: false });
           return;
         }
         let res: Response;
@@ -675,7 +723,7 @@ export function ReviewBanner({
             headers: { 'content-type': 'application/json' },
             // The agent finds only what is on disk, and would take a reply
             // that never got there for no reply.
-            ...(prepared.unsaved.length > 0 ? { body: JSON.stringify({ leftUnsent: true }) } : {}),
+            ...(files.length > 0 ? { body: JSON.stringify({ leftUnsent: true }) } : {}),
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : 'network error';
@@ -764,14 +812,13 @@ export function ReviewBanner({
           key={ending.id}
           open
           title={
-            unsavedEnd.files.length === 1
-              ? `${getPathBasename(unsavedEnd.files[0])} didn't save`
-              : `${unsavedEnd.files.length} files didn't save`
+            (unsavedEnd.files.length === 1
+              ? getPathBasename(unsavedEnd.files[0])
+              : `${unsavedEnd.files.length} files`) +
+            ` ${unsavedEnd.deleted ? wereDeleted(unsavedEnd.files) : "didn't save"}`
           }
           message={`If you end the review now, the agent won't see your latest changes to ${
-            unsavedEnd.files.length === 1
-              ? 'this file'
-              : new Intl.ListFormat('en').format(unsavedEnd.files.map(getPathBasename))
+            unsavedEnd.files.length === 1 ? 'this file' : nameFiles(unsavedEnd.files)
           }.`}
           confirmLabel="End anyway"
           cancelLabel="Keep reviewing"

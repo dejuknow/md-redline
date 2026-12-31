@@ -742,6 +742,7 @@ export function registerReviewSessionRoutes(
       replyIds?: unknown;
       commentCounts?: unknown;
       leftUnsent?: unknown;
+      filePaths?: unknown;
     } = {};
     try {
       const raw = await c.req.text();
@@ -792,10 +793,8 @@ export function registerReviewSessionRoutes(
       // Optional; only used when a queued batch is delivered with the finish
       // (the prompt is then rebuilt server-side, like /wait does). Read the
       // files after the awaits above, which mdr_add_files can land during.
-      const commentCountsByPath = parseCommentCounts(
-        body.commentCounts,
-        reviewSessions.getSession(id)?.filePaths ?? sessionForCounts.filePaths,
-      );
+      const files = reviewSessions.getSession(id)?.filePaths ?? sessionForCounts.filePaths;
+      const commentCountsByPath = parseCommentCounts(body.commentCounts, files);
       const queuedCount = reviewSessions.getQueuedBatch(id)?.commentIds.length ?? 0;
       const ok = reviewSessions.finish(
         id,
@@ -804,6 +803,8 @@ export function registerReviewSessionRoutes(
         commentCountsByPath,
         replyIds,
         body.leftUnsent === true,
+        // The ones there are, when the page knows that some were deleted.
+        parseBatchFiles(body.filePaths, files),
       );
       if (!ok) return false;
       const detail =

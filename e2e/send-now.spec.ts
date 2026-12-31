@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { parseComments } from '../src/lib/comment-parser';
@@ -547,4 +547,48 @@ test('is there in the drawer, whose Escape waits for the menu’s', async ({ pag
   await item(page, 'Send now').click();
   await expect(card.locator('[data-given="sent"]')).toHaveText('Sent');
   expect(comments()[0].replies?.map((r) => r.text)).toEqual(['June? July?']);
+});
+
+test('what is in a deleted file is not sent, nor marked as given', async ({ page }) => {
+  const other = join(dir, 'other.md');
+  writeFileSync(other, `# Other\n\nSee ${marker('c-other', 'the list', 'Which list?')}.\n`);
+  const { wait } = await review(page, 'user', [file, other]);
+  const send = (name: string) => row(page).getByRole('button', { name });
+  await expect(send('Send 2 comments')).toBeEnabled();
+  unlinkSync(file);
+  await expect(page.getByRole('button', { name: 'Restore file' })).toBeVisible();
+
+  const answer = wait();
+  await send('Send 2 comments').click();
+  await expect(
+    page.getByText('Sent 1 comment to the agent. Not those in plan.md, which was deleted.'),
+  ).toBeVisible();
+  const { prompt } = await answer;
+  expect(prompt).toContain('`c-other`');
+  expect(prompt).not.toContain('plan.md');
+  await expect(getCard(page, 'Which week is that?').locator('[data-given]')).toHaveCount(0);
+
+  // There is only the one in it left to send, until it is back.
+  const rest = wait();
+  await send('Send 1 comment').click();
+  await expect(page.getByText('plan.md was deleted, so nothing was sent.')).toBeVisible();
+  await page.getByRole('button', { name: 'Restore file' }).click();
+  await expect.poll(() => comments().length).toBe(1);
+  await send('Send 1 comment').click();
+  expect((await rest).prompt).toContain('`c-earlier`');
+  await expect(getCard(page, 'Which week is that?').locator('[data-given="sent"]')).toHaveText(
+    'Sent',
+  );
+});
+
+test('nor handed off', async ({ page, context, browserName }) => {
+  await grantClipboard(context, browserName);
+  await page.goto(`/?file=${encodeURIComponent(file)}`);
+  await expect(page.getByRole('heading', { name: 'Launch plan' })).toBeVisible();
+  await page.evaluate(() => navigator.clipboard.writeText('as it was'));
+  unlinkSync(file);
+  await expect(page.getByRole('button', { name: 'Restore file' })).toBeVisible();
+  await page.getByTestId('handoff-button').click();
+  await expect(page.getByText("plan.md was deleted, so an agent can't read it.")).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('as it was');
 });

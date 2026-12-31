@@ -232,6 +232,30 @@ describe('useHandoff', () => {
     });
   });
 
+  it('names a deleted file of a review, and gives nothing in it to the agent', async () => {
+    const giveHandedOff = vi.fn();
+    const at = '2026-01-01T00:00:00.000Z';
+    const one = `<!-- @comment{"id":"c1","anchor":"x","text":"t","author":"a","timestamp":"${at}"} -->x`;
+    const { params, result } = setup({
+      giveHandedOff,
+      rawMarkdownRef: { current: one },
+      isDeleted: (path) => path === '/a.md',
+    });
+    let prepared!: PreparedSend;
+    await act(async () => {
+      prepared = await result.current.prepareSend(['/a.md', '/b.md']);
+    });
+    expect(prepared.deleted).toEqual(['/a.md']);
+    expect(prepared.unsaved).toEqual([]);
+    expect(prepared.onDisk.get('/a.md')).toEqual([]);
+    act(() => prepared.commit(['c1']));
+    expect(giveHandedOff).toHaveBeenCalledWith([]);
+    expect(params.captureReferences).toHaveBeenCalledWith(
+      new Map([['/b.md', 'b at click']]),
+      'handoff',
+    );
+  });
+
   it('waits for a save only as long as it is told to, and then counts it as failed', async () => {
     vi.useFakeTimers();
     try {
@@ -387,6 +411,23 @@ describe('useHandoff', () => {
       expect(await pending).toMatchObject({ unsaved: [], stopped: undefined });
     });
 
+    it('lets the others go when one turns out to be deleted while a save is out', async () => {
+      let isSaving = true;
+      let land!: () => void;
+      const landed = new Promise<boolean>((resolve) => (land = () => resolve(true)));
+      const { result } = setup({
+        getSaveState: (path) => (path === '/b.md' && isSaving ? 'saving' : 'saved'),
+        diskTextOf: (path) => (path === '/b.md' || isSaving ? 'text' : undefined),
+        isDeleted: (path) => path === '/a.md' && !isSaving,
+        whenSaved: () => landed,
+      });
+      const pending = result.current.prepareSend(['/a.md', '/b.md']);
+      await Promise.resolve();
+      isSaving = false;
+      land();
+      expect(await pending).toMatchObject({ deleted: ['/a.md'], unsaved: [], stopped: undefined });
+    });
+
     it('knows what was left out of one file when it gives up on another', async () => {
       vi.useFakeTimers();
       try {
@@ -437,6 +478,25 @@ describe('useHandoff', () => {
         expect.stringMatching(/b\.md didn't save/),
         'error',
       );
+    });
+
+    it('refuses when a handed-off file was deleted, saved or not', async () => {
+      for (const state of ['saved', 'failed'] as const) {
+        const { params, result } = setup({
+          getSaveState: (path) => (path === '/b.md' ? state : 'saved'),
+          isDeleted: (path) => path === '/b.md',
+        });
+        let handedOff: boolean | undefined;
+        await act(async () => {
+          handedOff = await result.current.handOff(['/a.md', '/b.md']);
+        });
+        expect(handedOff).toBe(false);
+        expect(params.copyAgentPrompt).not.toHaveBeenCalled();
+        expect(params.showToast).toHaveBeenCalledWith(
+          "b.md was deleted, so an agent can't read it.",
+          'error',
+        );
+      }
     });
 
     it('refuses when a handed-off file failed to save', async () => {

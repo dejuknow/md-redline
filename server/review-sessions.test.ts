@@ -854,13 +854,15 @@ describe('ReviewSessionStore', () => {
       expect(FILES.filter((path) => direct.prompt.includes(path))).toEqual(['/tmp/a.md']);
 
       // The end of the review hands over what waited, with or without more of its own.
-      for (const [ids, files] of [
+      for (const [ids, files, there] of [
         [undefined, ['/tmp/a.md']],
         [['c9'], FILES],
-      ] as const) {
+        // The page knows that one was deleted.
+        [['c9'], ['/tmp/a.md', '/tmp/b.md'], ['/tmp/a.md', '/tmp/b.md']],
+      ]) {
         const ended = busy();
         queue(ended, 'c1', ['/tmp/a.md']);
-        store.finish(ended, undefined, ids && [...ids]);
+        store.finish(ended, undefined, ids, undefined, [], false, there);
         expect(await named(ended)).toEqual(files);
       }
     });
