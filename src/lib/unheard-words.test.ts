@@ -487,11 +487,37 @@ describe('an older copy saved over what the reader did since', () => {
 
   it('keeps what the reader undid in another app, after it was told of', () => {
     const last = editComment(later, 'a', 'week three');
-    const record = recordUndone(saved(SENT, later, last), last, later);
+    const told = recordGiven(
+      saved(SENT, later, last),
+      { comments: parseComments(last).comments },
+      5,
+    );
+    const record = recordUndone(told, last, later);
     // Words from before those are old still, and the agent has not read these.
     expect(keep(later, stale(SENT), record)!.text).toBe(stale(later));
-    const given = recordGiven(record, { comments: parseComments(last).comments }, 5);
-    expect(ids(keep(later, resolveComment(later, 'a'), given))).toEqual(['a']);
+    expect(ids(keep(later, resolveComment(later, 'a'), record))).toEqual(['a']);
+    // A comment they brought back there is not finished in yet another window.
+    const none = removeComment(later, 'a');
+    const brought = recordUndone(saved(SENT, later, none), none, later);
+    expect(keep(later, stale(SENT), brought)!.text).toBe(stale(later));
+  });
+
+  it('knows older copies still once git took the file back and forward', () => {
+    const none = removeComment(later, 'a');
+    const done = resolveComment(later, 'a');
+    const cases = [editComment(later, 'a', 'week three'), done, none].flatMap((now) =>
+      [undefined, given(SENT)].map((first) => ({ now, first })),
+    );
+    for (const { now, first } of cases) {
+      const record = recordSending(recordSending(first, SENT, later), later, now)!;
+      expect(keep(now, SENT, record)).toMatchObject({ text: SENT, undone: 1 });
+      const back = recordUndone(record, now, SENT)!;
+      expect(keep(SENT, now, back)).toBeNull();
+      for (const copy of [SENT, later]) {
+        expect(keep(now, stale(copy), back)!.text).toBe(stale(now));
+      }
+      expect(keep(now, SENT, back)).toMatchObject({ text: SENT, undone: 1 });
+    }
   });
 
   it('leaves the replies in the order they were in', () => {

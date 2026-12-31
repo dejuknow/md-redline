@@ -49,7 +49,9 @@ export interface HandedOffRecord {
    * opened again once already ('opened', by `keepUnheardWords`; 'opened-replaced' once
    * they wrote something else). Other words are another key. And every one they
    * 'resolved' or 'deleted' by hand, given to an agent or not, with the ids of the answers
-   * it had (`finishedBy`): open again as it was, it comes from an older copy.
+   * it had (`finishedBy`): open again as it was, it comes from an older copy. With
+   * `UNDONE` in front, what someone else undid on purpose since (`recordUndone`): it can
+   * come back (`git stash pop`), and is what older copies are known by once it has.
    */
   settled?: Record<string, string>;
   /**
@@ -93,6 +95,9 @@ export type GivenMark = 'sent' | 'handed-off';
 
 /** In place of a hash: given, then resolved, then reopened, so it is new again. */
 const REOPENED = '';
+
+/** In front of a `settled` entry, see there. */
+const UNDONE = 'undone-';
 
 /** Comment ids and reply keys kept per file, past those still in it; the oldest go first. */
 const MAX_PER_FILE = 500;
@@ -193,29 +198,40 @@ const readFinish = (entry: string | undefined): [how: string | undefined, had: s
   const [how, ...had] = entry?.split('\n') ?? [];
   return [how, had];
 };
-const isDelete = (entry: string) => readFinish(entry)[0] === 'deleted';
+const isDelete = (entry: string) => readFinish(entry)[0]?.endsWith('deleted') ?? false;
 
 /**
  * How the reader finished `c` as it reads, or read before a change of theirs, by hand and
  * in any window. Undefined when it has an answer they did not have on it: that is news.
+ * `stands` leaves out what was undone since.
  */
 export function finishedBy(
   { settled = {} }: HandedOffRecord,
   c: MdComment,
+  { stands = false } = {},
 ): 'resolved' | 'deleted' | undefined {
+  const counts = (entry: string | undefined) => !(stands && isUndone(entry));
   const [how, had] = readFinish(settled[finishKey(c)]);
   const isNew = (known: readonly string[]) => answerIds(c).some((id) => !known.includes(id));
   if (how === undefined && settled[wordsKey(c)] === undefined) return undefined;
-  const deletes = Object.keys(settled).filter((k) => isAbout(k, c.id) && isDelete(settled[k]));
+  const deletes = Object.entries(settled).filter(
+    ([key, entry]) => isAbout(key, c.id) && isDelete(entry) && counts(entry),
+  );
   if (deletes.length > 0) {
-    return isNew(deletes.flatMap((k) => readFinish(settled[k])[1])) ? undefined : 'deleted';
+    return isNew(deletes.flatMap(([, entry]) => readFinish(entry)[1])) ? undefined : 'deleted';
   }
-  return how === 'resolved' && !isNew(had) ? 'resolved' : undefined;
+  return how?.endsWith('resolved') && counts(how) && !isNew(had) ? 'resolved' : undefined;
 }
 
 /** Whether the file once was `raw` as a whole, before a save of the reader's. */
 export const wasVersion = (record: HandedOffRecord | undefined, raw: string): boolean =>
   record?.versions?.includes(hashDocKey(raw)) ?? false;
+
+/** Whether the file went on from `before` to a version it had later (`git stash pop`). */
+export function wentOn(record: HandedOffRecord, before: string, raw: string): boolean {
+  const [from, to] = [before, raw].map((x) => record.versions?.indexOf(hashDocKey(x)) ?? -1);
+  return from !== -1 && to > from;
+}
 
 /** Whether `raw` was an older copy that a save of the reader's went over. */
 export const wasOlderCopy = (record: HandedOffRecord, raw: string): boolean =>
@@ -224,6 +240,13 @@ export const wasOlderCopy = (record: HandedOffRecord, raw: string): boolean =>
 /** Whether the reader has written something else since a comment read as this entry's key. */
 export const isReplaced = (how: string | undefined): boolean =>
   how === 'replaced' || how === 'opened-replaced';
+
+/** The same, or did before someone else undid that: what an older copy is known by. */
+export const isOldWords = (how: string | undefined): boolean =>
+  isReplaced(isUndone(how) ? how!.slice(UNDONE.length) : how);
+
+/** Whether what a `settled` entry says was undone since, by someone else. */
+export const isUndone = (how: string | undefined): boolean => how?.startsWith(UNDONE) ?? false;
 
 export const isOpen = (c: MdComment): boolean => getEffectiveStatus(c) !== 'resolved';
 
@@ -353,8 +376,9 @@ const isAnyOf = (key: string, comments: readonly MdComment[]) =>
 /** What a `settled` entry comes to once `c`, as it reads now, is an agent's to handle again. */
 function onceAnew(c: MdComment, key: string, how: string): string | null {
   if (!isAbout(key, c.id) || how === 'replaced') return how;
-  // Opened again for other words: those are only old now.
-  return how.startsWith('opened') && key !== wordsKey(c) ? 'replaced' : null;
+  // Opened again for other words, or gone back to and left since: those are only old now.
+  const isWords = how === 'opened' || isOldWords(how);
+  return isWords && key !== wordsKey(c) ? 'replaced' : null;
 }
 
 /** What a comment says, whoever says it: an agent's reply can be marked as one later. */
@@ -390,7 +414,9 @@ export function recordSending(
     next ??= { comments: {}, replies: [] };
     const { settled = {} } = next;
     const isOld = was.some(
-      (c) => isReplaced(settled[wordsKey(c)]) || (isOpen(c) && finishedBy(next!, c)),
+      (c) =>
+        isReplaced(settled[wordsKey(c)]) ||
+        (isOpen(c) && finishedBy(next!, c, { stands: true }) !== undefined),
     );
     next = withVersion(next, before, isOld ? '!' : '');
   }
@@ -432,18 +458,20 @@ function newlyIn(was: readonly MdComment[], is: readonly MdComment[]) {
   const current = new Set(is.map(wordsKey).filter((key) => !was.some((c) => wordsKey(c) === key)));
   return (key: string, how: string): string | null => {
     if (how === 'opened') return how;
-    if (current.has(key)) return how === 'opened-replaced' ? 'opened' : null;
-    if (isReplaced(how)) return how;
+    if (current.has(key)) return how.endsWith('opened-replaced') ? 'opened' : null;
+    if (isOldWords(how)) return how;
     return isAnyOf(key, isDelete(how) ? touched : open) ? null : how;
   };
 }
 
-/** `record` with the text `raw` among its `versions`, as what it was first. */
+/** `record` with the text `raw` as the last of its `versions`, or as the older copy it was. */
 function withVersion(record: HandedOffRecord, raw: string, mark = ''): HandedOffRecord {
   const key = hashDocKey(raw);
   const { versions = [] } = record;
-  if (versions.includes(key) || versions.includes(`!${key}`)) return record;
-  return { ...record, versions: [...versions, mark + key].slice(-MAX_VERSIONS) };
+  if (versions.at(-1) === key || versions.includes(`!${key}`)) return record;
+  const isKnown = versions.includes(key);
+  const others = isKnown ? versions.filter((v) => v !== key) : versions;
+  return { ...record, versions: [...others, isKnown ? key : mark + key].slice(-MAX_VERSIONS) };
 }
 
 function withoutOlderCopy(record: HandedOffRecord, raw: string): HandedOffRecord {
@@ -454,14 +482,31 @@ function withoutOlderCopy(record: HandedOffRecord, raw: string): HandedOffRecord
 
 /**
  * `record` once the file went from `before` to `after` by someone who meant to undo what
- * the reader did on its comments: as it reads now is how they are.
+ * the reader did on its comments: as it reads now is how they are, until that comes back.
  */
-export const recordUndone = (
+export function recordUndone(
   record: HandedOffRecord | undefined,
   before: string,
   after: string,
-): HandedOffRecord | undefined =>
-  record && withVersion(withSettled(record, newlyIn(commentsIn(before), commentsIn(after))), after);
+): HandedOffRecord | undefined {
+  if (!record) return record;
+  const [was, is] = [before, after].map(commentsIn);
+  const turn = newlyIn(was, is);
+  // The words that were the newest, so they are known as such when they come back.
+  const left = was.map(wordsKey).filter((key) => !is.some((c) => wordsKey(c) === key));
+  const known = left.filter((key) => record.settled?.[key] === undefined);
+  const undone = withSettled(
+    record,
+    (key, how) => {
+      const next = turn(key, how);
+      if (next === how || how === 'finished') return next;
+      return isUndone(how) ? how : UNDONE + how;
+    },
+    Object.fromEntries(known.map((key) => [key, `${UNDONE}newest`])),
+  );
+  // In this order: from the one it goes on to the other again (`wentOn`).
+  return withVersion(wasVersion(undone, after) ? undone : withVersion(undone, after), before);
+}
 
 /** `record` when the save that took it there from `before` did not land. */
 export function recordNotSent(

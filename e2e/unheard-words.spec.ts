@@ -411,6 +411,11 @@ test.describe('an older copy an agent saves over the newest words (#561)', () =>
     await expect(getCard(page, 'Make it week two.')).toBeVisible();
     await pastTheNextSave(page);
     expect(onDisk()).toBe(after);
+
+    // An older copy is still one after that.
+    saveOver(copy);
+    await expect(changesBack(page)).toBeVisible();
+    await expect.poll(() => comments()[0].text).toBe('Make it week two.');
   });
 
   test('is told apart from a change made in another app', async ({ page }) => {

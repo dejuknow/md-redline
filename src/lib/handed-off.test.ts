@@ -13,6 +13,7 @@ import {
   isGiven,
   isReplaced,
   isSendNews,
+  isUndone,
   revisitKey,
   parseRecord,
   recordEditTold,
@@ -26,6 +27,7 @@ import {
   recordWrite,
   wasOlderCopy,
   wasVersion,
+  wentOn,
   wordsKey,
   type HandedOffRecord,
 } from './handed-off';
@@ -393,7 +395,10 @@ describe('what stays finished', () => {
     expect(record.versions).toEqual(texts.slice(19, 119).map(hashDocKey));
     expect(texts.map((text) => wasVersion(record, text)).indexOf(true)).toBe(19);
     expect(wasVersion(undefined, texts[50])).toBe(false);
-    expect(recordSending(record, texts[50], texts[51])).toBe(record);
+    expect(recordSending(record, texts[118], texts[119])).toBe(record);
+    expect(recordSending(record, texts[50], texts[51])!.versions?.at(-1)).toBe(
+      hashDocKey(texts[50]),
+    );
     // An edit undone again leaves them.
     const [was, now] = texts;
     const edited = recordWrite(recordSending(undefined, was, now), was, now);
@@ -436,12 +441,28 @@ describe('what stays finished', () => {
       file(),
       file(reworded),
     )!;
-    expect(back.settled).toEqual({
+    expect(back.settled).toMatchObject({
       [wordsKey(comment('a'))]: 'replaced',
       [wordsKey(last)]: 'replaced',
     });
-    expect(finishedBy(back, reworded)).toBeUndefined();
+    expect(finishedBy(back, reworded, { stands: true })).toBeUndefined();
+    expect(finishedBy(back, reworded)).toBe('deleted');
+    expect(recordUndone(back, file(), file(reworded))).toBe(back);
+    // Old again once the reader writes something else, or brings back what they had.
+    const undone = recordUndone(
+      recordSending(undefined, file(reworded), file(last)),
+      file(last),
+      file(reworded),
+    )!;
+    expect(isUndone(undone.settled![key])).toBe(true);
+    expect(recordSending(undone, file(reworded), file(last))!.settled![key]).toBe('replaced');
+    expect(recordGiven(undone, { comments: [last] }, 5).settled![key]).toBe('replaced');
+    expect(recordGiven(undone, { comments: [reworded] }, 5).settled).toBeUndefined();
     expect(wasVersion(back, file(reworded))).toBe(true);
+    // What it went back from comes after it, however long ago the file was first that.
+    expect(wentOn(back, file(reworded), file())).toBe(true);
+    expect(wentOn(back, file(), file(reworded))).toBe(false);
+    expect(wentOn(back, file(comment('b')), file())).toBe(false);
     expect(recordUndone(undefined, file(), file(reworded))).toBeUndefined();
   });
 

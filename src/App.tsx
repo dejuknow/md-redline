@@ -5380,7 +5380,7 @@ export default function App() {
    * where it finished one before they sent that (#531) or came from a copy read
    * before it (#561).
    */
-  const readHandedOff = handedOff.readStored;
+  const { readStored: readHandedOff, noteUndone } = handedOff;
   const reviewSessionsRef = useRef(reviewSessions);
   reviewSessionsRef.current = reviewSessions;
   const keepUnheard = useCallback(
@@ -5405,9 +5405,7 @@ export default function App() {
     },
     [keepUnheard, readHandedOff],
   );
-  const saveUnheardRef = useRef<
-    (path: string, kept: KeptWords, base: string, disk: string) => void
-  >(() => {});
+  const saveUnheardRef = useRef<(path: string, kept: KeptWords) => void>(() => {});
   /** Per file whose comment work is being put back: the version it was built on. */
   const yieldBaseRef = useRef(new Map<string, string>());
   /**
@@ -5449,14 +5447,15 @@ export default function App() {
       let arrivingReplyIds: ReadonlySet<string> = NO_REPLY_IDS;
       let kept: KeptWords | null = null;
       let seen = content;
-      let hasNews = priorLoaded;
+      let isBack = false;
       /** What the toast says of the rest. */
       let counted = '';
       try {
         // What was saved: unsaved words go with the rest the reader chose to drop.
-        const news = readNews(path, base ?? priorContent, content);
-        seen = news.seen;
-        hasNews &&= !news.isBack;
+        const from = base ?? priorContent;
+        const news = readNews(path, from, content);
+        ({ seen, isBack } = news);
+        if (isBack) noteUndone(path, from, content);
         // Without a base, what puts their comment work back sees to these.
         if (base !== undefined) kept = news.kept;
         const { comments: oldComments, cleanMarkdown: oldClean } = parseComments(priorContent);
@@ -5480,7 +5479,8 @@ export default function App() {
         }
         // Computed once and handed to applyExternalContent below, which would
         // otherwise re-parse both sides of the same comparison.
-        arrivingReplyIds = hasNews ? findNewReplyIds(oldComments, newComments) : NO_REPLY_IDS;
+        arrivingReplyIds =
+          priorLoaded && !isBack ? findNewReplyIds(oldComments, newComments) : NO_REPLY_IDS;
 
         // No toast for a file the reader isn't looking at, and none for a tab
         // whose content hasn't loaded yet, where every count would be the
@@ -5509,7 +5509,7 @@ export default function App() {
 
       const taken = kept?.text ?? content;
       const { content: nextContent } = applyExternalContent(path, priorContent, taken, mtime, {
-        priorLoaded: hasNews,
+        priorLoaded: priorLoaded && !isBack,
         arrivingReplyIds,
         seen,
       });
@@ -5553,10 +5553,10 @@ export default function App() {
 
       // Persist the corrected timestamps back to disk so reloads see the right
       // values.
-      if (kept && base !== undefined) {
+      if (kept) {
         const ids = new Set(kept.opened.map((c) => c.id));
         const opened = parseComments(nextContent).comments.filter((c) => ids.has(c.id));
-        saveUnheardRef.current(path, { ...kept, text: nextContent, opened }, base, content);
+        saveUnheardRef.current(path, { ...kept, text: nextContent, opened });
       }
       if (taken === content && nextContent !== content) scheduleBackfillWrite(path, nextContent);
 
@@ -5571,6 +5571,7 @@ export default function App() {
       discardPendingEditorSave,
       editMode,
       getTabSnapshot,
+      noteUndone,
       readNews,
       scheduleBackfillWrite,
       setDiffEnabled,
@@ -5601,16 +5602,15 @@ export default function App() {
     if (work) queueMicrotask(() => void yieldCommentsToDiskRef.current(path));
   };
   /** Saves them: the reader's words, so not dropped for a newer version. */
-  saveUnheardRef.current = (path, kept, base, disk) => {
-    noteKept(path, kept, base, disk);
+  saveUnheardRef.current = (path, kept) => {
+    noteOpenedAgain(path, kept);
     if (hasPutBack(kept)) saveFileAt(path, kept.text, { delay: BACKFILL_WRITE_DELAY_MS });
   };
   /** Whether to save them, and not at once, so the agent can finish a batch first. */
   function hasPutBack(kept: KeptWords | null): boolean {
     return kept !== null && kept.opened.length + kept.restored > 0;
   }
-  function noteKept(path: string, kept: KeptWords, base: string, disk: string): void {
-    if (kept.undone > 0) handedOff.noteUndone(path, base, disk);
+  function noteOpenedAgain(path: string, kept: KeptWords): void {
     if (kept.opened.length > 0) handedOff.noteOpenedAgain(path, kept.opened);
     // No place left for the marker: the words stay as an unsaved edit does.
     if (kept.lost.length === 0) return;
@@ -5704,7 +5704,7 @@ export default function App() {
       // The install can have put right the time of a reply that came with it.
       const now = fileSync.textOf(path) ?? disk;
       const { kept, work } = now === disk ? carried : onto(now);
-      if (kept) noteKept(path, kept, base, disk);
+      if (kept) noteOpenedAgain(path, kept);
       return showCarriedWork(path, work, work.text !== now, base === local, kept);
     };
   };

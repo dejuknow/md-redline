@@ -16,12 +16,15 @@ import {
   finishedBy,
   givenReplyIds,
   isGiven,
+  isOldWords,
   isOpen,
   isReaderReply,
   isReplaced,
+  isUndone,
   revisitKey,
   wasOlderCopy,
   wasVersion,
+  wentOn,
   wordsKey,
   type HandedOffRecord,
 } from './handed-off';
@@ -64,7 +67,7 @@ export function keepUnheardWords(
   record: HandedOffRecord | undefined,
   waits: (c: MdComment) => boolean = () => false,
 ): KeptWords | null {
-  if (!record) return null;
+  if (!record || wentOn(record, base, disk)) return null;
   const { comments, cleanMarkdown: page } = parseComments(mine);
   const there = new Map<string, MdComment[]>();
   for (const c of parseComments(disk).comments) there.set(c.id, [...(there.get(c.id) ?? []), c]);
@@ -74,7 +77,8 @@ export function keepUnheardWords(
   const wasOpen = new Set(before.filter(isOpen).map(wordsKey));
   const isSettled = (c: MdComment) => {
     const how = record.settled?.[wordsKey(c)];
-    return isReplaced(how) || (how !== undefined && wasOpen.has(wordsKey(c)));
+    if (how === undefined || isUndone(how)) return false;
+    return isReplaced(how) || wasOpen.has(wordsKey(c));
   };
   const kept = comments.filter((c) => {
     if (!isOpen(c) || !changedSinceGiven(record, c) || isSettled(c)) return false;
@@ -178,7 +182,7 @@ function isAlone(base: string, disk: string, known: Known): boolean {
 
 /** Whether `theirs` has words on record that are not the reader's last (`mine`): a copy from before those. */
 const isOlder = (theirs: MdComment, mine: MdComment, record: HandedOffRecord) =>
-  wordsKey(theirs) !== wordsKey(mine) && record.settled?.[wordsKey(theirs)] !== undefined;
+  wordsKey(theirs) !== wordsKey(mine) && isOldWords(record.settled?.[wordsKey(theirs)]);
 
 /**
  * For `c` in a newer version of the file, when it is as it was before the reader's last
@@ -199,8 +203,8 @@ function leftSince(
   if (isKnown(read)) return undefined;
   if (wordsKey(read) === wordsKey(mine)) {
     // Anything new on it, as a question that opens it again, is no older copy.
-    const isUndone = isOpen(c) && !isOpen(mine) && finishedBy(record, c) === 'resolved';
-    return isUndone ? mine : undefined;
+    const isStale = isOpen(c) && !isOpen(mine) && finishedBy(record, c) === 'resolved';
+    return isStale ? mine : undefined;
   }
   if (!isOlder(read, mine, record)) return undefined;
   // Changed again or deleted in another window, which this one has not heard of: left to
@@ -209,7 +213,7 @@ function leftSince(
   const has = new Set(mine.replies?.map((r) => r.id));
   const news = (read.replies ?? []).filter((r) => !isReaders(r, c) && !has.has(r.id));
   const answered = { ...mine, replies: [...(mine.replies ?? []), ...news] };
-  const how = isKnown(mine) ? finishedBy(record, answered) : undefined;
+  const how = isKnown(mine) ? finishedBy(record, answered, { stands: true }) : undefined;
   if (how === 'deleted') return undefined;
   if (how === 'resolved') return { ...mine, resolved: true, status: 'resolved' };
   // An answer they have not seen opens it again, as with the same words.
