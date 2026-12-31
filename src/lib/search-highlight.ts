@@ -26,14 +26,29 @@ function relayLabels(labels: Iterable<Element>): void {
   for (const label of labels) label.parentNode?.insertBefore(label, label.nextSibling);
 }
 
+/** Puts a match's text back in the text it was cut out of. Not with the parent's
+ *  normalize(), which would join all the pieces a long code block is cut into. */
+function unwrap(mark: Element): void {
+  const text = document.createTextNode(mark.textContent ?? '');
+  for (const [side, beside] of [
+    ['before', mark.previousSibling],
+    ['after', mark.nextSibling],
+  ] as const) {
+    if (!(beside instanceof Text)) continue;
+    if (side === 'before') text.insertData(0, beside.data);
+    else text.appendData(beside.data);
+    beside.remove();
+  }
+  mark.replaceWith(text);
+}
+
 /** Takes the highlights painted here off `root`. */
 export function clearSearchMatches(root: ParentNode): void {
   const labels = new Set<Element>();
   for (const box of root.querySelectorAll(`[${LABEL_BOX}]`)) box.remove();
   for (const mark of root.querySelectorAll(`[${SEARCH_MARK}]`)) {
     const parent = mark.parentNode!;
-    mark.replaceWith(...mark.childNodes);
-    parent.normalize();
+    unwrap(mark);
     const label = parent instanceof Element && parent.closest('svg text');
     if (label) labels.add(label);
   }

@@ -56,6 +56,7 @@ import {
   setPendingSelection,
 } from '../lib/selection-mark';
 import { isSecondaryClick } from '../lib/platform';
+import { colorCodeBlocks, cutLongCode } from '../lib/code-blocks';
 import { watchTableOverflow } from '../lib/table-overflow';
 import { selectWordAtPoint } from '../lib/word-at-point';
 import { BLOCK_TAGS, type TextWrap, wrapInBlock } from '../lib/wrap-marks';
@@ -599,6 +600,12 @@ export const MarkdownViewer = memo(
       };
     }, []);
 
+    // Before the effect that builds the page too: it watches what that one does.
+    useLayoutEffect(() => {
+      const container = containerRef.current;
+      return container ? colorCodeBlocks(container) : undefined;
+    }, []);
+
     // Set innerHTML and apply highlights after React commits.
     // We manage innerHTML ourselves (no dangerouslySetInnerHTML) so React's
     // reconciliation never interferes with our DOM modifications.
@@ -799,6 +806,7 @@ export const MarkdownViewer = memo(
       assignHeadingIds(container);
 
       boxListText(container);
+      cutLongCode(container);
 
       // --- Mermaid blocks ---
       // Tracks whether any diagram in this pass has no SVG yet, which makes

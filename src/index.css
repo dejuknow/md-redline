@@ -201,6 +201,11 @@ body {
   --theme-search-bg: rgba(74, 222, 128, 0.3);
   --theme-search-active-bg: #f97316;
   --theme-search-active-text: #ffffff;
+  --theme-code-keyword: #8a3b34;
+  --theme-code-string: #2d6b4c;
+  --theme-code-number: #7a5a1e;
+  --theme-code-type: #3f5a86;
+  --theme-code-comment: #5f5f68;
   --theme-scrollbar-thumb: #d4d4d8;
   --theme-scrollbar-thumb-hover: #a1a1aa;
   --theme-scrollbar-track: #f0f0f2;
@@ -277,6 +282,11 @@ body {
   --theme-search-bg: rgba(74, 222, 128, 0.2);
   --theme-search-active-bg: rgba(249, 115, 22, 0.7);
   --theme-search-active-text: #ffffff;
+  --theme-code-keyword: #e0a19b;
+  --theme-code-string: #9cc7a9;
+  --theme-code-number: #d8bd86;
+  --theme-code-type: #a5bbdf;
+  --theme-code-comment: #9d9da6;
   --theme-scrollbar-thumb: #3f3f46;
   --theme-scrollbar-thumb-hover: #52525b;
   --theme-scrollbar-track: #1f1f22;
@@ -343,6 +353,11 @@ body {
   --theme-search-bg: rgba(74, 222, 128, 0.2);
   --theme-search-active-bg: rgba(194, 120, 3, 0.6);
   --theme-search-active-text: #faf6f1;
+  --theme-code-keyword: #8c3a2b;
+  --theme-code-string: #4b6229;
+  --theme-code-number: #785012;
+  --theme-code-type: #3b5873;
+  --theme-code-comment: #665849;
   --theme-scrollbar-thumb: #c4b8a6;
   --theme-scrollbar-thumb-hover: #a89880;
   --theme-scrollbar-track: #f0e8db;
@@ -414,6 +429,11 @@ body {
   --theme-search-bg: rgba(163, 190, 140, 0.3);
   --theme-search-active-bg: rgba(208, 135, 112, 0.7);
   --theme-search-active-text: #eceff4;
+  --theme-code-keyword: #e2a9ae;
+  --theme-code-string: #abc596;
+  --theme-code-number: #e6c88e;
+  --theme-code-type: #93c3d4;
+  --theme-code-comment: #adb5c6;
   --theme-scrollbar-thumb: #4c566a;
   --theme-scrollbar-thumb-hover: #5e6a82;
   --theme-scrollbar-track: #2e3440;
@@ -484,6 +504,11 @@ body {
   --theme-search-bg: rgba(156, 207, 216, 0.3);
   --theme-search-active-bg: rgba(234, 157, 52, 0.7);
   --theme-search-active-text: #e0def4;
+  --theme-code-keyword: #e8a5b1;
+  --theme-code-string: #a3cdb5;
+  --theme-code-number: #e8c490;
+  --theme-code-type: #9ec6da;
+  --theme-code-comment: #9a95b2;
   --theme-scrollbar-thumb: #403d52;
   --theme-scrollbar-thumb-hover: #524f67;
   --theme-scrollbar-track: #191724;
@@ -550,6 +575,11 @@ body {
   --theme-search-bg: rgba(133, 153, 0, 0.25);
   --theme-search-active-bg: rgba(203, 75, 22, 0.6);
   --theme-search-active-text: #fdf6e3;
+  --theme-code-keyword: #9c2f29;
+  --theme-code-string: #535e00;
+  --theme-code-number: #775000;
+  --theme-code-type: #1d5c8c;
+  --theme-code-comment: #46595f;
   --theme-scrollbar-thumb: #c0c4bb;
   --theme-scrollbar-thumb-hover: #a5a99e;
   --theme-scrollbar-track: #eee8d5;
@@ -616,6 +646,11 @@ body {
   --theme-search-bg: rgba(74, 222, 128, 0.25);
   --theme-search-active-bg: #f59e0b;
   --theme-search-active-text: #ffffff;
+  --theme-code-keyword: #9c343b;
+  --theme-code-string: #246b47;
+  --theme-code-number: #7a5207;
+  --theme-code-type: #315a95;
+  --theme-code-comment: #59626b;
   --theme-scrollbar-thumb: #c8cdd2;
   --theme-scrollbar-thumb-hover: #a8b0b8;
   --theme-scrollbar-track: #f6f8fa;
@@ -687,6 +722,11 @@ body {
   --theme-search-bg: rgba(166, 227, 161, 0.3);
   --theme-search-active-bg: rgba(250, 179, 135, 0.7);
   --theme-search-active-text: #1e1e2e;
+  --theme-code-keyword: #eba5b0;
+  --theme-code-string: #a8d8a8;
+  --theme-code-number: #efcaa0;
+  --theme-code-type: #a9c3f3;
+  --theme-code-comment: #a1a6bd;
   --theme-scrollbar-thumb: #45475a;
   --theme-scrollbar-thumb-hover: #585b70;
   --theme-scrollbar-track: #1e1e2e;
@@ -1298,6 +1338,13 @@ mark.search-highlight-active {
   line-height: inherit;
 }
 
+/* The words of a code block, by what they are (lib/code-paint.ts). Few inks and
+   quiet ones: names, operators and brackets keep the block's own. */
+::highlight(code-keyword) { color: var(--theme-code-keyword); }
+::highlight(code-string) { color: var(--theme-code-string); }
+::highlight(code-number) { color: var(--theme-code-number); }
+::highlight(code-type) { color: var(--theme-code-type); }
+::highlight(code-comment) { color: var(--theme-code-comment); }
 /* A code chip paints its own inset fill, which covered the fill of any mark
    around it: a chip the highlight covered whole showed no highlight, while a
    chip covered partway, which gets its own mark inside it, did. Lay the mark's

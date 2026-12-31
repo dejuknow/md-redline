@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { MarkdownViewerHandle } from '../components/MarkdownViewer';
 import type { MdComment } from '../types';
+import { cutLongCode } from '../lib/code-blocks';
 import { applyMermaidHighlightStyles, getMermaidHighlightTheme } from '../lib/mermaid-highlights';
 import { collectVisibleTextNodes, getVisibleTextContent } from '../lib/visible-text';
 
@@ -47,6 +48,7 @@ function restoreMarkup(
   drag: { markEls: HTMLElement[] },
 ): void {
   container.innerHTML = html;
+  cutLongCode(container);
   drag.markEls = Array.from(container.querySelectorAll(ACTIVE_MARK_SELECTOR)) as HTMLElement[];
 }
 
@@ -385,15 +387,17 @@ export function useDragHandles({
         viewerRef.current?.forgetPage();
 
         // Unwrap all active marks, preserving their children
-        const oldMarks = container.querySelectorAll(ACTIVE_MARK_SELECTOR);
-        oldMarks.forEach((oldMark) => {
+        const parents = new Set<Node>();
+        container.querySelectorAll(ACTIVE_MARK_SELECTOR).forEach((oldMark) => {
           const parent = oldMark.parentNode;
           if (parent) {
             while (oldMark.firstChild) parent.insertBefore(oldMark.firstChild, oldMark);
             parent.removeChild(oldMark);
+            parents.add(parent);
           }
         });
-        if (oldMarks.length > 0) container.normalize();
+        parents.forEach((parent) => parent.normalize());
+        cutLongCode(container);
 
         // Collect text node positions after normalize
         const nodeInfos: { node: Text; globalStart: number; length: number }[] = [];

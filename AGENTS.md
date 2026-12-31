@@ -157,6 +157,7 @@ failure.
 - `src/lib/comment-parser.ts`: parse, insert, edit, delete, reply, resolve, anchor updates
 - `src/markdown/pipeline.ts`: markdown -> sanitized HTML pipeline
 - `src/components/MarkdownViewer.tsx`: rendered markdown, selection handling, highlight painting
+- `src/lib/code-tokens.ts`: which words of a code block are coloured, by the language its fence names; `src/lib/code-blocks.ts` colours those of the rendered view, `src/editor/codeColors.ts` edit mode's, both through `src/lib/code-paint.ts` (see Colours in code blocks)
 - `src/components/RawView.tsx`: raw markdown view with syntax highlighting and diff overlay
 - `src/components/RenderedDiffView.tsx`: rendered prose view of the diff overlay
 - `src/components/ReviewBand.tsx`: the review row as a band across the top of the document panel, mounted only while a review is shown
@@ -3573,6 +3574,22 @@ accent:
   component backs the comments drawer (below), so behavior is identical in
   both places.
 
+  After the comments, whatever the filter and search show, and under the empty
+  state too, comes **Elsewhere in this review** (#504, `ElsewhereInReview.tsx`):
+  the other files of the review the open file is in (the one the review row
+  shows, when the file is in several), each with its open comments, an agent's
+  included, as its tab badge counts them. A file with none is left out, one
+  still opening is left out until it is read, and one with no tab says "Tab
+  closed", since it may have some this page cannot see. Files of the same name
+  carry the folder that tells them apart, as tabs do. A click goes to the first
+  open comment there, in the order of the text: the document scrolls to it, it is
+  the current one, and its card takes the focus (`jumpOnceLoaded` with
+  `firstOpen`). A closed file is opened first, a file coming out of the diff is
+  waited for, and one Back returns, since the scroll belongs to the same jump
+  (`commentJumpKindRef`). There is nothing for the open tabs that are not in the review, whose
+  badges say it, and nothing in Anchored density, where a card stands beside its
+  text and one of another file has no place.
+
 **Geometry and thresholds** (`src/lib/page-geometry.ts`): `PAD_L` 48,
 `COL_MAX` 672, `COL_MIN` 480, `GAP` 56 (rail-to-column gutter), `RAIL` 280,
 `PAD_R` 24. The prose column shrinks continuously from `COL_MAX` down to
@@ -4127,6 +4144,45 @@ readers `rewriteAnchor` writes each local link's href as written into
 `aria-description` (allowlisted in the pipeline's sanitize schema; DOMPurify
 keeps `aria-*`), and drops any `aria-description` the document wrote on any
 link, which could name a destination other than the real one.
+
+### Colours in code blocks
+
+A fenced code block that names its language has its words coloured (#40):
+keywords, quoted text, numbers and constants, types, and comments. The rest,
+names, operators and brackets, keeps the block's own ink, and there is no
+setting. The five inks are theme variables (`--theme-code-keyword` and so on),
+held to 4.5:1 on a code block, a draft's tint and a changed line in every theme
+by `server/theme-contrast.test.ts`. The rendered diff and raw view stay as they
+were: the diff's own colours say something else there.
+
+- **Same words in both views.** `src/lib/code-tokens.ts` decides: `codeLanguage`
+  picks the CodeMirror grammar a fence names (`@codemirror/language-data`, each
+  grammar loaded when first met), and `codeTokens` reads the coloured words off
+  a syntax tree. The rendered view parses each block by itself (`tokensOf`,
+  remembered by text); edit mode uses the tree the editor has. The language goes
+  by its exact name or file ending, never by part of a name or by looking at the
+  code: CodeMirror's own loose match made LaTeX of ` ```text `. Edit mode's
+  parser is given `codeLanguage` too, so what Enter indents by agrees. Unquoted
+  YAML values and ALL_CAPS names are told apart by their text. A block over
+  `LONGEST_COLORED_BLOCK` stays plain.
+- **Painted, not wrapped.** Each word is a `StaticRange` in a CSS Custom
+  Highlight (`src/lib/code-paint.ts`, `::highlight(code-…)` in `index.css`), so
+  the page's text nodes, the comments' offsets and every letter's place are
+  what they were (a span per word moves letters, see edit mode's parity tests).
+  A highlight can set only a colour, so comments are not slanted. Browsers
+  without the API show code plain.
+- **Never inside a `mark`.** A highlight's ink reaches the underline of the
+  element it is on: a commented word's amber line turned black. Marked words
+  keep the mark's ink, which is also the legible one on a dark theme's fill.
+- **Only near the screen.** Browsers go through every range as they draw, and
+  WebKit took a second for a long document's worth. `colorCodeBlocks` colours a
+  screen above and below, and does it again after half a screen of scrolling; a
+  `MutationObserver` does it after a rebuild, or a mark, before anything is
+  drawn. The editor colours the lines CodeMirror has drawn, after each redraw.
+- **Long blocks are cut.** `cutLongCode` splits a block's text at every tenth
+  line as the page is built, which draws the same. WebKit holds each line
+  against every range in the same text node. So a code block's text is in
+  several text nodes even with no mark in it.
 
 ### Code block copy button
 
@@ -6451,9 +6507,9 @@ Architecture, all under `src/editor/`:
   at a normal window height"), since a line height CodeMirror re-estimates
   off-screen never shows at a viewport tall enough to draw everything. Both
   run in WebKit too. `e2e/edit-parity.spec.ts` compares documents word by word,
-  text styles included. A fence's text carries no syntax highlighting, as
-  the reading view's has none: a span per token would also split its text
-  runs, and with them a letter's place. Playwright's WebKit sets the rendered view's list
+  text styles included. The colours of a fence's words are painted without
+  spans in both views (see Colours in code blocks): a span per token would
+  split its text runs, and with them a letter's place. Playwright's WebKit sets the rendered view's list
   numbers a space further from their text than real Safari (27) and the
   desktop app do (those match Chromium, so the editor draws one space
   everywhere), and snaps its own markers to the pixel grid, so the pixel

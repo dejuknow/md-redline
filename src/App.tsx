@@ -281,6 +281,8 @@ import { stripReviewParamFromUrl } from './lib/review-url';
 import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
 import { selectAgentAsks } from './lib/agent-asks';
 import { CommentsRail } from './components/CommentsRail';
+import { ElsewhereInReview } from './components/ElsewhereInReview';
+import { elsewhereInReview } from './lib/elsewhere-in-review';
 import { IconButton } from './components/IconButton';
 import { getPrimaryModifierLabel, isLocalPage } from './lib/platform';
 import { CommentsDrawer } from './components/CommentsDrawer';
@@ -319,6 +321,9 @@ function fileLabel(path: string): string {
 
 /** How long a notification click waits for its thread to load (#244). */
 const PENDING_JUMP_MS = 10_000;
+
+/** Where to go in a file once it is the active tab and loaded. */
+type PendingJump = { commentId: string } | { firstOpen: true } | { deck: true };
 
 /** How long a link to a line or heading waits for its file to load. */
 const PENDING_LINK_JUMP_MS = 10_000;
@@ -2523,6 +2528,7 @@ export default function App() {
     handleBulkDeleteResolved,
     handleCopyAgentPrompt,
     handleHighlightClick,
+    orderedComments,
     handleSidebarActivate,
     handleAnchorChange,
     handleReanchorToSelection,
@@ -3059,32 +3065,36 @@ export default function App() {
   // page (the viewer reports it, onCommentJump): a card clicked in the rail,
   // the list or the drawer, a density-strip tick, a jump to an agent's
   // question. N / P and their menu and palette entries make it a step of a
-  // run, so one Back returns to where the reader started stepping.
-  const commentJumpStepRef = useRef(false);
+  // run, so one Back returns to where the reader started stepping. One in a file
+  // just gone to belongs to that jump, which is recorded already.
+  const commentJumpKindRef = useRef<'step' | 'arrival' | null>(null);
+  const recordCommentJump = useCallback((kind: 'step' | 'arrival' | null) => {
+    if (kind !== 'arrival') recordNavJumpRef.current(kind ? 'comment-step' : undefined);
+  }, []);
   const handleCommentJump = useCallback(
-    () => recordNavJumpRef.current(commentJumpStepRef.current ? 'comment-step' : undefined),
-    [],
+    () => recordCommentJump(commentJumpKindRef.current),
+    [recordCommentJump],
   );
   // The editor moves the page a moment after it is asked to: which kind of jump
   // it is, is settled when it is asked.
   const handleEditorCommentJump = useCallback(() => {
-    const kind = commentJumpStepRef.current ? 'comment-step' : undefined;
-    return () => recordNavJumpRef.current(kind);
-  }, []);
+    const kind = commentJumpKindRef.current;
+    return () => recordCommentJump(kind);
+  }, [recordCommentJump]);
   const handleJumpToNext = useCallback(() => {
-    commentJumpStepRef.current = true;
+    commentJumpKindRef.current = 'step';
     try {
       jumpToNextComment();
     } finally {
-      commentJumpStepRef.current = false;
+      commentJumpKindRef.current = null;
     }
   }, [jumpToNextComment]);
   const handleJumpToPrev = useCallback(() => {
-    commentJumpStepRef.current = true;
+    commentJumpKindRef.current = 'step';
     try {
       jumpToPrevComment();
     } finally {
-      commentJumpStepRef.current = false;
+      commentJumpKindRef.current = null;
     }
   }, [jumpToPrevComment]);
   const handleCardActivate = handleSidebarActivate;
@@ -3514,42 +3524,18 @@ export default function App() {
 
   // What to go to once its file is the active tab and loaded: a thread to focus
   // (a desktop notification click opens the file and names it (#244), and so
-  // does Go to question on a file with no open tab (#524)), or that file's
-  // deck. Dropped after PENDING_JUMP_MS (a file that never loads, a comment
-  // since gone), so it can never fire later out of nowhere.
+  // does Go to question on a file with no open tab (#524)), its first open one
+  // (#504), or that file's deck. Dropped after PENDING_JUMP_MS (a file that never
+  // loads, a comment since gone), so it can never fire later out of nowhere.
   const pendingJumpRef = useRef<
-    ({ file: string; until: number } & ({ commentId: string } | { deck: true })) | null
+    ({ file: string; until: number; arrived?: boolean } & PendingJump) | null
   >(null);
   const [pendingJumpToken, setPendingJumpToken] = useState(0);
-  const jumpOnceLoaded = useCallback((file: string, to: { commentId: string } | { deck: true }) => {
+  const jumpOnceLoaded = useCallback((file: string, to: PendingJump) => {
     pendingJumpRef.current = { file, until: Date.now() + PENDING_JUMP_MS, ...to };
     setPendingJumpToken((n) => n + 1);
   }, []);
   const activeTabLoaded = Boolean(activeTab?.lastSaved);
-  useEffect(() => {
-    const pending = pendingJumpRef.current;
-    if (!pending) return;
-    if (Date.now() > pending.until) {
-      pendingJumpRef.current = null;
-      return;
-    }
-    if (activeFilePath !== pending.file || !activeTabLoaded) return;
-    if ('deck' in pending) {
-      pendingJumpRef.current = null;
-      enterFocusDeck();
-      return;
-    }
-    if (!comments.some((c) => c.id === pending.commentId)) return;
-    pendingJumpRef.current = null;
-    requestCommentFocus(pending.commentId);
-  }, [
-    pendingJumpToken,
-    activeFilePath,
-    activeTabLoaded,
-    comments,
-    requestCommentFocus,
-    enterFocusDeck,
-  ]);
 
   /** Goes to a file that has not loaded, opening it if no tab has it. False for one that has. */
   const openUnloaded = useCallback(
@@ -5361,8 +5347,57 @@ export default function App() {
     }
   }, [activeFilePath, setDiffEnabled, setActiveCommentId, closeViewerMenu, flushEditorSave]);
 
+  // After the effect above, which clears the active comment of the file left.
+  useEffect(() => {
+    const pending = pendingJumpRef.current;
+    if (!pending) return;
+    if (Date.now() > pending.until) {
+      pendingJumpRef.current = null;
+      return;
+    }
+    if (activeFilePath !== pending.file) {
+      // Seen and left again: the next visit is another one.
+      if (pending.arrived) pendingJumpRef.current = null;
+      return;
+    }
+    pending.arrived = true;
+    if (!activeTabLoaded) return;
+    if ('deck' in pending) {
+      pendingJumpRef.current = null;
+      enterFocusDeck();
+      return;
+    }
+    if ('firstOpen' in pending) {
+      // The first commit may still show the diff, which has nowhere to scroll to.
+      if (!activeBodyShown || readingView === null) return;
+      pendingJumpRef.current = null;
+      const first = orderedComments.find((c) => getEffectiveStatus(c) !== 'resolved');
+      if (!first) return;
+      // In a list, focus alone would leave the document where it was.
+      commentJumpKindRef.current = 'arrival';
+      handleSidebarActivate(first.id);
+      commentJumpKindRef.current = null;
+      requestCommentFocus(first.id);
+      return;
+    }
+    if (!comments.some((c) => c.id === pending.commentId)) return;
+    pendingJumpRef.current = null;
+    requestCommentFocus(pending.commentId);
+  }, [
+    pendingJumpToken,
+    activeFilePath,
+    activeTabLoaded,
+    activeBodyShown,
+    readingView,
+    comments,
+    orderedComments,
+    requestCommentFocus,
+    handleSidebarActivate,
+    enterFocusDeck,
+  ]);
+
   // Unsent replies and edits on comment cards, per file (#213). After the
-  // effect above, so the card whose editor comes back is selected again
+  // tab-switch effect above, so the card whose editor comes back is selected again
   // after a tab switch has cleared the selection. With no surface showing
   // (the drawer closed by the switch, the raw view), one opens to hold it.
   const {
@@ -8820,6 +8855,26 @@ export default function App() {
     return merged;
   }, [commentCounts, agentCommentCounts]);
 
+  // What is left in the review's other files, after the comments in the List
+  // view and the drawer (#504). The review is the one the row shows, as long as
+  // the active file is in it.
+  const openElsewhere = useCallback(
+    (path: string) => {
+      recordNavJumpRef.current();
+      if (!openUnloaded(path)) switchTab(path);
+      jumpOnceLoaded(path, { firstOpen: true });
+    },
+    [openUnloaded, switchTab, jumpOnceLoaded],
+  );
+  const elsewhere = useMemo(() => {
+    if (!activeFilePath) return null;
+    const covering = shownReviewSessions.filter((s) => s.filePaths.includes(activeFilePath));
+    const review = covering.find((s) => s.id === shownReview?.id) ?? covering[0];
+    if (!review) return null;
+    const files = elsewhereInReview(review.filePaths, activeFilePath, tabs, tabCommentCounts);
+    return <ElsewhereInReview files={files} onOpen={openElsewhere} />;
+  }, [activeFilePath, shownReviewSessions, shownReview?.id, tabs, tabCommentCounts, openElsewhere]);
+
   // What the review row goes by: a tab with no text yet, or one whose file
   // could not be read, says nothing about the comments in it.
   const { readCommentCounts, loadingFiles } = useMemo(() => {
@@ -9843,6 +9898,7 @@ export default function App() {
                                       fileDraftCount={draftSession.draftCount}
                                       draftsLoading={draftSession.draftsLoading}
                                       filePath={activeFilePath}
+                                      afterList={elsewhere}
                                       unpaintedDraftIds={
                                         renderedViewerActive
                                           ? unpaintedDraftIds
@@ -10135,6 +10191,7 @@ export default function App() {
             fileDraftCount={draftSession.draftCount}
             draftsLoading={draftSession.draftsLoading}
             filePath={activeFilePath}
+            after={elsewhere}
             draftMaxLength={settings.commentMaxLength}
             draftResumeInRendered={!renderedViewerActive}
             onDraftResume={draftSession.resume}

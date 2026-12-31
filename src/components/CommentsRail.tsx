@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { MdComment } from '../types';
 import type { MarginLayout } from '../hooks/useMarginLayout';
 import type { RailDensity } from '../hooks/usePaneLayout';
@@ -65,6 +65,8 @@ interface CommentsRailProps {
   fileDraftCount?: number;
   draftsLoading?: boolean;
   filePath?: string | null;
+  /** For the List's end: see CommentListSurface. */
+  afterList?: ReactNode;
   /** Drafts the viewer tried to paint and could not place. */
   unpaintedDraftIds?: ReadonlySet<string>;
   draftMaxLength?: number;
@@ -189,6 +191,7 @@ export function CommentsRail(props: CommentsRailProps) {
               fileDraftCount={props.fileDraftCount}
               draftsLoading={props.draftsLoading}
               filePath={props.filePath}
+              after={props.afterList}
               draftMaxLength={props.draftMaxLength}
               onDraftResume={props.onDraftResume}
               onDraftPost={props.onDraftPost}
