@@ -86,7 +86,7 @@ function stopAsking(cm: MdComment) {
 /** What becomes of the marker of a question that has ended: it goes, unless the
  *  reader has written on it. Their words stay, and it stops asking. */
 export function endQuestionMarker(cm: MdComment) {
-  const written = cm.replies?.some((r) => !isAgentThreadReply(r));
+  const written = cm.replies?.some((r) => !isAgentThreadReply(r) && r.text.trim());
   return written ? stopAsking(cm) : ({ type: 'remove' } as const);
 }
 
@@ -1609,7 +1609,7 @@ export function registerReviewSessionRoutes(
 
     // If any of these replies target a pending mdr_ask's commentId, resolve
     // that ask so the agent's waitForAsk unblocks AND apply the same on-disk
-    // cleanup the /asks/:askId/reply route uses: remove answered markers,
+    // cleanup the /asks/:askId/reply route uses: end answered markers,
     // clear expectsReply on unanswered ones. Without this mirror, the in-
     // memory ask resolves but the markers stay with expectsReply=true,
     // surfacing in the agent-asks UI with no live resolution channel.
@@ -1890,7 +1890,8 @@ export function registerReviewSessionRoutes(
     // Partial-reply semantics:
     //   - Markers for questions that DID receive a reply → remove (the answer
     //     is now persisted via resolveReplies' in-memory payload, and the
-    //     marker is no longer needed for the ask UI).
+    //     marker is no longer needed for the ask UI), unless the reader has
+    //     written on it (endQuestionMarker).
     //   - Markers for questions that did NOT receive a reply → preserve, but
     //     clear `expectsReply` so the marker reflects "closed without reply"
     //     rather than "still pending." Same semantic as setSessionDone's

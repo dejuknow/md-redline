@@ -27,7 +27,7 @@ async function setup() {
   const send = async (method: string, path: string, body: unknown = {}) => {
     const headers = { 'content-type': 'application/json' };
     const res = await app.request(path, { method, headers, body: JSON.stringify(body) });
-    expect(res.ok, `${path} ${res.status}`).toBe(true);
+    expect(res.ok, `${path} ${await res.clone().text()}`).toBe(true);
     return (await res.json()) as Record<string, string>;
   };
   const { sessionId } = await send('POST', '/api/review-sessions', {
@@ -48,7 +48,7 @@ async function setup() {
   const [first, second] = (await comments()).map((c) => c.id);
   const save = (content: string) =>
     send('PUT', '/api/file', { path: file, content, expectedRev: revOf(asked) });
-  return { reviewSessions, review, sessionId, askId, asked, first, second, send, save, comments };
+  return { reviewSessions, review, askId, file, asked, first, second, send, save, comments };
 }
 type Setup = Awaited<ReturnType<typeof setup>>;
 
@@ -95,7 +95,7 @@ describe('a question whose agent is gone', () => {
     await vi.waitFor(async () => expect(await left(s)).toEqual([]));
   });
 
-  it('stays with the answer on it when the agent answers it from elsewhere', async () => {
+  it('stays with the answer on it when a program answers it', async () => {
     const s = await setup();
     await s.save(addReply(s.asked, s.first, 'The third one.', 'Reader'));
     await s.send('POST', `${s.review}/asks/${s.askId}/reply`, {
@@ -104,6 +104,25 @@ describe('a question whose agent is gone', () => {
     await vi.waitFor(async () =>
       expect(await left(s)).toEqual([
         { text: 'Which Monday?', replies: ['The third one.'], asks: false },
+      ]),
+    );
+  });
+
+  it('stays with the answer on it when the agent takes it back in a comment', async () => {
+    const s = await setup();
+    await s.save(addReply(s.asked, s.first, 'The third one.', 'Reader'));
+    await s.send('POST', `${s.review}/agent-comments`, {
+      mode: 'review',
+      replies: [s.first, s.second].map((commentId) => ({
+        filePath: s.file,
+        commentId,
+        text: 'Never mind.',
+        author: 'Claude',
+      })),
+    });
+    await vi.waitFor(async () =>
+      expect(await left(s)).toEqual([
+        { text: 'Which Monday?', replies: ['The third one.', 'Never mind.'], asks: false },
       ]),
     );
   });
