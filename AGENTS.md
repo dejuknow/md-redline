@@ -5172,7 +5172,9 @@ the editor keeps focus and its selection and the pill stays up for the next
 action; the state is re-read after each command. As in the reading view, the
 pill waits for the mouse to be let go (`selecting` in `useSelection`): one
 shown mid-drag sat under the cursor and could take only the words selected so
-far. The editing pill carries
+far. A drag let go over the pill of the selection before, or over "Re-anchor to
+selection", is taken up at once, so a click there acts on the new words (#577).
+The editing pill carries
 no template chips and no overflow: the templates show once Comment opens
 the form. Link wraps
 the selection as `[text]()` with the caret between the parentheses, or, on

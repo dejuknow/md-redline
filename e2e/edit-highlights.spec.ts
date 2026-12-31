@@ -114,6 +114,34 @@ test('writing a comment on part of inline code moves nothing', async ({ page }) 
   expect((await chip.boundingBox())!.width).toBeCloseTo(before.width, 1);
 });
 
+test('a selection that ends under the Comment button of the one before is the one commented on', async ({
+  page,
+}) => {
+  writeFileSync(
+    DOC,
+    'The quick brown fox jumps over the lazy dog while seven wizards box.\n\n' +
+      `Another line of words.\n\n${on('A comment')} below.\n`,
+  );
+  await page.goto(`/?file=${DOC}`);
+  await toEdit(page);
+  const [first, second] = ['quick', 'Another'].map((hasText) =>
+    page.locator('.cm-line', { hasText }),
+  );
+  await first.dblclick({ position: { x: 480, y: 12 } });
+  const button = page.getByTestId('pending-selection-commit');
+  const pill = (await button.boundingBox())!;
+  const line = (await second.boundingBox())!;
+  await page.mouse.move(line.x + 1, line.y + line.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(pill.x + pill.width / 2, pill.y + pill.height / 2, { steps: 5 });
+  await page.mouse.up();
+  // At once, as a double-click there would. (After 150 ms without a move the
+  // button is gone and the release lands in the editor, which was never wrong.)
+  await button.evaluate((el: HTMLElement) => el.click());
+  await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
+  await expect(page.locator('[data-comment-form]')).toContainText('“Another line of words.”');
+});
+
 test('the words a comment is written on are marked, and the text after them stays put', async ({
   page,
   browserName,
