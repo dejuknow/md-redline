@@ -349,12 +349,22 @@ export const MDR_TOOLS = [
       "answer in the reader's words, Discuss with a note, or skipped). Only one deck or mdr_ask can be " +
       'pending per session. Picked options and own answers are resolved in the file; Discuss threads stay open; skipped decisions stay for the user to decide later, so leave them alone. An own answer is final: apply ' +
       'it as written. Answer each Discuss verdict after this call with mdr_ask, ' +
-      "passing that decision's commentId and the returned Session ID.",
+      "passing that decision's commentId and the returned Session ID.\n\n" +
+      'When the decisions come up in a session that is already open with the user, pass its `sessionId`: ' +
+      'the deck goes into that session instead of a second one beside it, the answers still come back ' +
+      'from this call, and the session stays open afterward, so go on with it as the result says.',
     inputSchema: {
       type: 'object',
       required: ['filePath', 'decisions'],
       properties: {
         filePath: { type: 'string', description: 'Absolute path to the markdown file.' },
+        sessionId: {
+          type: 'string',
+          description:
+            'Post the deck into this open session instead of a new one. Accepts the sessionId of ' +
+            'an active mdr_request_review handoff or of a previous mdr_comment call, or the Session ' +
+            'ID this tool returned. filePath must be one of its files (mdr_add_files adds one).',
+        },
         author: {
           type: 'string',
           description: 'Your agent name (e.g. "Claude"), shown on every card.',

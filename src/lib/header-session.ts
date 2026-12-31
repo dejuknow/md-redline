@@ -20,10 +20,10 @@ export interface SessionNeeds {
 /**
  * True once a review's critique went out and its agent has neither posted nor
  * come back since. It stays open so the reader can still end it, but asks for
- * nothing.
+ * nothing. A review the reader asked for goes on after one (#503).
  */
 function isSpent(s: ReviewSession): boolean {
-  if (!s.lastDeck) return false;
+  if (!s.lastDeck || s.origin === 'user') return false;
   return !s.lastAgentActivityAt || s.lastAgentActivityAt <= s.lastDeck.sentAt;
 }
 

@@ -1,7 +1,13 @@
 import { randomUUID } from 'crypto';
 import { statSync } from 'fs';
 import { buildAddressCommentsPrompt } from '../src/lib/agent-prompts';
-import { isNewKey, nameWording, sentInSession, toRevisit } from '../src/lib/answered-comments';
+import {
+  isNewKey,
+  nameWording,
+  sentInSession,
+  subjectOf,
+  toRevisit,
+} from '../src/lib/answered-comments';
 import { parseComments } from '../src/lib/comment-parser';
 import { getEffectiveStatus, type CommentStatus, type MdComment } from '../src/types';
 import { fileLockKey } from './file-lock-key';
@@ -1461,6 +1467,36 @@ export class ReviewSessionStore {
     );
   }
 
+  /** `revisitIn` for the comments a deck's Send takes along. */
+  revisitWithDeck(sessionId: string, commentIds: string[], replyIds: string[]): string[] {
+    const s = this.sessions.get(sessionId);
+    return s ? this.revisitIn(s, commentIds, replyIds) : [];
+  }
+
+  /**
+   * Take what a deck carried out of the queue. In a review the reader started,
+   * a comment sent while the deck was up waits there; reworded since, it went
+   * with the deck as it reads now (#503). The same one waiting from a copy of
+   * the file, which the keys tell apart, still has to go.
+   */
+  private dropFromQueue(s: InternalSession, commentIds: string[], replyIds: string[]): void {
+    const queue = s.queuedBatch;
+    if (!queue) return;
+    const given = new Set(replyIds.map(subjectOf));
+    const keys = queue.replyIds.filter((key) => !given.has(subjectOf(key)));
+    const isLeft = (id: string) => !commentIds.includes(id) || nameWording(keys, id);
+    const left = queue.commentIds.filter(isLeft);
+    s.queuedBatch =
+      left.length === 0
+        ? null
+        : {
+            ...queue,
+            commentIds: left,
+            replyIds: keys,
+            revisitIds: queue.revisitIds.filter(isLeft),
+          };
+  }
+
   private noteGiven(
     s: InternalSession,
     what: LastGiven['what'],
@@ -2147,6 +2183,7 @@ export class ReviewSessionStore {
       };
       this.noteGiven(s, 'decisions', s.lastDeck.decided, record.sentAt);
       this.recordSent(s, record.sentCommentIds, record.sentReplyIds);
+      this.dropFromQueue(s, record.sentCommentIds, record.sentReplyIds);
     }
     this.onChange?.();
     // The deck is delivered and on disk; a failed save here is caught up by

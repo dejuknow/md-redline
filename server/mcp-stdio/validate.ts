@@ -477,11 +477,17 @@ export function validateFocusInput(raw: unknown): ValidationResult<FocusInput> {
     return { ok: false, error: 'input must be an object' };
   const obj = raw as {
     filePath?: unknown;
+    sessionId?: unknown;
     decisions?: unknown;
     author?: unknown;
   };
   if (typeof obj.filePath !== 'string' || obj.filePath.length === 0)
     return { ok: false, error: 'filePath must be a non-empty string' };
+  if (
+    obj.sessionId !== undefined &&
+    (typeof obj.sessionId !== 'string' || obj.sessionId.length === 0)
+  )
+    return { ok: false, error: 'sessionId must be a non-empty string if present' };
   if (
     !Array.isArray(obj.decisions) ||
     obj.decisions.length < 1 ||
@@ -507,6 +513,7 @@ export function validateFocusInput(raw: unknown): ValidationResult<FocusInput> {
     ok: true,
     value: {
       filePath: obj.filePath,
+      ...(obj.sessionId !== undefined ? { sessionId: obj.sessionId } : {}),
       decisions,
       author,
     },

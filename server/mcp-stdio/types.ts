@@ -117,6 +117,8 @@ export interface FocusDecisionInput {
 
 export interface FocusInput {
   filePath: string;
+  /** Post the deck into this open review rather than one of its own (#503). */
+  sessionId?: string;
   decisions: FocusDecisionInput[];
   author?: string;
 }
@@ -125,6 +127,8 @@ export interface PostFocusResult {
   askId: string;
   commentIds: string[];
   warnings: string[];
+  /** Who opened the review the deck went into. Absent from a server before #503. */
+  origin?: 'user' | 'agent';
 }
 
 export interface PostAgentCommentsResult {

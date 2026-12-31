@@ -81,6 +81,7 @@ async function setup(
   content = '# Spec\n\nThe cap is 3 seats.\n\nInvites are optional.\n',
   homeDir = fakeHome,
   maxFileBytes?: number,
+  origin: 'user' | 'agent' = 'agent',
 ) {
   const tmp = await realpath(await mkdtemp(join(tmpdir(), 'mdr-focus-')));
   const filePath = join(tmp, 'spec.md');
@@ -99,7 +100,7 @@ async function setup(
   const create = await app.request('/api/review-sessions', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ filePaths: [filePath], origin: 'agent' }),
+    body: JSON.stringify({ filePaths: [filePath], origin }),
   });
   const { sessionId } = (await create.json()) as { sessionId: string };
   const post = (body: unknown) =>
@@ -260,8 +261,214 @@ describe('POST /api/review-sessions/:id/focus', () => {
     const res = await post({ filePath, decisions: [d()] });
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: string }).error).toMatch(
-      /send or end the current deck first/,
+      /an earlier deck is still waiting for the user to send it/,
     );
+  });
+});
+
+describe('a deck in a review the reader started (#503)', () => {
+  const CONTENT = '# Spec\n\nThe cap is 3 seats.\n\nInvites are optional.\n';
+
+  /** The reader's review of the file, on their agent's turn after a first batch. */
+  async function readersReview() {
+    const s = await setup(CONTENT, fakeHome, undefined, 'user');
+    const url = `/api/review-sessions/${s.sessionId}`;
+    const send = async (path: string, body: unknown = {}) => {
+      const res = await s.app.request(`${url}/${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+    const wait = async () =>
+      (await (await s.app.request(`${url}/wait?timeout=5`)).json()) as Record<string, unknown>;
+    const first = wait();
+    await vi.waitFor(async () => {
+      expect((await send('batch', { prompt: 'First.', commentIds: ['k1'] })).body).toEqual({
+        ok: true,
+      });
+    });
+    expect(await first).toMatchObject({ status: 'batch', commentIds: ['k1'] });
+    return { ...s, send, wait };
+  }
+
+  it('says whose review it went into', async () => {
+    const mine = await readersReview();
+    const posted = await mine.post({ filePath: mine.filePath, decisions: [d()] });
+    expect(posted.status).toBe(201);
+    expect(await posted.json()).toMatchObject({ origin: 'user' });
+    const agents = await setup();
+    const own = await agents.post({ filePath: agents.filePath, decisions: [d()] });
+    expect(await own.json()).toMatchObject({ origin: 'agent' });
+  });
+
+  it('gives its answers to the deck, and the review goes on', async () => {
+    const { filePath, sessionId, post, send, wait, reviewSessions } = await readersReview();
+    const deck = (await (await post({ filePath, decisions: [d()] })).json()) as {
+      askId: string;
+      commentIds: string[];
+    };
+    const answers = reviewSessions.waitForAsk(deck.askId)!;
+    const [commentId] = deck.commentIds;
+    const verdict = { option: 1, label: 'Raise' };
+    const raw = setVerdict(await readFile(filePath, 'utf8'), commentId, verdict, '', 'Dennis');
+    await writeFile(filePath, raw, 'utf8');
+    const expected = [{ commentId, verdict, note: '' }];
+    expect((await send('decisions/send', { askId: deck.askId, expected })).status).toBe(200);
+    expect(await answers).toMatchObject({
+      status: 'decided',
+      decisions: [{ commentId, verdict }],
+    });
+
+    expect(reviewSessions.getSession(sessionId)!.status).toBe('open');
+    // The agent is still at the first batch, so the next one waits for it to ask for more.
+    const next = await send('batch', { prompt: 'Second.', commentIds: ['k2'] });
+    expect(next.body).toEqual({ ok: true, queued: true });
+    expect(await wait()).toMatchObject({ status: 'batch', commentIds: ['k2'] });
+  });
+
+  it('ends the deck when the reader ends the review, and keeps their last comments', async () => {
+    const { filePath, post, send, wait, reviewSessions } = await readersReview();
+    const { askId } = (await (await post({ filePath, decisions: [d()] })).json()) as {
+      askId: string;
+    };
+    const answers = reviewSessions.waitForAsk(askId)!;
+    await send('finish', { prompt: 'Last.', commentIds: ['k2'] });
+    expect(await answers).toEqual({ status: 'no_reply', reason: 'done_without_reply' });
+    expect(await wait()).toEqual({ status: 'done', prompt: 'Last.' });
+  });
+
+  it('is refused while a question is waiting there, or for a file it does not have', async () => {
+    const { filePath, otherFilePath, post, send } = await readersReview();
+    const elsewhere = await post({ filePath: otherFilePath, decisions: [d({ anchor: 'Other' })] });
+    expect(elsewhere.status).toBe(400);
+    expect(((await elsewhere.json()) as { error: string }).error).toMatch(
+      /not part of this session/,
+    );
+
+    const questions = [{ filePath, anchor: 'Invites', text: 'For whom?' }];
+    expect((await send('agent-comments', { mode: 'ask', questions })).status).toBe(201);
+    const before = await readFile(filePath, 'utf8');
+    const refused = await post({ filePath, decisions: [d()] });
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error: string }).error).toMatch(
+      /a question asked with mdr_ask is still waiting for the user's answer/,
+    );
+    expect(await readFile(filePath, 'utf8')).toBe(before);
+  });
+
+  it('takes along a comment reworded since it was sent, and gives it once', async () => {
+    const { filePath, post, send, wait, reviewSessions } = await readersReview();
+    const deck = (await (await post({ filePath, decisions: [d()] })).json()) as {
+      askId: string;
+      commentIds: string[];
+    };
+    const answers = reviewSessions.waitForAsk(deck.askId)!;
+    /** Sent during the deck, as it reads now: its agent is busy with that, so it waits. */
+    const sendNow = async (id: string) => {
+      const { comments } = parseComments(await readFile(filePath, 'utf8'));
+      const replyIds = standingKeys(comments, filePath).get(id)!;
+      const sent = await send('batch', { prompt: 'p', commentIds: [id], replyIds });
+      expect(sent.body).toEqual({ ok: true, queued: true });
+    };
+    const comment = async (anchor: string, text: string, id: string) =>
+      writeFile(
+        filePath,
+        insertComment(
+          await readFile(filePath, 'utf8'),
+          anchor,
+          text,
+          'Dennis',
+          undefined,
+          undefined,
+          undefined,
+          id,
+        ),
+      );
+    await comment('Invites', 'For whom?', 'reworded');
+    await sendNow('reworded');
+    await comment('Spec', 'Which one?', 'as-sent');
+    await sendNow('as-sent');
+    await writeFile(
+      filePath,
+      (await readFile(filePath, 'utf8')).replace('For whom?', 'For everyone?'),
+    );
+
+    const [commentId] = deck.commentIds;
+    const verdict = { option: 0, label: 'Keep' };
+    await writeFile(
+      filePath,
+      setVerdict(await readFile(filePath, 'utf8'), commentId, verdict, '', 'Dennis'),
+    );
+    const expected = [{ commentId, verdict, note: '' }];
+    expect((await send('decisions/send', { askId: deck.askId, expected })).status).toBe(200);
+    // Not marked as changed since the agent got it: it never did.
+    expect(await answers).toMatchObject({
+      comments: [{ commentId: 'reworded', anchor: 'Invites', text: 'For everyone?', replies: [] }],
+    });
+    const carried = ((await answers) as { comments: object[] }).comments;
+    expect(carried).toHaveLength(1);
+    expect(carried[0]).not.toHaveProperty('revisit');
+    expect(await wait()).toMatchObject({ status: 'batch', commentIds: ['as-sent'] });
+  });
+
+  it('leaves the same comment of a copy of the file in the queue', async () => {
+    const { filePath, otherFilePath, post, send, wait, reviewSessions } = await readersReview();
+    await send('files', { filePaths: [otherFilePath] });
+    const { askId, commentIds } = (await (await post({ filePath, decisions: [d()] })).json()) as {
+      askId: string;
+      commentIds: string[];
+    };
+    const answers = reviewSessions.waitForAsk(askId)!;
+    const noted = (raw: string, text: string) =>
+      insertComment(raw, 'Invites', text, 'Dennis', undefined, undefined, undefined, 'both');
+    const deckFile = await readFile(filePath, 'utf8');
+    await writeFile(otherFilePath, noted(CONTENT, 'For whom?'));
+    const keysIn = async (path: string) =>
+      standingKeys(parseComments(await readFile(path, 'utf8')).comments, path).get('both')!;
+    await writeFile(filePath, noted(deckFile, 'For whom?'));
+    const replyIds = [...(await keysIn(filePath)), ...(await keysIn(otherFilePath))];
+    await send('batch', { prompt: 'p', commentIds: ['both'], replyIds });
+
+    const verdict = { option: 0, label: 'Keep' };
+    const answered = setVerdict(noted(deckFile, 'Everyone?'), commentIds[0], verdict, '', 'Dennis');
+    await writeFile(filePath, answered);
+    const expected = [{ commentId: commentIds[0], verdict, note: '' }];
+    expect((await send('decisions/send', { askId, expected })).status).toBe(200);
+    expect(await answers).toMatchObject({ comments: [{ text: 'Everyone?' }] });
+    expect(await wait()).toMatchObject({ status: 'batch', commentIds: ['both'] });
+  });
+
+  it('tells an agent that asks a question meanwhile what it is waiting for', async () => {
+    const { filePath, post, send } = await readersReview();
+    await post({ filePath, decisions: [d()] });
+    const questions = [{ filePath, anchor: 'Invites', text: 'For whom?' }];
+    const refused = await send('agent-comments', { mode: 'ask', questions });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toMatch(/a deck is still waiting for the user to send it/);
+  });
+
+  it('says the review is over when it ends while the deck is on its way', async () => {
+    const { filePath, sessionId, post, reviewSessions } = await readersReview();
+    const real = reviewSessions.persistBeforeAsking.bind(reviewSessions);
+    vi.spyOn(reviewSessions, 'persistBeforeAsking').mockImplementation(async () => {
+      await real();
+      reviewSessions.abort(sessionId, 'user_cancelled');
+    });
+    const refused = await post({ filePath, decisions: [d()] });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'session not found or already finished' });
+  });
+
+  it('is told to try again while something else is being written there', async () => {
+    const { filePath, sessionId, post, reviewSessions } = await readersReview();
+    const held = reviewSessions.reserveAsk(sessionId)!;
+    const refused = await post({ filePath, decisions: [d()] });
+    held.release();
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error: string }).error).toMatch(/try again in a moment/);
+    expect((await post({ filePath, decisions: [d()] })).status).toBe(201);
   });
 });
 

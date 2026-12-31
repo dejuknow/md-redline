@@ -452,6 +452,13 @@ describe('validateFocusInput', () => {
     if (r.ok) expect(r.value.decisions[0].options[1].detail).toBe('to 5');
   });
 
+  it('takes the session to post into, and passes none on when there is none', () => {
+    const joined = validateFocusInput({ ...good, sessionId: 'rev_1' });
+    expect(joined).toMatchObject({ ok: true, value: { sessionId: 'rev_1' } });
+    const alone = validateFocusInput(good);
+    expect(alone.ok && alone.value).not.toHaveProperty('sessionId');
+  });
+
   it('drops an enableResolve an agent still passes, rather than refusing the deck', () => {
     const r = validateFocusInput({ ...good, enableResolve: 'yes' });
     expect(r.ok).toBe(true);
@@ -460,6 +467,8 @@ describe('validateFocusInput', () => {
 
   it.each([
     [{ ...good, filePath: '' }, /filePath/],
+    [{ ...good, sessionId: '' }, /sessionId must be a non-empty string/],
+    [{ ...good, sessionId: null }, /sessionId must be a non-empty string/],
     [{ ...good, decisions: [] }, /decisions must have 1 to 30/],
     [{ ...good, decisions: Array.from({ length: 31 }, () => good.decisions[0]) }, /1 to 30/],
     [

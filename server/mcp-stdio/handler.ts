@@ -1022,6 +1022,57 @@ function describeVerdict(d: DecidedDecision): string {
   return v.reason === 'removed' ? 'skipped (marker removed from the file)' : `skipped${note}`;
 }
 
+/** A review of its own for a deck, opened in the browser unless it was open. */
+async function openDeckSession(filePath: string, ctx: ToolCallContext): Promise<string> {
+  await ctx.client.grantAccess([filePath]);
+  // No enableResolve: nothing in a deck reads it, so the session takes the
+  // reader's own resolve setting, the server's default for a new session.
+  const session = await ctx.client.createSession({ filePaths: [filePath], origin: 'agent' });
+  const fullUrl = `${ctx.baseUrl.replace(/\/$/, '')}${session.url}`;
+  if (session.created !== false) await openBrowserOnce(fullUrl, ctx.openInBrowser);
+  return session.sessionId;
+}
+
+/** The call that goes on with a review a deck was posted into: which it is depends on who opened it. */
+function goOnWith(id: string, origin: PostFocusResult['origin']): string {
+  const waiting = `mdr_wait with sessionId "${id}"`;
+  const asking = `mdr_request_review with sessionId "${id}" (no filePaths)`;
+  if (origin === 'agent') return waiting;
+  if (origin === 'user') return `${asking}, not mdr_wait`;
+  return `${asking} if the user opened it, or ${waiting} if you did`;
+}
+
+const STILL_OPEN = 'The review this deck was part of is still open:';
+
+/** For an end that does not say whether the review a deck was posted into is still there. */
+const mayGoOn = (joined: string | undefined, origin: PostFocusResult['origin']): string =>
+  joined === undefined
+    ? ''
+    : ' The review this deck was part of may still be open: to go on with it, call ' +
+      `${goOnWith(joined, origin)}.`;
+
+/** What an agent whose deck got no verdicts does next. */
+function afterNoVerdicts(
+  reason: string,
+  joined: string | undefined,
+  origin: PostFocusResult['origin'],
+): string {
+  if (joined === undefined) return ' Continue with your plan.';
+  switch (reason) {
+    case 'released':
+      return ` ${STILL_OPEN} to go on with it, call ${goOnWith(joined, origin)}.`;
+    // A restart, which a review with no file left that it may read does not get through.
+    case 'file_untrusted':
+      return mayGoOn(joined, origin);
+    default:
+      // The reader may have sent comments as they ended it, or answered the agent's.
+      return (
+        ' The review it was part of has ended too: for what the user left there, call ' +
+        `${goOnWith(joined, origin)}. Then continue with your plan.`
+      );
+  }
+}
+
 /**
  * mdr_critique: open a session for one file, write a deck of decision markers,
  * and block until the user sends their verdicts (or the deck ends another
@@ -1050,19 +1101,14 @@ export async function handleFocusToolCall(
       ],
     };
   }
-  await ctx.client.grantAccess([input.filePath]);
-  // No enableResolve: nothing in a deck reads it, so the session takes the
-  // reader's own resolve setting, the server's default for a new session.
-  const session = await ctx.client.createSession({
-    filePaths: [input.filePath],
-    origin: 'agent',
-  });
-  const fullUrl = `${ctx.baseUrl.replace(/\/$/, '')}${session.url}`;
-  if (session.created !== false) await openBrowserOnce(fullUrl, ctx.openInBrowser);
+  // Into a review that is open already (#503) as mdr_comment's sessionId form does: no
+  // grant, no session and no tab of its own. The server checks the file is part of it.
+  const joined = input.sessionId;
+  const sessionId = joined ?? (await openDeckSession(input.filePath, ctx));
 
   let posted: PostFocusResult;
   try {
-    posted = await ctx.client.postFocus(session.sessionId, {
+    posted = await ctx.client.postFocus(sessionId, {
       filePath: input.filePath,
       decisions: input.decisions,
       author: input.author,
@@ -1072,9 +1118,19 @@ export async function handleFocusToolCall(
     const detail = e.failedDecisions?.length
       ? ` failedDecisions: ${JSON.stringify(e.failedDecisions)}`
       : '';
+    // The server's words for a review it no longer knows, and for one that ended.
+    const alone = 'Call mdr_critique without sessionId to give the deck a review of its own.';
+    const over =
+      joined === undefined || !/^session not found/i.test(e.message)
+        ? ''
+        : /finished/.test(e.message)
+          ? `. For what the user left in that review, call ${goOnWith(joined, undefined)}. ${alone}`
+          : `. ${alone}`;
     return {
       isError: true,
-      content: [{ type: 'text', text: `mdr_critique: ${e.message}${detail}` }],
+      content: [
+        { type: 'text', text: `mdr_critique: ${withAddFilesHint(e.message)}${over}${detail}` },
+      ],
     };
   }
   const warn = posted.warnings.length > 0 ? ` Warnings: ${posted.warnings.join('; ')}.` : '';
@@ -1095,7 +1151,7 @@ export async function handleFocusToolCall(
 
   // Cancelling releases just this deck, never the session, as mdr_ask does.
   const cancelListener = () => {
-    void ctx.client.releaseAsk(session.sessionId, posted.askId).catch((err) => {
+    void ctx.client.releaseAsk(sessionId, posted.askId).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes('HTTP 404') && !(err instanceof ServerUnreachableError)) {
         console.warn(`[mcp] releaseAsk on cancel failed:`, err);
@@ -1118,7 +1174,7 @@ export async function handleFocusToolCall(
       let polled: AskWaitResult;
       try {
         polled = await ctx.client.waitForAsk(
-          session.sessionId,
+          sessionId,
           posted.askId,
           POLL_TIMEOUT_SECONDS,
           ctx.signal,
@@ -1139,14 +1195,15 @@ export async function handleFocusToolCall(
                   `and could not reconnect. Whether the send was delivered is unknown. ` +
                   `The deck is still in the file: do not call mdr_critique again for it. ` +
                   `Re-read the file later: if its markers now carry "decided", those are the ` +
-                  `answers the user sent; otherwise any verdicts in the file are drafts, not decisions.`,
+                  `answers the user sent; otherwise any verdicts in the file are drafts, not decisions.` +
+                  mayGoOn(joined, posted.origin),
               },
             ],
           };
         }
         // Any other failure (HTTP 500, a transient 404): release the deck so
         // it does not hold the session's ask slot, as mdr_ask does.
-        void ctx.client.releaseAsk(session.sessionId, posted.askId).catch(() => {});
+        void ctx.client.releaseAsk(sessionId, posted.askId).catch(() => {});
         const reason = err instanceof Error ? err.message : String(err);
         return {
           isError: true,
@@ -1156,7 +1213,8 @@ export async function handleFocusToolCall(
               text:
                 `mdr_critique: lost track of the deck (${reason}). It was withdrawn. ` +
                 `Verdicts left in the file were never sent: they are the user's drafts, not decisions. ` +
-                `You can call mdr_critique again.`,
+                `You can call mdr_critique again${joined === undefined ? '' : ' with the same sessionId'}.` +
+                mayGoOn(joined, posted.origin),
             },
           ],
         };
@@ -1197,7 +1255,7 @@ export async function handleFocusToolCall(
           type: 'text',
           text: withEditedNote(
             `mdr_critique: user decided ${decided} of ${result.decisions.length} decision(s). ` +
-              `Session ID: ${session.sessionId}.${warn}\n\n` +
+              `Session ID: ${sessionId}.${warn}\n\n` +
               lines.join('\n') +
               commentsBlock +
               (carried.length > 0
@@ -1209,7 +1267,11 @@ export async function handleFocusToolCall(
               "Picked options and own answers are resolved in the file; Discuss threads stay open for your reply. An own answer is the reader's final call in their words: " +
               'apply it as written and do not ask about it again. Answer each Discuss verdict after this call with mdr_ask, ' +
               'passing that decision\'s commentId and this Session ID. A reply of "Decided: <option>" there is the reader\'s final call: apply it and resolve the thread. Skipped decisions stay in the file for the reader to decide later: ' +
-              'do not act on them or ask about them again.',
+              'do not act on them or ask about them again.' +
+              (joined === undefined
+                ? ''
+                : `\n\n${STILL_OPEN} to go on with it once you have acted on the answers, call ` +
+                  `${goOnWith(joined, posted.origin)}.`),
             result.editedFiles,
           ),
         },
@@ -1234,6 +1296,8 @@ export async function handleFocusToolCall(
     done_without_reply: 'the user ended the review without sending the deck',
     timeout: 'the review session timed out',
     agent_silent: 'the session was closed because nothing was posted in time',
+    file_untrusted:
+      'the mdr server restarted and no longer trusts the folder the deck is in, so the user cannot send it',
     send_state_lost:
       'the server lost track of whether the send was delivered across a restart, so delivery is unknown',
   };
@@ -1245,7 +1309,8 @@ export async function handleFocusToolCall(
           text: withEditedNote(
             `mdr_critique: no verdicts received. Reason: ${reasons.send_state_lost}; ` +
               'do not call mdr_critique again for this deck. Re-read the file: if its markers now carry "decided", ' +
-              'those are the answers the user sent; otherwise any verdicts in the file are drafts, not decisions.',
+              'those are the answers the user sent; otherwise any verdicts in the file are drafts, not decisions.' +
+              mayGoOn(joined, posted.origin),
             result.editedFiles,
           ),
         },
@@ -1258,8 +1323,8 @@ export async function handleFocusToolCall(
         type: 'text',
         text: withEditedNote(
           `mdr_critique: no verdicts received. Reason: ${reasons[result.reason] ?? result.reason}. ` +
-            "Verdicts left in the file were never sent: they are the user's drafts, not decisions. Do not act on them. " +
-            'Continue with your plan.',
+            "Verdicts left in the file were never sent: they are the user's drafts, not decisions. Do not act on them." +
+            afterNoVerdicts(result.reason, joined, posted.origin),
           result.editedFiles,
         ),
       },

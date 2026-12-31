@@ -554,6 +554,10 @@ describe('buildTriagePrompt', () => {
     expect(p).toMatch(/If none qualify, tell me so and do not call the tool/);
     expect(p).not.toMatch(/—/);
   });
+  it('sends an agent that is in a review of the file to that review (#503)', () => {
+    const p = buildTriagePrompt({ filePath: '/abs/prd.md' });
+    expect(p).toMatch(/already in an md-redline review with me .* pass its `sessionId` too/);
+  });
   it('documents unless and the five-cite cap, and routes Discuss to mdr_ask', () => {
     const p = buildTriagePrompt({ filePath: '/abs/prd.md' });
     expect(p).toContain('`unless`');
