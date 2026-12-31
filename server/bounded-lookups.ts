@@ -24,46 +24,38 @@ export type Lookup = <T>(path: string, work: () => Promise<T>) => Promise<T>;
 /** Runs `work` at once, for as long as it takes. */
 export const lookupNow: Lookup = (_path, work) => work();
 
-interface Job {
-  start: () => Promise<void>;
-  refuse: () => void;
-}
-
 /**
  * Work on many files that a drive that does not answer (asleep, unplugged, off
  * the network) can hold up only for its own files, and not for long (#559).
  *
  * A call the system is stuck on cannot be taken back, and it keeps one of the
  * few threads every file read in this process shares. So a drive gets one at a
- * time, and there are `atOnce` in all. A drive that has kept its files waiting
- * for `patienceMs` in total is given up on: what was asked of it, and whatever
- * is asked of it later, fails with a NoAnswerError.
+ * time, and there are never more than `atOnce` in all, stuck ones included.
+ *
+ * What has no answer after `patienceMs`, counted from now for everything
+ * together, fails with a NoAnswerError. What is asked later gets `lateMs`, and
+ * fails at once when its drive is still stuck.
  */
-export function createBoundedLookups(opts: { atOnce: number; patienceMs: number }): Lookup {
-  const drives = new Map<string, { busy: boolean; leftMs: number; waiting: Job[] }>();
-  let going = 0;
+export function createBoundedLookups(opts: {
+  atOnce: number;
+  patienceMs: number;
+  lateMs: number;
+}): Lookup {
+  const giveUpAt = Date.now() + opts.patienceMs;
+  const waiting: { drive: string; start: () => Promise<void> }[] = [];
+  /** The drives with a call going, and those among them given up on. */
+  const busy = new Set<string>();
+  const stuck = new Set<string>();
 
   function startNext(): void {
-    for (const drive of drives.values()) {
-      if (going >= opts.atOnce) return;
-      const job = drive.busy ? undefined : drive.waiting.shift();
-      if (!job) continue;
-      drive.busy = true;
-      going++;
-      const startedAt = Date.now();
-      const giveUp = setTimeout(() => {
-        drive.leftMs = 0;
-        // Its thread is lost, but the other drives still get their turn.
-        going--;
-        for (const { refuse } of [job, ...drive.waiting.splice(0)]) refuse();
-        startNext();
-      }, drive.leftMs);
+    for (const job of [...waiting]) {
+      if (busy.size >= opts.atOnce) return;
+      if (busy.has(job.drive)) continue;
+      waiting.splice(waiting.indexOf(job), 1);
+      busy.add(job.drive);
       void job.start().then(() => {
-        drive.busy = false;
-        if (drive.leftMs === 0) return;
-        clearTimeout(giveUp);
-        drive.leftMs = Math.max(1, drive.leftMs - (Date.now() - startedAt));
-        going--;
+        busy.delete(job.drive);
+        stuck.delete(job.drive);
         startNext();
       });
     }
@@ -71,12 +63,39 @@ export function createBoundedLookups(opts: { atOnce: number; patienceMs: number 
 
   return <T>(path: string, work: () => Promise<T>) =>
     new Promise<T>((resolve, reject) => {
-      const name = driveOf(path);
-      const drive = drives.get(name) ?? { busy: false, leftMs: opts.patienceMs, waiting: [] };
-      drives.set(name, drive);
-      const refuse = () => reject(new NoAnswerError());
-      if (drive.leftMs === 0) return refuse();
-      drive.waiting.push({ start: () => work().then(resolve, reject), refuse });
+      const drive = driveOf(path);
+      if (stuck.has(drive) || stuck.size >= opts.atOnce) return reject(new NoAnswerError());
+      const job = {
+        drive,
+        start: async () => {
+          try {
+            resolve(await work());
+          } catch (err) {
+            reject(err);
+          }
+          clearTimeout(timer);
+        },
+      };
+      const timer = setTimeout(
+        () => {
+          const at = waiting.indexOf(job);
+          if (at === -1) stuck.add(drive);
+          else waiting.splice(at, 1);
+          reject(new NoAnswerError());
+        },
+        Math.max(giveUpAt - Date.now(), opts.lateMs),
+      );
+      waiting.push(job);
       startNext();
     });
+}
+
+/** Resolves once `work` is done, or after `ms` with it still going on. */
+export async function settledWithin(ms: number, work: Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const enough = new Promise((done) => {
+    timer = setTimeout(done, ms);
+  });
+  await Promise.race([work, enough]);
+  clearTimeout(timer);
 }

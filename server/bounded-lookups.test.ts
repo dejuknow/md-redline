@@ -23,8 +23,13 @@ describe('driveOf', () => {
 
 describe('createBoundedLookups', () => {
   /** Work that ends when told to, and what was started and answered so far. */
-  function setup(opts: { atOnce?: number; patienceMs?: number } = {}) {
-    const lookup = createBoundedLookups({ atOnce: 2, patienceMs: 60_000, ...opts });
+  function setup(opts: { atOnce?: number; patienceMs?: number; lateMs?: number } = {}) {
+    const lookup = createBoundedLookups({
+      atOnce: 2,
+      patienceMs: 60_000,
+      lateMs: 30,
+      ...opts,
+    });
     const started: string[] = [];
     const answers: Record<string, string> = {};
     const end = new Map<string, () => void>();
@@ -36,12 +41,15 @@ describe('createBoundedLookups', () => {
         (text) => (answers[path] = text),
         (err) => (answers[path] = (err as Error).name),
       );
-    return { lookup, ask, end, started, answers };
+    const read = (path: string) => lookup(path, async () => 'text');
+    return { lookup, ask, read, end, started, answers };
   }
+  const all = (files: string[], answer: string) =>
+    Object.fromEntries(files.map((file) => [file, answer]));
 
   it('passes answers and failures on', async () => {
-    const { lookup } = setup();
-    expect(await lookup('/docs/a.md', async () => 'text')).toBe('text');
+    const { lookup, read } = setup();
+    expect(await read('/docs/a.md')).toBe('text');
     const failing = lookup('/docs/a.md', async () => {
       throw new Error('gone');
     });
@@ -64,28 +72,37 @@ describe('createBoundedLookups', () => {
     expect(started.at(-1)).toBe('/Volumes/nas/b/2');
     end.get('/Volumes/nas/b/2')!();
     await tick();
-    expect(answers).toEqual(Object.fromEntries(files.map((file) => [file, 'text'])));
+    expect(answers).toEqual(all(files, 'text'));
   });
 
-  it('gives up on a drive that does not answer, and goes on with the others', async () => {
-    const { lookup, ask, started, answers, end } = setup({ patienceMs: 40 });
-    const silent = ['/Volumes/a/1', '/Volumes/a/2', '/Volumes/b/3'];
+  it('gives up on a drive that does not answer, until it does, and not on the others', async () => {
+    const { ask, read, started, answers, end } = setup({ patienceMs: 30 });
+    const silent = ['/Volumes/a/1', '/Volumes/a/2'];
     for (const file of silent) void ask(file);
-    // Both turns are taken, so this one waits until the two are given up on.
-    expect(await lookup('/docs/4', async () => 'text')).toBe('text');
-    await tick(20);
-    expect(answers).toEqual(Object.fromEntries(silent.map((file) => [file, 'NoAnswerError'])));
-    expect(started).toEqual(['/Volumes/a/1', '/Volumes/b/3']);
-    await expect(lookup('/Volumes/a/5', async () => 'text')).rejects.toBeInstanceOf(NoAnswerError);
-    // Late answers change nothing.
+    expect(await read('/docs/3')).toBe('text');
+    await tick(60);
+    expect(answers).toEqual(all(silent, 'NoAnswerError'));
+    expect(started).toEqual(['/Volumes/a/1']);
+    await expect(read('/Volumes/a/4')).rejects.toBeInstanceOf(NoAnswerError);
+    expect(await read('/docs/5')).toBe('text');
+    // It has woken up.
     end.get('/Volumes/a/1')!();
     await tick();
     expect(answers['/Volumes/a/1']).toBe('NoAnswerError');
-    await expect(lookup('/Volumes/a/5', async () => 'text')).rejects.toBeInstanceOf(NoAnswerError);
-    expect(await lookup('/docs/6', async () => 'text')).toBe('text');
+    expect(await read('/Volumes/a/4')).toBe('text');
   });
 
-  it('counts the waits of a drive together', async () => {
+  it('counts stuck calls, so that they never take more threads than it may', async () => {
+    const { ask, read, started, answers } = setup({ patienceMs: 30 });
+    const silent = ['/Volumes/a/1', '/Volumes/b/2', '/Volumes/c/3'];
+    for (const file of silent) void ask(file);
+    await tick(60);
+    expect(answers).toEqual(all(silent, 'NoAnswerError'));
+    await expect(read('/docs/4')).rejects.toBeInstanceOf(NoAnswerError);
+    expect(started).toEqual(['/Volumes/a/1', '/Volumes/b/2']);
+  });
+
+  it('gives slow answers no more time than it has for everything together', async () => {
     const { lookup } = setup({ patienceMs: 120 });
     const slow = () => lookup('/Volumes/nas/a.md', () => tick(50));
     const asked = await Promise.allSettled([slow(), slow(), slow(), slow()]);

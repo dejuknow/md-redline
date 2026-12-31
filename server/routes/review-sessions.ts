@@ -198,8 +198,6 @@ export async function deliverInlineAskReplies(opts: {
   filePath?: string;
   /** Limit to one ask (the sweep right after an ask is registered). */
   askId?: string;
-  /** Limit to asks with a question on an existing thread (the restore sweep). */
-  followUpsOnly?: boolean;
   /** Pre-read contents, keyed by resolved path. Avoids re-reading a file the caller just wrote. */
   knownContent?: ReadonlyMap<string, string>;
   requireComplete: boolean;
@@ -212,8 +210,7 @@ export async function deliverInlineAskReplies(opts: {
     (a) =>
       a.kind !== 'focus' &&
       (!filePath || a.questions.some((q) => q.filePath === filePath)) &&
-      (!opts.askId || a.askId === opts.askId) &&
-      (!opts.followUpsOnly || a.questions.some(isFollowUp)),
+      (!opts.askId || a.askId === opts.askId),
   );
   if (candidates.length === 0) return [];
 

@@ -843,7 +843,6 @@ describe('restoring a follow-up ask', () => {
     const delivered = await deliverInlineAskReplies({
       reviewSessions: store,
       readFileText: (p) => readFile(p, 'utf8'),
-      followUpsOnly: true,
       requireComplete: true,
     });
     expect(delivered).toHaveLength(1);
@@ -921,14 +920,14 @@ describe('restoring a follow-up ask', () => {
       ],
       settledAsks: [],
     } as unknown as PersistedStoreState;
-    const { reviewSessions, sweepRestoredFollowUps } = createAppFull({
+    const { reviewSessions, sweepRestoredReplies } = createAppFull({
       cwd: tmp,
       homeDir: fakeHome,
       platformName: 'linux',
     });
     teardowns.push(async () => reviewSessions.dispose());
     reviewSessions.restoreState(state, { now, savedAt: now.getTime() });
-    await sweepRestoredFollowUps();
+    await sweepRestoredReplies();
     const marker = parseComments(await readFile(filePath, 'utf8')).comments[0];
     expect(marker.sessionId).toBe('rev_prior');
     expect(marker.expectsReply).toBeUndefined();
