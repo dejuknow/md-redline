@@ -417,7 +417,12 @@ describe('what stays finished', () => {
     const put = recordSending(record, copy, right)!;
     expect(wasVersion(put, copy)).toBe(false);
     expect(wasOlderCopy(put, copy)).toBe(true);
-    expect(recordSending(put, copy, right)).toBe(put);
+    // Back once more it still is one. After that, whoever saves it means it.
+    const twice = recordSending(put, copy, right)!;
+    for (const raw of [copy, right]) expect(wasVersion(twice, raw)).toBe(false);
+    expect(wasOlderCopy(twice, copy)).toBe(false);
+    expect(recordSending(twice, copy, right)).toBe(twice);
+    expect(wasVersion(recordUndone(twice, right, copy)!, copy)).toBe(true);
     // One from before they deleted a comment.
     const gone = recordSending(record, file(reworded), file())!;
     expect(wasOlderCopy(recordSending(gone, right, file())!, right)).toBe(true);
@@ -520,6 +525,20 @@ describe('what stays finished', () => {
     const undone = recordSending(sent, file(closed), file(reworded))!;
     expect(undone.settled).toBeUndefined();
     expect(recordNotSent(undone, sent, undone)!.settled).toEqual(sent.settled);
+  });
+
+  it('knows the versions as before a save that never landed', () => {
+    const copy = file(comment('a'), comment('b'));
+    const right = file(reworded, comment('b'));
+    const first = recordSending(undefined, file(comment('a')), file(reworded))!;
+    expect(recordNotSent(first, undefined, first)!.versions).toBeUndefined();
+    const put = recordSending(first, copy, right)!;
+    const refused = recordSending(put, right, copy)!;
+    expect(wasOlderCopy(refused, copy)).toBe(false);
+    expect(wasOlderCopy(recordNotSent(refused, put, refused)!, copy)).toBe(true);
+    // Another window's save since then stays.
+    const other = recordSending(refused, copy, file(reworded))!;
+    expect(recordNotSent(other, put, refused)!.versions).toEqual(other.versions);
   });
 
   it('stays opened once, whatever the reader writes there and takes back', () => {

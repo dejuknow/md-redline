@@ -4329,7 +4329,10 @@ A comment can also read as it once did because someone wants it to. That is only
   pop` refuses a file changed since). `HandedOffRecord.versions` has the versions the
   reader's saves went over. An older copy that one went over, to put it right or by *Keep
   my edits*, is on that list with a `!`, as none: saved the same way again, it is put right
-  again, until a save of the reader's brings the file to the same;
+  again (`!!`), until a save of the reader's brings the file to the same. A third time it is
+  left, or two browsers that each put the other's save right would go on for ever. Comments
+  given to an agent and changed since go back even so when taking them out is all that
+  sets the file apart (`isOnlyWithout`): an agent that finished them leaves just that;
 - nothing else in the file is new (`isAlone`), as when the reader reopens the comment in
   another app, which has its own record. An agent working from an older copy has changed
   something. This also ends what two browsers could otherwise keep undoing.
@@ -4356,13 +4359,17 @@ Known limits:
 - a comment reopened in another app counts as an older copy when that app's save has other
   changes in it too;
 - a file no page has open, or none that has seen the newest words;
+- words the reader took back with git or in another app stay when an agent's older copy
+  brings them again: they are the last ones the reader wrote, and a `git stash pop` onto a
+  file changed since brings them the same way;
 - a comment moved since an older copy was read goes back to where that has it, and a new one
   that is not in it is gone, unless it was given to an agent and changed since;
 - an answer the server wrote, to a question an agent waits for, is not on this record;
 - two windows changing the same comment at once, where the last save wins;
 - a marker gone for another reason (another branch checked out, say) reads as finished,
-  so a comment changed since it was handed off goes into the file as it is now. An older
-  text of the file reads as an older copy the same way, unless it is one on record;
+  so a comment changed since it was handed off goes into the file as it is now, once. So
+  it does on a version on record when nothing but that comment is different. An older text
+  of the file reads as an older copy the same way, unless it is one on record;
 - a queued batch is known to be picked up at the next poll (five seconds), so a comment
   taken out within that time opens again although its words were read;
 - a window from before this was added drops the list, so one can open again once more.

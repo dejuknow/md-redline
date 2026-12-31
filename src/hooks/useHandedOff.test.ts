@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { useMemo } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { replyKey, standingKeys } from '../lib/answered-comments';
+import { serializeComment } from '../lib/comment-parser';
 import { givenMark, isGiven, revisitKey } from '../lib/handed-off';
 import { textKeyOf } from '../lib/reader-edits';
 import type { MdComment } from '../types';
@@ -75,6 +76,29 @@ describe('useHandedOff', () => {
     expect(result.current.records).toBe(before);
     act(() => result.current.noteWrite('/a.md', `${marker}A plan.`, `${marker}A better plan.`));
     expect(result.current.read('/a.md')?.edit).toBeDefined();
+  });
+
+  it('notes a save once, or again when it landed after all', () => {
+    const { result } = renderHook(() => useHandedOff());
+    const file = (text: string) => serializeComment(comment('c1', { text })) + 'A plan.';
+    const [one, two, three] = ['one', 'two', 'three'].map(file);
+    const read = () => result.current.read('/a.md');
+    act(() => void result.current.noteSending('/a.md', one, two));
+    act(() => result.current.noteWrite('/a.md', one, two));
+    act(() => void result.current.noteSending('/a.md', two, three));
+    // Someone put the file back before the answer to that save came in.
+    act(() => result.current.noteUndone('/a.md', three, two));
+    const undone = read();
+    act(() => result.current.noteWrite('/a.md', two, three));
+    expect(read()).toBe(undone);
+
+    let takeBack = () => {};
+    act(() => void (takeBack = result.current.noteSending('/b.md', one, two)));
+    const sent = result.current.read('/b.md');
+    act(() => takeBack());
+    expect(result.current.read('/b.md')?.settled).toBeUndefined();
+    act(() => result.current.noteWrite('/b.md', one, two));
+    expect(result.current.read('/b.md')).toEqual(sent);
   });
 
   it('follows a renamed file and forgets a trashed one', () => {

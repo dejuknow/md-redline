@@ -459,6 +459,60 @@ describe('an older copy saved over what the reader did since', () => {
     const copy = stale(SENT);
     const put = recordSending(saved(SENT, later), copy, stale(later));
     expect(keep(stale(later), copy, put)).toMatchObject({ restored: 1, undone: 0 });
+    // Not for ever: another browser may be putting its own right the other way round.
+    const twice = recordSending(put, copy, stale(later));
+    expect(keep(stale(later), copy, twice)).toMatchObject({ text: copy, restored: 0, undone: 1 });
+  });
+
+  it('is not put right without end by two browsers, each with the other’s words for old', () => {
+    let disk = stale(later);
+    const sides = [
+      [SENT, later],
+      [later, SENT],
+    ].map(([was, now]) => ({
+      own: stale(now),
+      record: recordSending(saved(was, now), stale(was), stale(now)),
+    }));
+    let saves = 0;
+    for (let i = 0; i < 20; i++) {
+      const side = sides[(i + 1) % 2];
+      const kept = side.own === disk ? null : keep(side.own, disk, side.record);
+      if (kept && kept.text !== disk) {
+        side.record = recordSending(side.record, disk, kept.text);
+        disk = kept.text;
+        saves++;
+      }
+      side.own = disk;
+    }
+    expect(saves).toBeLessThan(3);
+    expect(sides.map((side) => side.own)).toEqual([disk, disk]);
+  });
+
+  it('stays out of a file put back as it was before there was a comment', () => {
+    const two = commented(SENT, 'Monday', 'b');
+    const own = editComment(two, 'b', 'or Friday');
+    const record = recordSending(recordSending(given(two), SENT, two), two, own);
+    // That is also all an agent leaves that only takes out what it finished.
+    expect(ids(keep(own, SENT, record))).toEqual(['b']);
+    const cases = [
+      [editComment(own, 'a', 'week two'), 2],
+      [own.replace('Invites go', 'Invites went'), 1],
+    ] as const;
+    for (const [now, undone] of cases) {
+      const kept = keep(now, SENT, recordSending(record, own, now));
+      expect(kept).toEqual({ text: SENT, opened: [], lost: [], restored: 0, undone });
+    }
+  });
+
+  it('leaves out a reply they deleted, whoever signed the answer below it', () => {
+    const replied = addReply(SENT, 'a', 'Or week two?', READER);
+    const record = saved(SENT, replied, SENT);
+    const signed = addReply(stale(replied), 'a', 'Week two it is.', READER);
+    const at = signed.lastIndexOf(',"agent":false');
+    const disk = signed.slice(0, at) + signed.slice(at + ',"agent":false'.length);
+    const texts = (raw: string) => inFile(raw, 'a')?.replies?.map((r) => r.text);
+    expect(texts(disk)).toEqual(['Or week two?', 'Week two it is.']);
+    expect(texts(keep(SENT, disk, record)!.text)).toEqual(['Week two it is.']);
   });
 
   it('is told apart from the one change another app of theirs made, which is only said', () => {

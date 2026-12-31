@@ -97,6 +97,8 @@ export function useHandedOff(): HandedOff {
   const latestRef = useRef(records);
   // The last write did not reach storage, so what is there is behind.
   const unstoredRef = useRef(false);
+  // The save last noted for a file (`noteSending`), unless it was taken back.
+  const notedRef = useRef(new Map<string, { before: string; after: string }>());
 
   const update = useCallback((change: (records: Map<string, HandedOffRecord>) => boolean) => {
     // From storage, where another window may have written since this one did.
@@ -159,16 +161,26 @@ export function useHandedOff(): HandedOff {
             return (noted = recordSending(r, before, after));
           }),
         );
-        return () => update((map) => change(map, path, (r) => recordNotSent(r, was, noted)));
+        const save = { before, after };
+        notedRef.current.set(path, save);
+        return () => {
+          if (notedRef.current.get(path) === save) notedRef.current.delete(path);
+          update((map) => change(map, path, (r) => recordNotSent(r, was, noted)));
+        };
       },
-      noteWrite: (path: string, before: string | null, after: string) =>
+      noteWrite: (path: string, before: string | null, after: string) => {
+        // Noted once: by the time its answer is here, someone may have undone it on disk.
+        // One taken back whose text turned out to be there is noted again.
+        const noted = notedRef.current.get(path);
+        const isNoted = noted?.before === before && noted.after === after;
+        notedRef.current.delete(path);
         update((map) =>
           change(map, path, (r) => {
-            // Again, for one taken back whose text turned out to be on disk.
-            const sent = before === null ? r : recordSending(r, before, after);
+            const sent = before === null || isNoted ? r : recordSending(r, before, after);
             return recordWrite(sent, before, after);
           }),
-        ),
+        );
+      },
       noteReopened: (path: string, comment: MdComment) =>
         update((map) => change(map, path, (r) => recordReopened(r, comment, Date.now()))),
       noteReworded: (path: string, comment: MdComment) =>

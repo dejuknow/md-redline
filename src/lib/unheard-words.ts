@@ -93,15 +93,16 @@ export function keepUnheardWords(
   let { text, opened, restored } = putRight(disk, known, unread);
   const lost: MdComment[] = [];
   let undone = 0;
-  if (wasVersion(record, disk)) {
-    undone = opened.size + restored.size;
+  const gone = kept.filter((c) => !there.has(c.id));
+  const isPutBack = wasVersion(record, disk) && !isOnlyWithout(base, gone, disk);
+  if (isPutBack) {
+    undone = opened.size + restored.size + gone.length;
     ({ text, opened, restored } = putRight(disk, known, undefined, false));
   } else if (restored.size > 0 && isAlone(base, disk, known)) {
     undone = restored.size;
     ({ text, opened, restored } = putRight(disk, known, unread, false));
   }
-  for (const c of kept) {
-    if (there.has(c.id)) continue;
+  for (const c of isPutBack ? [] : gone) {
     const next = putBack(text, page, c);
     if (next === null) lost.push(c);
     else {
@@ -117,6 +118,19 @@ export function keepUnheardWords(
     restored: restored.size,
     undone,
   };
+}
+
+/**
+ * Whether taking `gone` out of `base` makes it `disk`: an agent that finished them does
+ * that too, and can leave the file as it was before they were added.
+ */
+function isOnlyWithout(base: string, gone: readonly MdComment[], disk: string): boolean {
+  const ids = new Set(gone.map((c) => c.id));
+  const isGone = (c: MdComment | null) => c !== null && ids.has(c.id);
+  return (
+    ids.size > 0 &&
+    disk === transformCommentMarkers(base, (c) => ({ type: isGone(c) ? 'remove' : 'keep' }))
+  );
 }
 
 /** What `leftSince` goes by. */
@@ -151,11 +165,12 @@ function putRight(
     // unless it was given those.
     const open = unread.has(c.id) || (isOpen(own) && (isOpen(c) || !isGiven(record, own)));
     (open && !isOpen(c) ? opened : restored).add(c.id);
-    const isOnRecord = isOlder(c, own, record);
+    const read = asRead(c, known);
+    const isOnRecord = isOlder(read, own, record);
     const isOld = isOnRecord || !unread.has(c.id);
     const isDeleted = (reply: CommentReply) =>
       had.has(reply.id) ||
-      (isOnRecord && isReaders(reply, own)) ||
+      (isOnRecord && isReaders(reply, own) && read.replies!.some((r) => r.id === reply.id)) ||
       // Theirs, from before replies said so: coming in, it is taken for an agent's.
       (reply.agent !== false && given.has(reply.id));
     return { type: 'replace', comment: asLeft(c, own, { isOld, isDeleted, open }) };
@@ -188,17 +203,15 @@ const isOlder = (theirs: MdComment, mine: MdComment, record: HandedOffRecord) =>
  * For `c` in a newer version of the file, when it is as it was before the reader's last
  * change to it: the comment as they left it, or null when they deleted it.
  */
-function leftSince(
-  c: MdComment,
-  { comments, before, record }: Known,
-): MdComment | null | undefined {
+function leftSince(c: MdComment, from: Known): MdComment | null | undefined {
+  const { comments, before, record } = from;
   const { settled = {} } = record;
   const known = before.filter((x) => x.id === c.id);
   const mine = comments.find((x) => x.id === c.id) ?? known[0];
   const isKnown = (x: MdComment) =>
     known.some((k) => wordsKey(k) === wordsKey(x) && isOpen(k) === isOpen(x));
   if (!mine) return finishedBy(record, c) === 'deleted' ? null : undefined;
-  const read = settled[wordsKey(c)] === undefined ? asKnown(c, [mine, ...known]) : c;
+  const read = asRead(c, from);
   // As the last version had it: what the reader did since is not saved yet.
   if (isKnown(read)) return undefined;
   if (wordsKey(read) === wordsKey(mine)) {
@@ -222,11 +235,26 @@ function leftSince(
 
 /**
  * `c` without the replies that read as the reader's and that no copy in `known` has: an
- * agent can sign its answer as a person's.
+ * agent can sign its answer as a person's. Not the ones that are theirs for `isTheirs`.
  */
-function asKnown(c: MdComment, known: readonly MdComment[]): MdComment {
+function asKnown(
+  c: MdComment,
+  known: readonly MdComment[],
+  isTheirs: (reply: CommentReply) => boolean = () => false,
+): MdComment {
   const ids = new Set(known.flatMap((x) => x.replies ?? []).map((r) => r.id));
-  return { ...c, replies: c.replies?.filter((r) => ids.has(r.id) || !isReaders(r, c)) };
+  const isKnown = (r: CommentReply) => ids.has(r.id) || isTheirs(r) || !isReaders(r, c);
+  return { ...c, replies: c.replies?.filter(isKnown) };
+}
+
+/** `c` as the record has it, without such an answer, when it does; else as `asKnown`. */
+function asRead(c: MdComment, { comments, before, record }: Known): MdComment {
+  const copies = [...comments, ...before].filter((x) => x.id === c.id);
+  const given = givenReplyIds(record);
+  // One they deleted since is in no copy.
+  const full = asKnown(c, copies, (r) => r.agent === false || given.has(r.id));
+  const onRecord = [c, full].find((x) => record.settled?.[wordsKey(x)] !== undefined);
+  return onRecord ?? asKnown(c, copies);
 }
 
 /**

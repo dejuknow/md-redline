@@ -58,7 +58,8 @@ export interface HandedOffRecord {
    * The versions of the file with comments in them that the reader's saves went over
    * (`hashDocKey`), oldest first. One of these on disk again was put back by something
    * that knew it, such as git: an older copy an agent saves has its own changes in it.
-   * With a `!`, one of those older copies, so not one of these.
+   * With a `!`, one of those older copies, so not one of these. With two, one that came
+   * back after that too: a third time, it is meant.
    */
   versions?: string[];
 }
@@ -233,7 +234,7 @@ export function wentOn(record: HandedOffRecord, before: string, raw: string): bo
   return from !== -1 && to > from;
 }
 
-/** Whether `raw` was an older copy that a save of the reader's went over. */
+/** Whether `raw` was an older copy that a save of the reader's went over, once so far. */
 export const wasOlderCopy = (record: HandedOffRecord, raw: string): boolean =>
   record.versions?.includes(`!${hashDocKey(raw)}`) ?? false;
 
@@ -418,7 +419,7 @@ export function recordSending(
         isReplaced(settled[wordsKey(c)]) ||
         (isOpen(c) && finishedBy(next!, c, { stands: true }) !== undefined),
     );
-    next = withVersion(next, before, isOld ? '!' : '');
+    next = withVersion(next, before, isOld);
   }
   if (!next) return record;
   // The reader's own now, whoever saved the same before.
@@ -464,20 +465,26 @@ function newlyIn(was: readonly MdComment[], is: readonly MdComment[]) {
   };
 }
 
+/** The entry of `raw` in `versions`, marks and all. */
+const versionOf = ({ versions }: HandedOffRecord, raw: string): string | undefined =>
+  versions?.find((v) => v.replace(/^!+/, '') === hashDocKey(raw));
+
 /** `record` with the text `raw` as the last of its `versions`, or as the older copy it was. */
-function withVersion(record: HandedOffRecord, raw: string, mark = ''): HandedOffRecord {
-  const key = hashDocKey(raw);
+function withVersion(record: HandedOffRecord, raw: string, isOlderCopy = false): HandedOffRecord {
   const { versions = [] } = record;
-  if (versions.at(-1) === key || versions.includes(`!${key}`)) return record;
-  const isKnown = versions.includes(key);
-  const others = isKnown ? versions.filter((v) => v !== key) : versions;
-  return { ...record, versions: [...others, isKnown ? key : mark + key].slice(-MAX_VERSIONS) };
+  const key = hashDocKey(raw);
+  const was = versionOf(record, raw);
+  let now = was ?? (isOlderCopy ? `!${key}` : key);
+  if (isOlderCopy && was !== undefined && was !== key) now = `!!${key}`;
+  if (was === now && (was !== key || versions.at(-1) === key)) return record;
+  const others = versions.filter((v) => v !== was);
+  return { ...record, versions: [...others, now].slice(-MAX_VERSIONS) };
 }
 
 function withoutOlderCopy(record: HandedOffRecord, raw: string): HandedOffRecord {
-  if (!wasOlderCopy(record, raw)) return record;
-  const old = `!${hashDocKey(raw)}`;
-  return { ...record, versions: record.versions!.filter((v) => v !== old) };
+  const was = versionOf(record, raw);
+  if (!was?.startsWith('!')) return record;
+  return { ...record, versions: record.versions!.filter((v) => v !== was) };
 }
 
 /**
@@ -505,7 +512,8 @@ export function recordUndone(
     Object.fromEntries(known.map((key) => [key, `${UNDONE}newest`])),
   );
   // In this order: from the one it goes on to the other again (`wentOn`).
-  return withVersion(wasVersion(undone, after) ? undone : withVersion(undone, after), before);
+  const back = withoutOlderCopy(undone, after);
+  return withVersion(wasVersion(back, after) ? back : withVersion(back, after), before);
 }
 
 /** `record` when the save that took it there from `before` did not land. */
@@ -521,8 +529,15 @@ export function recordNotSent(
   );
   const back = undone.filter((key) => key in was).map((key) => [key, was[key]]);
   const turn = (key: string, how: string) => (undone.includes(key) ? null : how);
-  return record && withSettled(record, turn, Object.fromEntries(back));
+  if (!record) return record;
+  const left = withSettled(record, turn, Object.fromEntries(back));
+  // One another save has added to since stays: what is there more was on disk.
+  if (before?.versions === after?.versions || !isSame(left.versions, after?.versions)) return left;
+  return { ...left, versions: before?.versions };
 }
+
+const isSame = (a: readonly string[] = [], b: readonly string[] = []): boolean =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
 
 /** `record` after comments, edits or both went to an agent at `at`. */
 export function recordGiven(
