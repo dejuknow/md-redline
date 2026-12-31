@@ -17,6 +17,7 @@ import { atomicWriteFile } from './fs-retry';
 import {
   createTurns,
   endless,
+  DriveError,
   NoAnswerError,
   patienceOf,
   settledWithin,
@@ -575,13 +576,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
     let real: string;
     try {
       real = await realpath(resolved);
-    } catch {
+    } catch (err) {
       // File may not exist yet — resolve via its parent
       const parent = dirname(resolved);
       try {
         const realParent = await realpath(parent);
         real = join(realParent, basename(resolved));
-      } catch {
+      } catch (parentErr) {
+        // Allowed by its name, which is all there is to go by while its drive
+        // fails: refused, it would ask the reader to allow a folder they have
+        // allowed (#581). Nothing is read or written on the strength of it.
+        const drive = DriveError.from(parentErr) ?? DriveError.from(err);
+        if (drive && isAllowed(resolved)) throw Object.assign(drive, { path: resolved });
         // Parent doesn't exist either — cannot safely validate the path.
         // When the folders really are gone and the deepest one left is
         // inside an allowed root (a deleted folder, a removed worktree), the
@@ -595,6 +601,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
         }
         throw new Error('Access denied: cannot resolve path');
       }
+      // Its folder is there, but where the file itself leads is not known.
+      const drive = DriveError.from(err);
+      if (drive && isAllowed(real)) throw Object.assign(drive, { path: real });
     }
     if (!isAllowed(real)) {
       // The 'Access denied' prefix is part of the client contract: the
@@ -1466,6 +1475,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
       if (!(err instanceof PathMissingError) && !signal?.aborted) {
         console.error('GET /api/file failed:', err);
       }
+      const drive = DriveError.from(err);
+      if (drive) return c.json({ error: drive.message }, 503);
       return c.json({ error: 'File not found or not readable' }, 404);
     }
   });
@@ -1656,6 +1667,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: 'Folder not found' }, 404);
       }
       console.error('PUT /api/file failed:', err);
+      const drive = DriveError.from(err);
+      if (drive) return c.json({ error: drive.message }, 503);
       return c.json({ error: 'Failed to write file' }, 500);
     }
   });
@@ -1732,6 +1745,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // A missing folder is an ordinary 404 (a tab left on a deleted
       // folder reloads on every focus), not a failure worth a stack trace.
       if (!(err instanceof PathMissingError)) console.error('GET /api/files failed:', err);
+      const drive = DriveError.from(err);
+      if (drive) return c.json({ error: drive.message }, 503);
       return c.json({ error: 'Directory not found' }, 404);
     }
   });
@@ -1822,6 +1837,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
         err instanceof PathMissingError ||
         (code === 'ENOENT' && (err as NodeJS.ErrnoException).path === target);
       if (!missing) console.error('GET /api/browse failed:', err);
+      const drive = DriveError.from(err);
+      if (drive) return c.json({ error: drive.message }, 503);
       // `missing` tells a folder that is gone from one that can't be read now.
       return c.json(
         { error: 'Directory not found or not accessible', ...(missing ? { missing } : {}) },
@@ -2279,11 +2296,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
     const waiting = new Set<string>();
     const refusedOnce = new Set<string>();
     // `named`: the page's own name for a file it was refused, which may be a link's.
-    const rewatch = (path: string, named = path) => {
+    // `untold`: its drive gave an error, so where that leads is not known, and the
+    // page has been told nothing of it.
+    const rewatch = (path: string, named = path, untold = false) => {
       if (closed || waiting.has(named)) return;
       waiting.add(named);
       let real = path;
+      const byLink = named !== path || untold;
       const later = () => void setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
+      const connected = () => say(sseFrame('connected', JSON.stringify({ path: named })));
       // Not this file, or not allowed, for now: it may still come back as itself, so
       // the looking goes on (logged once).
       const elsewhere = () => {
@@ -2302,7 +2323,16 @@ export function createAppFull(options: CreateAppOptions = {}) {
           again = await resolveAndValidate(named);
           await stat(named);
         } catch (err) {
-          if (named !== path && err instanceof OutsideTrustedError) real = err.realPath;
+          if (byLink && err instanceof OutsideTrustedError) {
+            real = err.realPath;
+            // The page reads it, and asks for its folder.
+            if (untold) connected();
+            untold = false;
+          }
+          if (untold && isMissing(err)) {
+            untold = false;
+            sayGone(named, true);
+          }
           const denied = err instanceof Error && err.message.startsWith('Access denied');
           return denied ? elsewhere() : later();
         }
@@ -2311,11 +2341,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
         if (!isAllowed(again)) return later();
         // Known to the page by a link's name, it is watched once the page has read it:
         // the tab goes by the file's own name from then on.
-        if (again !== named && named === path) return elsewhere();
+        if (again !== named && !byLink) return elsewhere();
         if (again === named && !subscribe(named)) return later();
         waiting.delete(named);
         noteWatch(named, 'rewatch');
-        say(sseFrame('connected', JSON.stringify({ path: named })));
+        connected();
       };
       later();
     };
@@ -2325,16 +2355,23 @@ export function createAppFull(options: CreateAppOptions = {}) {
       say(refusedFrame(named));
       rewatch(real, named);
     };
+    const isMissing = (err: unknown) =>
+      err instanceof PathMissingError || (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+    // Stamped only when the file is confirmed missing, as fileGone does.
+    const sayGone = (named: string, confirmed: boolean) => {
+      const stamp = confirmed ? { seq: versionClock.next(), boot: versionClock.boot } : {};
+      say(sseFrame('error', JSON.stringify({ path: named, reason: 'file_gone', ...stamp })));
+    };
     // Not there to be watched: reported gone, and looked for from then on. `named` is
     // the page's name for it, `real` where it would be.
     const reportGone = async (named: string, real = named) => {
-      const missing = await stat(named).then(
-        () => false,
-        (err: NodeJS.ErrnoException) => err.code === 'ENOENT',
+      const why = await stat(named).then(
+        () => null,
+        (err: NodeJS.ErrnoException) => err,
       );
-      // Stamped only when the file is confirmed missing, as fileGone does.
-      const stamp = missing ? { seq: versionClock.next(), boot: versionClock.boot } : {};
-      say(sseFrame('error', JSON.stringify({ path: named, reason: 'file_gone', ...stamp })));
+      // Not gone, for all its drive says.
+      if (DriveError.from(why)) return rewatch(real, named, true);
+      sayGone(named, isMissing(why));
       rewatch(real, named);
     };
 
@@ -2351,6 +2388,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
         if (err instanceof PathMissingError && isMdFile(err.path)) {
           return void reportGone(err.path, err.canonicalPath);
         }
+        // Its drive fails: looked for until it does not. The page hears of it then.
+        if (err instanceof DriveError && isMdFile(named)) {
+          return rewatch(err.path ?? named, named, true);
+        }
         // In no trusted folder: the page is told, and hears of it again once its
         // folder is allowed, here or in another window.
         if (err instanceof Error && err.message.startsWith('Access denied') && isMdFile(named)) {
@@ -2365,7 +2406,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // Its folder may have been removed since the check above.
       if (!isAllowed(resolved)) return refuse(resolved, resolved);
       // Nothing to watch (the file is missing, say): the stream goes on for the others.
-      if (!subscribe(resolved)) return void reportGone(resolved);
+      if (!subscribe(resolved)) return void reportGone(named, resolved);
       // By the page's own name: a tab that never got its file goes by the one it
       // was opened with, which may be a link's.
       say(sseFrame('connected', JSON.stringify({ path })));
@@ -2553,6 +2594,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: 'Not found' }, 404);
       }
       console.error('POST /api/reveal failed:', err);
+      const drive = DriveError.from(err);
+      if (drive) return c.json({ error: drive.message }, 503);
       return c.json({ error: 'Failed to reveal file' }, 500);
     }
   });
@@ -2666,6 +2709,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         } catch (err) {
           const unresolvable =
             err instanceof NoAnswerError ||
+            err instanceof DriveError ||
             err instanceof PathMissingError ||
             (err instanceof Error && err.message.includes('cannot resolve path'));
           if (!unresolvable) refused.add(p);

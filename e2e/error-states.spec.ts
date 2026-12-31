@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { readFileSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
@@ -96,6 +96,79 @@ test.describe('Error states', () => {
     await card.getByTestId('load-error-retry').click();
     await expect(page.getByRole('heading', { name: 'Back again' })).toBeVisible();
     await expect(card).toHaveCount(0);
+  });
+
+  test('a file loads by itself, and its folder is listed, once they are there', async ({
+    page,
+  }) => {
+    const folder = resolve(__dirname, 'fixtures/comes-back');
+    const missing = resolve(folder, 'here-now.md');
+    rmSync(folder, { recursive: true, force: true });
+    try {
+      await page.goto(`/?file=${missing}`);
+      const card = page.getByTestId('load-error');
+      await expect(card).toBeVisible({ timeout: 10_000 });
+      mkdirSync(folder);
+      writeFileSync(missing, '# Here now\n');
+      await expect(page.getByRole('heading', { name: 'Here now' })).toBeVisible();
+      await expect(card).toHaveCount(0);
+      await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('comes-back');
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test('on a drive that gives an error, the card, Show folder and the file list say so until it works', async ({
+    page,
+  }) => {
+    const error = 'The drive gave an error. Check that it is connected, then try again.';
+    const failing = (url: URL) => ['/api/file', '/api/browse'].includes(url.pathname);
+    await page.route(failing, (route) => route.fulfill({ status: 503, json: { error } }));
+    await page.goto(`/?file=${FIXTURE}`);
+    const card = page.getByTestId('load-error');
+    await expect(card).toContainText(error);
+    // In the file list as well.
+    await expect(page.getByText(error)).toHaveCount(2);
+    await card.getByTestId('load-error-show-folder').click();
+    await expect(page.getByRole('alert').or(page.getByRole('status')).getByText(error)).toHaveCount(
+      2,
+    );
+    await expect(page.getByText('That folder is gone too.')).toHaveCount(0);
+
+    await page.unroute(failing);
+    await card.getByTestId('load-error-retry').click();
+    await expect(page.getByText('valid credentials').first()).toBeVisible();
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('fixtures');
+  });
+
+  test('a comment its drive would not take is saved once the file is there again', async ({
+    page,
+  }) => {
+    await page.goto(`/?file=${FIXTURE}`);
+    await expect(page.getByText('valid credentials').first()).toBeVisible();
+    await page.route('**/api/file', (route) =>
+      route.request().method() === 'PUT'
+        ? route.fulfill({
+            status: 503,
+            json: {
+              error: 'The drive gave an error. Check that it is connected, then try again.',
+            },
+          })
+        : route.continue(),
+    );
+    await addComment(page, 'valid credentials', 'Valid until when?');
+    const notice = page.locator('[data-save-failed-notice]');
+    await expect(notice).toContainText('The drive gave an error.');
+    await page.unroute('**/api/file');
+    // The page's stream ends while it is hidden, and starts again after.
+    for (const state of ['hidden', 'visible']) {
+      await page.evaluate((to) => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => to });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, state);
+    }
+    await expect(notice).toHaveCount(0);
+    expect(readFileSync(FIXTURE, 'utf8')).toContain('Valid until when?');
   });
 
   test('a non-.md file under a denied root shows the permission card', async ({ page }) => {

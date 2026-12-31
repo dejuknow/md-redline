@@ -10,6 +10,7 @@ import { dropDrafts, moveDrafts } from '../comment-drafts';
 import { retryTransient } from '../fs-retry';
 import { renameFavoriteFile, removeFavorite } from '../favorite-files';
 import { PathMissingError } from '../path-missing';
+import { DriveError } from '../slow-drives';
 import {
   NO_HARD_LINKS,
   NoRecycleBinError,
@@ -388,6 +389,8 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
         return c.json({ error: err.message }, 403);
       }
       console.error(`POST /api/files/${label} failed:`, err);
+      const drive = DriveError.from(err);
+      if (drive) return c.json({ error: drive.message }, 503);
       return c.json({ error: 'The file action failed.' }, 500);
     }
   }

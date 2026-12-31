@@ -591,6 +591,8 @@ export function FileExplorer({
     forRevealNonce?: number;
     onFail?: () => void;
   } | null>(null);
+  // The listing last asked for, to ask for again when it failed with none on screen.
+  const lastAskedRef = useRef<{ dir?: string; forRevealNonce?: number } | null>(null);
   // Counts root listings; an expanded folder fetched under an older one is stale.
   const rootGenRef = useRef(0);
   const activeFileRef = useRef<HTMLButtonElement | null>(null);
@@ -625,6 +627,7 @@ export function FileExplorer({
     const controller = new AbortController();
     abortRef.current = controller;
     inflightRef.current = { dir, forRevealNonce, onFail };
+    lastAskedRef.current = { dir, forRevealNonce };
     // What placed the panel when this listing was asked for: a listing that
     // lands after the app has moved the panel on is not where it was left.
     const placed = placedRef.current;
@@ -707,7 +710,9 @@ export function FileExplorer({
       return;
     }
     const shown = dataRef.current;
+    const failed = lastAskedRef.current;
     if (shown) browse(shown.dir, dataRevealNonceRef.current ?? undefined);
+    else if (failed) browse(failed.dir, failed.forRevealNonce);
   }, [browse]);
 
   // ── Folders expanded in place ──────────────────────────────────────────

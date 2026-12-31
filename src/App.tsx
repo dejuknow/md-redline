@@ -7,7 +7,13 @@ import {
   useLayoutEffect,
   type RefObject,
 } from 'react';
-import { DestinationTabDirtyError, isReloadError, useTabs, versionOf } from './hooks/useTabs';
+import {
+  DestinationTabDirtyError,
+  isDriveError,
+  isReloadError,
+  useTabs,
+  versionOf,
+} from './hooks/useTabs';
 import {
   heldKey,
   isGone,
@@ -1134,9 +1140,12 @@ export default function App() {
   const revealNearestFolder = useCallback(
     async (dir: string, filePath: string) => {
       const seq = ++showFolderSeqRef.current;
+      let driveError: string | null = null;
       const target = await nearestExistingFolder(dir, async (d) => {
         try {
           const res = await fetch(`/api/browse?dir=${encodeURIComponent(d)}`);
+          const said = res.status === 503 ? await readJsonResponse<{ error?: string }>(res) : null;
+          if (said?.error && isDriveError(said.error)) driveError = said.error;
           return res.status;
         } catch {
           return 0;
@@ -1145,7 +1154,7 @@ export default function App() {
       // A later click, or a move to another tab, makes this answer stale.
       if (seq !== showFolderSeqRef.current || activeFilePathRef.current !== filePath) return;
       if (!target) {
-        showToastRef.current?.('That folder is gone too.', 'error');
+        showToastRef.current?.(driveError ?? 'That folder is gone too.', 'error');
         return;
       }
       revealDirInExplorer(target, target === dir ? filePath : undefined);
@@ -5876,17 +5885,28 @@ export default function App() {
     },
     [observeDisk],
   );
-  const onWatcherConnected = useCallback(
-    (path: string) => {
+  /** Has the tab take in its file as it is now, or load it when it never did. */
+  const readTabAgain = useCallback(
+    async (path: string) => {
       if (pendingFileActionsRef.current.has(path)) return;
+      const tab = getTabSnapshot(path);
       // Its folder was allowed again, in another window.
-      if (getTabSnapshot(path)?.errorKind === 'access-denied') {
-        void retryAccessDenied(path).then(rereadDrafts, () => {});
-        return;
-      }
-      readIntoSync(path).catch(() => {});
+      if (tab?.errorKind === 'access-denied') await retryAccessDenied(path).then(rereadDrafts);
+      // It never loaded: the file is there now, or its drive works again.
+      else if (tab?.error && !tab.lastSaved) await retryLoad(path).then(rereadDrafts);
+      else await readIntoSync(path);
     },
-    [getTabSnapshot, readIntoSync, rereadDrafts, retryAccessDenied],
+    [getTabSnapshot, readIntoSync, rereadDrafts, retryAccessDenied, retryLoad],
+  );
+  const onWatcherConnected = useCallback(
+    async (path: string) => {
+      await readTabAgain(path).catch(() => {});
+      // Edits its drive would not take. Not beside a version from disk: those wait
+      // for the reader's choice.
+      const unsaved = getSaveFailure(path);
+      if (unsaved && !unsaved.held && isDriveError(unsaved.message)) retrySave(path);
+    },
+    [getSaveFailure, readTabAgain, retrySave],
   );
 
   // Keep my edits / Use the file on disk act on the version the notice
@@ -6023,8 +6043,8 @@ export default function App() {
     const from = switchedFromRef.current;
     switchedFromRef.current = activeFilePath;
     if (!from || !activeFilePath || from === activeFilePath) return;
-    onWatcherConnected(activeFilePath);
-  }, [activeFilePath, onWatcherConnected]);
+    readTabAgain(activeFilePath).catch(() => {});
+  }, [activeFilePath, readTabAgain]);
 
   // And when the window gains focus.
   useEffect(() => {
@@ -6609,6 +6629,17 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const refreshExplorerListing = useCallback(() => setExplorerListingNonce((n) => n + 1), []);
+  // The folder of a file that would not load can have failed to list for the same
+  // reason (missing, or on a drive that failed), so it is listed again with the file.
+  const failedLoadRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!activeTab) return;
+    const { instanceId, lastSaved, errorKind } = activeTab;
+    const failedBefore = failedLoadRef.current === instanceId;
+    if (lastSaved && failedBefore) refreshExplorerListing();
+    if (lastSaved || !failedBefore) failedLoadRef.current = null;
+    if (!lastSaved && errorKind === 'generic') failedLoadRef.current = instanceId;
+  }, [activeTab, refreshExplorerListing]);
   /** A folder was taken off the trusted ones in Settings (#412). */
   const handleTrustedFolderRemoved = useCallback(() => {
     refreshExplorerListing();

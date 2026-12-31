@@ -1785,7 +1785,9 @@ it. A red line over a blank sheet was what this replaced; it named no file and
 offered no way out. The card names the file and its path, and swaps the
 server's `File not found or not readable` for "It may have been moved, renamed
 or deleted."; any other error shows as worded. Actions: **Try again**
-(`retryLoad`), **Show folder** and **Close tab**.
+(`retryLoad`), **Show folder** and **Close tab**. It also goes by itself: once the
+watch stream says the file is there (`connected`), the tab loads it and the explorer
+lists its folder again.
 
 - The gate is "never loaded" (`!activeTab.lastSaved`), not empty content: an
   empty file that loaded keeps its document and reports on the page notice;
@@ -1845,6 +1847,20 @@ break `mdr_add_files`, which reads an unexpected 404 from
 GET routes answer it without logging, since a tab on a deleted folder reloads
 on every focus. Session restore treats it as unresolvable and keeps such a
 file, which still sits under a trusted folder.
+
+**Nor is a drive's error** (#581). A share that dropped or a disk that fails
+answers a lookup with an error of its own (`DriveError.from`,
+`server/slow-drives.ts`, has the codes), which says nothing about the file. For a
+path whose name is under an allowed root, `resolveAndValidate` throws a
+`DriveError`: 503 with its message from `/api/file` (read and write), `/api/files`,
+`/api/browse`, `/api/reveal` and the file actions. Nothing is read or written on the
+strength of the name. Outside the roots it stays the 403 above, and so does a
+permission error. A draft is kept by the name the page has, as for a refused folder;
+session restore keeps the file; the watch stream says nothing, looks every second and
+sends `connected` once it works, whatever file a link's name leads to by then, or the
+gone frame if the file is no longer there. The page sends edits that failed with this
+error (`isDriveError`) again on `connected`; with a watcher that never lost the file
+there is none, and Retry is the way.
 
 **The card covers the document, it does not replace it.** It is an
 `absolute inset-0` overlay inside the viewer's relative wrapper, and the viewer

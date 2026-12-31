@@ -95,13 +95,13 @@ describe('renaming on a drive without hard links', () => {
 
   it('gives the new name up when claiming it fails half way', async () => {
     drive.failsClose = true;
-    expect((await renamePlan('new')).status).toBe(500);
+    expect((await renamePlan('new')).status).toBe(503);
     expect(await readdir(root)).toEqual(['plan.md']);
   });
 
   it('gives the new name up when the rename fails', async () => {
     drive.rename = 'fails';
-    expect((await renamePlan('new')).status).toBe(500);
+    expect((await renamePlan('new')).status).toBe(503);
     expect(await readdir(root)).toEqual(['plan.md']);
     expect(await readFile(join(root, 'plan.md'), 'utf8')).toBe('keep me');
   });
@@ -110,7 +110,7 @@ describe('renaming on a drive without hard links', () => {
     await writeFile(join(root, 'plan.md'), '');
     drive.rename = 'goes through and fails';
     // Not a refusal: the page then looks at the folder to see what happened.
-    expect((await renamePlan('new')).status).toBe(500);
+    expect((await renamePlan('new')).status).toBe(503);
     expect(await readdir(root)).toEqual(['new.md']);
   });
 });

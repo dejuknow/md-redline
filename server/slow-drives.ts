@@ -6,6 +6,33 @@ export class NoAnswerError extends Error {
   }
 }
 
+/**
+ * What a drive that fails answers with: a share that dropped, a disk that went
+ * bad, a cloud service that is not running. Node has no name for some of these
+ * (a stale network handle), and Windows for more. Says nothing of the file: not
+ * that it is gone, and not that it may not be read.
+ */
+const FAULT =
+  /^(?:EIO|ENXIO|ENODEV|EREMOTEIO|ETIMEDOUT|ENOTCONN|EHOSTDOWN|EHOSTUNREACH|ENETDOWN|ENETUNREACH|ECONNRESET|ECONNABORTED|ECONNREFUSED|UNKNOWN|Unknown system error .*)$/;
+
+/** The drive's answer to a call on it was an error. The page tells it by the words
+ *  before the full stop (`isDriveError` in src/hooks/useTabs.ts). */
+export class DriveError extends Error {
+  /** Where the file would be, as far as is known: what it was allowed by. */
+  path?: string;
+  constructor(cause: unknown) {
+    super('The drive gave an error. Check that it is connected, then try again.', { cause });
+    this.name = 'DriveError';
+  }
+
+  /** `err` as one of these, or null when it is about something else. */
+  static from(err: unknown): DriveError | null {
+    if (err instanceof DriveError) return err;
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return typeof code === 'string' && FAULT.test(code) ? new DriveError(err) : null;
+  }
+}
+
 /** Where drives and shares are mounted, and what a cloud service keeps its files in on macOS. */
 const DRIVE =
   /^(?:[A-Za-z]:|[\\/]{2}[^\\/]+[\\/][^\\/]+|\/Volumes\/[^/]+|\/(?:mnt|net)\/[^/]+|(?:\/run)?\/media\/[^/]+\/[^/]+|.*?\/Library\/(?:CloudStorage\/[^/]+|Mobile Documents))(?=[\\/]|$)/;
