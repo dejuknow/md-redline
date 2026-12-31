@@ -1,6 +1,7 @@
 import { EditorSelection, EditorState, type Extension } from '@codemirror/state';
 import { historyField } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
+import { homesField } from './markersInCode';
 import { outsideHistory } from './undoMarkers';
 
 /**
@@ -22,7 +23,11 @@ export interface EditorHandoff {
   history: unknown;
   /** What the history does not know (`outsideHistory`), which its undo goes by. */
   outside: unknown;
+  /** Where the markers a code fence pushed out go back to (`homesField`). */
+  homes: unknown;
 }
+
+const CARRIED = { history: historyField, outside: outsideHistory, homes: homesField };
 
 /** Takes the handoff from a view. Settling (an open line, a table) is the
  *  editor's job and comes first. */
@@ -49,7 +54,7 @@ export function captureHandoff(view: EditorView, scrollEl: HTMLElement): EditorH
     view.documentTop + first.top < rect.top - 0.5 && first.to < state.doc.length
       ? first.to + 1
       : first.from;
-  const { history, outside } = state.toJSON({ history: historyField, outside: outsideHistory });
+  const { history, outside, homes } = state.toJSON(CARRIED);
   return {
     doc: state.doc.toString(),
     caret,
@@ -57,6 +62,7 @@ export function captureHandoff(view: EditorView, scrollEl: HTMLElement): EditorH
     topPos,
     history,
     outside,
+    homes,
   };
 }
 
@@ -89,9 +95,10 @@ export function stateFromHandoff(
         selection: { ranges: [{ anchor: h.caret, head: h.caret }], main: 0 },
         history: h.history,
         outside: h.outside,
+        homes: h.homes,
       },
       { extensions },
-      { history: historyField, outside: outsideHistory },
+      CARRIED,
     );
   } catch {
     const fresh = EditorState.create({ doc, extensions });

@@ -59,6 +59,7 @@ import {
   moveGluedMarkers,
   type Span,
 } from './comments';
+import { markersOutOfCode } from './markersInCode';
 import { type Match, openMatch, searchExtension, searchConfig, searchField } from './search';
 import {
   diffChunkPositions,
@@ -1051,6 +1052,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
             isDraftId(id) ? draftClickRef.current?.(id) : clickRef.current?.(id),
           ),
           commentLayer(),
+          markersOutOfCode,
           outsideHistory,
           paintedDrafts(),
           paintedSelection(),

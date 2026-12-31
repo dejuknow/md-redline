@@ -865,7 +865,7 @@ test("undo after an agent's reply brings back deleted words and keeps the reply 
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(saved).toEqual([whole, 'verification email', ['The welcome one.']]);
   await expect(line.locator('.cm-comment-anchor')).toHaveText('verification email');
-  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await page.keyboard.press('ControlOrMeta+Shift+Z');
   await expect.poll(() => saved()[0]).toBe(without);
   expect(notedOnDisk()?.replies?.map((r) => r.text)).toEqual(['The welcome one.']);
 });
@@ -6151,4 +6151,35 @@ test("an image's source shows while the caret touches it, and the image is drawn
   await expect(editor(page).locator('img[alt="coverage"]')).toHaveCount(1);
   await imagesSettled(page, '[data-live-editor]');
   expect(await phraseAt(page, '[data-live-editor]', 'Text after the lone image')).toEqual(after);
+});
+
+test('the Code block command keeps the comment on what it fences, and gives it its place back (#395)', async ({
+  page,
+}) => {
+  const noted = insertComment(
+    EDIT_MODE_DOC_BASELINE,
+    'authentication system for the application',
+    'Which one?',
+    'Dennis',
+    undefined,
+    undefined,
+    undefined,
+    'which',
+  );
+  writeFileSync(FIXTURE, noted);
+  const onDisk = () => readFileSync(FIXTURE, 'utf-8');
+  await openFixture(page);
+  await pencil(page).click();
+  await editor(page).getByText('authentication system for the application').click();
+  await page.keyboard.press('ControlOrMeta+Alt+c');
+  await expect.poll(onDisk).toMatch(/"id":"which".* -->\n```\nThis document outlines the auth/);
+  expect(parseComments(onDisk()).comments).toHaveLength(parseComments(noted).comments.length);
+  await expect(getCard(page, 'Which one?')).toBeVisible();
+  await expect(
+    editor(page).locator('.comment-highlight', {
+      hasText: 'authentication system for the application',
+    }),
+  ).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+Alt+c');
+  await expect.poll(onDisk).toBe(noted);
 });
