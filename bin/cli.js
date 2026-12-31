@@ -1315,7 +1315,8 @@ async function runSessionsCommand(args) {
 
     const res = await fetch(`${base}/api/review-sessions`, { signal });
     if (!res.ok) {
-      console.error(`mdr sessions: HTTP ${res.status}`);
+      const body = /** @type {{ error?: string } | null} */ (await res.json().catch(() => null));
+      console.error(`mdr sessions: ${body?.error ?? `HTTP ${res.status}`}`);
       process.exitCode = 1;
       return;
     }

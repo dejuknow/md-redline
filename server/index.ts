@@ -14,11 +14,24 @@ import { createRequire } from 'module';
 import { readPreferences, writePreferences } from './preferences';
 import { createTrustedFolders, MAX_TRUSTED_FOLDERS } from './trusted-folders';
 import { atomicWriteFile } from './fs-retry';
+import {
+  createTurns,
+  endless,
+  NoAnswerError,
+  patienceOf,
+  settledWithin,
+  type Patience,
+} from './slow-drives';
 import { createVersionClock, revOf, VersionConflict } from './file-version';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
 import { createStampReader, folderStamp, listingStamp } from './folder-stamp';
 import { injectSvgDimensions } from './svg-dimensions';
-import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from './review-sessions';
+import {
+  newlyResolved,
+  ReviewSessionStore,
+  type PendingAsk,
+  type PersistedStoreState,
+} from './review-sessions';
 import {
   deliverInlineAskReplies,
   isFollowUp,
@@ -325,6 +338,21 @@ const REWATCH_POLL_MS = 1000;
 // them (see /api/browse/stamps).
 const MAX_STAMPED_DIRS = 500;
 const STAMP_WAIT_MS = 300;
+// Coming back from a restart, the saved reviews' files are looked up on disk,
+// and one can be on a drive that is asleep or gone (#559). How long the server
+// waits for them before it answers everything that is not about a review.
+const OPEN_WITHOUT_REVIEWS_MS = 1000;
+// How long the reviews go on waiting for such drives, and how much longer for all
+// that is asked after that. A file with no answer counts as not there, like one on
+// a volume not mounted yet. An agent's poll waits this long on top of its own 90
+// seconds, and some hosts end a call at two minutes.
+const DRIVE_PATIENCE_MS = 25_000;
+const DRIVE_LATE_MS = 1000;
+// How long a save waits for another file, which says whether the answers in this one
+// complete what an agent asked.
+const waitForOtherFile = patienceOf(() => 300);
+// How many paths are looked up at once (see createTurns).
+const LOOKUPS_AT_ONCE = 3;
 
 export function createAppFull(options: CreateAppOptions = {}) {
   const cwd = options.cwd ? resolve(options.cwd) : process.cwd();
@@ -524,9 +552,16 @@ export function createAppFull(options: CreateAppOptions = {}) {
     }
   }
 
+  /** Every request that names a path comes through here first, so a drive that does
+   *  not answer is found out one call at a time. */
+  const inTurn = createTurns(LOOKUPS_AT_ONCE);
+
   async function resolveAndValidate(inputPath: string): Promise<string> {
-    const expanded = expandHomePath(inputPath, homeDir);
-    const resolved = resolve(cwd, expanded);
+    const resolved = resolve(cwd, expandHomePath(inputPath, homeDir));
+    return inTurn(resolved, () => validate(resolved));
+  }
+
+  async function validate(resolved: string): Promise<string> {
     let real: string;
     try {
       real = await realpath(resolved);
@@ -738,6 +773,182 @@ export function createAppFull(options: CreateAppOptions = {}) {
   }
 
   reviewSessions.startSweep(10_000);
+
+  /**
+   * Settles once the reviews saved before a restart are back; null when there
+   * is nothing to wait for. Until then nobody may take the store at its word:
+   * requests about reviews wait (see the middleware before their routes), and
+   * what else the store is told or asked waits here.
+   */
+  let reviewsComingBack: Promise<void> | null = null;
+  /** What the reader saved meanwhile, by file: its text as last saved. */
+  const savedMeanwhile = new Map<string, string>();
+  /** While the store is still empty: the files of the open reviews it will
+   *  hold, by lockKey, and the reader's edits it has not been told of. */
+  let beforeRestore: {
+    files: ReadonlySet<string>;
+    edits: { path: string; from: string | null; to: string; resolves: boolean }[];
+  } | null = null;
+  /** The files, by lockKey, that say whether a deck's send the restart cut
+   *  short had been written, and must not be written before they are read. */
+  let sendsToSettle: ReadonlySet<string> = new Set();
+  /** For those of them read later than the reviews came back, when they are. */
+  const settledLate = new Map<string, Promise<unknown>>();
+
+  /** Has everything about reviews wait for `back`, and returns when it is over. */
+  function holdReviewsUntil(back: Promise<void>): Promise<void> {
+    const over = back
+      .catch(() => {})
+      .then(async () => {
+        reviewsComingBack = null;
+        const saves = new Map(savedMeanwhile);
+        savedMeanwhile.clear();
+        // Before any request that waited: a Release must not end a question
+        // whose answer is in the file.
+        await settledWithin(OPEN_WITHOUT_REVIEWS_MS, deliverRepliesIn(saves));
+      });
+    reviewsComingBack = over;
+    return over;
+  }
+
+  /** Settles the decks whose send the restart cut short. A deck whose file has
+   *  no answer yet is settled when it has, and its file waits until then. */
+  function settleRestoredSends(waitFor = endless): Promise<void> {
+    return reconcileRestoredSends(reviewSessions, readSessionFile, (path, settling) => {
+      const key = lockKey(path);
+      settledLate.set(key, Promise.all([settledLate.get(key), settling]));
+      const settled = settling.then((released) => {
+        if (released) releaseMarkers([released]);
+      });
+      return waitFor(settled);
+    });
+  }
+
+  /** Tells the reviews of a file what the reader's save changed in it. */
+  function noteReaderEdit(path: string, from: string | null, to: string): void {
+    if (!beforeRestore) {
+      reviewSessions.recordReaderEdit(path, from, to);
+      return;
+    }
+    const last = beforeRestore.edits.findLast((edit) => edit.path === path);
+    // A comment resolved and then opened again was resolved all the same.
+    const resolves = from !== null && newlyResolved(from, to).size > 0;
+    // One step for a run of saves, so typing does not pile up whole documents.
+    if (last && last.to === from && !last.resolves && !resolves) last.to = to;
+    else beforeRestore.edits.push({ path, from, to, resolves });
+  }
+
+  /** The store holds the reviews now: tells them of the edits made before. */
+  function storeIsFilled(): void {
+    const edits = beforeRestore?.edits ?? [];
+    beforeRestore = null;
+    for (const { path, from, to } of edits) reviewSessions.recordReaderEdit(path, from, to);
+  }
+
+  /**
+   * The server is stopping before the reviews were back. True when the reader
+   * saved a file meanwhile: the store then holds the reviews as they were
+   * saved, with the edits in them, to be saved again for the next start. False
+   * when the saved ones are still right as they are.
+   */
+  function bringBackForNextStart(state: PersistedStoreState, savedAt: number): boolean {
+    if (savedMeanwhile.size === 0) return false;
+    if (beforeRestore) {
+      reviewSessions.restoreState(state, { now: new Date(), savedAt, isPathAllowed: isAllowed });
+      storeIsFilled();
+    }
+    return true;
+  }
+
+  /**
+   * If what the reader saved answered every question of a pending agent ask (via
+   * the sidebar, which stores replies inside the markers), resolve the ask now so
+   * the agent unblocks immediately instead of waiting for Done. Partially-answered
+   * asks stay pending: the user may still be typing the remaining replies, and
+   * /agent-done delivers partials when they explicitly finish.
+   */
+  async function deliverRepliesIn(saves: ReadonlyMap<string, string>): Promise<void> {
+    for (const path of saves.keys()) readLate.delete(path);
+    if (saves.size === 0) return;
+    if (reviewsComingBack) {
+      for (const [path, text] of saves) savedMeanwhile.set(path, text);
+      return;
+    }
+    try {
+      await sweepReplies(waitForOtherFile, saves);
+    } catch (err) {
+      const paths = [...saves.keys()].join(', ');
+      console.warn(`[review-session] inline-reply sweep after save failed for ${paths}:`, err);
+    }
+  }
+
+  /** Files a sweep below gave up on, with their reading, which goes on. */
+  const stillReading = new Map<string, Promise<string>>();
+  /** Those of these readings that are followed by a sweep. */
+  const followed = new WeakSet<Promise<string>>();
+  /** The text of those read since, until it is looked at or the reader saves the file. */
+  const readLate = new Map<string, string>();
+
+  /** Starts no second reading of a file that is stuck on one. */
+  function readForReplies(path: string): Promise<string> {
+    const going = stillReading.get(path);
+    if (going) return going;
+    const reading = readSessionFile(path).finally(() => stillReading.delete(path));
+    stillReading.set(path, reading);
+    return reading;
+  }
+
+  /**
+   * Delivers the answers in the files, of all pending asks or only of those with a
+   * question in `known`, files whose text the caller has. An ask with a question in
+   * a file that `waitFor` gives up on is looked at again once that file is read.
+   */
+  async function sweepReplies(
+    waitFor: Patience,
+    known?: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    const silent = new Map<string, Promise<string>>();
+    // A plain question's marker needs no write here: the reply already cleared
+    // `expectsReply`. A follow-up's thread still names the asking session, so it is
+    // handed back to its prior owner.
+    const delivered = await deliverInlineAskReplies({
+      reviewSessions,
+      // The ask can have questions in other files too, which the check of a save's
+      // own path did not cover.
+      readFileText: (path) => {
+        const reading = readForReplies(path);
+        return waitFor(reading).catch((err) => {
+          if (err instanceof NoAnswerError) silent.set(path, reading);
+          throw err;
+        });
+      },
+      ...(known ? { filePaths: new Set(known.keys()), knownContent: known } : {}),
+      requireComplete: true,
+    });
+    for (const [path, reading] of silent) {
+      // However many saves there are until then.
+      if (followed.has(reading)) continue;
+      followed.add(reading);
+      const again = reading.then(async (text) => {
+        readLate.set(path, text);
+        await reviewsComingBack;
+        // With those read before it, or two slow files would go on taking turns.
+        const trusted = [...readLate].filter(([read]) => isAllowed(read));
+        await sweepReplies(waitForOtherFile, new Map(trusted));
+      });
+      again.catch((err) => console.warn(`[review-session] late reply sweep of ${path}:`, err));
+    }
+    if (silent.size === 0) for (const path of known?.keys() ?? []) readLate.delete(path);
+    // The hand-back can rewrite a file just saved. The save's answer keeps its own
+    // version on purpose: the editor's text lacks the hand-back, so a save queued
+    // behind this one must get a conflict, not overwrite it. The change broadcast
+    // brings the editor up to date. It goes on when nobody waits for it any more.
+    const handedBack = releaseAskMarkers(
+      { reviewSessions, transformFile, notifyFileChanged },
+      delivered.map(endedQuestionsOf),
+    );
+    await waitFor(handedBack).catch(() => {});
+  }
 
   // Build SSE notifier: triggers the file watcher broadcast for a given path.
   // Previously this synthesized an FSWatcher 'change' event, but that relied
@@ -985,6 +1196,26 @@ export function createAppFull(options: CreateAppOptions = {}) {
     });
   };
 
+  // While the saved reviews are still coming back, a request about one would
+  // find none and be told it is gone. It waits instead, except for what the page
+  // asks every few seconds: a browser has six connections to a server, and
+  // those would soon use them up.
+  app.use('/api/review-sessions/*', async (c, next) => {
+    if (reviewsComingBack) {
+      const busy = () =>
+        c.json({ error: 'Open reviews are still coming back. Try again in a moment.' }, 503);
+      const asked = `${c.req.method} ${c.req.path}`;
+      if (/^(GET \/api\/review-sessions|POST .*\/heartbeat|GET .*\/asks)$/.test(asked))
+        return busy();
+      // Taken before the wait: only then does it hear of a dropped connection.
+      const signal: AbortSignal | undefined = c.req.raw.signal;
+      await reviewsComingBack;
+      // Whoever asked has given up, and will have been told it did not happen.
+      if (signal?.aborted) return busy();
+    }
+    await next();
+  });
+
   registerReviewSessionRoutes(app, reviewSessions, {
     resolveAndValidate,
     isFileActionPending: (p) => fileActions.isBusy(p),
@@ -1031,6 +1262,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     isEditingEnabled: async () =>
       (await readPreferences(homeDir)).settings?.enableEditMode === true,
     isInOpenReview: (p) =>
+      beforeRestore?.files.has(lockKey(p)) ||
       reviewSessions
         .listOpenSessions()
         .some((s) => s.filePaths.some((f) => lockKey(f) === lockKey(p))),
@@ -1230,7 +1462,18 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // longer exists, or whose ask a restore closed (#273), and answer with
       // the cleared content when there was something to clear. After the
       // descriptor is closed: Windows refuses to replace a file that is open.
-      const swept = await sweepStrandedAskMarkers(resolved, content);
+      // Not while the reviews are still coming back: every session would look
+      // gone. This read answers as is, and the flags are looked at after.
+      if (reviewsComingBack && content.includes('"expectsReply"')) {
+        void reviewsComingBack
+          .then(async () => {
+            // The path can lead somewhere else by now.
+            if ((await resolveAndValidate(resolved)) !== resolved) return;
+            await sweepStrandedAskMarkers(resolved, content);
+          })
+          .catch((err) => console.warn('[review-session] stranded-marker sweep failed:', err));
+      }
+      const swept = reviewsComingBack ? null : await sweepStrandedAskMarkers(resolved, content);
       // The tab now holds text the watcher may not have sent; see noteServed.
       fileWatchers.get(resolved)?.noteServed(swept ? swept.content : content);
       assertAllowed(resolved);
@@ -1274,6 +1517,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
       const resolved = await resolveAndValidate(body.path);
       if (!isMdFile(resolved)) {
         return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
+      }
+      // Not before the reviews have read it: see sendsToSettle.
+      if (sendsToSettle.has(lockKey(resolved))) {
+        await reviewsComingBack;
+        await settledLate.get(lockKey(resolved));
       }
       // Serialize writes to the same path to prevent concurrent write races
       const commentCount = (body.content.match(/@comment\{/g) ?? []).length;
@@ -1401,7 +1649,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // Only the page saves here, so what changed is the reader's doing,
         // and the agents reviewing this file have to be told to read it again.
         if (replaced !== undefined) {
-          reviewSessions.recordReaderEdit(resolved, replaced, body.content);
+          noteReaderEdit(resolved, replaced, body.content);
         }
         console.log(
           `[SAVE OK] ${resolved} — ${commentCount} comment(s), ${body.content.length} bytes`,
@@ -1411,36 +1659,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         assertAllowed(resolved);
         return conflictResponse;
       }
-      // If this save answered every question of a pending agent ask (the
-      // user replied via the sidebar, which stores replies inside the
-      // markers), resolve the ask now so the agent unblocks immediately
-      // instead of waiting for Done. Partially-answered asks stay pending:
-      // the user may still be typing the remaining replies, and /agent-done
-      // delivers partials when they explicitly finish.
-      try {
-        // A plain question's marker needs no write here: the reply this save
-        // carries already cleared `expectsReply`. A follow-up's thread still
-        // names the asking session, so it is handed back to its prior owner.
-        const delivered = await deliverInlineAskReplies({
-          reviewSessions,
-          // The ask can have questions in other files too, which this save's
-          // path check did not cover.
-          readFileText: readSessionFile,
-          filePath: resolved,
-          knownContent: new Map([[resolved, body.content]]),
-          requireComplete: true,
-        });
-        // The hand-back can rewrite the file just saved. The answer keeps the
-        // version of this save on purpose: the editor's text lacks the
-        // hand-back, so a save queued behind this one must get a conflict,
-        // not overwrite it. The change broadcast brings the editor up to date.
-        await releaseAskMarkers(
-          { reviewSessions, transformFile, notifyFileChanged },
-          delivered.map(endedQuestionsOf),
-        );
-      } catch (err) {
-        console.warn(`[review-session] inline-reply sweep after save failed for ${resolved}:`, err);
-      }
+      await deliverRepliesIn(new Map([[resolved, body.content]]));
       return c.json({
         success: true,
         path: resolved,
@@ -2416,21 +2635,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
   }
 
   /**
-   * After a restore: deliver a reply that landed on a follow-up thread while
-   * the server was down, and give the thread back to its prior owner.
+   * After a restore: deliver answers already in the files, which a save before
+   * the restart, or an edit while the server was down, left there with nobody
+   * told. A follow-up's thread goes back to its prior owner.
    */
-  async function sweepRestoredFollowUps(): Promise<void> {
-    const delivered = await deliverInlineAskReplies({
-      reviewSessions,
-      readFileText: readSessionFile,
-      followUpsOnly: true,
-      requireComplete: true,
-    });
-    await releaseAskMarkers(
-      { reviewSessions, transformFile, notifyFileChanged },
-      delivered.map(endedQuestionsOf),
-    );
-  }
+  const sweepRestoredReplies = (waitFor = endless) => sweepReplies(waitFor);
 
   /**
    * Restore saved review sessions (#116) against the folders this server
@@ -2444,11 +2653,26 @@ export function createAppFull(options: CreateAppOptions = {}) {
    * that closed (a read and possibly a write of each of their files) runs
    * after that, so a slow file never holds the requests waiting for the
    * restore; `markersCleared` settles when it is done.
+   *
+   * A path that `waitFor` gives up on counts as one that is not there now.
    */
   async function restoreReviewSessions(
     state: PersistedStoreState,
-    opts: { now: Date; savedAt: number },
+    opts: { now: Date; savedAt: number; waitFor?: Patience },
   ): Promise<{ markersCleared: Promise<void> }> {
+    const { now, savedAt, waitFor = endless } = opts;
+    const startedAt = Date.now();
+    beforeRestore = {
+      files: new Set(
+        state.sessions.flatMap((s) => (s.status === 'open' ? s.filePaths.map(lockKey) : [])),
+      ),
+      edits: [],
+    };
+    sendsToSettle = new Set(
+      state.pendingAsks.flatMap((ask) =>
+        ask.sendResult ? ask.questions.map((q) => lockKey(q.filePath)) : [],
+      ),
+    );
     const paths = new Set<string>();
     for (const s of state.sessions) {
       for (const p of s.filePaths) paths.add(p);
@@ -2461,35 +2685,47 @@ export function createAppFull(options: CreateAppOptions = {}) {
       for (const q of ask.questions) paths.add(q.filePath);
     }
     // A path outside the roots is refused. One that cannot be resolved right
-    // now (its folder missing, a volume not mounted yet) is judged by where it
-    // was: kept if it still sits under a trusted folder, since it may come
-    // back and checkSessionFile still guards every read and write, refused if
-    // not. Saved paths are the canonical ones the check returned when they
-    // joined the session, so comparing them as written is sound.
+    // now (its folder missing, a volume not mounted yet, a drive that does not
+    // answer) is judged by where it was: kept if it still sits under a trusted
+    // folder, since it may come back and checkSessionFile still guards every
+    // read and write, refused if not. Saved paths are the canonical ones the
+    // check returned when they joined the session, so comparing them as
+    // written is sound.
     const refused = new Set<string>();
+    const found = new Map<string, string>();
     await Promise.all(
       [...paths].map(async (p) => {
         try {
-          await checkSessionFile(p);
+          found.set(p, await waitFor(checkSessionFile(p)));
         } catch (err) {
           const unresolvable =
+            err instanceof NoAnswerError ||
             err instanceof PathMissingError ||
             (err instanceof Error && err.message.includes('cannot resolve path'));
-          const underRoot = isAllowed(p);
-          if (!unresolvable || !underRoot) refused.add(p);
+          if (!unresolvable) refused.add(p);
         }
       }),
     );
+    // The reader can have taken a folder off the trusted ones meanwhile.
+    for (const p of paths) if (!isAllowed(found.get(p) ?? p)) refused.add(p);
     if (refused.size > 0) {
       console.warn(
         `[sessions] not restoring ${refused.size} file(s) from saved review sessions: ` +
           'they are outside the folders this server trusts',
       );
     }
-    const { untrustedAsks } = reviewSessions.restoreState(state, {
-      ...opts,
-      isPathAllowed: (p) => !refused.has(p),
-    });
+    let untrustedAsks: PendingAsk[];
+    try {
+      ({ untrustedAsks } = reviewSessions.restoreState(state, {
+        // The lookups can take a while, and that is downtime too: nobody could
+        // reach a review meanwhile.
+        now: new Date(now.getTime() + (Date.now() - startedAt)),
+        savedAt,
+        isPathAllowed: (p) => !refused.has(p),
+      }));
+    } finally {
+      storeIsFilled();
+    }
     // Those asks are closed now, so their questions in files the server still
     // trusts must stop reading as pending, as when any other ask closes. The
     // refused files are left alone.
@@ -2525,8 +2761,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
     app,
     reviewSessions,
     baselines,
-    sweepRestoredFollowUps,
+    sweepRestoredReplies,
+    settleRestoredSends,
     restoreReviewSessions,
+    holdReviewsUntil,
+    bringBackForNextStart,
   };
 }
 
@@ -2587,16 +2826,24 @@ const updateChecker = createUpdateChecker({
 // createApp/createAppFull directly (never through this module-scope call, and
 // never through the isMainModule block that follows), so persistence stays
 // opt-in to a real server process.
-const { app, reviewSessions, baselines, sweepRestoredFollowUps, restoreReviewSessions } =
-  createAppFull({
-    staticDir: detectStaticDir(),
-    defaultTrustHome: true,
-    followTrustedFolders: isMainModule,
-    trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
-    testTrashDir: process.env.MD_REDLINE_INTERNAL_TEST_TRASH_DIR || undefined,
-    getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
-    isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
-  });
+const {
+  app,
+  reviewSessions,
+  baselines,
+  sweepRestoredReplies,
+  settleRestoredSends,
+  restoreReviewSessions,
+  holdReviewsUntil,
+  bringBackForNextStart,
+} = createAppFull({
+  staticDir: detectStaticDir(),
+  defaultTrustHome: true,
+  followTrustedFolders: isMainModule,
+  trustCwd: process.env.MD_REDLINE_INTERNAL_NO_CWD_TRUST !== '1',
+  testTrashDir: process.env.MD_REDLINE_INTERNAL_TEST_TRASH_DIR || undefined,
+  getLatestVersion: updatesEnabled ? updateChecker.getLatest : undefined,
+  isUpdateCheckPending: updatesEnabled ? updateChecker.isPending : undefined,
+});
 export { app };
 
 const DEFAULT_PORT = resolveApiPort();
@@ -2694,84 +2941,18 @@ if (isMainModule) {
       // Only set once persistence is actually wired up below, so cleanup()
       // (which runs on every exit, including a plain process.exit(0) from
       // /api/shutdown; see the 'exit' listener below) has nothing to flush
-      // if persistence is off or restore hasn't gotten this far yet.
+      // if persistence is off or restore hasn't gotten this far yet: the
+      // saved file then stays as it is, for the next start.
       let saver: ReturnType<typeof createSessionSaver> | null = null;
       let periodicSave: ReturnType<typeof startPeriodicSave> | null = null;
       let baselinePersister: BaselinePersister | null = null;
-      if (persistSessions) {
-        const homeDir = resolveHomeDir();
-        const sessionsPath = sessionsFilePath(homeDir, port);
-        // A temp file a write created but never got to rename into place
-        // (the process died mid-save) is otherwise silent debris; clear it
-        // out before anything else touches this port's saved state.
-        await cleanStaleTempFiles(homeDir, port);
-        // Restore before writePortFile advertises this server: the port
-        // file (and the CLI's port-scan fallback) is how a client finds a
-        // server to talk to, so restoring first means nobody can observe
-        // this process before its sessions are back (#116).
-        const loaded = await loadPersistedState(sessionsPath, new Date());
-        let restored = false;
-        if (loaded) {
-          try {
-            await restoreReviewSessions(loaded.state, { now: new Date(), savedAt: loaded.savedAt });
-            restored = true;
-            // A deck send cut short by the restart: settled if its markers were
-            // written, pending again if not.
-            await reconcileRestoredSends(reviewSessions, (p) => readFile(p, 'utf-8'));
-            // A reply on a thread the agent asked on may have landed while
-            // the server was down, when no sweep could see it.
-            await sweepRestoredFollowUps();
-          } catch (err) {
-            // A file that passed the shape check but still can't be
-            // restored must not keep the server from starting.
-            console.warn('[sessions] could not restore saved review sessions', err);
-          }
-        }
-        // Agent before copies (#138), restored under the same window. Loaded
-        // here, before the saver exists, because the exit handlers are only
-        // registered once it does: a signal during this read would otherwise
-        // skip the session flush. The listener goes on before restore so a
-        // copy restore drops (expired, or past the entry cap) loses its file.
-        const baselinesDir = baselinesDirPath(homeDir, port);
-        const savedBaselines = await loadPersistedBaselines(baselinesDir, new Date());
-        baselinePersister = createBaselinePersister({ dir: baselinesDir });
-        baselines.setListener(baselinePersister);
-        baselines.restore(savedBaselines);
-        // The restored copies' save time is refreshed now, then every minute
-        // while any are held (touch does nothing otherwise), so a crash
-        // still restores them. flushSync stops the timer at exit.
-        baselinePersister.touch();
-        baselinePersister.startTouching();
+      // Set until the saver is there.
+      let saveUnrestored: (() => void) | null = null;
 
-        saver = createSessionSaver({
-          path: sessionsPath,
-          getState: () => reviewSessions.exportState(),
-        });
-        reviewSessions.setOnChange(saver.schedule);
-        reviewSessions.setPersistNow(saver.flushDurable);
-        if (restored) {
-          // Heartbeats are now part of what gets saved, and restoreState
-          // just shifted every session's clock by the downtime; writing
-          // that shift to disk now means a crash before anything else
-          // changes still restores correctly next time, instead of losing
-          // the shift and treating the sessions as freshly seen again.
-          saver.schedule();
-        }
-        // onChange only fires on a state mutation, so an idle review's
-        // savedAt would otherwise go stale forever; this refreshes it on a
-        // fixed cadence regardless of whether anything else changed (see
-        // startPeriodicSave's own doc comment).
-        periodicSave = startPeriodicSave({
-          saver,
-          hasSessions: () => reviewSessions.hasSessions(),
-        });
-      }
-
-      // Registered as early in the boot sequence as the saver's own
-      // existence allows: before the request gate opens and before
-      // writePortFile advertises this server, so a Ctrl-C in that narrow
-      // window still flushes whatever saver exists and removes the port
-      // file this process owns.
+      // Registered before anything is waited for: before the request gate
+      // opens and before writePortFile advertises this server, so a Ctrl-C
+      // from here on flushes whatever saver exists and removes the port file
+      // this process owns.
       let cleanedUp = false;
       const cleanup = () => {
         // Idempotent: SIGINT's handler below calls this and then
@@ -2786,7 +2967,8 @@ if (isMainModule) {
         // 'exit' listener. /api/shutdown's process.exit(0) reaches this same
         // listener, so this one call also covers a graceful HTTP shutdown;
         // there is no separate wiring for that route.
-        saver?.flushSync();
+        if (saver) saver.flushSync();
+        else saveUnrestored?.();
         baselinePersister?.flushSync();
       };
       process.on('exit', cleanup);
@@ -2798,6 +2980,98 @@ if (isMainModule) {
         cleanup();
         process.exit(0);
       });
+
+      if (persistSessions) {
+        const homeDir = resolveHomeDir();
+        const sessionsPath = sessionsFilePath(homeDir, port);
+        // A temp file a write created but never got to rename into place
+        // (the process died mid-save) is otherwise silent debris; clear it
+        // out before anything else touches this port's saved state.
+        await cleanStaleTempFiles(homeDir, port);
+        const loaded = await loadPersistedState(sessionsPath, new Date());
+        // Agent before copies (#138), restored under the same window. The
+        // listener goes on before restore so a copy restore drops (expired, or
+        // past the entry cap) loses its file.
+        const baselinesDir = baselinesDirPath(homeDir, port);
+        const savedBaselines = await loadPersistedBaselines(baselinesDir, new Date());
+        baselinePersister = createBaselinePersister({ dir: baselinesDir });
+        baselines.setListener(baselinePersister);
+        baselines.restore(savedBaselines);
+        // The restored copies' save time is refreshed now, then every minute
+        // while any are held (touch does nothing otherwise), so a crash
+        // still restores them. flushSync stops the timer at exit.
+        baselinePersister.touch();
+        baselinePersister.startTouching();
+
+        const createSaver = () =>
+          createSessionSaver({
+            path: sessionsPath,
+            getState: () => reviewSessions.exportState(),
+          });
+        if (loaded) {
+          saveUnrestored = () => {
+            if (bringBackForNextStart(loaded.state, loaded.savedAt)) createSaver().flushSync();
+          };
+        }
+
+        const giveUpAt = Date.now() + DRIVE_PATIENCE_MS;
+        const waitFor = patienceOf(() => {
+          const left = giveUpAt - Date.now();
+          return left > 0 ? left : left + DRIVE_LATE_MS;
+        });
+        const bringBackReviews = async () => {
+          let restored = false;
+          if (loaded) {
+            try {
+              await restoreReviewSessions(loaded.state, {
+                now: new Date(),
+                savedAt: loaded.savedAt,
+                waitFor,
+              });
+              restored = true;
+              // A deck send cut short by the restart: settled if its markers were
+              // written, pending again if not.
+              await settleRestoredSends(waitFor);
+              // A reply may have landed while the server was down, or just
+              // before it stopped, when no sweep could see it.
+              await sweepRestoredReplies(waitFor);
+            } catch (err) {
+              // A file that passed the shape check but still can't be
+              // restored must not keep the server from starting.
+              console.warn('[sessions] could not restore saved review sessions', err);
+            }
+          }
+
+          // Not before the reviews are back: a save would put the empty store
+          // over the ones on disk.
+          saver = createSaver();
+          reviewSessions.setOnChange(saver.schedule);
+          reviewSessions.setPersistNow(saver.flushDurable);
+          if (restored) {
+            // Heartbeats are now part of what gets saved, and restoreState
+            // just shifted every session's clock by the downtime; writing
+            // that shift to disk now means a crash before anything else
+            // changes still restores correctly next time, instead of losing
+            // the shift and treating the sessions as freshly seen again.
+            saver.schedule();
+          }
+          // onChange only fires on a state mutation, so an idle review's
+          // savedAt would otherwise go stale forever; this refreshes it on a
+          // fixed cadence regardless of whether anything else changed (see
+          // startPeriodicSave's own doc comment).
+          periodicSave = startPeriodicSave({
+            saver,
+            hasSessions: () => reviewSessions.hasSessions(),
+          });
+        };
+
+        // The reviews are back before writePortFile advertises this server: the
+        // port file (and the CLI's port-scan fallback) is how a client finds a
+        // server to talk to, so nobody can observe this process without them
+        // (#116). Unless one has a file on a drive that is slow to answer: then
+        // the rest opens, and only what is about reviews goes on waiting (#559).
+        await settledWithin(OPEN_WITHOUT_REVIEWS_MS, holdReviewsUntil(bringBackReviews()));
+      }
 
       gate.open();
 

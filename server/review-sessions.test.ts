@@ -2705,10 +2705,14 @@ describe('sending a deck', () => {
     const state = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
     const after = new ReviewSessionStore();
     after.restoreState(state, { now: new Date(), savedAt: Date.now() });
-    expect(after.isSending(askId)).toBe(false);
+    // Until it is settled it goes on being sent, and nothing ends the review.
+    expect(after.isSending(askId)).toBe(true);
     expect(after.getSendRecord(askId)).toEqual(record());
+    after.abort(s.id, 'user_cancelled');
+    expect(after.getSession(s.id)?.status).toBe('open');
     // The restored ask settles with exactly the stored result.
     expect(after.settleSend(askId)).toEqual(record().result);
+    expect(after.getSession(s.id)?.status).not.toBe('open');
     const again = JSON.parse(JSON.stringify(after.exportState())) as PersistedStoreState;
     const third = new ReviewSessionStore();
     third.restoreState(again, { now: new Date(), savedAt: Date.now() });

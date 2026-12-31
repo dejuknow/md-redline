@@ -27,6 +27,7 @@ import { createServer as createNetServer, connect } from 'net';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'fs';
 import { rm } from 'fs/promises';
 import { tmpdir } from 'os';
+import { pathToFileURL } from 'url';
 import { join } from 'path';
 import { createMdrClient } from './mcp-stdio/client';
 import { sessionsFilePath } from './session-persistence';
@@ -132,6 +133,8 @@ function launchServer(opts: {
   port: number;
   homeDir: string;
   persistSessions?: boolean;
+  /** What is under a folder named "asleep" answers once this file exists. */
+  wakeFile?: string;
 }): LaunchedServer {
   launchCount += 1;
   // tsx keeps a dev-mode IPC pipe at TMPDIR/tsx-<uid>/<pid>.pipe. A SIGKILLed
@@ -160,7 +163,13 @@ function launchServer(opts: {
     delete env.MD_REDLINE_PERSIST_SESSIONS;
   }
 
-  const child = spawn(process.execPath, ['--import', 'tsx', SERVER_ENTRY], {
+  const slowDrive = [];
+  if (opts.wakeFile) {
+    env.TEST_WAKE_FILE = opts.wakeFile;
+    slowDrive.push('--import', pathToFileURL(join(__dirname, 'fixtures', 'slow-drive.mjs')).href);
+  }
+
+  const child = spawn(process.execPath, [...slowDrive, '--import', 'tsx', SERVER_ENTRY], {
     cwd: REPO_ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
     env,
@@ -330,6 +339,93 @@ describe('a review session survives a real server restart (#116)', () => {
     const body = (await res.json()) as { id: string };
     expect(body.id).toBe(sessionId);
   }, 20_000);
+
+  // On Windows a folder named "asleep" is on C: like the rest, and holds it all up.
+  const itOnTwoDrives = it.skipIf(process.platform === 'win32');
+  itOnTwoDrives(
+    'a review with a file on a drive that is asleep comes back once it is awake, and holds up nothing else (#559)',
+    async () => {
+      const { homeDir, docPath } = makeHomeDir();
+      const port = await pickTestPort();
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const asleepDir = join(homeDir, 'asleep');
+      mkdirSync(asleepDir);
+      const asleepPath = join(asleepDir, 'plan.md');
+      writeFileSync(asleepPath, '# Plan\n\nSome body text.\n');
+
+      const serverA = launchServer({ port, homeDir });
+      await waitForServerReady(serverA, 10_000);
+      const sessionId = await createSession(baseUrl, asleepPath);
+      await stopServer(serverA, 'SIGTERM');
+
+      const wakeFile = join(homeDir, 'awake');
+      launchServer({ port, homeDir, wakeFile });
+      await waitForPortOpen(port, 10_000);
+      const other = await fetch(`${baseUrl}/api/file?path=${encodeURIComponent(docPath)}`);
+      expect(other.status).toBe(200);
+      expect((await fetch(`${baseUrl}/api/review-sessions`)).status).toBe(503);
+      const review = fetch(`${baseUrl}/api/review-sessions/${sessionId}`);
+
+      writeFileSync(wakeFile, '');
+      expect((await review).status).toBe(200);
+      expect((await fetch(`${baseUrl}/api/review-sessions`)).status).toBe(200);
+    },
+    30_000,
+  );
+
+  itOnTwoDrives(
+    'a server stopped before the reviews are back leaves them for the next start (#559)',
+    async () => {
+      const { homeDir, docPath } = makeHomeDir();
+      const port = await pickTestPort();
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const asleepDir = join(homeDir, 'asleep');
+      mkdirSync(asleepDir);
+      const asleepPath = join(asleepDir, 'plan.md');
+      writeFileSync(asleepPath, '# Plan\n\nSome body text.\n');
+
+      const serverA = launchServer({ port, homeDir });
+      await waitForServerReady(serverA, 10_000);
+      const sessionId = await createSession(baseUrl, docPath);
+      const added = await fetch(`${baseUrl}/api/review-sessions/${sessionId}/files`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filePaths: [asleepPath] }),
+      });
+      expect(added.status).toBe(200);
+      await stopServer(serverA, 'SIGTERM');
+      const savedPath = sessionsFilePath(homeDir, port);
+      const saved = readFileSync(savedPath, 'utf8');
+
+      const wakeFile = join(homeDir, 'awake');
+      const serverB = launchServer({ port, homeDir, wakeFile });
+      await waitForPortOpen(port, 10_000);
+      expect((await fetch(`${baseUrl}/api/config`)).status).toBe(200);
+      await stopServer(serverB, 'SIGTERM');
+      expect(readFileSync(savedPath, 'utf8')).toBe(saved);
+
+      // What the reader changed meanwhile goes along, for the agent to hear of.
+      const serverC = launchServer({ port, homeDir, wakeFile });
+      await waitForPortOpen(port, 10_000);
+      const file = `${baseUrl}/api/file`;
+      const read = await fetch(`${file}?path=${encodeURIComponent(docPath)}`);
+      const { content, rev } = (await read.json()) as { content: string; rev: string };
+      const put = await fetch(file, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: docPath, content: `${content}\nMore.\n`, expectedRev: rev }),
+      });
+      expect(put.status).toBe(200);
+      await stopServer(serverC, 'SIGTERM');
+      const { sessions } = JSON.parse(readFileSync(savedPath, 'utf8')) as {
+        sessions: Array<{ id: string; filePaths: string[]; readerEdits?: [string, unknown][] }>;
+      };
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].filePaths).toEqual([docPath, asleepPath]);
+      expect(sessions[0].readerEdits?.map(([path]) => path)).toEqual([docPath]);
+    },
+    40_000,
+  );
 
   it('SIGKILL: a change saved by the debounced writer (not a graceful shutdown) survives too', async () => {
     const { homeDir, docPath } = makeHomeDir();

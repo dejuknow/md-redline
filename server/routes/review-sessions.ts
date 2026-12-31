@@ -194,26 +194,24 @@ export async function deliverInlineAskReplies(opts: {
   readFileText: (resolvedPath: string) => Promise<string>;
   /** Limit to one session's asks (the /agent-done path). */
   sessionId?: string;
-  /** Limit to asks with at least one question in this file (the save path). */
-  filePath?: string;
+  /** Limit to asks with at least one question in these files (the save path). */
+  filePaths?: ReadonlySet<string>;
   /** Limit to one ask (the sweep right after an ask is registered). */
   askId?: string;
-  /** Limit to asks with a question on an existing thread (the restore sweep). */
-  followUpsOnly?: boolean;
   /** Pre-read contents, keyed by resolved path. Avoids re-reading a file the caller just wrote. */
   knownContent?: ReadonlyMap<string, string>;
   requireComplete: boolean;
 }): Promise<DeliveredAsk[]> {
-  const { reviewSessions, readFileText, sessionId, filePath, knownContent, requireComplete } = opts;
+  const { reviewSessions, readFileText, sessionId, filePaths, knownContent, requireComplete } =
+    opts;
   const asks: PendingAsk[] = sessionId
     ? reviewSessions.getPendingAsks(sessionId)
     : reviewSessions.listPendingAsks();
   const candidates = asks.filter(
     (a) =>
       a.kind !== 'focus' &&
-      (!filePath || a.questions.some((q) => q.filePath === filePath)) &&
-      (!opts.askId || a.askId === opts.askId) &&
-      (!opts.followUpsOnly || a.questions.some(isFollowUp)),
+      (!filePaths || a.questions.some((q) => filePaths.has(q.filePath))) &&
+      (!opts.askId || a.askId === opts.askId),
   );
   if (candidates.length === 0) return [];
 

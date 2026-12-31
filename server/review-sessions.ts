@@ -9,7 +9,7 @@ import {
   toRevisit,
 } from '../src/lib/answered-comments';
 import { parseComments } from '../src/lib/comment-parser';
-import { getEffectiveStatus, type CommentStatus, type MdComment } from '../src/types';
+import { getEffectiveStatus, type CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
 import {
   mergeReaderEdit,
@@ -107,6 +107,16 @@ const WAITING_FOR_AGENT_TIMEOUT_MS = 60_000;
  * if the agent hangs.
  */
 const AGENT_SILENT_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** The comments resolved in `next` that were not in `previous`. */
+export function newlyResolved(previous: string, next: string): Set<string> {
+  const resolvedIn = (text: string) =>
+    parseComments(text)
+      .comments.filter((c) => getEffectiveStatus(c) === 'resolved')
+      .map((c) => c.id);
+  const before = new Set(resolvedIn(previous));
+  return new Set(resolvedIn(next).filter((id) => !before.has(id)));
+}
 
 /** A saved counter, or 0 for one that is missing or not a non-negative integer. */
 function countOrZero(value: unknown): number {
@@ -994,17 +1004,7 @@ export class ReviewSessionStore {
   private dropResolvedFromQueue(covering: InternalSession[], previous: string, next: string): void {
     const waiting = covering.flatMap(({ queuedBatch: q }) => (q?.revisitIds.length ? [q] : []));
     if (waiting.length === 0) return;
-    const isResolved = (c: MdComment) => getEffectiveStatus(c) === 'resolved';
-    const before = new Set(
-      parseComments(previous)
-        .comments.filter(isResolved)
-        .map((c) => c.id),
-    );
-    const done = new Set(
-      parseComments(next)
-        .comments.filter((c) => isResolved(c) && !before.has(c.id))
-        .map((c) => c.id),
-    );
+    const done = newlyResolved(previous, next);
     if (done.size === 0) return;
     for (const batch of waiting) {
       batch.revisitIds = batch.revisitIds.filter((id) => !done.has(id));
@@ -2161,10 +2161,11 @@ export class ReviewSessionStore {
    */
   endLostSend(askId: string): boolean {
     const ask = this.pendingAsks.get(askId);
-    if (!ask || ask.sending) return false;
+    if (!ask) return false;
     this.pendingAsks.delete(askId);
     ask.resolver({ status: 'no_reply', reason: 'send_state_lost' });
     this.onChange?.();
+    ask.sendHold?.();
     return true;
   }
 
@@ -2611,10 +2612,10 @@ export class ReviewSessionStore {
    * Rebuild this store's state from a snapshot exportState() produced
    * elsewhere, after a round trip through JSON (#116). Only meaningful on a
    * store that has never held a session: the server calls this once, after
-   * it starts listening but before any request is allowed to run (every
-   * request is held open until the restore finishes, via
-   * holdRequestsUntilOpen in session-persistence.ts), so nothing else can
-   * observe a half-restored store.
+   * it starts listening but before any request about a review is allowed to
+   * run (they are held until the restore finishes, via holdRequestsUntilOpen
+   * in session-persistence.ts and holdReviewsUntil in index.ts), so nothing
+   * else can observe a half-restored store.
    *
    * `now` stands in for the restart moment and `savedAt` for the file's own
    * saved-at timestamp (both parameters, not Date.now() and the file's value
@@ -2821,6 +2822,7 @@ export class ReviewSessionStore {
         this.oweHandBacks(ask.sessionId, ask.questions, result);
         settle(named);
       };
+      const sendRecord = (ask.kind === 'focus' && ask.sendResult) || null;
       this.pendingAsks.set(ask.askId, {
         askId: ask.askId,
         sessionId: ask.sessionId,
@@ -2837,11 +2839,12 @@ export class ReviewSessionStore {
             : now.toISOString(),
         resolver,
         waiter,
-        // Nothing is mid-send after a restart. A stored result stays for
-        // reconcileRestoredSends, which settles or clears it against the file.
-        sending: false,
-        sendHold: null,
-        sendRecord: ask.kind === 'focus' && ask.sendResult ? ask.sendResult : null,
+        // A stored result means the restart cut its send short. It goes on being
+        // sent, and holds the session's closes, until reconcileRestoredSends
+        // settles or clears it against the file.
+        sending: sendRecord !== null,
+        sendHold: sendRecord && this.holdClose(ask.sessionId),
+        sendRecord,
         releaseRequested: false,
       });
     }

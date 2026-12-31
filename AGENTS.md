@@ -539,7 +539,30 @@ already used, so a session whose tab or agent was already gone before the
 restart is not revived with a fresh timeout. The server listens before it
 knows its port, so every request is held until the restore finishes
 (`holdRequestsUntilOpen` in `server/session-persistence.ts`), or an early
-heartbeat or reconnecting poll would 404 on a session about to exist. Nothing
+heartbeat or reconnecting poll would 404 on a session about to exist.
+
+A saved review can have a file on a drive that is asleep or gone, and looking
+it up then takes as long as the system gives it (#559). So after a second the
+server opens anyway, with only what is about reviews still waiting
+(`holdReviewsUntil` in `server/index.ts`). Until the reviews are back, requests
+under `/api/review-sessions` are held, except the three the page repeats (the
+list, heartbeats and `/asks`), which get a 503 at once: held, they would use up
+the browser's six connections. A held request whose caller hung up is not
+carried out, and answers the reader saved meanwhile are delivered before any of
+them, so a held Release cannot end an answered question. Saves go through
+(`noteReaderEdit`, `deliverRepliesIn`), except to a file that says whether a
+deck's send the restart cut short had been written (`sendsToSettle`): that one
+waits. A read leaves `expectsReply` flags for later, and the reviews' files
+cannot be renamed or trashed. After 25 seconds in all the restore gives up on
+what has not answered, which then counts as not there, and what was to be done
+with the file is done when the drive answers. Until then a deck's send the
+restart cut short goes on being sent, which holds an end of the review like any
+send, and its file waits (`settledLate`); answers the file held reach the agent
+(`sweepReplies`). The saved file is not written before the reviews are
+back. A server stopped earlier leaves it for the next start, or saves it with
+the reader's edits in it if there were any (`bringBackForNextStart`); answers
+are found in the files again. Accepted limit: a crash during the wait loses
+which files the reader edited in it. Nothing
 edits a markdown file at load, except clearing the flags of an ask the
 trusted-folder check below closes. `ReviewSessionStore.exportState`/`restoreState`
 hold the serialization; `setOnChange` fires on every saved-state change
@@ -555,7 +578,8 @@ counts; `originalFilePaths` stays whole, since it is only matched for dedupe and
 trimming it would let a smaller request join a session that started larger). A
 queued batch whose counted files were all taken out is dropped; its comment ids
 name no file, so one with a file left keeps them all. A path that cannot be
-resolved at boot (its folder missing, a volume not mounted yet) is kept only if
+resolved at boot (its folder missing, a volume not mounted yet, no answer in
+time) is kept only if
 it still sits under a trusted folder. An open session left with no file is not restored, the
 same as one past the window; an ended one is kept, emptied, for its late poll. A
 pending ask with a question outside the roots is settled as
@@ -1788,6 +1812,17 @@ over the sheet (`variant="page"`), the explorer renders the quieter
 whenever the card is up. Three surfaces shouting the same absolute path in
 `text-danger` was the state this replaced; if a fourth surface ever needs to
 report a refused folder, give it a variant here rather than its own copy.
+
+**Paths are looked up in turns.** Every route that names a path starts with
+`resolveAndValidate`, which touches the disk first, so a drive that does not
+answer (asleep, unplugged, off the network) is found out there. A call the
+system is stuck on cannot be cancelled and keeps one of the four threads all
+file reads share, so `createTurns` (`server/slow-drives.ts`) gives a drive one
+such call at a time, and three at once in all. Which drive a path is on goes by
+its name (`driveOf`: `/Volumes/X`, `/mnt/X`, `C:`, a network share, a macOS
+cloud folder); a path whose name does not say has a turn of its own, since it can
+be a link to anywhere. Accepted limit: three such paths on one silent drive still
+stop everything.
 
 **A missing folder is not a refusal.** `resolveAndValidate` cannot resolve a
 path whose folder does not exist, so it cannot check the real path against the
