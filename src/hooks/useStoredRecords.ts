@@ -16,11 +16,14 @@ export interface StoredRecords<T> {
   update: (change: (records: Map<string, T>) => boolean) => void;
 }
 
-/** What is stored, or null when storage cannot be read. */
-function load<T>(key: string, parse: (value: unknown) => T | undefined): Records<T> | null {
+/** What `raw`, read from storage, holds, or null when it cannot be read. */
+function parseAll<T>(
+  raw: string | null,
+  parse: (value: unknown) => T | undefined,
+): Map<string, T> | null {
   try {
     const records = new Map<string, T>();
-    const stored: unknown = JSON.parse(localStorage.getItem(key) ?? '{}');
+    const stored: unknown = JSON.parse(raw ?? '{}');
     if (typeof stored !== 'object' || stored === null) return records;
     for (const [path, value] of Object.entries(stored)) {
       const record = parse(value);
@@ -32,9 +35,18 @@ function load<T>(key: string, parse: (value: unknown) => T | undefined): Records
   }
 }
 
-function store<T>(key: string, records: Records<T>): boolean {
+/** The item as it is in storage, or undefined when that is out of reach. */
+function readItem(key: string): string | null | undefined {
   try {
-    localStorage.setItem(key, JSON.stringify(Object.fromEntries(records)));
+    return localStorage.getItem(key);
+  } catch {
+    return undefined;
+  }
+}
+
+function writeItem(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
     return true;
   } catch {
     return false;
@@ -73,37 +85,39 @@ export function useStoredRecords<T>(
   key: string,
   parse: (value: unknown) => T | undefined,
 ): StoredRecords<T> {
-  const [records, setRecords] = useState<Records<T>>(() => load(key, parse) ?? new Map());
+  const [records, setRecords] = useState<Records<T>>(
+    () => parseAll(readItem(key) ?? null, parse) ?? new Map(),
+  );
   // The newest records, for reads and writes between renders.
   const latestRef = useRef(records);
-  // Files whose record here did not reach storage (it is full, say): there it is behind.
-  const unstoredRef = useRef(new Set<string>());
+  // The item they go with, so it is only read again once another window wrote.
+  const itemRef = useRef<string | null | undefined>(undefined);
+  // Changes made here that storage did not take (it is full, say), to make again on what it has.
+  const unstoredRef = useRef<((records: Map<string, T>) => boolean)[]>([]);
 
   /** Storage, where another window may have written since, with what did not reach it. */
   const current = useCallback((): Records<T> => {
-    const stored = load(key, parse);
-    if (!stored || unstoredRef.current.size === 0) return stored ?? latestRef.current;
-    const records = new Map(stored);
-    for (const path of unstoredRef.current) {
-      records.delete(path);
-      const record = latestRef.current.get(path);
-      if (record !== undefined) records.set(path, record);
-    }
-    return records;
+    const item = readItem(key);
+    if (item === undefined || item === itemRef.current) return latestRef.current;
+    const stored = parseAll(item, parse);
+    if (!stored) return latestRef.current;
+    for (const change of unstoredRef.current) change(stored);
+    itemRef.current = item;
+    latestRef.current = stored;
+    return stored;
   }, [key, parse]);
 
   const update = useCallback(
     (change: (records: Map<string, T>) => boolean) => {
-      const before = current();
-      const next = new Map(before);
+      const next = new Map(current());
       if (!change(next)) return;
       while (next.size > MAX_FILES) next.delete(next.keys().next().value!);
-      if (store(key, next)) {
-        unstoredRef.current.clear();
+      const item = JSON.stringify(Object.fromEntries(next));
+      if (writeItem(key, item)) {
+        itemRef.current = item;
+        unstoredRef.current = [];
       } else {
-        for (const path of [...before.keys(), ...next.keys()]) {
-          if (before.get(path) !== next.get(path)) unstoredRef.current.add(path);
-        }
+        unstoredRef.current.push(change);
       }
       latestRef.current = next;
       setRecords(next);
@@ -115,9 +129,7 @@ export function useStoredRecords<T>(
     // Fires only for other windows' writes (a null key is a clear).
     const onStorage = (e: StorageEvent) => {
       if (e.key !== null && e.key !== key) return;
-      const next = current();
-      latestRef.current = next;
-      setRecords(next);
+      setRecords(current());
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);

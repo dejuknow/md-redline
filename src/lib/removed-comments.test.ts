@@ -304,11 +304,17 @@ describe('what is kept', () => {
       { ...good, before: undefined },
       { ...good, comment: null },
       { ...good, comment: { text: 'No id' } },
-      { ...good, comment: { ...C1, timestamp: 5 } },
     ];
     expect(parseRemoved([...bad, good])).toEqual([good]);
     expect(parseRemoved(bad)).toBeUndefined();
     expect(parseRemoved({ 0: good })).toBeUndefined();
+    // An agent's marker can be without a time, and what is none is left out of it.
+    const { timestamp, ...timeless } = C1;
+    expect(timestamp).toBeDefined();
+    for (const comment of [timeless, { ...C1, timestamp: { toString: 1 } }]) {
+      const [read] = parseRemoved([{ ...good, comment }])!;
+      expect(read.comment).toEqual(timeless);
+    }
   });
 });
 

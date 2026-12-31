@@ -92,6 +92,18 @@ function withReplies(replies: Replies = [], words: Replies = []): Replies | unde
   return all.length > 0 ? all : undefined;
 }
 
+/** `c` with what the reader changed in a copy of it that is in the file: `then`, now `now`. */
+export function withChanges(c: MdComment, then: MdComment, now: MdComment): MdComment {
+  const was = new Map(then.replies?.map((r) => [r.id, r.text]));
+  const is = new Map(now.replies?.map((r) => [r.id, r]));
+  const replies = c.replies?.flatMap((r) => {
+    const there = is.get(r.id);
+    if (!there) return was.has(r.id) ? [] : [r];
+    return [there.text === was.get(r.id) ? r : there];
+  });
+  return { ...c, text: now.text === then.text ? c.text : now.text, replies };
+}
+
 /**
  * The open comments no agent was given that were in the file as it was on disk (`base`) and
  * as the reader has it (`mine`, whose words count), and are not in `now`.
@@ -222,8 +234,10 @@ export function parseRemoved(value: unknown): readonly Removed[] | undefined {
     if (typeof comment !== 'object' || comment === null) return [];
     // Read as a marker in a file is, so nothing else gets into one.
     const [read] = commentsIn(serializeComment(comment as MdComment));
-    if (!read || typeof read.timestamp !== 'string') return [];
+    if (!read) return [];
     const { cleanOffset, wordsAt } = comment as MdComment;
+    // Agents write markers without one, and what is none could not be shown.
+    if (typeof read.timestamp !== 'string') delete (read as Partial<MdComment>).timestamp;
     return [
       {
         comment: {

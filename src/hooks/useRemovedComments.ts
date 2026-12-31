@@ -5,6 +5,7 @@ import {
   hasWords,
   parseRemoved,
   putRemovedBack,
+  withChanges,
   withRemoved,
   type Loss,
   type Removed,
@@ -22,7 +23,8 @@ export interface RemovedComments {
   noteOnDisk: (path: string, raw: string) => void;
   /**
    * The reader's text replaced `before` on disk. Nor is one removed that this put in the
-   * file, however it reads by now, or that the reader reworded or finished there.
+   * file, however it reads by now, or that the reader finished there. What they changed in
+   * a copy that is without some of its words is changed in the one kept here as well.
    */
   noteSaved: (path: string, before: string, after: string) => void;
   /** `raw` with the one with this id in it again, or null when there is no place or no such one. */
@@ -44,13 +46,16 @@ export function useRemovedComments(): RemovedComments {
 
   const actions = useMemo(() => {
     const byId = (raw: string) => new Map(commentsIn(raw).map((c) => [c.id, c]));
-    /** Drops those that are back. */
-    const drop = (path: string, isBack: (removed: MdComment) => boolean) => {
+    /** Each as `to` has it by now, without those that are back (null). */
+    const change = (path: string, to: (removed: MdComment) => MdComment | null) => {
       update((map) =>
         changeRecord(map, path, (list) => {
-          const left = list?.filter((r) => !isBack(r.comment));
-          if (left?.length === list?.length) return list;
-          return left?.length ? left : undefined;
+          const next = list?.flatMap((r) => {
+            const comment = to(r.comment);
+            return comment ? [comment === r.comment ? r : { ...r, comment }] : [];
+          });
+          if (next?.length === list?.length && next?.every((r, i) => r === list?.[i])) return list;
+          return next?.length ? next : undefined;
         }),
       );
     };
@@ -69,15 +74,17 @@ export function useRemovedComments(): RemovedComments {
         // Read as it stands here first: this is asked at every version.
         if (!read(path)) return;
         const there = byId(raw);
-        drop(path, (c) => hasWords(there.get(c.id), c));
+        change(path, (c) => (hasWords(there.get(c.id), c) ? null : c));
       },
       noteSaved: (path: string, before: string, after: string) => {
         if (!read(path)) return;
         const [was, is] = [byId(before), byId(after)];
-        drop(path, (c) => {
+        change(path, (c) => {
           const [then, now] = [was.get(c.id), is.get(c.id)];
-          if (!then || hasWords(now, c)) return now !== undefined;
-          return !now || now.text !== then.text || !isOpen(now);
+          if (!then) return now ? null : c;
+          if (!now || !isOpen(now)) return null;
+          const changed = withChanges(c, then, now);
+          return hasWords(now, changed) ? null : changed;
         });
       },
       putBack: (path: string, id: string, raw: string) => {

@@ -5894,13 +5894,20 @@ export default function App() {
   putRemovedBackRef.current = (asked) => {
     // Read: what became of them takes the notice's place.
     accRemovedRef.current.clear();
-    // A review can say late that its agent was given one.
-    const removed = asked.filter((r) => isRemovedUnsent(r.path, r.comment));
-    if (removed.length === 0) {
-      showToast('The agent has it already, so it stays out.', 'info');
+    // As they are by now: another window can have added words to one, or put it back, and
+    // a review can say late that its agent was given one.
+    const back: { path: string; comment: MdComment }[] = [];
+    const removed = asked.flatMap(({ path, comment: { id } }) => {
+      const kept = readRemoved(path).find((r) => r.comment.id === id);
+      if (kept) return isRemovedUnsent(path, kept.comment) ? [{ path, comment: kept.comment }] : [];
+      const there = commentsIn(fileSync.textOf(path) ?? '').find((c) => c.id === id);
+      if (there) back.push({ path, comment: there });
+      return [];
+    });
+    if (removed.length + back.length === 0) {
+      showToast('It was handed off or deleted since, so it stays out.', 'info');
       return;
     }
-    const back: { path: string; comment: MdComment }[] = [];
     let left = 0;
     const closed = new Set<string>();
     for (const path of new Set(removed.map((r) => r.path))) {
@@ -5912,11 +5919,12 @@ export default function App() {
       let text = raw;
       for (const r of removed.filter((x) => x.path === path)) {
         const next = removedComments.putBack(path, r.comment.id, text);
-        if (next === null) left++;
-        else if (next !== text) {
-          text = next;
-          back.push(r);
+        if (next === null) {
+          left++;
+          continue;
         }
+        text = next;
+        back.push(r);
       }
       if (text !== raw) replaceTabText(path, text);
     }
@@ -5927,16 +5935,15 @@ export default function App() {
       left > 0 && "Couldn't find a place in the file. Look under Removed comments to try again.",
       closedPath && `Open ${getPathBasename(closedPath)} to put its comments back.`,
     ].filter(Boolean);
-    if (messages.length === 0) return;
-    const [{ path, comment }] = back.length === 1 ? back : removed;
+    const [one] = back;
     const show =
-      back.length === 1 && path === activeFilePathRef.current
+      back.length === 1 && one.path === activeFilePathRef.current
         ? {
             label: 'Show',
             onClick: () => {
-              if (path !== activeFilePathRef.current) return;
+              if (one.path !== activeFilePathRef.current) return;
               setActiveModal((m) => (m === 'removedComments' ? null : m));
-              requestCommentFocus(comment.id, 'jump');
+              requestCommentFocus(one.comment.id, 'jump');
             },
           }
         : undefined;

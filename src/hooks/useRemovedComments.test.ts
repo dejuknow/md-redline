@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addReply,
   editComment,
+  editReply,
   insertComment,
   parseComments,
   removeComment,
+  removeReply,
   resolveComment,
 } from '../lib/comment-parser';
 import type { Loss } from '../lib/removed-comments';
@@ -100,6 +102,42 @@ describe('useRemovedComments', () => {
     expect(left(older, removeComment(older, 'c1'))).toBe(0);
   });
 
+  it('takes in what the reader changed in a copy without all of its words', () => {
+    const asked = addReply(RAW, 'c1', 'Or June?', 'Sam');
+    const full = addReply(asked, 'c1', 'Or May?', 'Sam');
+    const [{ replies }] = parseComments(full).comments;
+    const after = (change: (raw: string) => string) => {
+      localStorage.clear();
+      const hook = open();
+      act(() => hook.current.note(PATH, { ...LOSS, comments: parseComments(full).comments }));
+      act(() => hook.current.noteSaved(PATH, asked, change(asked)));
+      const back = hook.current.putBack(PATH, 'c1', change(asked));
+      const [c] = parseComments(back!).comments;
+      return [c.text, ...(c.replies ?? []).map((r) => r.text)];
+    };
+    expect(after((raw) => raw)).toEqual(['Which week?', 'Or June?', 'Or May?']);
+    expect(after((raw) => editComment(raw, 'c1', 'When?'))).toEqual([
+      'When?',
+      'Or June?',
+      'Or May?',
+    ]);
+    expect(after((raw) => editReply(raw, 'c1', replies![0].id, 'July?'))).toEqual([
+      'Which week?',
+      'July?',
+      'Or May?',
+    ]);
+    expect(after((raw) => removeReply(raw, 'c1', replies![0].id))).toEqual([
+      'Which week?',
+      'Or May?',
+    ]);
+    expect(after((raw) => addReply(raw, 'c1', 'Hm.', 'Sam'))).toEqual([
+      'Which week?',
+      'Or June?',
+      'Hm.',
+      'Or May?',
+    ]);
+  });
+
   it('writes nothing when there is nothing to change', () => {
     const hook = open();
     const set = vi.spyOn(Storage.prototype, 'setItem');
@@ -164,5 +202,19 @@ describe('useRemovedComments', () => {
     const reloaded = open();
     expect(idsIn(reloaded)).toEqual(['c1', 'c2']);
     expect(idsIn(reloaded, '/docs/other.md')).toEqual(['c1']);
+  });
+
+  it('puts what storage refused beside what another window wrote of the same file', () => {
+    const [hook, other] = [open(), open()];
+    const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('full');
+    });
+    act(() => hook.current.note(PATH, LOSS));
+    refuse.mockRestore();
+    act(() => other.current.note(PATH, { ...LOSS, comments: [{ ...comments[0], id: 'c2' }] }));
+    hear();
+    expect(idsIn(hook).sort()).toEqual(['c1', 'c2']);
+    act(() => hook.current.note('/docs/third.md', LOSS));
+    expect(idsIn(open()).sort()).toEqual(['c1', 'c2']);
   });
 });

@@ -57,6 +57,13 @@ async function holdSaves(page: Page | BrowserContext) {
   return letGo;
 }
 
+/** The notice's time stands still while the page is out of view. */
+const holdNotice = (page: Page) =>
+  page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
 /** Replies on the card of the only comment, without waiting for the save. */
 async function reply(page: Page, on: string, text: string) {
   const card = getCard(page, on);
@@ -289,11 +296,7 @@ test('the notice that is up goes with a file that is renamed', async ({ page }) 
   await comment(page, 'week one', 'Which week is that?');
   writeFileSync(file, copy.replace('Monday', 'Tuesday'));
   await expect(notice(page)).toBeVisible();
-  // Its time stands still while the page is out of view.
-  await page.evaluate(() => {
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
-    document.dispatchEvent(new Event('visibilitychange'));
-  });
+  await holdNotice(page);
 
   await page.locator(`[data-doc-strip] button[title^="${file}"]`).click({ button: 'right' });
   await page.locator('.context-menu-enter').getByText('Rename…').click();
@@ -330,10 +333,15 @@ test('two windows put it back once', async ({ page, context }) => {
   writeFileSync(file, copy.replace('Monday', 'Tuesday'));
   await expect(notice(page)).toBeVisible();
   await expect(notice(other)).toBeVisible();
+  await holdNotice(other);
   await putBack(page).click();
   await expect(getCard(other, 'Which week is that?')).toBeVisible();
   await openMenu(other);
   await expect(menuEntry(other)).toHaveCount(0);
+  await other.keyboard.press('Escape');
+  // Its notice is from before: the comment is where the reader wants it.
+  await putBack(other).click();
+  await expect(other.getByText('The comment is back.')).toBeVisible();
   await expect.poll(() => comments().length).toBe(1);
   await other.close();
 });
