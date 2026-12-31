@@ -26,6 +26,9 @@ export interface CommentsButtonProps {
   onBulkResolve?: () => void;
   onBulkDeleteResolved?: () => void;
   onBulkDelete: () => void;
+  /** Comments someone else's save took out before they were handed off (`removedUnsent`). */
+  removedCount?: number;
+  onShowRemoved?: () => void;
   /**
    * The file the comments belong to. A switch to another file closes the
    * delete-all confirmation, which would otherwise delete the new file's
@@ -61,6 +64,8 @@ export function CommentsButton({
   onBulkResolve,
   onBulkDeleteResolved,
   onBulkDelete,
+  removedCount = 0,
+  onShowRemoved,
   filePath,
 }: CommentsButtonProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -88,6 +93,8 @@ export function CommentsButton({
   const canResolveAll = resolveEnabled && openCount > 0 && !!onBulkResolve;
   // Either mode: a file can carry resolved markers with the workflow off.
   const canClearResolved = resolvedCount > 0 && !!onBulkDeleteResolved;
+  const hasAny = totalCount > 0 || draftCount > 0;
+  const hasRemoved = removedCount > 0 && !!onShowRemoved;
 
   return (
     <div ref={ref} className="relative flex items-center">
@@ -216,9 +223,22 @@ export function CommentsButton({
             <span className="flex-1">Next comment</span>
             <kbd className="text-[12px] text-content-muted font-sans">N</kbd>
           </button>
-          {(totalCount > 0 || draftCount > 0) && (
+          {(hasAny || hasRemoved) && (
+            <div className="my-1 h-px bg-border-subtle" aria-hidden="true" />
+          )}
+          {hasRemoved && (
+            <button
+              type="button"
+              role="menuitem"
+              className={menuItemClass}
+              onClick={pick(onShowRemoved!)}
+            >
+              <span className="flex-1">Removed comments&hellip;</span>
+              <span className="text-[12px] text-content-muted tabular-nums">{removedCount}</span>
+            </button>
+          )}
+          {hasAny && (
             <>
-              <div className="my-1 h-px bg-border-subtle" aria-hidden="true" />
               {canResolveAll && (
                 <button
                   type="button"

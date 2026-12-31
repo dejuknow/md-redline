@@ -115,6 +115,8 @@ failure.
 - `src/lib/reader-edits.ts`: `textWithoutMarkers`, `textKeyOf` (that text named by hash) and `mergeReaderEdit`, what is remembered of the reader's own edits until an agent is told, by the server for a review and by the page for Hand off. Both name a text the same way, so the page can tell which edits a review passed on
 - `src/lib/handed-off.ts`: what the agent has been given from each file and what the reader changed since (`HandedOffRecord`), and what that leaves Hand off to offer (`handoffState`); `src/hooks/useHandedOff.ts` keeps it in localStorage (see "What it counts" under Handoff button)
 - `src/lib/unheard-words.ts`: `keepUnheardWords`, which opens a comment again when the agent finished it before the reader's newest words on it were sent (#531), and undoes what an older copy of the file did to the reader's comment work (#561, see "What it counts")
+- `src/lib/removed-comments.ts`: which comments someone else's save took out of a file before an agent was given them (`removedUnsent`), and how one goes back (`putRemovedBack`); `src/hooks/useRemovedComments.ts` keeps them in localStorage, `src/components/RemovedCommentsDialog.tsx` lists them (#569, see "Removed comments")
+- `src/hooks/useStoredRecords.ts`: something remembered per file in localStorage, the same in every window (the hand-off record, the removed comments)
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
 - `server/document-lock.ts`: `createDocumentLock`, one change to a document at a time across every mdr server of this user (#332)
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
@@ -3281,7 +3283,8 @@ count. The chevron (`[data-rail-actions]`, "Comment options") opens a menu:
 left out where the rail cannot show), previous/next comment (`[data-rail-prev]`,
 `[data-rail-next]`, wired to the same `handleJumpToPrev` / `handleJumpToNext` as
 the `P`/`N` shortcuts it names; disabled with no comments), then, while the file
-has comments or unsent drafts, the bulk actions: **Resolve all open** (resolve
+has any, **Removed comments...** with their count (see "Removed comments"), then,
+while it has comments or unsent drafts, the bulk actions: **Resolve all open** (resolve
 workflow on, open comments exist), **Clear resolved** (resolved comments exist,
 in either mode), and **Delete all comments...** (behind a `ConfirmDialog`, which
 closes itself if the comments and drafts disappear underneath it). Delete all,
@@ -4412,8 +4415,7 @@ Known limits:
 - words the reader took back with git or in another app stay when an agent's older copy
   brings them again: they are the last ones the reader wrote, and a `git stash pop` onto a
   file changed since brings them the same way;
-- a comment moved since an older copy was read goes back to where that has it, and a new one
-  that is not in it is gone, unless it was given to an agent and changed since;
+- a comment moved since an older copy was read goes back to where that has it;
 - an answer the server wrote, to a question an agent waits for, is not on this record;
 - two windows changing the same comment at once, where the last save wins;
 - a marker gone for another reason (another branch checked out, say) reads as finished,
@@ -4423,6 +4425,47 @@ Known limits:
 - a queued batch is known to be picked up at the next poll (five seconds), so a comment
   taken out within that time opens again although its words were read;
 - a window from before this was added drops the list, so one can open again once more.
+
+#### Removed comments
+
+A comment the reader adds while an agent works from a copy it read before that is gone once
+the agent saves that copy (#569). An agent also takes a comment out when it has handled it,
+and one told of the file in the reader's own words does so with comments nobody knows it
+was given. From the file the two can't be told apart, so nothing is put back unasked. A
+notice says "A comment you had not handed off was removed." with **Put it back** ("3
+comments you had not handed off were removed.", **Put them back**; in several files it says
+in how many, and in one other tab it starts with that file's name). They are left out of
+"N addressed externally". The notice's five seconds run only while the page is in view
+(`ToastAction.waitsForView`), and what else changes on disk meanwhile is told with it, not
+in place of it (`tellOfChange`).
+
+`removedUnsent` says which: open in the last version on disk and in the reader's own text,
+not in what took its place, one that Hand off would offer (`handoffComments`, so no decision
+and no agent's thread without the reader's answer), and neither given to an agent as it
+stands nor finished by the reader in any window (`finishedBy`). It is asked once the outcome
+is known: in `installFromDisk`, or, when the reader's unsaved comment work goes back on the
+new version, after that (`putCommentWorkBackRef`). An unsaved reply to a comment that was
+taken out is kept with it and not set aside a second time.
+
+They stay for a week in localStorage (`md-redline-removed-comments`, the newest 50 of a
+file), and **Removed comments...** in the comments button's menu lists them, each with its
+own Put it back. The list leaves out what is in the file, was finished by the reader, or
+was given to an agent after all (`isStillUnsent`): a review's Send can be heard of late, so
+`useSentToHandedOff` also matches the removed ones. One leaves the list for good only when
+it is on disk again (`noteOnDisk`), so a put-back that was never saved can be made again.
+
+`putRemovedBack` puts one back with its id, replies and time. While the page it was on is
+known (this window, until a reload) that goes as for one opened again (`putBack`): at its
+words, else at what their line became. Otherwise it goes to its words by the text around
+them, else near where it was. "The comment is back." offers **Show**; the page does not
+move by itself.
+
+While a comment of the active file is in the notice, the diff does not reset when the last
+open comment goes (see Auto-advance): the round is not over.
+
+Known limits: a file no page had open when it was saved; two copies of one marker of which
+only one is lost; another browser, which has its own record and can offer one that was
+handed off or deleted here.
 
 The reader's edits are those their own saves put on disk (`FileSync`'s `wrote` hook),
 compared without comment markers, so commenting is not an edit, and one that is
@@ -4564,7 +4607,8 @@ auto-managed as a "review frontier":
   compared, e.g. "Since last handoff, 3:14 PM" or "Since last review, ..."
   (from the reference `origin` + `capturedAt`, via `formatReferenceLabel`).
 - **Auto-advance**: when the active file's open-comment count crosses to zero
-  (gated on `enableResolve`), the reference advances to the current content, the
+  (gated on `enableResolve`, and not when some were taken out unread, see "Removed
+  comments"), the reference advances to the current content, the
   diff resets, and a toast ("All comments resolved. Diff reset.") offers Undo
   (the resolve itself stays; Undo puts the old reference back). When a delete
   emptied the count instead (the slot holds a `comment-delete` entry that is
@@ -5877,7 +5921,8 @@ What cannot go back:
 - a reply or an edit whose comment or reply is gone, or was reworded by
   someone else too, is kept aside like an unsent one (`keepUnsaved` in
   `useCardDrafts`, shown by `CardDraftNotice` with Copy and Discard; in memory
-  only, and back in its card by itself if the comment returns);
+  only, and back in its card by itself if the comment returns), unless the comment
+  itself can be put back with it (see "Removed comments");
 - a delete of a comment someone has changed since (a new reply, say) is not
   made: the comment stays;
 - an answer to a question someone else has answered, or changed the answer to,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   isCommentSent,
   isWordingKnown,
@@ -28,44 +28,15 @@ import {
 import type { ToldEdit } from '../lib/reader-edits';
 import type { MdComment } from '../types';
 import type { ReviewSession } from './useReviewSession';
+import { changeRecord, renameRecord, useStoredRecords, type Records } from './useStoredRecords';
 
 export const HANDED_OFF_STORAGE_KEY = 'md-redline-handed-off';
 
-/** Files kept; the ones untouched longest go first. */
-const MAX_FILES = 200;
-
-type Records = ReadonlyMap<string, HandedOffRecord>;
-
 const versionKey = (path: string, raw: string) => `${path}\n${hashDocKey(raw)}`;
-
-/** What is stored, or null when storage cannot be read. */
-function load(): Records | null {
-  try {
-    const records = new Map<string, HandedOffRecord>();
-    const stored: unknown = JSON.parse(localStorage.getItem(HANDED_OFF_STORAGE_KEY) ?? '{}');
-    if (typeof stored !== 'object' || stored === null) return records;
-    for (const [path, value] of Object.entries(stored)) {
-      const record = parseRecord(value);
-      if (record) records.set(path, record);
-    }
-    return records;
-  } catch {
-    return null;
-  }
-}
-
-function store(records: Records): boolean {
-  try {
-    localStorage.setItem(HANDED_OFF_STORAGE_KEY, JSON.stringify(Object.fromEntries(records)));
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 export interface HandedOff {
   /** What has been handed off, by file path. */
-  records: Records;
+  records: Records<HandedOffRecord>;
   /** The same for one file as of now, for callers outside a render. */
   read: (path: string) => HandedOffRecord | undefined;
   /** Straight from storage: another window's change can be there before word of it is here. */
@@ -98,74 +69,39 @@ export interface HandedOff {
  * handoff after a reload, and in another window on the same file.
  */
 export function useHandedOff(): HandedOff {
-  const [records, setRecords] = useState<Records>(() => load() ?? new Map());
-  // The newest records, for reads and writes between renders.
-  const latestRef = useRef(records);
-  // The last write did not reach storage, so what is there is behind.
-  const unstoredRef = useRef(false);
+  const { records, read, readStored, update } = useStoredRecords(
+    HANDED_OFF_STORAGE_KEY,
+    parseRecord,
+  );
   // The save last noted for a file (`noteSending`), unless it was taken back.
   const notedRef = useRef(new Map<string, { before: string; after: string }>());
   // How often a save of this window's went over an older copy, by file and version: two
   // browsers could go on for ever putting each other's right.
   const wentOverRef = useRef(new Map<string, number>());
 
-  const update = useCallback((change: (records: Map<string, HandedOffRecord>) => boolean) => {
-    // From storage, where another window may have written since this one did.
-    const next = new Map((unstoredRef.current ? null : load()) ?? latestRef.current);
-    if (!change(next)) return;
-    while (next.size > MAX_FILES) next.delete(next.keys().next().value!);
-    unstoredRef.current = !store(next);
-    latestRef.current = next;
-    setRecords(next);
-  }, []);
-
-  useEffect(() => {
-    // Fires only for other windows' writes (a null key is a clear).
-    const onStorage = (e: StorageEvent) => {
-      if (e.key !== null && e.key !== HANDED_OFF_STORAGE_KEY) return;
-      const stored = load();
-      if (!stored) return;
-      latestRef.current = stored;
-      setRecords(stored);
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
-
   const actions = useMemo(() => {
-    /** Changes one file's record, moving it to the end as the newest touched. */
-    const change = (
-      map: Map<string, HandedOffRecord>,
-      path: string,
-      to: (record: HandedOffRecord | undefined) => HandedOffRecord | undefined,
-    ): boolean => {
-      const before = map.get(path);
-      const after = to(before);
-      if (after === before) return false;
-      map.delete(path);
-      if (after) map.set(path, after);
-      return true;
-    };
     return {
-      read: (path: string) => latestRef.current.get(path),
-      readStored: (path: string) =>
-        ((unstoredRef.current ? null : load()) ?? latestRef.current).get(path),
+      read,
+      readStored,
       give: (given: readonly Given[]) => {
         const at = Date.now();
         update((map) => {
-          for (const g of given) change(map, g.path, (r) => recordGiven(r, g, at));
+          for (const g of given) changeRecord(map, g.path, (r) => recordGiven(r, g, at));
           return given.length > 0;
         });
       },
       tellEdits: (told: ReadonlyArray<ToldEdit & { path: string }>) =>
         update((map) =>
-          told.reduce((any, t) => change(map, t.path, (r) => recordEditTold(r, t)) || any, false),
+          told.reduce(
+            (any, t) => changeRecord(map, t.path, (r) => recordEditTold(r, t)) || any,
+            false,
+          ),
         ),
       noteSending: (path: string, before: string, after: string) => {
         let was: HandedOffRecord | undefined;
         let noted: HandedOffRecord | undefined;
         update((map) =>
-          change(map, path, (r) => {
+          changeRecord(map, path, (r) => {
             was = r;
             return (noted = recordSending(r, before, after));
           }),
@@ -181,7 +117,7 @@ export function useHandedOff(): HandedOff {
         return () => {
           count(-1);
           if (notedRef.current.get(path) === save) notedRef.current.delete(path);
-          update((map) => change(map, path, (r) => recordNotSent(r, was, noted)));
+          update((map) => changeRecord(map, path, (r) => recordNotSent(r, was, noted)));
         };
       },
       noteWrite: (path: string, before: string | null, after: string) => {
@@ -191,34 +127,26 @@ export function useHandedOff(): HandedOff {
         const isNoted = noted?.before === before && noted.after === after;
         notedRef.current.delete(path);
         update((map) =>
-          change(map, path, (r) => {
+          changeRecord(map, path, (r) => {
             const sent = before === null || isNoted ? r : recordSending(r, before, after);
             return recordWrite(sent, before, after);
           }),
         );
       },
       noteReopened: (path: string, comment: MdComment) =>
-        update((map) => change(map, path, (r) => recordReopened(r, comment, Date.now()))),
+        update((map) => changeRecord(map, path, (r) => recordReopened(r, comment, Date.now()))),
       noteReworded: (path: string, comment: MdComment) =>
-        update((map) => change(map, path, (r) => recordReworded(r, comment, Date.now()))),
+        update((map) => changeRecord(map, path, (r) => recordReworded(r, comment, Date.now()))),
       noteOpenedAgain: (path: string, comments: readonly MdComment[]) =>
-        update((map) => change(map, path, (r) => recordOpenedAgain(r, comments, Date.now()))),
+        update((map) => changeRecord(map, path, (r) => recordOpenedAgain(r, comments, Date.now()))),
       noteUndone: (path: string, before: string, after: string) =>
-        update((map) => change(map, path, (r) => recordUndone(r, before, after))),
+        update((map) => changeRecord(map, path, (r) => recordUndone(r, before, after))),
       isPutRightTwice: (path: string, raw: string) =>
         (wentOverRef.current.get(versionKey(path, raw)) ?? 0) >= 2,
-      rename: (from: string, to: string) =>
-        update((map) => {
-          const moved = map.get(from);
-          const replaced = map.delete(to);
-          if (!moved) return replaced;
-          map.delete(from);
-          map.set(to, moved);
-          return true;
-        }),
+      rename: (from: string, to: string) => update((map) => renameRecord(map, from, to)),
       forget: (path: string) => update((map) => map.delete(path)),
     };
-  }, [update]);
+  }, [read, readStored, update]);
 
   return useMemo(() => ({ records, ...actions }), [records, actions]);
 }

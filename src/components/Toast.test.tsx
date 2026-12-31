@@ -167,3 +167,56 @@ describe('Toast countdown', () => {
     expect(bar()).not.toBe(first);
   });
 });
+
+// What an agent does while the reader is elsewhere is said to someone who is not
+// there: the time to act on it starts when they are back.
+describe('Toast that waits for the reader', () => {
+  let hidden = false;
+  const look = (away: boolean) => {
+    hidden = away;
+    fireEvent(document, new Event('visibilitychange'));
+  };
+  beforeEach(() => {
+    hidden = false;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const show = (action: typeof undo & { waitsForView?: boolean }) => {
+    const onDismiss = vi.fn();
+    render(<Toast message="Gone." visible toastId={1} onDismiss={onDismiss} action={action} />);
+    return onDismiss;
+  };
+
+  it('keeps its five seconds until the page is in view', () => {
+    hidden = true;
+    const onDismiss = show({ ...undo, waitsForView: true });
+    vi.advanceTimersByTime(60_000);
+    expect(onDismiss).not.toHaveBeenCalled();
+    look(false);
+    vi.advanceTimersByTime(4900);
+    expect(onDismiss).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(400);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps what is left of them when the reader looks away', () => {
+    const onDismiss = show({ ...undo, waitsForView: true });
+    vi.advanceTimersByTime(3000);
+    look(true);
+    vi.advanceTimersByTime(60_000);
+    expect(onDismiss).not.toHaveBeenCalled();
+    look(false);
+    vi.advanceTimersByTime(1900);
+    expect(onDismiss).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(400);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('is only for a toast that asks for it', () => {
+    hidden = true;
+    const onDismiss = show(undo);
+    vi.advanceTimersByTime(5300);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+});

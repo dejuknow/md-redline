@@ -345,7 +345,7 @@ export const readersWords = (c: MdComment): string =>
  * `raw` with comment `c` of `page` (a text without comments) put back: where it
  * was, else at what its line became, else at the end, for the reader to place.
  */
-function putBack(raw: string, page: string, c: MdComment): string | null {
+export function putBack(raw: string, page: string, c: MdComment): string | null {
   const { cleanMarkdown: newPage } = parseComments(raw);
   const at = carriedOffset(page, newPage, c);
   const inPlace = at === null ? null : placeAt(raw, c, at);
@@ -386,7 +386,7 @@ function putBack(raw: string, page: string, c: MdComment): string | null {
 }
 
 /** `raw` with its marker for `c` written as `c`, or null when it has none. */
-function holding(raw: string, c: MdComment): string | null {
+export function holding(raw: string, c: MdComment): string | null {
   const next = transformCommentMarkers(raw, (x) =>
     x?.id === c.id ? { type: 'replace', comment: c } : { type: 'keep' },
   );
