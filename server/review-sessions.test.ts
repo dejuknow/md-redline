@@ -797,6 +797,74 @@ describe('ReviewSessionStore', () => {
       expect(queued?.commentCountsByPath.get('/tmp/a.md')).toBe(3);
     });
 
+    it('a rebuilt prompt names only the files the comments are in, when the sender said', async () => {
+      const FILES = ['/tmp/a.md', '/tmp/copy.md', '/tmp/b.md'];
+      const open = () => {
+        const session = store.createSession({ filePaths: FILES, enableResolve: false });
+        store.beginWaitPark(session.id);
+        store.waitForSession(session.id);
+        return session.id;
+      };
+      const queue = (id: string, comment: string, files?: string[]) =>
+        store.queueBatch(id, [comment], new Map(), [`text~x~${comment}`], files);
+      const named = async (id: string) => {
+        const result = (await store.waitForSession(id)) as { prompt: string };
+        return FILES.filter((path) => result.prompt.includes(path));
+      };
+      const busy = () => {
+        const id = open();
+        store.sendBatch(id, 'batch1', ['c0']);
+        return id;
+      };
+
+      const one = busy();
+      queue(one, 'c1', ['/tmp/a.md']);
+      expect(await named(one)).toEqual(['/tmp/a.md']);
+
+      const two = busy();
+      queue(two, 'c1', ['/tmp/a.md']);
+      queue(two, 'c2', ['/tmp/b.md']);
+      // Saved and read back on the way.
+      const saved = JSON.parse(JSON.stringify(store.exportState())) as PersistedStoreState;
+      const restarted = new ReviewSessionStore();
+      const now = new Date();
+      restarted.restoreState(saved, { now, savedAt: now.getTime() });
+      expect(restarted.getQueuedBatch(two)?.commentIds).toEqual(['c1', 'c2']);
+      const again = (await restarted.waitForSession(two)) as { prompt: string };
+      restarted.dispose();
+      expect(FILES.filter((path) => again.prompt.includes(path))).toEqual([
+        '/tmp/a.md',
+        '/tmp/b.md',
+      ]);
+
+      // One that said nothing may be about any of them.
+      const some = busy();
+      queue(some, 'c1', ['/tmp/a.md']);
+      queue(some, 'c2');
+      expect(await named(some)).toEqual(FILES);
+
+      // One that goes at once is rebuilt too, when it has a comment to look at again.
+      const revisit = open();
+      const waiting = store.waitForSession(revisit);
+      const key = ['text~a~c1'];
+      store.markSent(revisit, ['c1'], key);
+      store.sendBatch(revisit, 'mine', ['c1'], ['text~b~c1'], new Map(), ['/tmp/a.md']);
+      const direct = (await waiting) as { prompt: string };
+      expect(direct.prompt).not.toBe('mine');
+      expect(FILES.filter((path) => direct.prompt.includes(path))).toEqual(['/tmp/a.md']);
+
+      // The end of the review hands over what waited, with or without more of its own.
+      for (const [ids, files] of [
+        [undefined, ['/tmp/a.md']],
+        [['c9'], FILES],
+      ] as const) {
+        const ended = busy();
+        queue(ended, 'c1', ['/tmp/a.md']);
+        store.finish(ended, undefined, ids && [...ids]);
+        expect(await named(ended)).toEqual(files);
+      }
+    });
+
     it('queueBatch rejects if session is not open', () => {
       const session = store.createSession({ filePaths: ['/tmp/a.md'], enableResolve: false });
       store.beginWaitPark(session.id);

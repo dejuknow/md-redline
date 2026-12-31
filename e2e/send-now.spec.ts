@@ -275,10 +275,101 @@ test('nothing goes when a comment is back in its box, with a send or with the en
   expect((await answer).prompt).toContain('following IDs: `c-earlier`.');
 });
 
+test('a file put back on what the agent saved is waited for, however soon the others are done', async ({
+  page,
+}) => {
+  const other = join(dir, 'other.md');
+  writeFileSync(other, '# Other\n\nSomething else.\n');
+  const { wait } = await review(page, 'user', [file, other]);
+  const gate = () => {
+    let open!: () => void;
+    return { passed: new Promise<void>((done) => (open = done)), open: () => open() };
+  };
+  const [refused, again, others] = [gate(), gate(), gate()];
+  const saves: string[] = [];
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    const { path } = route.request().postDataJSON() as { path: string };
+    const nth = saves.filter((p) => p === path).length;
+    saves.push(path);
+    if (path === other) await others.passed;
+    else if (nth === 0) {
+      await refused.passed;
+      writeFileSync(file, PLAN.replace('Invites go out', 'Invites are sent'));
+    } else await again.passed;
+    await route.continue();
+  });
+  let onDisk: string | undefined;
+  await page.route('**/batch', async (route) => {
+    onDisk = readFileSync(file, 'utf8');
+    await route.continue();
+  });
+
+  const card = getCard(page, 'Which week is that?');
+  await card.getByText('Which week is that?').click();
+  await card.getByRole('button', { name: 'Write a reply...' }).click();
+  await card.getByPlaceholder('Write a reply...').fill('June?');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect.poll(() => saves).toEqual([file]);
+  await page.locator(`[data-doc-strip] button[title^="${other}"]`).click();
+  await expect(page.getByRole('heading', { name: 'Other' })).toBeVisible();
+  await write(page, 'Something', 'What?');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect.poll(() => saves).toEqual([file, other]);
+
+  const answer = wait();
+  await row(page).getByRole('button', { name: 'Send 2 comments' }).click();
+  refused.open();
+  await expect.poll(() => saves).toEqual([file, other, file]);
+  others.open();
+  await expect.poll(() => readFileSync(other, 'utf8')).toContain('What?');
+  // Long enough for a send that does not wait for the reply.
+  await page.waitForTimeout(500);
+  again.open();
+  expect((await answer).status).toBe('batch');
+  expect(onDisk).toContain('June?');
+  expect(onDisk).toContain('Invites are sent');
+});
+
+test('a send pressed while what the agent saved is being read waits for that too', async ({
+  page,
+}) => {
+  const { wait } = await review(page);
+  let letGo!: () => void;
+  const read = new Promise<void>((done) => (letGo = done));
+  let isRefused = false;
+  let reads = 0;
+  await page.route('**/api/file?**', async (route) => {
+    if (isRefused && ++reads) await read;
+    await route.continue();
+  });
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() === 'PUT' && !isRefused) {
+      writeFileSync(file, PLAN.replace('Invites go out', 'Invites are sent'));
+      isRefused = true;
+    }
+    await route.continue();
+  });
+  const card = getCard(page, 'Which week is that?');
+  await card.getByText('Which week is that?').click();
+  await card.getByRole('button', { name: 'Write a reply...' }).click();
+  await card.getByPlaceholder('Write a reply...').fill('June?');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect.poll(() => reads).toBeGreaterThan(0);
+
+  const answer = wait();
+  await row(page).getByRole('button', { name: 'Send 1 comment' }).click();
+  letGo();
+  expect((await answer).status).toBe('batch');
+  expect(comments()[0].replies?.map((r) => r.text)).toEqual(['June?']);
+  await expect(page.getByText(/didn't save/)).toHaveCount(0);
+});
+
 test('nor is it handed off', async ({ page, context, browserName }) => {
   await grantClipboard(context, browserName);
   await page.goto(`/?file=${encodeURIComponent(file)}`);
   await expect(page.getByRole('heading', { name: 'Launch plan' })).toBeVisible();
+  await page.evaluate(() => navigator.clipboard.writeText('as it was'));
   const { sent, letGo } = await agentSavesFirst(page);
   await write(page, 'Monday', 'Which Monday?');
   await page.keyboard.press('ControlOrMeta+Enter');
@@ -286,7 +377,9 @@ test('nor is it handed off', async ({ page, context, browserName }) => {
   await page.getByTestId('handoff-button').click();
   letGo();
   await expect(page.getByText(BACK)).toBeVisible();
-  await expect(page.getByText(/^Copied/)).toHaveCount(0);
+  // Long enough for a copy that does not mind.
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('as it was');
   await page.getByTestId('handoff-button').click();
   await expect(page.getByText('Copied 1 comment. Now paste into your agent.')).toBeVisible();
 });

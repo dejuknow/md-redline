@@ -570,6 +570,8 @@ interface InternalSession extends Omit<
     /** The ones among `commentIds` no earlier answer settles (`toRevisit`). */
     revisitIds: string[];
     commentCountsByPath: Map<string, number>;
+    /** The files the comments are in, when the sender named them; else all of the review's. */
+    filePaths?: string[];
   } | null;
   /**
    * Total number of comments posted by the agent to this session.
@@ -680,6 +682,7 @@ export interface PersistedSession {
     /** Optional: files written before it have none. */
     revisitIds?: string[];
     commentCountsByPath: [string, number][];
+    filePaths?: string[];
   } | null;
   /**
    * Downtime credit the silent-agent clock already carries from earlier
@@ -1126,6 +1129,7 @@ export class ReviewSessionStore {
         queued.revisitIds,
         queued.commentCountsByPath,
         true,
+        queued.filePaths,
       );
       const resolvedWaiter = s.waiter;
       this.deliver(s, prompt, queued.commentIds);
@@ -1368,7 +1372,8 @@ export class ReviewSessionStore {
    * previous batch (waitingForAgent), or no poll currently parked — and the
    * caller must queueBatch instead. Delivering with no parked waiter would
    * resolve a promise nobody holds; the batch would be silently lost (see
-   * parkedWaitCount).
+   * parkedWaitCount). `filePaths` are the files the comments are in, if not
+   * just any of the review's: a copy of a file has comments of the same ids.
    */
   sendBatch(
     id: string,
@@ -1376,6 +1381,7 @@ export class ReviewSessionStore {
     commentIds: string[],
     replyIds: string[] = [],
     commentCountsByPath: Map<string, number> = new Map(),
+    filePaths?: string[],
   ): boolean {
     const s = this.sessions.get(id);
     if (!s || s.status !== 'open' || s.waitingForAgent || s.parkedWaitCount === 0) return false;
@@ -1385,7 +1391,7 @@ export class ReviewSessionStore {
     const revisitIds = this.revisitIn(s, commentIds, replyIds);
     const told =
       revisitIds.length > 0
-        ? this.batchPrompt(s, commentIds, revisitIds, commentCountsByPath, true)
+        ? this.batchPrompt(s, commentIds, revisitIds, commentCountsByPath, true, filePaths)
         : prompt;
 
     // Accumulate sent IDs
@@ -1400,7 +1406,7 @@ export class ReviewSessionStore {
    * Queue a batch for delivery on the next agent poll. Used when the user
    * clicks Send batch while waitingForAgent is true (e.g. during a pending
    * mdr_ask). If a batch is already queued, merge with it: union of
-   * commentIds, max-of per-file commentCounts. The prompt itself is
+   * commentIds and of filePaths, max-of per-file commentCounts. The prompt itself is
    * rebuilt at delivery time (in waitForSession) so back-to-back queue
    * merges don't double-up the system-instructions preamble.
    */
@@ -1409,6 +1415,7 @@ export class ReviewSessionStore {
     commentIds: string[],
     commentCountsByPath: Map<string, number>,
     replyIds: string[] = [],
+    filePaths?: string[],
   ): boolean {
     const s = this.sessions.get(id);
     if (!s || s.status !== 'open') return false;
@@ -1433,6 +1440,11 @@ export class ReviewSessionStore {
         replyIds: Array.from(new Set([...s.queuedBatch.replyIds, ...newKeys])),
         revisitIds: Array.from(new Set([...s.queuedBatch.revisitIds, ...revisitIds])),
         commentCountsByPath: mergedCounts,
+        // One that named none may be about any of them.
+        filePaths:
+          s.queuedBatch.filePaths &&
+          filePaths &&
+          Array.from(new Set([...s.queuedBatch.filePaths, ...filePaths])),
       };
     } else {
       s.queuedBatch = {
@@ -1440,6 +1452,7 @@ export class ReviewSessionStore {
         replyIds: newKeys,
         revisitIds,
         commentCountsByPath: new Map(commentCountsByPath),
+        filePaths,
       };
     }
     this.onChange?.();
@@ -1537,9 +1550,10 @@ export class ReviewSessionStore {
     revisitIds: string[],
     commentCountsByPath: Map<string, number>,
     stayingOpen: boolean,
+    filePaths = s.filePaths,
   ): string {
     return buildAddressCommentsPrompt({
-      filePaths: s.filePaths,
+      filePaths,
       commentCounts: commentCountsByPath,
       enableResolve: s.enableResolve,
       commentIds,
@@ -1625,7 +1639,9 @@ export class ReviewSessionStore {
         ...(commentCountsByPath ?? []),
       ]);
       const revisit = Array.from(new Set([...(queued?.revisitIds ?? []), ...revisitIds]));
-      finalPrompt = this.batchPrompt(s, finalIds, revisit, counts, false);
+      // Nothing but the queue: about the files it named.
+      const files = commentIds?.length ? undefined : queued?.filePaths;
+      finalPrompt = this.batchPrompt(s, finalIds, revisit, counts, false, files);
     }
 
     this.recordSent(s, finalIds ?? [], replyIds);
@@ -2577,6 +2593,7 @@ export class ReviewSessionStore {
               replyIds: [...s.queuedBatch.replyIds],
               revisitIds: [...s.queuedBatch.revisitIds],
               commentCountsByPath: [...s.queuedBatch.commentCountsByPath.entries()],
+              ...(s.queuedBatch.filePaths ? { filePaths: [...s.queuedBatch.filePaths] } : {}),
             }
           : null,
       });
@@ -2680,12 +2697,14 @@ export class ReviewSessionStore {
       if (persisted.queuedBatch) {
         const savedCounts = persisted.queuedBatch.commentCountsByPath;
         const counts = savedCounts.filter(([path]) => isPathAllowed(path));
-        if (savedCounts.length === 0 || counts.length > 0) {
+        const named = persisted.queuedBatch.filePaths?.filter(isPathAllowed);
+        if ((savedCounts.length === 0 || counts.length > 0) && named?.length !== 0) {
           queuedBatch = {
             commentIds: [...persisted.queuedBatch.commentIds],
             replyIds: [...(persisted.queuedBatch.replyIds ?? [])],
             revisitIds: [...(persisted.queuedBatch.revisitIds ?? [])],
             commentCountsByPath: new Map(counts),
+            filePaths: named,
           };
         }
       }

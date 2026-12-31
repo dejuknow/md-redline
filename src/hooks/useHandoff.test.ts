@@ -13,7 +13,7 @@ function setup(overrides: Partial<UseHandoffParams> = {}) {
       { filePath: '/b.md', rawMarkdown: 'b at click' },
     ],
     getSaveState: () => 'saved',
-    whenSaved: () => Promise.resolve(),
+    whenSaved: () => Promise.resolve(true),
     copyAgentPrompt: vi.fn(() => Promise.resolve(true)),
     captureReferences: vi.fn(),
     seedReference: vi.fn(),
@@ -75,6 +75,7 @@ describe('useHandoff', () => {
     const whenSaved = vi.fn(() =>
       landed.then(() => {
         isLanded = true;
+        return true;
       }),
     );
     const copyAgentPrompt = vi.fn((_paths: string[], ready?: Promise<boolean>) =>
@@ -238,7 +239,7 @@ describe('useHandoff', () => {
         ['/a.md', 'saving'],
         ['/b.md', 'saving'],
       ]);
-      const never = new Promise<void>(() => {});
+      const never = new Promise<boolean>(() => {});
       const { result } = setup({
         getSaveState: (path) => states.get(path) ?? 'saved',
         whenSaved: () => never,
@@ -276,14 +277,15 @@ describe('useHandoff', () => {
     function savingB() {
       const states = new Map<string, SaveState>([['/b.md', 'saving']]);
       let settleSave: (outcome: SaveState) => void = () => {};
-      const whenSaved = vi.fn(
-        () =>
-          new Promise<void>((resolve) => {
-            settleSave = (outcome) => {
-              states.set('/b.md', outcome);
-              resolve();
-            };
-          }),
+      const whenSaved = vi.fn((path: string) =>
+        path !== '/b.md'
+          ? Promise.resolve(true)
+          : new Promise<boolean>((resolve) => {
+              settleSave = (outcome) => {
+                states.set('/b.md', outcome);
+                resolve(true);
+              };
+            }),
       );
       // Stands in for the clipboard: copies only once `ready` says so.
       const copyAgentPrompt = vi.fn(async (_paths: string[], ready?: Promise<boolean>) =>
@@ -324,24 +326,25 @@ describe('useHandoff', () => {
 
     it.each([
       // They came back as drafts, say: the app says so itself.
-      ["the agent's version got in first", ['/b.md'], ['/a.md', '/b.md'], '', []],
+      ["the agent's version got in first", false, ['/a.md', '/b.md'], '', []],
       [
         'the file was closed meanwhile',
-        undefined,
+        true,
         ['/a.md'],
         'b.md was closed or deleted before it saved, so nothing was sent.',
         [['b.md was closed or deleted before it saved, so nothing was sent.', 'error']],
       ],
-    ])('sends nothing when %s', async (_why, changed, left, stopped, toasts) => {
+    ])('sends nothing when %s', async (_why, isWhole, left, stopped, toasts) => {
       let states = new Map<string, SaveState>();
       let there: string[] = [];
       const { params, result } = setup({
         getSaveState: (path) => states.get(path) ?? 'saved',
         diskTextOf: (path) => (there.includes(path) ? 'text' : undefined),
-        whenSaved: async () => {
+        whenSaved: async (path) => {
+          if (path !== '/b.md') return true;
           states = new Map();
           there = left;
-          return changed;
+          return isWhole;
         },
         copyAgentPrompt: vi.fn(
           async (_paths: string[], ready?: Promise<boolean>) => !!(await ready),
@@ -361,6 +364,56 @@ describe('useHandoff', () => {
       expect(prepared).toMatchObject({ unsaved: [], stopped });
       // The caller says it.
       expect(params.showToast).toHaveBeenCalledTimes(toasts.length);
+    });
+
+    it('goes by how each file ended, not by what is true once the last one has', async () => {
+      const states = new Map<string, SaveState>([['/b.md', 'saving']]);
+      let there = ['/a.md', '/b.md'];
+      let land!: () => void;
+      const { result } = setup({
+        getSaveState: (path) => states.get(path) ?? 'saved',
+        diskTextOf: (path) => (there.includes(path) ? 'text' : undefined),
+        whenSaved: (path) =>
+          path === '/b.md'
+            ? new Promise((resolve) => (land = () => resolve(true)))
+            : Promise.resolve(true),
+      });
+      const pending = result.current.prepareSend(['/a.md', '/b.md']);
+      await Promise.resolve();
+      // Had saved: closing it loses nothing.
+      there = ['/b.md'];
+      states.clear();
+      land();
+      expect(await pending).toMatchObject({ unsaved: [], stopped: undefined });
+    });
+
+    it('knows what was left out of one file when it gives up on another', async () => {
+      vi.useFakeTimers();
+      try {
+        const { result } = setup({
+          getSaveState: (path) => (path === '/b.md' ? 'saving' : 'saved'),
+          whenSaved: (path) =>
+            path === '/b.md' ? new Promise<boolean>(() => {}) : Promise.resolve(false),
+        });
+        const pending = result.current.prepareSend(['/a.md', '/b.md'], 3_000);
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(await pending).toMatchObject({ unsaved: ['/b.md'], stopped: '' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('says nothing over the notice of what was left out when another file fails', async () => {
+      let states = new Map<string, SaveState>([['/b.md', 'saving']]);
+      const { params, result } = setup({
+        getSaveState: (path) => states.get(path) ?? 'saved',
+        whenSaved: async (path) => {
+          states = new Map([['/b.md', 'failed']]);
+          return path === '/b.md';
+        },
+      });
+      expect(await result.current.ensureSaved(['/a.md', '/b.md'])).toBe(false);
+      expect(params.showToast).not.toHaveBeenCalled();
     });
 
     it('hands nothing off when the write still out then fails', async () => {
@@ -417,7 +470,7 @@ describe('useHandoff', () => {
       expect(params.whenSaved).not.toHaveBeenCalled();
 
       act(() => void result.current.ensureSaved(['/a.md', '/b.md']));
-      expect(params.whenSaved).toHaveBeenCalledWith(['/a.md', '/b.md']);
+      expect(vi.mocked(params.whenSaved).mock.calls).toEqual([['/a.md'], ['/b.md']]);
     });
 
     it('ignores a save problem in a file that is not being handed off', async () => {

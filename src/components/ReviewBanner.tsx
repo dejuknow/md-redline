@@ -424,6 +424,7 @@ export function ReviewBanner({
             commentIds: unsentIds,
             replyIds: unsent.flatMap((c) => c.keys),
             commentCounts: commentCountsForSession,
+            filePaths,
           }),
         });
       } catch (err) {
@@ -461,12 +462,11 @@ export function ReviewBanner({
       if (!own) return;
       try {
         const prepared = await waitForSaves(s, own);
-        if (!prepared) return;
+        if (!prepared || isStopped(prepared)) return;
         if (prepared.unsaved.length > 0) {
           showToast?.(didntSaveMessage(prepared.unsaved[0]), 'error');
           return;
         }
-        if (isStopped(prepared)) return;
         await postBatch(s, unsent, prepared.commit);
       } finally {
         release(s.id, own);
@@ -493,12 +493,11 @@ export function ReviewBanner({
       changeSendNow?.((list) => list.filter((x) => x !== one));
       try {
         const prepared = await waitForSaves(s, own, { filePaths: [one.path] });
-        if (!prepared) return;
+        if (!prepared || isStopped(prepared)) return;
         if (prepared.unsaved.length > 0) {
           showToast?.(didntSaveMessage(one.path), 'error');
           return;
         }
-        if (isStopped(prepared)) return;
         // As the agent will find it. Gone, or out with the others meanwhile, is seen to.
         const inFile = prepared.onDisk.get(one.path) ?? [];
         const standing = standingKeys(inFile, one.path);
@@ -547,12 +546,12 @@ export function ReviewBanner({
         // the agent goes back to work on these files either way.
         const prepared = await waitForSaves(s, own, { atMostMs: endSaveWait(endWithout) });
         if (!prepared) return;
+        // Not what the reader asked to send: the review stays open for them to look.
+        if (send && unsent.length > 0 && isStopped(prepared)) return;
         if (prepared.unsaved.some((file) => !endWithout.includes(file))) {
           askAboutUnsaved({ sessionId: s.id, files: prepared.unsaved, send });
           return;
         }
-        // Not what the reader asked to send: the review stays open for them to look.
-        if (send && unsent.length > 0 && isStopped(prepared)) return;
         if (prepared.unsaved.length > 0) {
           // The agent finds only what is on disk: a comment that never got
           // there stays unsent, and so does a reply on one it already has.

@@ -670,21 +670,22 @@ export default function App() {
   );
   // How many times some of the reader's comment work did not get back into a file.
   const leftOutRef = useRef(new Map<string, number>());
+  /** A file's save state, where taking the agent's version in counts as saving. */
+  const getSettledState = useCallback(
+    (path: string) => (yieldingRef.current.has(path) ? 'saving' : getSaveState(path)),
+    [getSaveState],
+  );
   /**
-   * Waits for the saves of `paths`, and for what becomes of one refused that way.
-   * Names the files that some of the reader's work was left out of meanwhile,
-   * which they have been told.
+   * Waits for the saves of a file, and for what becomes of one refused that way.
+   * False when some of the reader's work was left out of it meanwhile, which
+   * they have been told.
    */
   const whenSettled = useCallback(
-    async (paths: readonly string[]) => {
-      const before = new Map(leftOutRef.current);
-      await whenSaved(paths);
-      await Promise.all(
-        paths.map(async (path) => {
-          if (getSaveState(path) === 'failed') await flushSaves(path);
-        }),
-      );
-      return paths.filter((path) => leftOutRef.current.get(path) !== before.get(path));
+    async (path: string) => {
+      const before = leftOutRef.current.get(path);
+      await whenSaved([path]);
+      if (yieldingRef.current.has(path) || getSaveState(path) === 'failed') await flushSaves(path);
+      return leftOutRef.current.get(path) === before;
     },
     [whenSaved, getSaveState, flushSaves],
   );
@@ -2095,10 +2096,14 @@ export default function App() {
       if (!active.closest('[data-comments-rail], [data-comment-popover]')) return;
       liveEditorRef.current?.focus();
     };
+    // Let go in another window.
+    const onBlur = () => (heard = false);
     document.addEventListener('focusout', onFocusOut);
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
+      window.removeEventListener('blur', onBlur);
       document.removeEventListener('focusout', onFocusOut);
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('keyup', onKeyUp);
@@ -3250,7 +3255,7 @@ export default function App() {
     activeFilePath,
     rawMarkdownRef,
     tabs,
-    getSaveState,
+    getSaveState: getSettledState,
     whenSaved: whenSettled,
     copyAgentPrompt: handleCopyAgentPrompt,
     captureReferences,
@@ -3837,7 +3842,7 @@ export default function App() {
     const ready = (async (): Promise<boolean> => {
       do {
         if (!(await ensureSaved([filePath]))) return false;
-      } while (getSaveState(filePath) === 'saving');
+      } while (getSettledState(filePath) === 'saving');
       if (activeFilePathRef.current !== filePath || shownAskIdRef.current !== askId) return false;
 
       let markers: MdComment[];
@@ -3882,7 +3887,7 @@ export default function App() {
     }
     showToast(`Copied ${n} decision${n === 1 ? '' : 's'}. Paste them into your agent.`, 'success');
     return n;
-  }, [shownDeck, ensureSaved, getSaveState, activeFilePathRef, rawMarkdownRef, showToast]);
+  }, [shownDeck, ensureSaved, getSettledState, activeFilePathRef, rawMarkdownRef, showToast]);
 
   const [focusShownId, setFocusShownId] = useState<string | null>(null);
   // The shown deck is on its summary, where its own Send is.

@@ -548,15 +548,20 @@ describe('ReviewBanner: sending comments', () => {
     ['is quiet when the reader has been told', '', []],
   ])('sends nothing when what they wrote is not in the file, and %s', async (_n, stopped, told) => {
     const showToast = vi.fn();
-    const prepareSend = async () => saved({ stopped });
-    renderBanner({ prepareSend, showToast });
+    let prepared = saved({ stopped });
+    renderBanner({ prepareSend: async () => prepared, showToast });
     fireEvent.click(sendButton());
     await waitFor(() => expect(sendButton()).toBeEnabled());
     expect(showToast.mock.calls).toEqual(told);
+    // Another file that did not save changes nothing: that notice would replace this one.
+    prepared = { ...unsaved(B), stopped };
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(showToast.mock.calls).toEqual([...told, ...told]);
     fireEvent.click(endButton());
     fireEvent.click(button('Send and end'));
     await waitFor(() => expect(endButton()).toBeEnabled());
-    expect(showToast.mock.calls).toEqual([...told, ...told]);
+    expect(showToast.mock.calls).toEqual([...told, ...told, ...told]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -618,6 +623,7 @@ describe('ReviewBanner: one comment sent now', () => {
     expect(bodyOf(0).prompt).toContain('ONLY the comments with the following IDs: `c2`.');
     // A copy of the file, in the same review, has a comment of the same id.
     expect(bodyOf(0).prompt).not.toContain(B);
+    expect(bodyOf(0).filePaths).toEqual([A]);
     expect(showToast.mock.calls).toEqual([['Sent 1 comment to the agent', 'success']]);
     // Only its own file has to be saved, and the reader is not done with the diff.
     expect(prepareSend.mock.calls).toEqual([[[A]]]);

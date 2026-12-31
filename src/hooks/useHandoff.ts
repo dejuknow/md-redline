@@ -18,11 +18,11 @@ export interface UseHandoffParams {
   tabs: ReadonlyArray<{ filePath: string; rawMarkdown: string }>;
   getSaveState: (path: string) => SaveState;
   /**
-   * Settles once every write queued so far on these files has finished. Names
-   * those the agent wrote first, where some of the reader's words did not get
-   * back in: they are told of it.
+   * Settles once every write queued so far on this file has finished. False when
+   * the agent wrote it first and some of the reader's words did not get back in:
+   * they are told of it.
    */
-  whenSaved: (filePaths: readonly string[]) => Promise<readonly string[] | void>;
+  whenSaved: (filePath: string) => Promise<boolean>;
   /**
    * Resolves true when the prompt reached the clipboard. With `ready`, the
    * write starts at once and copies only if `ready` resolves true.
@@ -51,7 +51,8 @@ export interface PreparedSend {
   /**
    * There when what the reader asked to send is not in the files after all, so
    * none of it should go: why, or '' when they have been told (a new comment
-   * came back as a draft, say).
+   * came back as a draft, say). Comes before `unsaved`, whose notice would
+   * take the place of that one.
    */
   stopped?: string;
   /** Each file's comments as the agent will find them, on disk. */
@@ -129,11 +130,16 @@ export function useHandoff({
       flushPendingEdits?.();
       // Only these files' writes: another tab's stalled save is no reason to wait.
       let gaveUp = false;
-      let changed: readonly string[] = [];
-      let gone: string | undefined;
+      let stopped: string | undefined;
+      // Each file by itself: what becomes of one is not known by the time another is done.
+      const settle = async (path: string) => {
+        const wasThere = diskTextOf?.(path) !== undefined;
+        const isWhole = await whenSaved(path);
+        if (wasThere && diskTextOf?.(path) === undefined) stopped = goneMessage(path);
+        else if (!isWhole) stopped ??= '';
+      };
       if (filePaths.some((path) => getSaveState(path) === 'saving')) {
-        const there = filePaths.filter((path) => diskTextOf?.(path) !== undefined);
-        const settled = whenSaved(filePaths).then((paths) => void (changed = paths ?? []));
+        const settled = Promise.all(filePaths.map(settle));
         let timer: ReturnType<typeof setTimeout> | undefined;
         await (atMostMs === undefined
           ? settled
@@ -147,7 +153,6 @@ export function useHandoff({
               }),
             ]));
         clearTimeout(timer);
-        gone = there.find((path) => diskTextOf?.(path) === undefined);
       }
       // Only a failure refuses. A write queued after the wait began is an edit
       // made after the click, not part of what is being handed off. One still
@@ -156,8 +161,7 @@ export function useHandoff({
         const state = getSaveState(path);
         return state === 'failed' || (gaveUp && state === 'saving');
       });
-      if (gone !== undefined) return { failed, stopped: goneMessage(gone) };
-      return changed.some((path) => !failed.includes(path)) ? { failed, stopped: '' } : { failed };
+      return stopped === undefined ? { failed } : { failed, stopped };
     },
     [flushPendingEdits, getSaveState, whenSaved, diskTextOf],
   );
@@ -166,7 +170,8 @@ export function useHandoff({
     async (filePaths: string[]): Promise<boolean> => {
       const { failed, stopped } = await settleSaves(filePaths);
       if (failed.length === 0 && stopped === undefined) return true;
-      const why = failed.length > 0 ? didntSaveMessage(failed[0]) : stopped;
+      // The notice of a comment left out stays up: a save that failed has another of its own.
+      const why = stopped ?? didntSaveMessage(failed[0]);
       if (why) showToast(why, 'error');
       return false;
     },

@@ -376,6 +376,12 @@ function parseReplyIds(raw: unknown): string[] | null {
   return raw as string[];
 }
 
+/** The files of the review that a batch names, or undefined when it names none of them. */
+function parseBatchFiles(raw: unknown, filePaths: readonly string[]): string[] | undefined {
+  const named = Array.isArray(raw) ? filePaths.filter((path) => raw.includes(path)) : [];
+  return named.length > 0 ? named : undefined;
+}
+
 export function registerReviewSessionRoutes(
   app: Hono,
   reviewSessions: ReviewSessionStore,
@@ -659,6 +665,7 @@ export function registerReviewSessionRoutes(
       commentIds?: unknown;
       replyIds?: unknown;
       commentCounts?: unknown;
+      filePaths?: unknown;
     };
     try {
       body = await c.req.json();
@@ -688,12 +695,15 @@ export function registerReviewSessionRoutes(
       body.commentCounts,
       sessionForCounts?.filePaths ?? [],
     );
+    // Optional too: the files these comments are in, for a prompt it rebuilds.
+    const filePaths = parseBatchFiles(body.filePaths, sessionForCounts?.filePaths ?? []);
     const ok = reviewSessions.sendBatch(
       id,
       body.prompt,
       body.commentIds as string[],
       replyIds,
       commentCountsByPath,
+      filePaths,
     );
     if (!ok) {
       // Direct delivery wasn't possible: the agent is busy with the previous
@@ -708,6 +718,7 @@ export function registerReviewSessionRoutes(
         body.commentIds as string[],
         commentCountsByPath,
         replyIds,
+        filePaths,
       );
       if (!queued) {
         return c.json({ error: 'Session is not open' }, 409);

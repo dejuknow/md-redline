@@ -606,24 +606,27 @@ describe('loadPersistedState', () => {
 });
 
 describe('what a queued batch was saved with', () => {
-  it.each(['replyIds', 'revisitIds'])('rejects a file whose %s is not a list', async (field) => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const path = join(testDir, 'sessions-1.json');
-    const load = async (value: unknown) => {
-      const queuedBatch = { commentIds: ['c1'], commentCountsByPath: [], [field]: value };
-      const sessions = [{ ...makeSession(), queuedBatch }];
-      await writeRawFile(path, {
-        version: 1,
-        savedAt: Date.now(),
-        sessions,
-        pendingAsks: [],
-        settledAsks: [],
-      });
-      return loadPersistedState(path, new Date());
-    };
-    expect(await load(4)).toBeNull();
-    expect(await load(['c1'])).not.toBeNull();
-  });
+  it.each(['replyIds', 'revisitIds', 'filePaths'])(
+    'rejects a file whose %s is not a list',
+    async (field) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const path = join(testDir, 'sessions-1.json');
+      const load = async (value: unknown) => {
+        const queuedBatch = { commentIds: ['c1'], commentCountsByPath: [], [field]: value };
+        const sessions = [{ ...makeSession(), queuedBatch }];
+        await writeRawFile(path, {
+          version: 1,
+          savedAt: Date.now(),
+          sessions,
+          pendingAsks: [],
+          settledAsks: [],
+        });
+        return loadPersistedState(path, new Date());
+      };
+      expect(await load(4)).toBeNull();
+      expect(await load(['c1'])).not.toBeNull();
+    },
+  );
 });
 
 describe('sessionsOpenElsewhere (#333)', () => {
