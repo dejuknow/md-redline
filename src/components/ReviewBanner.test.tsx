@@ -14,6 +14,7 @@ type BannerProps = Parameters<typeof ReviewBanner>[0];
 /** What `prepareSend` resolves to once a review's files are saved, or one is not. */
 const saved = (over: Partial<PreparedSend> = {}): PreparedSend => ({
   unsaved: [],
+  deleted: [],
   onDisk: new Map(),
   commit: () => {},
   ...over,
@@ -492,6 +493,53 @@ describe('ReviewBanner: sending comments', () => {
   });
 
   it.each([
+    ['at once', false, 'Sent 1 comment to Claude. '],
+    ['later', true, 'Sent 1 comment. Claude gets it on coming back. '],
+  ])('leaves out what is in a deleted file, going out %s', async (_when, queued, sent) => {
+    fetchMock.mockResolvedValue(response({ ok: true, queued }));
+    const commit = vi.fn();
+    const showToast = vi.fn();
+    // Its tab holds unsaved text too, which must not hold up the others.
+    const prepareSend = async () => unsaved(A, { deleted: [A], commit });
+    renderBanner(
+      { sessions: [{ ...asked, author: 'Claude' }], prepareSend, showToast },
+      { [A]: ['c1', 'c3'], [B]: ['c2'] },
+    );
+    fireEvent.click(button('Send 3 comments'));
+    await waitFor(() => expect(commit.mock.calls).toEqual([[['c2'], queued]]));
+    expect(bodyOf(0)).toMatchObject({ commentIds: ['c2'], filePaths: [B] });
+    expect(bodyOf(0).prompt).not.toContain(A);
+    expect(showToast.mock.calls).toEqual([
+      [`${sent}Not those in spec-a.md, which was deleted.`, 'info'],
+    ]);
+  });
+
+  it('says nothing of a deleted file with no comments in it', async () => {
+    const showToast = vi.fn();
+    const prepareSend = async () => saved({ deleted: [A] });
+    renderBanner({ prepareSend, showToast }, { [A]: [], [B]: ['c2'] });
+    fireEvent.click(sendButton());
+    await waitFor(() =>
+      expect(showToast.mock.calls).toEqual([['Sent 1 comment to the agent', 'success']]),
+    );
+    expect(bodyOf(0).filePaths).toEqual([B]);
+  });
+
+  it('sends nothing when every comment is in a deleted file, and says so', async () => {
+    const showToast = vi.fn();
+    const prepareSend = async () => saved({ deleted: [A, B] });
+    renderBanner({ prepareSend, showToast }, { [A]: ['c1'], [B]: ['c2'] });
+    fireEvent.click(button('Send 2 comments'));
+    await waitFor(() =>
+      expect(showToast.mock.calls).toEqual([
+        ['spec-a.md and spec-b.md were deleted, so nothing was sent.', 'error'],
+      ]),
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(button('Send 2 comments')).toBeEnabled();
+  });
+
+  it.each([
     ['at once', { ok: true }, false],
     ['queued behind a busy agent', { ok: true, queued: true }, true],
   ])('commits only after the post succeeds, going out %s', async (_how, body, queued) => {
@@ -663,6 +711,25 @@ describe('ReviewBanner: one comment sent now', () => {
     );
     expect(button('Send 2 comments')).toBeEnabled();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('stays in the file when that was deleted, saved or not, and says so', async () => {
+    for (const prepared of [
+      saved({ deleted: [A], onDisk: onDisk('c1', 'c2') }),
+      unsaved(A, { deleted: [A] }),
+    ]) {
+      const showToast = vi.fn();
+      render(
+        <Wanting wanted={[now('c2')]} prepareSend={async () => prepared} showToast={showToast} />,
+      );
+      await waitFor(() =>
+        expect(showToast.mock.calls).toEqual([
+          ['spec-a.md was deleted, so nothing was sent.', 'error'],
+        ]),
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+      cleanup();
+    }
   });
 
   it('does not go when the file was closed before it saved', async () => {
@@ -1225,6 +1292,32 @@ describe('ReviewBanner: ending a review', () => {
       await unsavedDialog();
       choose('End anyway');
       await waitFor(() => expect(urls()[1]).toBe('/api/review-sessions/rev_1/finish'));
+    });
+
+    it('one that was deleted asks too, and End anyway sends what is in the others', async () => {
+      const prepareSend = async () => saved({ deleted: [A] });
+      const props = { prepareSend, onResolved: vi.fn() };
+      renderBanner(props, { [A]: ['c1'], [B]: ['c2'] });
+      fireEvent.click(endButton());
+      choose('Send and end');
+      expect(await unsavedDialog('spec-a.md was deleted')).toHaveTextContent(
+        "If you end the review now, the agent won't see your latest changes to this file.",
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+      choose('End anyway');
+      await waitFor(() => expect(props.onResolved).toHaveBeenCalledTimes(1));
+      expect(bodyOf(0)).toMatchObject({ commentIds: ['c2'], leftUnsent: true });
+      expect(bodyOf(0).prompt).not.toContain(A);
+    });
+
+    it('one that was deleted is not asked about when nothing was to be sent', async () => {
+      const prepareSend = async () => saved({ deleted: [A] });
+      const props = { prepareSend, onResolved: vi.fn() };
+      renderBanner(props, { [A]: ['c1'], [B]: [] });
+      fireEvent.click(endButton());
+      choose('End without sending');
+      await waitFor(() => expect(props.onResolved).toHaveBeenCalledTimes(1));
+      expect(bodyOf(0)).toEqual({ commentCounts: expect.anything(), leftUnsent: true });
     });
 
     it('names every file that did not save, and asks again about one that fails later', async () => {

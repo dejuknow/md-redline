@@ -4558,7 +4558,14 @@ What a click does (`src/hooks/useHandoff.ts`):
   since. It sends only the comments and replies that are on disk (`onDisk`). The wait is for the review's own files, not for a
   save stuck in another tab. An end waits at most 3s and then counts what is still
   out as not saved, so a save that hangs cannot keep a review open; End anyway comes
-  after that wait and does not wait again. The banner claims a per-session busy slot before that
+  after that wait and does not wait again. A file known to be deleted
+  (`FileSync.isGoneOnDisk`, named in `PreparedSend.deleted`) holds nothing up, even with unsaved
+  text in its tab: Send sends what is in the others, names only those to the agent, and says
+  "Not those in plan.md, which was deleted." Its comments stay unsent and on offer, so they can
+  go once Restore file has put it back. With comments in no other file nothing goes ("plan.md was
+  deleted, so nothing was sent."), and an end that was to send them asks first ("plan.md was
+  deleted", with the same two buttons). Hand off, where the reader picked the files, and a
+  critique's Send refuse and name it. The banner claims a per-session busy slot before that
   wait, so a second click cannot post the same thing twice while another
   review's buttons keep working. Safari refuses a clipboard write that starts
   after that wait, outside the click's own task, so when a save is still out at

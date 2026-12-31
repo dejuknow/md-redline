@@ -3246,6 +3246,7 @@ export default function App() {
   const draftCountForRef = useRef<(paths: string[]) => number>(() => 0);
   const draftCountFor = useCallback((paths: string[]) => draftCountForRef.current(paths), []);
   const diskTextOf = useCallback((path: string) => fileSync.diskTextOf(path), [fileSync]);
+  const isDeleted = useCallback((path: string) => fileSync.isGoneOnDisk(path), [fileSync]);
   const {
     handOff: handleHandoff,
     prepareSend: prepareBannerSend,
@@ -3264,6 +3265,7 @@ export default function App() {
     draftCountFor,
     giveHandedOff,
     diskTextOf,
+    isDeleted,
   });
 
   // The user-driven way into Focus: copies a prompt asking an agent to read
