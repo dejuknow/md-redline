@@ -146,6 +146,8 @@ export function useHandoff({
       const settle = async (path: string) => {
         const wasThere = diskTextOf?.(path) !== undefined;
         const isWhole = await whenSaved(path);
+        // One that turns out to be deleted is left out by itself (`deleted`).
+        if (isDeleted?.(path)) return;
         if (wasThere && diskTextOf?.(path) === undefined) stopped = goneMessage(path);
         else if (!isWhole) stopped ??= '';
       };

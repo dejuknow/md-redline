@@ -1306,7 +1306,7 @@ describe('ReviewBanner: ending a review', () => {
       expect(fetchMock).not.toHaveBeenCalled();
       choose('End anyway');
       await waitFor(() => expect(props.onResolved).toHaveBeenCalledTimes(1));
-      expect(bodyOf(0)).toMatchObject({ commentIds: ['c2'], leftUnsent: true });
+      expect(bodyOf(0)).toMatchObject({ commentIds: ['c2'], filePaths: [B], leftUnsent: true });
       expect(bodyOf(0).prompt).not.toContain(A);
     });
 
@@ -1317,7 +1317,20 @@ describe('ReviewBanner: ending a review', () => {
       fireEvent.click(endButton());
       choose('End without sending');
       await waitFor(() => expect(props.onResolved).toHaveBeenCalledTimes(1));
-      expect(bodyOf(0)).toEqual({ commentCounts: expect.anything(), leftUnsent: true });
+      expect(bodyOf(0)).toEqual({
+        commentCounts: expect.anything(),
+        filePaths: [B],
+        leftUnsent: true,
+      });
+    });
+
+    it('one that was deleted asks for a review the agent opened, which reads it', async () => {
+      const { onResolved } = setup(agentReview, saved({ deleted: [A] }));
+      await unsavedDialog('spec-a.md was deleted');
+      expect(fetchMock).not.toHaveBeenCalled();
+      choose('End anyway');
+      await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1));
+      expect(bodyOf(0)).toEqual({ leftUnsent: true });
     });
 
     it('names every file that did not save, and asks again about one that fails later', async () => {

@@ -411,6 +411,23 @@ describe('useHandoff', () => {
       expect(await pending).toMatchObject({ unsaved: [], stopped: undefined });
     });
 
+    it('lets the others go when one turns out to be deleted while a save is out', async () => {
+      let isSaving = true;
+      let land!: () => void;
+      const landed = new Promise<boolean>((resolve) => (land = () => resolve(true)));
+      const { result } = setup({
+        getSaveState: (path) => (path === '/b.md' && isSaving ? 'saving' : 'saved'),
+        diskTextOf: (path) => (path === '/b.md' || isSaving ? 'text' : undefined),
+        isDeleted: (path) => path === '/a.md' && !isSaving,
+        whenSaved: () => landed,
+      });
+      const pending = result.current.prepareSend(['/a.md', '/b.md']);
+      await Promise.resolve();
+      isSaving = false;
+      land();
+      expect(await pending).toMatchObject({ deleted: ['/a.md'], unsaved: [], stopped: undefined });
+    });
+
     it('knows what was left out of one file when it gives up on another', async () => {
       vi.useFakeTimers();
       try {

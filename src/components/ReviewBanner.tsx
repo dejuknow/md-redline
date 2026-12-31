@@ -622,17 +622,15 @@ export function ReviewBanner({
         // A batch queued behind a busy agent is delivered with the finish, so
         // the server needs the counts to rebuild the prompt even when there
         // are no unsent ids of our own.
+        const there =
+          deleted.length > 0 ? s.filePaths.filter((path) => !deleted.includes(path)) : undefined;
         const body = {
           commentCounts: commentCountsRecord(s, commentCounts),
+          filePaths: there,
           ...(leftUnsent ? { leftUnsent } : {}),
           ...(unsentIds.length > 0
             ? {
-                prompt: buildPromptForSession(
-                  s,
-                  unsentIds,
-                  false,
-                  s.filePaths.filter((path) => !deleted.includes(path)),
-                ),
+                prompt: buildPromptForSession(s, unsentIds, false, there),
                 commentIds: unsentIds,
                 replyIds: unsent.flatMap((c) => c.keys),
               }
@@ -710,8 +708,10 @@ export function ReviewBanner({
         // Replies, verdicts and edits reach the agent through the file.
         const prepared = await waitForSaves(s, own, { atMostMs: endSaveWait(endWithout) });
         if (!prepared) return;
-        if (prepared.unsaved.some((file) => !endWithout.includes(file))) {
-          const { unsaved: files, deleted } = prepared;
+        const { deleted } = prepared;
+        // It cannot read a deleted one, whatever the reader answered there.
+        const files = [...new Set([...prepared.unsaved, ...deleted])];
+        if (files.some((file) => !endWithout.includes(file))) {
           const areDeleted = files.every((file) => deleted.includes(file));
           askAboutUnsaved({ sessionId: s.id, files, deleted: areDeleted, send: false });
           return;
@@ -723,7 +723,7 @@ export function ReviewBanner({
             headers: { 'content-type': 'application/json' },
             // The agent finds only what is on disk, and would take a reply
             // that never got there for no reply.
-            ...(prepared.unsaved.length > 0 ? { body: JSON.stringify({ leftUnsent: true }) } : {}),
+            ...(files.length > 0 ? { body: JSON.stringify({ leftUnsent: true }) } : {}),
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : 'network error';

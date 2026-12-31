@@ -621,6 +621,8 @@ export default function App() {
     retrySave,
     whenSaved,
     flushSaves: flushTabSaves,
+    isGoneOnDisk,
+    diskTextOf,
     getTabSnapshot,
     reloadFile,
     retryReload,
@@ -3245,8 +3247,6 @@ export default function App() {
   // The draft store is built further down; a hand off reads its counts here.
   const draftCountForRef = useRef<(paths: string[]) => number>(() => 0);
   const draftCountFor = useCallback((paths: string[]) => draftCountForRef.current(paths), []);
-  const diskTextOf = useCallback((path: string) => fileSync.diskTextOf(path), [fileSync]);
-  const isDeleted = useCallback((path: string) => fileSync.isGoneOnDisk(path), [fileSync]);
   const {
     handOff: handleHandoff,
     prepareSend: prepareBannerSend,
@@ -3265,7 +3265,7 @@ export default function App() {
     draftCountFor,
     giveHandedOff,
     diskTextOf,
-    isDeleted,
+    isDeleted: isGoneOnDisk,
   });
 
   // The user-driven way into Focus: copies a prompt asking an agent to read

@@ -1602,12 +1602,13 @@ export class ReviewSessionStore {
     commentCountsByPath?: Map<string, number>,
     replyIds: string[] = [],
     leftUnsent = false,
+    filePaths?: string[],
   ): boolean {
     const s = this.sessions.get(id);
     if (!s || s.status !== 'open') return false;
     if (
       this.deferClose(id, 'finished', () =>
-        this.finish(id, prompt, commentIds, commentCountsByPath, replyIds, leftUnsent),
+        this.finish(id, prompt, commentIds, commentCountsByPath, replyIds, leftUnsent, filePaths),
       )
     )
       return true;
@@ -1639,8 +1640,8 @@ export class ReviewSessionStore {
         ...(commentCountsByPath ?? []),
       ]);
       const revisit = Array.from(new Set([...(queued?.revisitIds ?? []), ...revisitIds]));
-      // Nothing but the queue: about the files it named.
-      const files = commentIds?.length ? undefined : queued?.filePaths;
+      // Without any, nothing but the queue goes: about the files that named.
+      const files = filePaths ?? (commentIds?.length ? undefined : queued?.filePaths);
       finalPrompt = this.batchPrompt(s, finalIds, revisit, counts, false, files);
     }
 

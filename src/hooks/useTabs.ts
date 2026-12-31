@@ -1268,6 +1268,18 @@ export function useTabs(options?: {
     [sync],
   );
 
+  /** Whether `path` is known to be deleted or moved; resolved like getSaveState. */
+  const isGoneOnDisk = useCallback(
+    (path: string): boolean => sync.isGoneOnDisk(findTabKey(tabDataRef.current, path) ?? path),
+    [sync],
+  );
+
+  /** The text of `path` on disk, as far as is known; resolved like getSaveState. */
+  const diskTextOf = useCallback(
+    (path: string) => sync.diskTextOf(findTabKey(tabDataRef.current, path) ?? path),
+    [sync],
+  );
+
   /**
    * Why the last write to `path` failed, or null, and whether a version from
    * disk is held beside the edits (a write is not sent until the reader
@@ -1729,6 +1741,8 @@ export function useTabs(options?: {
     retrySave,
     whenSaved,
     flushSaves,
+    isGoneOnDisk,
+    diskTextOf,
     getTabSnapshot,
     reloadFile,
     retryReload,
