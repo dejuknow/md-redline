@@ -27,6 +27,7 @@ function makeTab(path: string, overrides: Partial<TabState> = {}): TabState {
 }
 
 const TOO_LARGE = 'This file is now too large to show';
+const DRIVE_ERROR = 'The drive gave an error. Check that it is connected, then try again.';
 
 describe('applyLoadedTabState', () => {
   it('migrates a requested tab to the canonical loaded path', () => {
@@ -720,6 +721,8 @@ describe('useTabs: saves and the file on disk', () => {
     const refused = new Set<string>();
     // Paths that grew past what the server reads: it answers 413.
     const tooLarge = new Set<string>();
+    // Paths on a drive that gives errors: it answers 503.
+    const failing = new Set<string>();
     // Other spellings of a path, which the server answers under the real one.
     const aliases = new Map<string, string>();
     const json = (status: number, body: unknown) =>
@@ -777,6 +780,7 @@ describe('useTabs: saves and the file on disk', () => {
           return json(403, { error: `Access denied: ${path} is outside the allowed folders` });
         }
         if (tooLarge.has(path)) return json(413, { error: 'File too large' });
+        if (failing.has(path)) return json(503, { error: DRIVE_ERROR });
         if (!answer) return json(404, { error: 'File not found', code: 'NOT_FOUND' });
         return json(200, answer);
       }),
@@ -784,6 +788,7 @@ describe('useTabs: saves and the file on disk', () => {
     return {
       disk,
       tooLarge,
+      failing,
       puts,
       gets,
       asleep,
@@ -1762,6 +1767,16 @@ describe('useTabs: saves and the file on disk', () => {
     expect(tab.error).toBeNull();
     expect(tab.errorKind).toBeNull();
     expect(tab.rawMarkdown).toBe('# A\n');
+  });
+
+  it('a Reload on a drive that gives an error says that, and keeps the document', async () => {
+    const { failing } = stubDisk('');
+    const { result } = await openBoth();
+    act(() => result.current.switchTab(A));
+    failing.add(A);
+    await act(() => result.current.reloadFile());
+    const failed = { error: DRIVE_ERROR, errorKind: 'generic', rawMarkdown: '# A\n' };
+    expect(result.current.getTabSnapshot(A)).toMatchObject(failed);
   });
 
   // #357: the watcher said the file changed but is too large to read.

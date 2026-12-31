@@ -1852,11 +1852,13 @@ file, which still sits under a trusted folder.
 answers a lookup with an error of its own (`DriveError.from`,
 `server/slow-drives.ts`, has the codes), which says nothing about the file. For a
 path whose name is under an allowed root, `resolveAndValidate` throws a
-`DriveError`: 503 with its message from `/api/file` (read and write) and
-`/api/browse`. Nothing is read or written on the strength of the name. Outside the
-roots it stays the 403 above, and so does a permission error. A draft is kept by the
-name the page has, as for a refused folder; session restore keeps the file; the watch
-stream says nothing, looks every second and sends `connected` once it works.
+`DriveError`: 503 with its message from `/api/file` (read and write), `/api/files`,
+`/api/browse`, `/api/reveal` and the file actions. Nothing is read or written on the
+strength of the name. Outside the roots it stays the 403 above, and so does a
+permission error. A draft is kept by the name the page has, as for a refused folder;
+session restore keeps the file; the watch stream says nothing, looks every second and
+sends `connected` once it works, whatever file a link's name leads to by then. The
+page sends edits that failed with this error (`isDriveError`) again on that word.
 
 **The card covers the document, it does not replace it.** It is an
 `absolute inset-0` overlay inside the viewer's relative wrapper, and the viewer

@@ -118,6 +118,36 @@ test.describe('Error states', () => {
     }
   });
 
+  test('a comment its drive would not take is saved once the file is there again', async ({
+    page,
+  }) => {
+    await page.goto(`/?file=${FIXTURE}`);
+    await expect(page.getByText('valid credentials').first()).toBeVisible();
+    await page.route('**/api/file', (route) =>
+      route.request().method() === 'PUT'
+        ? route.fulfill({
+            status: 503,
+            json: {
+              error: 'The drive gave an error. Check that it is connected, then try again.',
+            },
+          })
+        : route.continue(),
+    );
+    await addComment(page, 'valid credentials', 'Valid until when?');
+    const notice = page.locator('[data-save-failed-notice]');
+    await expect(notice).toContainText('The drive gave an error.');
+    await page.unroute('**/api/file');
+    // The page's stream ends while it is hidden, and starts again after.
+    for (const state of ['hidden', 'visible']) {
+      await page.evaluate((to) => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => to });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, state);
+    }
+    await expect(notice).toHaveCount(0);
+    expect(readFileSync(FIXTURE, 'utf8')).toContain('Valid until when?');
+  });
+
   test('a non-.md file under a denied root shows the permission card', async ({ page }) => {
     // Create a temporary .txt file
     const txtFile = '/tmp/md-redline-test-error.txt';

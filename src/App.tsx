@@ -7,7 +7,13 @@ import {
   useLayoutEffect,
   type RefObject,
 } from 'react';
-import { DestinationTabDirtyError, isReloadError, useTabs, versionOf } from './hooks/useTabs';
+import {
+  DestinationTabDirtyError,
+  isDriveError,
+  isReloadError,
+  useTabs,
+  versionOf,
+} from './hooks/useTabs';
 import {
   heldKey,
   isGone,
@@ -5876,25 +5882,33 @@ export default function App() {
     },
     [observeDisk],
   );
-  const onWatcherConnected = useCallback(
-    (path: string) => {
+  /** Has the tab take in its file as it is now, or load it when it never did. */
+  const readTabAgain = useCallback(
+    async (path: string) => {
       if (pendingFileActionsRef.current.has(path)) return;
       const tab = getTabSnapshot(path);
       // Its folder was allowed again, in another window.
-      if (tab?.errorKind === 'access-denied') {
-        void retryAccessDenied(path).then(rereadDrafts, () => {});
-        return;
-      }
+      if (tab?.errorKind === 'access-denied') await retryAccessDenied(path).then(rereadDrafts);
       // It never loaded: the file is there now, or its drive works again.
-      if (tab?.error && !tab.lastSaved) {
-        void retryLoad(path).then(rereadDrafts, () => {});
-        // Its folder can have failed to list for the same reason.
-        setExplorerListingNonce((n) => n + 1);
-        return;
-      }
-      readIntoSync(path).catch(() => {});
+      else if (tab?.error && !tab.lastSaved) await retryLoad(path).then(rereadDrafts);
+      else await readIntoSync(path);
     },
     [getTabSnapshot, readIntoSync, rereadDrafts, retryAccessDenied, retryLoad],
+  );
+  const onWatcherConnected = useCallback(
+    async (path: string) => {
+      const before = getTabSnapshot(path);
+      await readTabAgain(path).catch(() => {});
+      // Its folder can have failed to list for the same reason.
+      if (before?.error && !before.lastSaved && !getTabSnapshot(path)?.error) {
+        setExplorerListingNonce((n) => n + 1);
+      }
+      // Edits its drive would not take. Not beside a version from disk: those wait
+      // for the reader's choice.
+      const unsaved = getSaveFailure(path);
+      if (unsaved && !unsaved.held && isDriveError(unsaved.message)) retrySave(path);
+    },
+    [getSaveFailure, getTabSnapshot, readTabAgain, retrySave],
   );
 
   // Keep my edits / Use the file on disk act on the version the notice
@@ -6031,8 +6045,8 @@ export default function App() {
     const from = switchedFromRef.current;
     switchedFromRef.current = activeFilePath;
     if (!from || !activeFilePath || from === activeFilePath) return;
-    onWatcherConnected(activeFilePath);
-  }, [activeFilePath, onWatcherConnected]);
+    readTabAgain(activeFilePath).catch(() => {});
+  }, [activeFilePath, readTabAgain]);
 
   // And when the window gains focus.
   useEffect(() => {

@@ -15,8 +15,11 @@ export class NoAnswerError extends Error {
 const FAULT =
   /^(?:EIO|ENXIO|ENODEV|EREMOTEIO|ETIMEDOUT|ENOTCONN|EHOSTDOWN|EHOSTUNREACH|ENETDOWN|ENETUNREACH|ECONNRESET|ECONNABORTED|ECONNREFUSED|UNKNOWN|Unknown system error .*)$/;
 
-/** The drive's answer to a call on it was an error. */
+/** The drive's answer to a call on it was an error. The page tells it by the words
+ *  before the full stop (`isDriveError` in src/hooks/useTabs.ts). */
 export class DriveError extends Error {
+  /** Where the file would be, as far as is known: what it was allowed by. */
+  path?: string;
   constructor(cause: unknown) {
     super('The drive gave an error. Check that it is connected, then try again.', { cause });
     this.name = 'DriveError';

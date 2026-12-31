@@ -101,12 +101,16 @@ export const RETRY_READ_TIMEOUT_MS = 15_000;
 type ReadFailure = Pick<TabState, 'error' | 'errorKind'>;
 
 /** What a loaded tab's notice says of a read that did not get the file. */
-function readFailure({ accessDenied, tooLarge }: Omit<DiskRead, 'version'>): ReadFailure {
+function readFailure({
+  accessDenied,
+  tooLarge,
+  driveError,
+}: Omit<DiskRead, 'version'>): ReadFailure {
   // A refused folder shows the ask for it (Allow), not a Retry that would be
   // refused again; a file too large has neither, since nothing here shrinks it.
   if (accessDenied) return { error: accessDenied, errorKind: 'access-denied' };
   if (tooLarge) return { error: 'This file is now too large to show', errorKind: 'too-large' };
-  return { error: 'Failed to reload file', errorKind: 'generic' };
+  return { error: driveError ?? 'Failed to reload file', errorKind: 'generic' };
 }
 
 /**
@@ -118,6 +122,8 @@ interface DiskRead {
   accessDenied?: string;
   /** The file is there but past the size the server reads. */
   tooLarge?: boolean;
+  /** What the server says of a drive that fails. */
+  driveError?: string;
 }
 
 /** A fresh TabState.instanceId. */
@@ -167,6 +173,11 @@ export function moveTabInOrder(order: string[], path: string, toIndex: number): 
   const next = order.filter((p) => p !== path);
   next.splice(to, 0, path);
   return next;
+}
+
+/** Whether an error the server worded is about the drive a file is on, not the file. */
+export function isDriveError(message: string): boolean {
+  return message.startsWith('The drive gave an error');
 }
 
 export function isAccessDeniedError(err: unknown): boolean {
@@ -1310,7 +1321,11 @@ export function useTabs(options?: {
         const refusal = new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
         return res.status === 403 && isAccessDeniedError(refusal)
           ? { version: null, accessDenied: refusal.message }
-          : { version: null, tooLarge: res.status === 413 };
+          : {
+              version: null,
+              tooLarge: res.status === 413,
+              driveError: isDriveError(refusal.message) ? refusal.message : undefined,
+            };
       }
       return { version: versionOf(data) };
     },

@@ -1,7 +1,7 @@
 // A drive that answers with an error says nothing about whether a file may be read,
 // so a file on it is not refused: that would ask for a folder the reader has allowed (#581).
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createAppFull } from './index';
@@ -62,6 +62,10 @@ async function setup() {
     await writeFile(f, 'v0\n');
   }
   await mkdir(home);
+  await writeFile(
+    join(home, '.md-redline.json'),
+    JSON.stringify({ settings: { enableEditMode: true } }),
+  );
   const start = () => {
     const server = createAppFull({ cwd: trusted, homeDir: home, platformName: 'linux' });
     cleanups.push(() => server.reviewSessions.dispose());
@@ -80,7 +84,25 @@ async function setup() {
     });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
-  return { ...server, file, outside, start, get, send };
+  /** What a page's stream on `path` has said so far. */
+  const watch = async (path: string) => {
+    const page = new AbortController();
+    cleanups.push(() => page.abort());
+    const url = `http://localhost/api/watch?path=${encodeURIComponent(path)}`;
+    const response = await server.app.request(new Request(url, { signal: page.signal }));
+    const seen = { text: '' };
+    void response
+      .body!.pipeTo(
+        new WritableStream({
+          write(chunk) {
+            seen.text += new TextDecoder().decode(chunk);
+          },
+        }),
+      )
+      .catch(() => {});
+    return seen;
+  };
+  return { ...server, trusted, file, outside, start, get, send, watch };
 }
 
 describe('a file on a drive that gives errors', () => {
@@ -173,27 +195,42 @@ describe('a file on a drive that gives errors', () => {
   ])(
     'is followed again once the drive works, and not called gone or refused (failing as it is %s)',
     async (_, kinds) => {
-      const { app, file } = await setup();
+      const { file, watch } = await setup();
       drive.code = 'EIO';
       drive.kinds = kinds;
-      const page = new AbortController();
-      cleanups.push(() => page.abort());
-      const url = `http://localhost/api/watch?path=${encodeURIComponent(file)}`;
-      const response = await app.request(new Request(url, { signal: page.signal }));
-      let text = '';
-      void response
-        .body!.pipeTo(
-          new WritableStream({
-            write(chunk) {
-              text += new TextDecoder().decode(chunk);
-            },
-          }),
-        )
-        .catch(() => {});
+      const seen = await watch(file);
       await new Promise((r) => setTimeout(r, 1200));
-      expect(text).not.toContain('event: error');
+      expect(seen.text).toBe('');
       drive.code = '';
-      await vi.waitFor(() => expect(text).toContain('event: connected'), 4000);
+      await vi.waitFor(() => expect(seen.text).toContain('event: connected'), 4000);
     },
   );
+
+  // Where a link leads is known only once its drive works.
+  it.each([
+    ['in a trusted folder', 200],
+    ['in no trusted folder', 403],
+  ])('is read again by the name of a link to it, %s', async (_, status) => {
+    const { trusted, file, outside, get, watch } = await setup();
+    const link = join(trusted, 'failing-link');
+    // A junction on Windows, where a link to a folder needs no rights.
+    await symlink(join(status === 200 ? file : outside, '..'), link, 'junction');
+    const named = join(link, status === 200 ? 'a.md' : 'b.md');
+    drive.code = 'EIO';
+    expect(await get('/api/file?path', named)).toMatchObject({ status: 503 });
+    const seen = await watch(named);
+    drive.code = '';
+    const said = `event: connected\ndata: ${JSON.stringify({ path: named })}`;
+    await vi.waitFor(() => expect(seen.text).toContain(said), 4000);
+    expect(await get('/api/file?path', named)).toMatchObject({ status });
+  });
+
+  it('is not renamed or shown in its folder, for that reason', async () => {
+    const { file, get, send } = await setup();
+    drive.code = 'EIO';
+    const said = { status: 503, body: { error: GAVE_AN_ERROR } };
+    expect(await send('POST', '/api/files/rename', { path: file, name: 'b' })).toEqual(said);
+    expect(await send('POST', '/api/reveal', { path: file })).toEqual(said);
+    expect(await get('/api/files?dir', join(file, '..'))).toEqual(said);
+  });
 });
