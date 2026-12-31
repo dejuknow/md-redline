@@ -41,6 +41,11 @@ vi.mock('fs/promises', async (importOriginal) => {
       await looked(args[0]);
       return stats;
     },
+    stat: async (...args: Parameters<typeof actual.stat>) => {
+      const stats = await actual.stat(...args);
+      await looked(args[0]);
+      return stats;
+    },
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
       const text = await actual.readFile(...args);
       await looked(args[0]);
@@ -383,10 +388,13 @@ describe('trusted folders in Settings', () => {
     const query = [named, other].map((path) => `path=${encodeURIComponent(path)}`).join('&');
     const again = follow(await server.app.request(`http://localhost/api/watch?${query}`));
     await again.waitFor(() => again.frames.length === 2);
-    expect(again.frames.map((f) => [f.event, f.path])).toEqual([
-      ['connected', named],
-      ['connected', other],
-    ]);
+    // In the order they are found.
+    expect(again.frames.map((f) => [f.event, f.path]).sort()).toEqual(
+      [
+        ['connected', named],
+        ['connected', other],
+      ].sort(),
+    );
   }, 20_000);
 
   it('stops following a file in a removed folder, and follows it again once allowed', async () => {
@@ -403,6 +411,21 @@ describe('trusted folders in Settings', () => {
     await new Promise((r) => setTimeout(r, 300));
     writeFileSync(file, 'open again\n');
     await waitFor(() => frames.some((f) => f.content === 'open again\n'));
+  }, 20_000);
+
+  it('does not follow a deleted file that is back while its folder is removed', async () => {
+    const server = start([docs]);
+    const { count, waitFor } = await watch(server.app);
+    rmSync(file);
+    await waitFor(() => count('error') === 1);
+    afterLook.path = file;
+    afterLook.run = () => server.remove(docs);
+    writeFileSync(file, 'back\n');
+    await vi.waitFor(() => expect(afterLook.run).toBeNull(), 4000);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(count('connected')).toBe(1);
+    await server.post('/api/pick-folder');
+    await waitFor(() => count('connected') === 2);
   }, 20_000);
 
   it('does not follow a watched path to a folder outside', async () => {
