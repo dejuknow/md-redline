@@ -4227,13 +4227,16 @@ again as well. What stays finished is on the record as the comment reads
   be read.
 
 One that waits in a review's queue also stays finished, when that batch tells the agent to
-look at it again (`queuedRevisitIds`, `waitsInReview`), unless its marker is gone: nothing
-is left to look at.
+look at it again (`queuedRevisitIds`, `waitsInReview`) and its marker there reads as it does
+on the page. With the marker gone, or older words in it, the agent would not find the
+newest ones.
 
 Known limits:
 
 - words that Hand off had already copied when the agent finished the ones before them;
 - a file no page has open, or none that has seen the newest words;
+- an agent's older copy that leaves the comment open puts its old words over the newest
+  ones (#561);
 - two windows changing the same comment at once, where the last save wins;
 - a marker gone for another reason (another branch checked out, say) reads as finished,
   so a comment changed since it was handed off goes into the file as it is now;
