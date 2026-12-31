@@ -147,6 +147,24 @@ test.describe('Search highlighting (rendered view)', () => {
     await page.keyboard.press('Escape');
     await expect(page.locator('mark.search-highlight')).toHaveCount(0);
   });
+
+  // Each match cost more than the one before it, and 2,000 took 25 seconds (#586).
+  test('a word in one text thousands of times is found, stepped to and closed at once', async ({
+    page,
+  }) => {
+    const line = 'const found = await find("words");\n';
+    writeFileSync(FIXTURE, `# Long\n\n\`\`\`\n${line.repeat(3000)}\`\`\`\n`);
+    await openFixture(page);
+    await page.keyboard.press(withMod('f'));
+    await searchInput(page).fill('found');
+    await expect(matchCount(page)).toHaveText('1 of 3000', { timeout: 5000 });
+    await expect(page.locator('mark.search-highlight')).toHaveCount(3000);
+    // Stepping and closing take them all off again.
+    await page.keyboard.press('Enter');
+    await expect(matchCount(page)).toHaveText('2 of 3000', { timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await expect(page.locator('mark.search-highlight')).toHaveCount(0, { timeout: 5000 });
+  });
 });
 
 // ---------------------------------------------------------------------------
