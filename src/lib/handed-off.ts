@@ -1,7 +1,7 @@
-import { getEffectiveStatus, type MdComment } from '../types';
+import { getEffectiveStatus, type CommentReply, type MdComment } from '../types';
 import { againKey, isAgentReply, replyKey, subjectOf } from './answered-comments';
 import { hashDocKey } from './comment-drafts';
-import { parseComments } from './comment-parser';
+import { transformCommentMarkers } from './comment-parser';
 import { mergeReaderEdit, textKeyOf, type ReaderEdit, type ToldEdit } from './reader-edits';
 
 /**
@@ -42,13 +42,22 @@ export interface HandedOffRecord {
    */
   again?: Record<string, string>;
   /**
-   * Comments, as they read (`wordsKey`), that stay finished once a newer version of
-   * the file finishes them, sent or not: the reader resolved or deleted them
-   * ('finished'), or has written something else there since ('replaced', for a window
-   * that missed it), or they were opened again once already ('opened', by
-   * `keepUnheardWords`). Other words are another key.
+   * What the reader did about comments, by how those read then. By `wordsKey`, the
+   * ones that stay finished once a newer version of the file finishes them, sent or
+   * not: the reader resolved or deleted them ('finished'), or has written something
+   * else there since ('replaced', also how an older copy is known), or they were
+   * opened again once already ('opened', by `keepUnheardWords`). Other words are
+   * another key. And every one they 'resolved' or 'deleted' by hand, given to an agent or
+   * not, with the ids of the answers it had (`finishedBy`): open again as it was, it comes
+   * from an older copy.
    */
-  settled?: Record<string, 'finished' | 'replaced' | 'opened'>;
+  settled?: Record<string, string>;
+  /**
+   * The versions of the file with comments in them that the reader's saves went over
+   * (`versionKey`), oldest first. One of these on disk again was put back by something
+   * that knew it, such as git: an older copy an agent saves has its own changes in it.
+   */
+  versions?: string[];
 }
 
 /** What Hand off has to offer for a file. */
@@ -86,6 +95,7 @@ const REOPENED = '';
 
 /** Comment ids and reply keys kept per file, past those still in it; the oldest go first. */
 const MAX_PER_FILE = 500;
+const MAX_VERSIONS = 100;
 
 const textHash = (c: MdComment) => hashDocKey(String(c.text));
 
@@ -100,11 +110,12 @@ export function lastReaderReply(c: MdComment): string | null {
   return c.agentInitiated || !isAgentReply(last, c.author) ? replyKey(last) : null;
 }
 
+const isReaderReply = (c: MdComment, r: CommentReply): boolean =>
+  c.agentInitiated ? r.agent !== true : !isAgentReply(r, c.author);
+
 /** Every reply of the reader's on a thread, by key, oldest first. */
 const readerReplies = (c: MdComment): string[] =>
-  (c.replies ?? [])
-    .filter((r) => (c.agentInitiated ? r.agent !== true : !isAgentReply(r, c.author)))
-    .map(replyKey);
+  (c.replies ?? []).filter((r) => isReaderReply(c, r)).map(replyKey);
 
 /** The ids of the reader's replies that an agent was given. */
 export const givenReplyIds = (record: HandedOffRecord): Set<string> =>
@@ -160,9 +171,44 @@ export function changedSinceGiven(record: HandedOffRecord, c: MdComment): boolea
   return replies.some((key, i) => (wasGiven(key) ? !isLastGiven(record.replies, key) : i > last));
 }
 
+const wordsHash = (c: MdComment) => hashDocKey(JSON.stringify([c.text, ...readerReplies(c)]));
+
 /** A comment as the reader left it: its id, its text and their replies. */
-export const wordsKey = (c: MdComment): string =>
-  `${c.id}~${hashDocKey(JSON.stringify([c.text, ...readerReplies(c)]))}`;
+export const wordsKey = (c: MdComment): string => `${c.id}~${wordsHash(c)}`;
+
+/** The same, where the record says how they finished it. */
+const finishKey = (c: MdComment): string => `${c.id}~t${wordsHash(c)}`;
+
+const answerIds = (c: MdComment): string[] =>
+  (c.replies ?? []).filter((r) => !isReaderReply(c, r)).map((r) => r.id);
+
+/** What a `finishKey` entry says: how, and the ids of the answers the comment had. */
+const readFinish = (entry: string | undefined): [how: string | undefined, had: string[]] => {
+  const [how, ...had] = entry?.split('\n') ?? [];
+  return [how, had];
+};
+const isDelete = (entry: string) => readFinish(entry)[0] === 'deleted';
+
+/**
+ * How the reader finished `c` as it reads, or read before a change of theirs, by hand and
+ * in any window. Undefined when it has an answer they did not have on it: that is news.
+ */
+export function finishedBy(
+  { settled = {} }: HandedOffRecord,
+  c: MdComment,
+): 'resolved' | 'deleted' | undefined {
+  const [how, had] = readFinish(settled[finishKey(c)]);
+  const isNew = (known: readonly string[]) => answerIds(c).some((id) => !known.includes(id));
+  if (how === undefined && settled[wordsKey(c)] === undefined) return undefined;
+  const deletes = Object.keys(settled).filter((k) => isAbout(k, c.id) && isDelete(settled[k]));
+  if (deletes.length > 0) {
+    return isNew(deletes.flatMap((k) => readFinish(settled[k])[1])) ? undefined : 'deleted';
+  }
+  return how === 'resolved' && !isNew(had) ? 'resolved' : undefined;
+}
+
+/** The whole text of a file, comments included. */
+export const versionKey = (raw: string): string => hashDocKey(raw);
 
 export const isOpen = (c: MdComment): boolean => getEffectiveStatus(c) !== 'resolved';
 
@@ -281,9 +327,24 @@ function withSettled<T extends HandedOffRecord>(
   return (all.length > 0 ? { ...rest, settled: Object.fromEntries(all) } : rest) as T;
 }
 
+/** Whether a `settled` key is one of comment `id`. */
 const isAbout = (key: string, id: string) => key.slice(0, key.lastIndexOf('~')) === id;
 const isAnyOf = (key: string, comments: readonly MdComment[]) =>
   comments.some((c) => isAbout(key, c.id));
+
+/** Whether a `settled` entry still holds once `c`, as it reads now, is an agent's to handle again. */
+const outlasts = (c: MdComment, key: string, how: Settled[string]) =>
+  how === 'replaced' || !isAbout(key, c.id) || (how === 'opened' && key !== wordsKey(c));
+
+/** The comments in `raw`, without working out where they are. */
+function commentsIn(raw: string): MdComment[] {
+  const found: MdComment[] = [];
+  transformCommentMarkers(raw, (c) => {
+    if (c) found.push(c);
+    return { type: 'keep' };
+  });
+  return found;
+}
 
 /**
  * `record` when a save of the reader's is about to take the file from `before` to
@@ -296,28 +357,53 @@ export function recordSending(
   before: string,
   after: string,
 ): HandedOffRecord | undefined {
-  // Only what an agent was given can come back (`changedSinceGiven`).
-  if (!record || Object.keys(record.comments).length === 0) return record;
-  const [was, open] = [before, after].map((raw) => parseComments(raw).comments.filter(isOpen));
-  const is = new Map(open.map((c) => [c.id, wordsKey(c)]));
+  if (before === after) return record;
+  const [was, is] = [before, after].map(commentsIn);
+  // One without comments has nothing older in it.
+  const next =
+    was.length > 0 ? withVersion(record ?? { comments: {}, replies: [] }, before) : record;
+  if (!next) return record;
   const added: Settled = {};
   for (const c of was) {
+    // More than one where someone copied words with their marker.
+    const now = is.filter((x) => x.id === c.id);
     const key = wordsKey(c);
-    const how = is.has(c.id) ? 'replaced' : 'finished';
-    const news = how === 'replaced' ? is.get(c.id) !== key : changedSinceGiven(record, c);
-    // One opened again stays so noted: put back as it reads now, it was opened once.
-    if (news && record.comments[c.id] !== undefined) added[key] = record.settled?.[key] ?? how;
+    const note = (how: Settled[string]) => {
+      // One opened again stays so noted: put back as it reads now, it was opened once.
+      added[key] = record?.settled?.[key] === 'opened' ? 'opened' : how;
+    };
+    const finished = isOpen(c) && !now.some(isOpen);
+    if (now.length === 0 || finished) {
+      const [, had] = readFinish(record?.settled?.[finishKey(c)]);
+      const answers = new Set([...had, ...[c, ...now].flatMap(answerIds)]);
+      added[finishKey(c)] = [now.length > 0 ? 'resolved' : 'deleted', ...answers].join('\n');
+    }
+    if (now.length > 0 && !now.some((x) => wordsKey(x) === key)) note('replaced');
+    // Only what an agent was given is opened again for what it had not read.
+    else if (finished && record && changedSinceGiven(record, c)) note('finished');
   }
   // Only what this save brings back: a window that has not heard of a finish yet
   // sends the comment open as it was.
-  const back = open.filter((c) => !was.some((x) => x.id === c.id));
-  const current = new Set([...is.values()].filter((key) => !was.some((c) => wordsKey(c) === key)));
+  const reads = (c: MdComment) => `${wordsKey(c)} ${isOpen(c)}`;
+  const touched = is.filter((c) => !was.some((x) => reads(x) === reads(c)));
+  const open = is.filter((c) => isOpen(c) && !was.some((x) => x.id === c.id && isOpen(x)));
+  const current = new Set(is.map(wordsKey).filter((key) => !was.some((c) => wordsKey(c) === key)));
   return withSettled(
-    record,
-    (key, how) =>
-      how === 'opened' || !(current.has(key) || (how === 'finished' && isAnyOf(key, back))),
+    next,
+    (key, how) => {
+      if (how === 'opened') return true;
+      if (isDelete(how) && isAnyOf(key, touched)) return false;
+      return !(current.has(key) || (how !== 'replaced' && isAnyOf(key, open)));
+    },
     added,
   );
+}
+
+/** `record` with the text `raw` among the versions the reader's saves went over. */
+function withVersion(record: HandedOffRecord, raw: string): HandedOffRecord {
+  const key = versionKey(raw);
+  if (record.versions?.includes(key)) return record;
+  return { ...record, versions: [...(record.versions ?? []), key].slice(-MAX_VERSIONS) };
 }
 
 /** `record` when the save that took it there from `before` did not land. */
@@ -369,7 +455,7 @@ export function recordGiven(
   }
   const present = new Set(inFile.flatMap((c) => [c.id, ...readerReplies(c)]));
   return {
-    ...withSettled(base, (key, how) => how === 'replaced' || !isAnyOf(key, comments)),
+    ...withSettled(base, (key, how) => comments.every((c) => outlasts(c, key, how))),
     at,
     ...(sent.size > 0 || base.sent ? { sent: capped([...sent], present) } : {}),
     comments: Object.fromEntries(capped(Object.keys(ids), present).map((id) => [id, ids[id]])),
@@ -403,8 +489,8 @@ export function recordWrite(
   const merged = mergeReaderEdit(edit, previous, next);
   if (merged) return { ...rest, edit: merged };
   // The reader undid it, on a file with nothing else to remember.
-  const { at, heard, again } = rest;
-  return at === undefined && heard === undefined && !again ? undefined : rest;
+  const { at, heard, again, settled, versions } = rest;
+  return (at ?? heard ?? again ?? settled ?? versions) === undefined ? undefined : rest;
 }
 
 /** `record` once the reader reworded a comment (`c` as it was) at `at`. */
@@ -428,7 +514,7 @@ export function recordReopened(
 ): HandedOffRecord | undefined {
   const noted = recordReworded(record, c, at);
   if (!noted) return noted;
-  const open = withSettled(noted, (key, how) => how === 'replaced' || !isAbout(key, c.id));
+  const open = withSettled(noted, (key, how) => outlasts(c, key, how));
   if (!isGiven(open, c)) return open;
   return { ...open, comments: { ...open.comments, [c.id]: REOPENED } };
 }
@@ -463,10 +549,8 @@ const isStringList = (v: unknown): v is string[] =>
 /** A stored record, or undefined for one this version cannot read. */
 export function parseRecord(value: unknown): HandedOffRecord | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { at, comments, replies, sent, edit, told, heard, again, settled } = value as Record<
-    string,
-    unknown
-  >;
+  const { at, comments, replies, sent, edit, told, heard, again, settled, versions } =
+    value as Record<string, unknown>;
   if (!isStringMap(comments) || !isStringList(replies)) return undefined;
   const e = edit as Partial<ReaderEdit> | null | undefined;
   const readable =
@@ -481,6 +565,7 @@ export function parseRecord(value: unknown): HandedOffRecord | undefined {
     ...(typeof heard === 'number' ? { heard } : {}),
     ...(isStringMap(again) ? { again } : {}),
     ...(isStringMap(settled) ? { settled: settled as Settled } : {}),
+    ...(isStringList(versions) ? { versions } : {}),
   };
 }
 

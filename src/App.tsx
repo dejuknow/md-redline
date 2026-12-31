@@ -175,7 +175,7 @@ import { useHandedOff, useSentToHandedOff } from './hooks/useHandedOff';
 import { canHandOff, givenMarks } from './lib/handed-off';
 import {
   keepUnheardWords,
-  keptWordsMessage,
+  keptWordsMessages,
   readersWords,
   waitsInReview,
   type KeptWords,
@@ -5376,14 +5376,15 @@ export default function App() {
   }, [activeCommentId, activeFilePath, comments, markRepliesRead]);
 
   /**
-   * The comments a newer version of `path` finished before the reader sent what
-   * they changed on them, open again on it (#531).
+   * A newer version of `path` with what the reader did on its comments back in it,
+   * where it finished one before they sent that (#531) or came from a copy read
+   * before it (#561).
    */
   const readHandedOff = handedOff.readStored;
   const reviewSessionsRef = useRef(reviewSessions);
   reviewSessionsRef.current = reviewSessions;
   const keepUnheard = useCallback(
-    (path: string, texts: { base: string; mine: string; disk: string }) => {
+    (path: string, texts: { base: string; mine: string; disk: string; read?: string }) => {
       const record = readHandedOff(path);
       return keepUnheardWords(texts, record, (c) =>
         waitsInReview(c, path, reviewSessionsRef.current, record),
@@ -5441,14 +5442,15 @@ export default function App() {
           kept = keepUnheard(path, { base, mine: base, disk: content });
         }
         const { comments: oldComments, cleanMarkdown: oldClean } = parseComments(priorContent);
-        const { comments: newComments, cleanMarkdown: newClean } = parseComments(content);
+        const { comments: newComments, cleanMarkdown: newClean } = parseComments(
+          kept?.text ?? content,
+        );
         cleanContentChanged = oldClean !== newClean;
         const newById = new Map(newComments.map((c) => [c.id, c]));
 
         let deletedCount = 0;
         let resolvedCount = 0;
         for (const oldC of oldComments) {
-          if (kept?.opened.some((c) => c.id === oldC.id)) continue;
           const newC = newById.get(oldC.id);
           if (!newC) {
             deletedCount++;
@@ -5494,14 +5496,12 @@ export default function App() {
         arrivingReplyIds,
       });
       if (kept && base !== undefined) {
-        kept = keepUnheard(path, { base, mine: base, disk: arrived });
+        kept = keepUnheard(path, { base, mine: base, disk: arrived, read: content });
       }
       const nextContent = kept?.text ?? arrived;
-      const opened = kept?.opened.length ?? 0;
-      const name = isActiveTab ? '' : `${path.split(/[\\/]/).pop()}: `;
-      const message = [opened > 0 && name + keptWordsMessage(opened), counted]
-        .filter(Boolean)
-        .join(' ');
+      const told = keptWordsMessages(kept);
+      if (told.length > 0 && !isActiveTab) told[0] = `${path.split(/[\\/]/).pop()}: ${told[0]}`;
+      const message = [...told, counted].filter(Boolean).join(' ');
       if (message) {
         const diffAction =
           isActiveTab && cleanContentChanged && currentSnapshotRef.current != null
@@ -5540,7 +5540,9 @@ export default function App() {
       // Persist the corrected timestamps back to disk so reloads see the right
       // values.
       if (kept) saveUnheardRef.current(path, kept);
-      else if (nextContent !== content) scheduleBackfillWrite(path, nextContent);
+      if (nextContent === arrived && nextContent !== content) {
+        scheduleBackfillWrite(path, nextContent);
+      }
 
       // Flag the diff button when content changed and a snapshot exists
       if (isActiveTab && cleanContentChanged && currentSnapshotRef.current != null) {
@@ -5584,7 +5586,7 @@ export default function App() {
   /** Saves them: the reader's words, so not dropped for a newer version. */
   saveUnheardRef.current = (path, kept) => {
     noteOpenedAgain(path, kept);
-    if (kept.opened.length === 0) return;
+    if (kept.opened.length + kept.restored === 0) return;
     // Not at once, so the agent can finish a batch first.
     saveFileAt(path, kept.text, { delay: BACKFILL_WRITE_DELAY_MS });
   };
@@ -5673,7 +5675,7 @@ export default function App() {
   putCommentWorkBackRef.current = (path, { base: over, unheard, local }, disk, drafted) => {
     const base = builtOn(over, unheard, disk);
     const onto = (text: string) => {
-      const kept = keepUnheard(path, { base, mine: local, disk: text });
+      const kept = keepUnheard(path, { base, mine: local, disk: text, read: disk });
       const open = kept?.text ?? text;
       return { kept, work: carryCommentWork(base, local, open, (id) => drafted.has(id)) };
     };
@@ -5683,8 +5685,7 @@ export default function App() {
       const now = fileSync.textOf(path) ?? disk;
       const { kept, work } = now === disk ? carried : onto(now);
       if (kept) noteOpenedAgain(path, kept);
-      const opened = kept?.opened.length ?? 0;
-      return showCarriedWork(path, work, work.text !== now, base === local, opened);
+      return showCarriedWork(path, work, work.text !== now, base === local, kept);
     };
   };
   /** Says whether all of it went back into the file. */
@@ -5693,8 +5694,9 @@ export default function App() {
     carried: CarriedCommentWork,
     toSave: boolean,
     unchanged: boolean,
-    opened: number,
+    kept: KeptWords | null,
   ): boolean {
+    const told = keptWordsMessages(kept);
     if (toSave) {
       if (path === activeFilePathRef.current) {
         discardPendingEditorSave();
@@ -5702,8 +5704,8 @@ export default function App() {
         liveEditorRef.current?.syncText(carried.text);
       }
       updateTab(path, { rawMarkdown: carried.text });
-      // As for those a plain install opened again: not between two writes of the agent's.
-      saveFileAt(path, carried.text, opened > 0 ? { delay: BACKFILL_WRITE_DELAY_MS } : undefined);
+      // As for what a plain install puts back: not between two writes of the agent's.
+      saveFileAt(path, carried.text, kept ? { delay: BACKFILL_WRITE_DELAY_MS } : undefined);
     }
     if (carried.stranded.length > 0) {
       const { comments: there } = parseComments(carried.text);
@@ -5721,9 +5723,9 @@ export default function App() {
       }
     }
     const message = [
-      opened > 0 && keptWordsMessage(opened),
+      ...told,
       commentYieldMessage({
-        unchanged: unchanged && opened === 0,
+        unchanged: unchanged && told.length === 0,
         drafts: carried.added.length,
         stranded: carried.stranded,
         keptDeletes: carried.keptDeletes,

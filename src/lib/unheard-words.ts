@@ -13,45 +13,56 @@ import {
 import { computeDiff } from './diff';
 import {
   changedSinceGiven,
+  finishedBy,
   givenReplyIds,
+  isGiven,
   isOpen,
   revisitKey,
+  versionKey,
   wordsKey,
   type HandedOffRecord,
 } from './handed-off';
 
 export interface KeptWords {
-  /** `disk` with the comments open again. */
+  /** `disk` with the reader's words and what they finished back in it. */
   text: string;
-  /** Those comments, as they are in it. */
+  /** The comments open again, as they are in it. */
   opened: MdComment[];
   /** Taken out of the file, with no place found to put them back. */
   lost: MdComment[];
+  /** How many others read as the reader left them again. */
+  restored: number;
+  /** How many do not, in a version that was put back as a whole. */
+  undone: number;
 }
 
 /**
- * Opens again, on `disk`, the comments that a newer version of the file has
- * resolved or taken out although the reader changed them since an agent was
- * last given them (#531): the agent finished what it was given, and may never
- * have read the rest. Null when there are none.
+ * Puts back, on a newer version of the file (`disk`), what the reader did on its
+ * comments that whoever wrote it had not seen. Null when there is nothing to do.
  *
- * Whether it did read them can't be told, so one it handled may open again too.
- * Once is all: finished again after that, the new words were there to be read
- * (`HandedOffRecord.settled`, which `recordOpenedAgain` adds to).
+ * It opens the comments again that it has resolved or taken out although the reader
+ * changed them since an agent was last given them (#531): the agent finished what it
+ * was given, and may never have read the rest. Whether it did read them can't be told,
+ * so one it handled may open again too. Once is all: finished again after that, the new
+ * words were there to be read (`HandedOffRecord.settled`, which `recordOpenedAgain`
+ * adds to).
  *
- * `mine` is the page's text and `base` the last version it knew to be on disk.
+ * A comment that reads as it did before the reader's last change comes from an older
+ * copy of the file (#561), and is made to read as they left it, given to an agent or
+ * not. Not when the whole file is as it once was (`HandedOffRecord.versions`): git put
+ * that back, say, so it is meant, and only counted.
+ *
+ * `mine` is the page's text and `base` the last version it knew to be on disk. `read` is
+ * the file as it was read, for a `disk` with the times of its replies put right.
  * `waits` says a comment still waits to be told to the agent (`waitsInReview`).
  */
 export function keepUnheardWords(
-  { base, mine, disk }: { base: string; mine: string; disk: string },
+  { base, mine, disk, read = disk }: { base: string; mine: string; disk: string; read?: string },
   record: HandedOffRecord | undefined,
   waits: (c: MdComment) => boolean = () => false,
 ): KeptWords | null {
   if (!record) return null;
   const { comments, cleanMarkdown: page } = parseComments(mine);
-  const changed = comments.filter((c) => isOpen(c) && changedSinceGiven(record, c));
-  if (changed.length === 0) return null;
-
   const there = new Map<string, MdComment[]>();
   for (const c of parseComments(disk).comments) there.set(c.id, [...(there.get(c.id) ?? []), c]);
   // Finished or opened once, it counts only if it was open on disk: until then nobody
@@ -62,37 +73,47 @@ export function keepUnheardWords(
     const how = record.settled?.[wordsKey(c)];
     return how === 'replaced' || (how !== undefined && wasOpen.has(wordsKey(c)));
   };
-  const kept = changed.filter((c) => {
+  const kept = comments.filter((c) => {
+    if (!isOpen(c) || !changedSinceGiven(record, c) || isSettled(c)) return false;
     const copies = there.get(c.id);
     if (copies?.some(isOpen)) return false;
-    if (isSettled(c)) return false;
     // The agent is told to read it again, so it has to read there as it does here.
     return !copies?.some((x) => wordsKey(x) === wordsKey(c)) || !waits(c);
   });
-  if (kept.length === 0) return null;
 
-  const resolved = new Map(kept.filter((c) => there.has(c.id)).map((c) => [c.id, c]));
+  const unread = new Map(kept.map((c) => [c.id, c]));
+  const isEarlier = record.versions?.includes(versionKey(read));
+  const [opened, restored, undone] = [new Set<string>(), new Set<string>(), new Set<string>()];
   const lost: MdComment[] = [];
-  let text = disk;
-  if (resolved.size > 0) {
-    const had = new Set(before.flatMap((c) => c.replies ?? []).map((r) => r.id));
-    const given = givenReplyIds(record);
-    text = transformCommentMarkers(disk, (c) => {
-      const own = c && resolved.get(c.id);
-      if (!own) return { type: 'keep' };
-      // Words on record that are not the reader's last: a copy from before those.
-      const isOld = wordsKey(c) !== wordsKey(own) && record.settled?.[wordsKey(c)] !== undefined;
-      const isDeleted = (reply: CommentReply) =>
-        had.has(reply.id) ||
-        (isOld && isReaders(reply, own)) ||
-        // Theirs, from before replies said so: coming in, it is taken for an agent's.
-        (reply.agent !== false && given.has(reply.id));
-      return { type: 'replace', comment: reopened(c, own, isDeleted) };
-    });
-  }
-  const opened = new Set(resolved.keys());
+  const had = new Set(before.flatMap((c) => c.replies ?? []).map((r) => r.id));
+  const given = givenReplyIds(record);
+  let text = transformCommentMarkers(disk, (c) => {
+    if (!c) return { type: 'keep' };
+    const own = unread.get(c.id) ?? leftSince(c, comments, before, record);
+    if (own === undefined) return { type: 'keep' };
+    if (isEarlier && !unread.has(c.id)) {
+      undone.add(c.id);
+      return { type: 'keep' };
+    }
+    if (own === null) {
+      restored.add(c.id);
+      return { type: 'remove' };
+    }
+    // What the agent finished in an older copy it finished without the newest words,
+    // unless it was given those.
+    const open = unread.has(c.id) || (isOpen(own) && (isOpen(c) || !isGiven(record, own)));
+    (open && !isOpen(c) ? opened : restored).add(c.id);
+    const isOnRecord = isOlder(c, own, record);
+    const isOld = isOnRecord || !unread.has(c.id);
+    const isDeleted = (reply: CommentReply) =>
+      had.has(reply.id) ||
+      (isOnRecord && isReaders(reply, own)) ||
+      // Theirs, from before replies said so: coming in, it is taken for an agent's.
+      (reply.agent !== false && given.has(reply.id));
+    return { type: 'replace', comment: asLeft(c, own, { isOld, isDeleted, open }) };
+  });
   for (const c of kept) {
-    if (resolved.has(c.id)) continue;
+    if (there.has(c.id)) continue;
     const next = putBack(text, page, c);
     if (next === null) lost.push(c);
     else {
@@ -100,7 +121,55 @@ export function keepUnheardWords(
       opened.add(c.id);
     }
   }
-  return { text, opened: parseComments(text).comments.filter((c) => opened.has(c.id)), lost };
+  if (opened.size + restored.size + undone.size + lost.length === 0) return null;
+  return {
+    text,
+    opened: parseComments(text).comments.filter((c) => opened.has(c.id)),
+    lost,
+    restored: restored.size,
+    undone: undone.size,
+  };
+}
+
+/** Whether `theirs` has words on record that are not the reader's last (`mine`): a copy from before those. */
+const isOlder = (theirs: MdComment, mine: MdComment, record: HandedOffRecord) =>
+  wordsKey(theirs) !== wordsKey(mine) && record.settled?.[wordsKey(theirs)] !== undefined;
+
+/**
+ * For `c` in a newer version of the file, when it is as it was before the reader's last
+ * change to it: the comment as they left it, or null when they deleted it.
+ */
+function leftSince(
+  c: MdComment,
+  comments: readonly MdComment[],
+  before: readonly MdComment[],
+  record: HandedOffRecord,
+): MdComment | null | undefined {
+  const { settled = {} } = record;
+  const known = before.filter((x) => x.id === c.id);
+  const mine = comments.find((x) => x.id === c.id) ?? known[0];
+  const isKnown = (x: MdComment) =>
+    known.some((k) => wordsKey(k) === wordsKey(x) && isOpen(k) === isOpen(x));
+  if (!mine) return finishedBy(record, c) === 'deleted' ? null : undefined;
+  // An agent can sign its answer as a person's: one nobody here knows is left out of
+  // what the reader wrote, unless that is how it is on record.
+  const ids = new Set([mine, ...known].flatMap((x) => x.replies ?? []).map((r) => r.id));
+  const replies = c.replies?.filter((r) => ids.has(r.id) || !isReaders(r, c));
+  const read = settled[wordsKey(c)] === undefined ? { ...c, replies } : c;
+  // As the last version had it: what the reader did since is not saved yet.
+  if (isKnown(read)) return undefined;
+  if (wordsKey(read) === wordsKey(mine)) {
+    // Anything new on it, as a question that opens it again, is no older copy.
+    const isUndone = isOpen(c) && !isOpen(mine) && finishedBy(record, c) === 'resolved';
+    return isUndone ? mine : undefined;
+  }
+  if (!isOlder(read, mine, record)) return undefined;
+  // Changed again or deleted in another window, which this one has not heard of: left to
+  // that one.
+  if (settled[wordsKey(mine)] === 'replaced') return undefined;
+  const how = isKnown(mine) ? finishedBy(record, mine) : undefined;
+  if (how === 'deleted') return undefined;
+  return how === 'resolved' ? { ...mine, resolved: true, status: 'resolved' } : mine;
 }
 
 /**
@@ -127,31 +196,35 @@ export function waitsInReview(
 }
 
 /**
- * `theirs`, resolved, open again as the reader left it (`mine`), with every answer of
- * the agent's in either. `isDeleted` says whether one that is not in `mine` was.
+ * `theirs` as the reader left it (`mine`), with every answer of the agent's in either.
+ * `isDeleted` says whether one that is not in `mine` was.
  */
-function reopened(
+function asLeft(
   theirs: MdComment,
   mine: MdComment,
-  isDeleted: (reply: CommentReply) => boolean,
+  as: { isOld: boolean; isDeleted: (reply: CommentReply) => boolean; open: boolean },
 ): MdComment {
   // Theirs can be written over from a copy read before the last change to it.
   const left = new Map(mine.replies?.map((r) => [r.id, r]));
   const replies = (theirs.replies ?? [])
-    .filter((r) => left.has(r.id) || !isDeleted(r))
+    .filter((r) => left.has(r.id) || !as.isDeleted(r))
     .map((r) => {
       const here = left.get(r.id);
       left.delete(r.id);
       return here && isReaders(here, mine) ? here : r;
     });
   replies.push(...left.values());
-  return {
-    ...theirs,
+  // From an older copy only its place is theirs: they can have rewritten the text there.
+  const { anchor, contextBefore, contextAfter } = theirs;
+  const next: MdComment = {
+    ...(as.isOld ? { ...mine, anchor, contextBefore, contextAfter } : theirs),
     text: mine.text,
     replies: replies.length > 0 ? replies : undefined,
-    resolved: false,
-    status: 'open',
+    resolved: theirs.resolved,
+    status: theirs.status,
   };
+  if (isOpen(theirs) === as.open) return next;
+  return { ...next, resolved: !as.open, status: as.open ? 'open' : 'resolved' };
 }
 
 const isReaders = (r: CommentReply, c: MdComment) => !isAgentReply(r, c.author);
@@ -234,9 +307,30 @@ function linesNow(page: string, newPage: string, offset: number) {
   return numbers.map((n) => ({ start: starts[n! - 1], end: starts[n!] - 1 }));
 }
 
-/** The toast for comments that `keepUnheardWords` opened again. */
-export function keptWordsMessage(count: number): string {
-  return count === 1
-    ? "The agent finished a comment before you sent your change to it. It's open again."
-    : `The agent finished ${count} comments before you sent your changes to them. They're open again.`;
+/** What the toast says of what `keepUnheardWords` did, a sentence or two for each. */
+export function keptWordsMessages(
+  kept: (Pick<KeptWords, 'restored' | 'undone'> & { opened: { length: number } }) | null,
+): string[] {
+  if (!kept) return [];
+  const { opened, restored, undone } = kept;
+  const changes = (n: number) =>
+    n === 1 ? 'your change to a comment' : `your changes to ${n} comments`;
+  const messages: string[] = [];
+  if (opened.length === 1) {
+    messages.push(
+      "The agent finished a comment before you sent your change to it. It's open again.",
+    );
+  } else if (opened.length > 1) {
+    messages.push(
+      `The agent finished ${opened.length} comments before you sent your changes to them. They're open again.`,
+    );
+  }
+  if (restored > 0) {
+    const back = restored === 1 ? 'Your change is back.' : 'Your changes are back.';
+    messages.push(`An older copy of this file was saved over ${changes(restored)}. ${back}`);
+  }
+  if (undone > 0) {
+    messages.push(`This file went back to an earlier version, without ${changes(undone)}.`);
+  }
+  return messages;
 }
