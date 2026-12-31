@@ -3,7 +3,6 @@ import { mkdtemp, rm, writeFile, readFile, readdir } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
-  addTrustedRoot,
   readPreferences,
   readPreferencesResult,
   readPreferencesSync,
@@ -276,109 +275,6 @@ describe('readPreferencesSync', () => {
   it('returns {} if file contains a JSON null', async () => {
     await writeFile(join(testDir, '.md-redline.json'), 'null');
     expect(readPreferencesSync(testDir)).toEqual({});
-  });
-});
-
-describe('addTrustedRoot', () => {
-  it('adds a new path to an empty list', async () => {
-    await addTrustedRoot(testDir, '/Users/test/vault');
-    const prefs = await readPreferences(testDir);
-    expect(prefs.trustedRoots).toEqual(['/Users/test/vault']);
-  });
-
-  it('appends to an existing list', async () => {
-    await writePreferences(testDir, { trustedRoots: ['/a'] });
-    await addTrustedRoot(testDir, '/b');
-    const prefs = await readPreferences(testDir);
-    expect(prefs.trustedRoots).toEqual(['/a', '/b']);
-  });
-
-  it('does not duplicate when called twice with the same path', async () => {
-    await addTrustedRoot(testDir, '/Users/test/vault');
-    await addTrustedRoot(testDir, '/Users/test/vault');
-    const prefs = await readPreferences(testDir);
-    expect(prefs.trustedRoots).toEqual(['/Users/test/vault']);
-  });
-
-  it('skips a path an existing root covers', async () => {
-    await writePreferences(testDir, { trustedRoots: ['/Users/test'] });
-    const covers = (r: string) => '/Users/test/vault'.startsWith(r + '/');
-    await addTrustedRoot(testDir, '/Users/test/vault', covers);
-    const prefs = await readPreferences(testDir);
-    expect(prefs.trustedRoots).toEqual(['/Users/test']);
-  });
-
-  it('adds when no root covers', async () => {
-    await writePreferences(testDir, { trustedRoots: ['/Users/test'] });
-    const covers = (r: string) => '/Volumes/x'.startsWith(r + '/');
-    await addTrustedRoot(testDir, '/Volumes/x', covers);
-    const prefs = await readPreferences(testDir);
-    expect(prefs.trustedRoots).toEqual(['/Users/test', '/Volumes/x']);
-  });
-
-  it('reports what it did', async () => {
-    expect(await addTrustedRoot(testDir, '/a')).toBe('added');
-    expect(await addTrustedRoot(testDir, '/a')).toBe('covered');
-    const covers = (r: string) => '/a/b'.startsWith(r + '/');
-    expect(await addTrustedRoot(testDir, '/a/b', covers)).toBe('covered');
-  });
-
-  it('refuses a new path once the list holds the limit, and saves nothing', async () => {
-    await writePreferences(testDir, { trustedRoots: ['/a', '/b'] });
-    expect(await addTrustedRoot(testDir, '/c', undefined, 2)).toBe('full');
-    expect((await readPreferences(testDir)).trustedRoots).toEqual(['/a', '/b']);
-  });
-
-  it('still accepts a covered path when the list is full', async () => {
-    await writePreferences(testDir, { trustedRoots: ['/a', '/b'] });
-    const covers = (r: string) => '/a/x'.startsWith(r + '/');
-    expect(await addTrustedRoot(testDir, '/a/x', covers, 2)).toBe('covered');
-    expect(await addTrustedRoot(testDir, '/b', undefined, 2)).toBe('covered');
-  });
-
-  it('gives the last free slot to exactly one of two concurrent calls', async () => {
-    await writePreferences(testDir, { trustedRoots: ['/a'] });
-    const results = await Promise.all([
-      addTrustedRoot(testDir, '/p1', undefined, 2),
-      addTrustedRoot(testDir, '/p2', undefined, 2),
-    ]);
-    expect([...results].sort()).toEqual(['added', 'full']);
-    expect((await readPreferences(testDir)).trustedRoots).toHaveLength(2);
-  });
-
-  it('still answers full or covered when the unchanged file cannot be rewritten', async () => {
-    // A refusal must stay a refusal: if the no-op rewrite fails (a full disk),
-    // the caller would otherwise read the error as an unsaved grant.
-    await writePreferences(testDir, { trustedRoots: ['/a', '/b'] });
-    fault.rename.code = 'ENOSPC';
-    fault.rename.failuresLeft = 10;
-    expect(await addTrustedRoot(testDir, '/c', undefined, 2)).toBe('full');
-    expect(await addTrustedRoot(testDir, '/a', undefined, 2)).toBe('covered');
-    // A save that would have added the path still reports the failure.
-    await expectRejectionCode(addTrustedRoot(testDir, '/c'), 'ENOSPC');
-    fault.rename.failuresLeft = 0;
-    expect((await readPreferences(testDir)).trustedRoots).toEqual(['/a', '/b']);
-  });
-
-  it('serializes concurrent calls without race', async () => {
-    await Promise.all([
-      addTrustedRoot(testDir, '/p1'),
-      addTrustedRoot(testDir, '/p2'),
-      addTrustedRoot(testDir, '/p3'),
-    ]);
-    const prefs = await readPreferences(testDir);
-    // All three must land; order is the order in which the lock released them.
-    expect(prefs.trustedRoots).toHaveLength(3);
-    expect(prefs.trustedRoots).toEqual(expect.arrayContaining(['/p1', '/p2', '/p3']));
-  });
-
-  it('preserves other preference keys', async () => {
-    await writePreferences(testDir, { author: 'Alice', theme: 'dark' });
-    await addTrustedRoot(testDir, '/x');
-    const prefs = await readPreferences(testDir);
-    expect(prefs.author).toBe('Alice');
-    expect(prefs.theme).toBe('dark');
-    expect(prefs.trustedRoots).toEqual(['/x']);
   });
 });
 

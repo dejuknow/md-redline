@@ -1250,7 +1250,12 @@ export function registerReviewSessionRoutes(
     const failedComments: number[] = [];
     const failedReplies: number[] = [];
 
-    const rollbackCompletedWrites = async () => {
+    /**
+     * Takes back what this batch wrote so far. Answers with words for the error
+     * when that failed for some file, so the agent does not take it for undone.
+     */
+    const rollbackCompletedWrites = async (): Promise<string> => {
+      const left: string[] = [];
       for (const w of completedWrites) {
         try {
           const { original, updated } = await transformFile(w.filePath, (current) => {
@@ -1305,8 +1310,12 @@ export function registerReviewSessionRoutes(
           }
         } catch (rollbackErr) {
           console.error(`[review-session] rollback failed for ${w.filePath}:`, rollbackErr);
+          left.push(w.filePath);
         }
       }
+      return left.length === 0
+        ? ''
+        : ` (what this already wrote to ${left.join(', ')} could not be undone)`;
     };
 
     try {
@@ -1516,9 +1525,9 @@ export function registerReviewSessionRoutes(
 
         const failure = followUpFailure.current;
         if (failure) {
-          await rollbackCompletedWrites();
+          const left = await rollbackCompletedWrites();
           await abandonClaims();
-          return c.json({ error: failure.error }, failure.status);
+          return c.json({ error: `${failure.error}${left}` }, failure.status);
         }
 
         if (localFailedComments.length > 0 || localFailedReplies.length > 0) {
@@ -1529,11 +1538,11 @@ export function registerReviewSessionRoutes(
           // would need to roll back too. The current contract is "report
           // the first file that fails"; the agent retries with anchors
           // re-derived against the current file contents.
-          await rollbackCompletedWrites();
+          const left = await rollbackCompletedWrites();
           await abandonClaims();
           return c.json(
             {
-              error: 'one or more anchors or reply targets could not be located',
+              error: `one or more anchors or reply targets could not be located${left}`,
               failedComments,
               failedReplies,
             },
@@ -1553,10 +1562,13 @@ export function registerReviewSessionRoutes(
         }
       }
     } catch (err) {
-      await rollbackCompletedWrites();
+      const left = await rollbackCompletedWrites();
       await abandonClaims();
       const msg = err instanceof Error ? err.message : 'agent batch write failed';
-      return c.json({ error: `agent batch write failed and was rolled back: ${msg}` }, 500);
+      const failed = left
+        ? 'agent batch write failed'
+        : 'agent batch write failed and was rolled back';
+      return c.json({ error: `${failed}: ${msg}${left}` }, 500);
     }
 
     // Bump the agent comment counter so gcSilentAgentSessions won't abort
@@ -1708,12 +1720,13 @@ export function registerReviewSessionRoutes(
     try {
       askId = reviewSessions.addAsk(id, askQuestions).askId;
     } catch (err) {
-      await rollbackCompletedWrites();
+      const left = await rollbackCompletedWrites();
       await abandonClaims();
       if (agentPosts > 0) {
         reviewSessions.unrecordAgentComments(id, agentPosts);
       }
-      return c.json({ error: err instanceof Error ? err.message : 'addAsk failed' }, 409);
+      const msg = err instanceof Error ? err.message : 'addAsk failed';
+      return c.json({ error: `${msg}${left}` }, 409);
     }
     releaseClaims();
     recordPosted();

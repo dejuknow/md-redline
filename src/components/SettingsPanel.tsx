@@ -5,11 +5,12 @@ import type { CommentTemplate } from '../lib/settings';
 import { DEFAULT_TEMPLATES, DEFAULT_HIDDEN_COMMENT_TOOLS } from '../lib/settings';
 import { LIGHT_THEMES, DARK_THEMES } from '../lib/themes';
 import { ThemePreview } from './ThemePreview';
+import { TrustedFolders } from './TrustedFolders';
 import { desktopAppVersion } from '../lib/desktop';
 import { readJsonResponse } from '../lib/http';
 import appIcon from '../../src-tauri/icons/128x128@2x.png';
 
-export type SettingsSection = 'templates' | 'general' | 'theme' | 'about';
+export type SettingsSection = 'general' | 'reading' | 'comments' | 'templates' | 'theme' | 'about';
 type Section = SettingsSection;
 
 interface TemplateDrag {
@@ -36,6 +37,10 @@ interface Props {
   onOpenShortcuts?: () => void;
   /** Section to show when the dialog opens; without it the dialog keeps the last section shown. */
   initialSection?: SettingsSection;
+  /** The reader's home folder, for showing trusted folders as `~/...`. */
+  homeDir?: string;
+  /** A trusted folder was removed (#412): open files may not be readable any more. */
+  onTrustedFolderRemoved?: () => void;
   /** The desktop shell can deliver agent notifications (#244); the setting shows only then. */
   canNotify?: boolean;
   /** What the shell last learned from the system (null before it has said): 'denied' or an
@@ -76,6 +81,8 @@ export function SettingsPanel({
   onAuthorChange,
   onOpenShortcuts,
   initialSection,
+  homeDir = '',
+  onTrustedFolderRemoved,
   canNotify = false,
   notificationPermission = null,
 }: Props) {
@@ -182,10 +189,12 @@ export function SettingsPanel({
   useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
+      // A question over this dialog takes its own Escape, whichever of the two
+      // hears the key first.
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      e.preventDefault();
+      onClose();
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
@@ -481,6 +490,44 @@ export function SettingsPanel({
             d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 010 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 010-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28z"
           />
           <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+        </svg>
+      ),
+    },
+    {
+      key: 'reading',
+      label: 'Reading',
+      icon: (
+        <svg
+          className="w-4 h-4"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"
+          />
+        </svg>
+      ),
+    },
+    {
+      key: 'comments',
+      label: 'Comments',
+      icon: (
+        <svg
+          className="w-4 h-4"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M8.625 9.75h6.75m-6.75 3h4.125M2.25 12.76c0 1.6 1.123 2.994 2.707 3.227 1.087.16 2.185.283 3.293.369V21l4.076-4.076a1.526 1.526 0 011.037-.443 48.282 48.282 0 005.68-.494c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"
+          />
         </svg>
       ),
     },
@@ -949,64 +996,6 @@ export function SettingsPanel({
                   />
                 </div>
 
-                {/* Enable Resolve */}
-                <div>
-                  <label className="flex items-center justify-between gap-4">
-                    <div>
-                      <h3 className="text-sm font-semibold text-content">
-                        Enable resolve workflow
-                      </h3>
-                      <p className="text-xs text-content-muted mt-0.5">
-                        Comments carry an open or resolved state, and an agent marks each one it
-                        addresses instead of deleting the marker. Turn this off to have addressed
-                        comments removed from the file instead.
-                      </p>
-                    </div>
-                    <button
-                      role="switch"
-                      aria-checked={settings.enableResolve}
-                      onClick={() => updateEnableResolve(!settings.enableResolve)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                        settings.enableResolve ? 'bg-primary' : 'bg-border'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
-                          settings.enableResolve ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                        }`}
-                      />
-                    </button>
-                  </label>
-                </div>
-
-                {/* Critique (beta) */}
-                <div>
-                  <label className="flex items-center justify-between gap-4">
-                    <div>
-                      <h3 className="text-sm font-semibold text-content">Critique (beta)</h3>
-                      <p className="text-xs text-content-muted mt-0.5">
-                        Lets your agent critique a document and hand you the decisions to make, one
-                        card at a time. Restart your agent after turning this on.
-                      </p>
-                    </div>
-                    <button
-                      role="switch"
-                      aria-label="Critique (beta)"
-                      aria-checked={settings.enableFocus}
-                      onClick={() => updateEnableFocus(!settings.enableFocus)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                        settings.enableFocus ? 'bg-primary' : 'bg-border'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
-                          settings.enableFocus ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                        }`}
-                      />
-                    </button>
-                  </label>
-                </div>
-
                 {/* Editing (beta) */}
                 <div>
                   <label className="flex items-center justify-between gap-4">
@@ -1029,33 +1018,6 @@ export function SettingsPanel({
                       <span
                         className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
                           settings.enableEditMode ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                        }`}
-                      />
-                    </button>
-                  </label>
-                </div>
-
-                {/* Quick Comment */}
-                <div>
-                  <label className="flex items-center justify-between gap-4">
-                    <div>
-                      <h3 className="text-sm font-semibold text-content">Quick comment</h3>
-                      <p className="text-xs text-content-muted mt-0.5">
-                        Open the comment form immediately when text is selected, skipping the
-                        "Comment" button.
-                      </p>
-                    </div>
-                    <button
-                      role="switch"
-                      aria-checked={settings.quickComment}
-                      onClick={() => updateQuickComment(!settings.quickComment)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                        settings.quickComment ? 'bg-primary' : 'bg-border'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
-                          settings.quickComment ? 'translate-x-[18px]' : 'translate-x-[3px]'
                         }`}
                       />
                     </button>
@@ -1106,6 +1068,127 @@ export function SettingsPanel({
                   </div>
                 )}
 
+                <TrustedFolders homeDir={homeDir} onRemoved={onTrustedFolderRemoved} />
+              </div>
+            )}
+
+            {activeSection === 'comments' && (
+              <div className="space-y-6">
+                {/* Enable Resolve */}
+                <div>
+                  <label className="flex items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-sm font-semibold text-content">
+                        Enable resolve workflow
+                      </h3>
+                      <p className="text-xs text-content-muted mt-0.5">
+                        Comments carry an open or resolved state, and an agent marks each one it
+                        addresses instead of deleting the marker. Turn this off to have addressed
+                        comments removed from the file instead.
+                      </p>
+                    </div>
+                    <button
+                      role="switch"
+                      aria-checked={settings.enableResolve}
+                      onClick={() => updateEnableResolve(!settings.enableResolve)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        settings.enableResolve ? 'bg-primary' : 'bg-border'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                          settings.enableResolve ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </button>
+                  </label>
+                </div>
+
+                {/* Quick Comment */}
+                <div>
+                  <label className="flex items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-sm font-semibold text-content">Quick comment</h3>
+                      <p className="text-xs text-content-muted mt-0.5">
+                        Open the comment form immediately when text is selected, skipping the
+                        "Comment" button.
+                      </p>
+                    </div>
+                    <button
+                      role="switch"
+                      aria-checked={settings.quickComment}
+                      onClick={() => updateQuickComment(!settings.quickComment)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        settings.quickComment ? 'bg-primary' : 'bg-border'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                          settings.quickComment ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </button>
+                  </label>
+                </div>
+
+                {/* Critique (beta) */}
+                <div>
+                  <label className="flex items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-sm font-semibold text-content">Critique (beta)</h3>
+                      <p className="text-xs text-content-muted mt-0.5">
+                        Lets your agent critique a document and hand you the decisions to make, one
+                        card at a time. Restart your agent after turning this on.
+                      </p>
+                    </div>
+                    <button
+                      role="switch"
+                      aria-label="Critique (beta)"
+                      aria-checked={settings.enableFocus}
+                      onClick={() => updateEnableFocus(!settings.enableFocus)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        settings.enableFocus ? 'bg-primary' : 'bg-border'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                          settings.enableFocus ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </button>
+                  </label>
+                </div>
+
+                {/* Comment Max Length */}
+                <div>
+                  <h3 className="text-sm font-semibold text-content mb-1">Comment Max Length</h3>
+                  <p className="text-xs text-content-muted mb-2">
+                    Maximum characters per comment. Long inline markers can confuse AI agents
+                    parsing the file.
+                  </p>
+                  <input
+                    type="number"
+                    min="50"
+                    max="10000"
+                    value={draftMaxLength}
+                    onChange={(e) => setDraftMaxLength(e.target.value)}
+                    onBlur={handleMaxLengthBlur}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleMaxLengthBlur();
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                    className="w-32 text-sm px-3 py-1.5 rounded-md border border-border-subtle bg-surface text-content focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent"
+                  />
+                  <span className="text-xs text-content-muted ml-2">characters</span>
+                </div>
+              </div>
+            )}
+
+            {activeSection === 'reading' && (
+              <div className="space-y-6">
                 {/* Prose Typeface */}
                 <div>
                   <div className="flex items-center justify-between gap-4">
@@ -1138,38 +1221,6 @@ export function SettingsPanel({
                   </div>
                 </div>
 
-                {/* Document Width */}
-                <div>
-                  <div className="flex items-center justify-between gap-4">
-                    <div>
-                      <h3 className="text-sm font-semibold text-content">Document width</h3>
-                      <p className="text-xs text-content-muted mt-0.5">
-                        Maximum width of the rendered text column.
-                      </p>
-                    </div>
-                    <div
-                      role="group"
-                      aria-label="Document width"
-                      className="flex rounded-lg border border-border overflow-hidden shrink-0"
-                    >
-                      {(['narrow', 'default', 'wide'] as const).map((width) => (
-                        <button
-                          key={width}
-                          onClick={() => updateDocWidth(width)}
-                          aria-pressed={settings.docWidth === width}
-                          className={`px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-ring ${
-                            settings.docWidth === width
-                              ? 'bg-primary text-on-primary'
-                              : 'bg-surface text-content-secondary hover:bg-tint'
-                          }`}
-                        >
-                          {width === 'narrow' ? 'Narrow' : width === 'default' ? 'Default' : 'Wide'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
                 {/* Prose Size */}
                 <div>
                   <div className="flex items-center justify-between gap-4">
@@ -1196,6 +1247,38 @@ export function SettingsPanel({
                           }`}
                         >
                           {size === 'small' ? 'Small' : size === 'default' ? 'Default' : 'Large'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Document Width */}
+                <div>
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-sm font-semibold text-content">Document width</h3>
+                      <p className="text-xs text-content-muted mt-0.5">
+                        Maximum width of the rendered text column.
+                      </p>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Document width"
+                      className="flex rounded-lg border border-border overflow-hidden shrink-0"
+                    >
+                      {(['narrow', 'default', 'wide'] as const).map((width) => (
+                        <button
+                          key={width}
+                          onClick={() => updateDocWidth(width)}
+                          aria-pressed={settings.docWidth === width}
+                          className={`px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-ring ${
+                            settings.docWidth === width
+                              ? 'bg-primary text-on-primary'
+                              : 'bg-surface text-content-secondary hover:bg-tint'
+                          }`}
+                        >
+                          {width === 'narrow' ? 'Narrow' : width === 'default' ? 'Default' : 'Wide'}
                         </button>
                       ))}
                     </div>
@@ -1403,32 +1486,6 @@ export function SettingsPanel({
                       )}
                     </div>
                   )}
-                </div>
-
-                {/* Comment Max Length */}
-                <div>
-                  <h3 className="text-sm font-semibold text-content mb-1">Comment Max Length</h3>
-                  <p className="text-xs text-content-muted mb-2">
-                    Maximum characters per comment. Long inline markers can confuse AI agents
-                    parsing the file.
-                  </p>
-                  <input
-                    type="number"
-                    min="50"
-                    max="10000"
-                    value={draftMaxLength}
-                    onChange={(e) => setDraftMaxLength(e.target.value)}
-                    onBlur={handleMaxLengthBlur}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleMaxLengthBlur();
-                        (e.target as HTMLInputElement).blur();
-                      }
-                    }}
-                    className="w-32 text-sm px-3 py-1.5 rounded-md border border-border-subtle bg-surface text-content focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent"
-                  />
-                  <span className="text-xs text-content-muted ml-2">characters</span>
                 </div>
               </div>
             )}

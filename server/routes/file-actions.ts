@@ -99,6 +99,9 @@ export class FileActionTracker {
 
 export interface FileActionDeps {
   resolveAndValidate: (p: string) => Promise<string>;
+  /** Throws 'Access denied' for a real path in no trusted folder. Called right before
+   *  each change on disk: the folder can be removed while an action waits (#412). */
+  assertAllowed: (realPath: string) => void;
   /** expandHomePath + resolve(cwd, ...): the path as given, before realpath. */
   rawPath: (p: string) => string;
   withFileLock: <T>(resolved: string, fn: () => Promise<T>) => Promise<T>;
@@ -378,6 +381,10 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
         const { status, error, code } = err.fail;
         return c.json(code ? { error, code } : { error }, status);
       }
+      // Its folder was removed from the trusted ones while this waited its turn.
+      if (err instanceof Error && err.message.startsWith('Access denied')) {
+        return c.json({ error: err.message }, 403);
+      }
       console.error(`POST /api/files/${label} failed:`, err);
       return c.json({ error: 'The file action failed.' }, 500);
     }
@@ -401,6 +408,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
         }
         if (!dirStat.isDirectory()) fail(400, 'Not a folder');
         const dest = destIn(dir, name);
+        deps.assertAllowed(dest);
         try {
           // O_EXCL: fails on any existing name, a link included.
           const fd = await open(dest, 'wx');
@@ -432,6 +440,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
             const candidate = copyName(srcName, n);
             if (candidate === srcName) continue;
             const dest = destIn(folder, candidate);
+            deps.assertAllowed(dest);
             try {
               await copyFile(src, dest, fsConstants.COPYFILE_EXCL);
               return { path: dest };
@@ -465,6 +474,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     if (!s || !d || !sameInode(s, d)) taken();
     const before = await readdir(folder);
     if (before.filter((e) => e === srcName || e === dstName).length !== 1) taken();
+    deps.assertAllowed(src);
     await rename(src, dst);
     const after = await readdir(folder);
     if (!after.includes(dstName) || after.includes(srcName)) {
@@ -479,6 +489,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
    */
   async function moveNoReplace(src: string, dst: string, srcStat: Stats): Promise<void> {
     const srcName = basename(src);
+    deps.assertAllowed(src);
     try {
       await linkImpl(src, dst);
     } catch (err) {
@@ -496,6 +507,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
       fail(409, COPY.changed(srcName, 'renamed'), 'CHANGED');
     }
     try {
+      deps.assertAllowed(src);
       await unlink(src);
     } catch (err) {
       await unlinkIfStill(dst, srcStat);
@@ -515,6 +527,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     const srcName = basename(src);
     const bytes = await readFile(src);
     const mode = srcStat.mode & 0o7777;
+    deps.assertAllowed(src);
     let fh: FileHandle;
     try {
       // O_EXCL: fails on any existing name, a link included.
@@ -571,6 +584,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
       fail(409, COPY.changed(srcName, 'renamed'), 'CHANGED');
     }
     try {
+      deps.assertAllowed(src);
       await unlink(src);
     } catch (err) {
       await unlinkIfStill(dst, ours);
@@ -636,6 +650,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
           await recheckPath(pathInput, src, moving);
           await recheckSource(src);
           refuseIfInReview(src);
+          deps.assertAllowed(src);
           try {
             await deps.trash(src);
           } catch (err) {

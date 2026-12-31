@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -55,6 +55,20 @@ export function setPersistedSettings(settings: Record<string, unknown>) {
     'utf8',
   );
 }
+
+/**
+ * Makes `folders` the ones the reader allowed. The server reads the list from the
+ * preferences whenever a page asks for it, so it goes by them from then on.
+ */
+export async function setTrustedFolders(page: Page, folders: string[]) {
+  mkdirSync(e2eHomeDir, { recursive: true });
+  const prefs = existsSync(prefsFile) ? JSON.parse(readFileSync(prefsFile, 'utf8')) : {};
+  writeFileSync(prefsFile, JSON.stringify({ ...prefs, trustedRoots: folders }), 'utf8');
+  await page.request.get('/api/trusted-folders');
+}
+
+/** The home folder of the test server, trusted unless a test says otherwise. */
+export const e2eHome = e2eHomeDir;
 
 /** Drop every stored comment draft (and a lock left behind by a killed write). */
 export function clearPersistedDrafts() {

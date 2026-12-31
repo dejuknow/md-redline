@@ -31,7 +31,6 @@ import { readdirSync, rmSync, writeFileSync } from 'fs';
 import {
   createApp,
   createAppFull,
-  isPathInsideRoot,
   normalizeHostname,
   removePortFileIfOwned,
   writePortFile,
@@ -87,6 +86,8 @@ const saveFault = vi.hoisted(() => ({
   attempts: 0,
   /** @type {string | null} */
   target: null as string | null,
+  /** Saves that go through before the failures start. */
+  passFirst: 0,
 }));
 
 // Lets a test land a second save between a save's write and the stat that
@@ -262,6 +263,10 @@ vi.mock('fs/promises', async (importOriginal) => {
         return actual.rename(from, to);
       }
       saveFault.attempts += 1;
+      if (saveFault.passFirst > 0) {
+        saveFault.passFirst -= 1;
+        return actual.rename(from, to);
+      }
       if (saveFault.failuresLeft > 0) {
         saveFault.failuresLeft -= 1;
         const err: NodeJS.ErrnoException = new Error(`${saveFault.code}: simulated`);
@@ -671,21 +676,44 @@ describe('/api/comment-drafts', () => {
     expect(found?.file).toBe(rootFile);
   });
 
-  it('rejects a path outside the allowed roots with 403', async () => {
+  // Its folder can be removed from the trusted ones while the reader is typing.
+  it('stores and deletes a draft for a file outside the allowed roots, and shows none of them', async () => {
+    const url = '/api/comment-drafts/draft:route-3';
+    const draft = storedDraft(externalFile, { id: 'draft:route-3', basedOn: [] });
+    const put = await requestJson(app, url, putInit(draft));
+    expect(put.body).toEqual({ applied: true, draft: null, other: false });
     const get = await requestJson(app, q(externalFile));
     expect(get.response.status).toBe(200);
     expect(get.body).toEqual({ drafts: [], skipped: [externalFile] });
-    const put = await requestJson(
-      app,
-      '/api/comment-drafts/draft:route-3',
-      putInit(storedDraft(externalFile, { id: 'draft:route-3' })),
-    );
-    expect(put.response.status).toBe(403);
+    // Nor by way of a write under the same text's id, or one that comes too late.
+    const same = { ...draft, text: 'a guess', rev: 0 };
+    expect((await requestJson(app, url, putInit(same))).body.draft).toBeNull();
+    const newer = { ...draft, commentId: 'c-2', text: 'newer', basedOn: ['c-1'] };
+    await requestJson(app, url, putInit(newer));
+    const late = await requestJson(app, url, putInit(draft));
+    expect(late.body).toEqual({ applied: false, draft: null, other: false });
+
+    const stored = () => readFile(join(fakeHome, '.md-redline', 'drafts.json'), 'utf8');
+    expect(await stored()).toContain('newer');
+    // A page that does not say which text it means might delete one it never saw.
+    const blind = await requestJson(app, `${url}/delete`, postInit({ file: externalFile, rev: 9 }));
+    expect(blind.response.status).toBe(403);
+    expect(await stored()).toContain('newer');
     const del = await requestJson(
       app,
-      '/api/comment-drafts/draft:route-3/delete',
-      postInit({ file: externalFile, rev: 2 }),
+      `${url}/delete`,
+      postInit({ file: externalFile, rev: 2, basedOn: ['c-2'] }),
     );
+    expect(del.body).toMatchObject({ ok: true });
+    expect(await stored()).not.toContain('newer');
+  });
+
+  it('rejects a draft for a refused file that is not named in full', async () => {
+    const url = '/api/comment-drafts/draft:route-3';
+    const file = '../outside.md';
+    const put = await requestJson(app, url, putInit(storedDraft(file, { id: 'draft:route-3' })));
+    expect(put.response.status).toBe(403);
+    const del = await requestJson(app, `${url}/delete`, postInit({ file, rev: 2 }));
     expect(del.response.status).toBe(403);
   });
 
@@ -887,32 +915,6 @@ describe('update preferences over HTTP', () => {
     const prefs = await (await app.request('/api/preferences')).json();
     expect(prefs.updateCheck).toBeUndefined();
     expect(prefs.updateDismissedVersion).toBe('0.7.0');
-  });
-});
-
-describe('isPathInsideRoot', () => {
-  it('accepts nested POSIX paths', () => {
-    expect(isPathInsideRoot('/repo/docs/spec.md', '/repo')).toBe(true);
-  });
-
-  it('rejects sibling POSIX paths', () => {
-    expect(isPathInsideRoot('/repo-other/spec.md', '/repo')).toBe(false);
-  });
-
-  it('handles Windows separators and case-insensitive matching', () => {
-    expect(isPathInsideRoot('C:\\Work\\Docs\\Spec.md', 'c:\\work', true, true)).toBe(true);
-    expect(isPathInsideRoot('D:\\Work\\Docs\\Spec.md', 'c:\\work', true, true)).toBe(false);
-  });
-
-  it('on POSIX, a backslash is part of a name, not a separator', () => {
-    // `docs\archive` is a sibling folder of `docs` there, not inside it.
-    expect(isPathInsideRoot('/work/docs\\archive/spec.md', '/work/docs', false, false)).toBe(false);
-    expect(isPathInsideRoot('/work/docs/archive/spec.md', '/work/docs', false, false)).toBe(true);
-  });
-
-  it('accepts all paths when root is /', () => {
-    expect(isPathInsideRoot('/etc/foo', '/')).toBe(true);
-    expect(isPathInsideRoot('/home/user/file.md', '/')).toBe(true);
   });
 });
 
@@ -1798,14 +1800,15 @@ describe('/api/watch', () => {
     expect(body).toEqual({ error: 'Only markdown files (.md, .markdown) are supported' });
   });
 
-  it('returns 403 for a single file outside allowed roots', async () => {
-    const { response, body } = await requestJson(
-      app,
-      `/api/watch?path=${encodeURIComponent(externalFile)}`,
+  it('says a file outside the allowed roots is refused, and nothing of it', async () => {
+    const response = await app.request(
+      `http://localhost/api/watch?path=${encodeURIComponent(externalFile)}`,
     );
-
-    expect(response.status).toBe(403);
-    expect(body).toEqual({ error: 'Access denied: path outside allowed directories' });
+    expect(response.status).toBe(200);
+    const events = parseSseEvents(await readSseFrames(response));
+    expect(events.map((e) => [e.event, JSON.parse(e.data)])).toEqual([
+      ['error', { path: externalFile, reason: 'access_denied' }],
+    ]);
   });
 
   it('opens an SSE stream for a single valid file', async () => {
@@ -1840,7 +1843,7 @@ describe('/api/watch', () => {
     expect(connectedPaths).toContain(rootFile);
   });
 
-  it('skips invalid paths silently in a multi-path request', async () => {
+  it('follows the other files of a multi-path request that names a refused one', async () => {
     const badPath = join(externalDir, 'outside.md');
     const response = await app.request(
       `http://localhost/api/watch?path=${encodeURIComponent(docsFile)}&path=${encodeURIComponent(badPath)}`,
@@ -2488,8 +2491,8 @@ describe('/api/watch', () => {
   });
 
   it('returns 400 when all paths in a multi-path request are invalid', async () => {
-    const bad1 = join(externalDir, 'outside.md');
-    const bad2 = join(externalDir, 'also-outside.md');
+    const bad1 = join(externalDir, 'outside.txt');
+    const bad2 = join(externalDir, 'also-outside.txt');
     const { response, body } = await requestJson(
       app,
       `/api/watch?path=${encodeURIComponent(bad1)}&path=${encodeURIComponent(bad2)}`,
@@ -3083,7 +3086,9 @@ describe('/api/pick-folder', () => {
       ctx = await setup('darwin', outside + '\n', {}, { prefs: { trustedRoots: roots } });
       r = await requestJson(ctx.pickApp, '/api/pick-folder', PICK);
       expect(r.response.status).toBe(409);
-      expect(r.body).toEqual({ error: 'Too many trusted folders' });
+      expect(r.body).toEqual({
+        error: 'md-redline already trusts 50 folders. Remove one in Settings to add another.',
+      });
       expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
       const browse = await ctx.pickApp.request(
         `http://localhost/api/browse?dir=${encodeURIComponent(outside)}`,
@@ -3126,7 +3131,9 @@ describe('/api/pick-folder', () => {
       let ctx = await setup('darwin', outsideFile + '\n', {}, { prefs: { trustedRoots: roots } });
       let r = await requestJson(ctx.pickApp, '/api/pick-file', PICK);
       expect(r.response.status).toBe(409);
-      expect(r.body).toEqual({ error: 'Too many trusted folders' });
+      expect(r.body).toEqual({
+        error: 'md-redline already trusts 50 folders. Remove one in Settings to add another.',
+      });
       expect((await readPrefs(ctx.home)).trustedRoots).toEqual(roots);
       await rm(ctx.home, { recursive: true, force: true });
 
@@ -4085,82 +4092,44 @@ describe('persisted trustedRoots hydration', () => {
     await rm(realHome, { recursive: true, force: true });
   });
 
-  it('skips persisted trustedRoots whose paths no longer exist', async () => {
-    const localHome = await mkdtemp(join(tmpdir(), 'md-redline-trusted-skip-'));
-    const realHome = await realpath(localHome);
-    await writeFile(
-      join(realHome, '.md-redline.json'),
-      JSON.stringify({
-        trustedRoots: [externalDir, '/tmp/md-redline-ghost-vault-does-not-exist-xyz'],
-      }),
-    );
-
-    const skipApp = createApp({
-      cwd: cwdRoot,
-      homeDir: realHome,
-      platformName: 'linux',
-    });
-
-    // The real path is still accessible.
-    const ok = await requestJson(skipApp, `/api/file?path=${encodeURIComponent(externalFile)}`);
-    expect(ok.response.status).toBe(200);
-
-    // The ghost path 403s — it was NOT silently pushed into allowedRoots.
-    const ghost = await requestJson(
-      skipApp,
-      '/api/file?path=/tmp/md-redline-ghost-vault-does-not-exist-xyz/missing.md',
-    );
-    expect(ghost.response.status).toBe(403);
-
-    // Allow fire-and-forget writePreferences to flush before removing the temp dir.
-    await new Promise((r) => setTimeout(r, 50));
-    await rm(realHome, { recursive: true, force: true });
-  });
-
-  it('writes back the cleaned trustedRoots when entries are dropped', async () => {
-    const localHome = await mkdtemp(join(tmpdir(), 'md-redline-trusted-prune-'));
-    const realHome = await realpath(localHome);
-    const ghostPath = '/tmp/md-redline-ghost-vault-does-not-exist-xyz';
-    await writeFile(
-      join(realHome, '.md-redline.json'),
-      JSON.stringify({ trustedRoots: [externalDir, ghostPath] }),
-    );
-
-    createApp({
-      cwd: cwdRoot,
-      homeDir: realHome,
-      platformName: 'linux',
-    });
-
-    // Allow fire-and-forget writePreferences to flush (poll until the ghost
-    // root has been pruned, otherwise the read can see the pre-written pair).
-    const parsed = await waitForPrefs(
-      realHome,
-      (p) => p.trustedRoots?.length === 1 && p.trustedRoots[0] === externalDir,
-    );
-    expect(parsed.trustedRoots).toEqual([externalDir]);
-
-    await rm(realHome, { recursive: true, force: true });
-  });
-
-  // Two servers can share one preferences file (another port, the desktop app).
-  it('keeps a folder another server saved while startup was cleaning the list', async () => {
-    const realHome = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-trusted-race-')));
+  it('keeps a saved folder that is not there, and opens it once it is back', async () => {
+    const realHome = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-trusted-away-')));
+    const base = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-drive-')));
+    const drive = join(base, 'drive');
     const prefsFile = join(realHome, '.md-redline.json');
-    const ghostPath = '/tmp/md-redline-ghost-vault-does-not-exist-xyz';
-    await writeFile(prefsFile, JSON.stringify({ trustedRoots: [externalDir, ghostPath] }));
+    const written = JSON.stringify({ trustedRoots: [externalDir, drive] });
+    await writeFile(prefsFile, written);
 
-    createApp({ cwd: cwdRoot, homeDir: realHome, platformName: 'linux' });
-    // The cleanup's write waits for its lock, so this lands before it.
-    writeFileSync(
-      prefsFile,
-      JSON.stringify({ trustedRoots: [externalDir, ghostPath, '/picked-elsewhere'] }),
-    );
+    const awayApp = createApp({ cwd: cwdRoot, homeDir: realHome, platformName: 'linux' });
+    const url = `/api/file?path=${encodeURIComponent(join(drive, 'spec.md'))}`;
+    // Missing, not refused: the reader allowed it, and no Allow card would help.
+    expect((await requestJson(awayApp, url)).response.status).toBe(404);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await readFile(prefsFile, 'utf-8')).toBe(written);
 
-    const parsed = await waitForPrefs(realHome, (p) => !p.trustedRoots?.includes(ghostPath));
-    expect(parsed.trustedRoots).toEqual([externalDir, '/picked-elsewhere']);
+    await mkdir(drive);
+    await writeFile(join(drive, 'spec.md'), 'back');
+    expect((await requestJson(awayApp, url)).body.content).toBe('back');
 
     await rm(realHome, { recursive: true, force: true });
+    await rm(base, { recursive: true, force: true });
+  });
+
+  it('refuses what a saved folder replaced by a link leads to', async () => {
+    const realHome = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-trusted-swap-')));
+    const base = await realpath(await mkdtemp(join(tmpdir(), 'md-redline-swap-')));
+    const folder = join(base, 'docs');
+    await symlink(externalDir, folder);
+    await writeFile(join(realHome, '.md-redline.json'), JSON.stringify({ trustedRoots: [folder] }));
+
+    const swapped = createApp({ cwd: cwdRoot, homeDir: realHome, platformName: 'linux' });
+    for (const path of [join(folder, basename(externalFile)), externalFile]) {
+      const { response } = await requestJson(swapped, `/api/file?path=${encodeURIComponent(path)}`);
+      expect(response.status).toBe(403);
+    }
+
+    await rm(realHome, { recursive: true, force: true });
+    await rm(base, { recursive: true, force: true });
   });
 
   it('does not trust the home directory over a list another process wrote first', async () => {
@@ -7649,6 +7618,7 @@ describe('save path under filesystem faults', () => {
     saveFault.code = 'EPERM';
     saveFault.attempts = 0;
     saveFault.target = null;
+    saveFault.passFirst = 0;
     setPlatform(REAL_PLATFORM);
     await writeFile(faultFile, '# Original\n');
   });
@@ -7800,6 +7770,45 @@ describe('save path under filesystem faults', () => {
     expect(await readFile(first, 'utf8')).not.toMatch(/agentInitiated/);
     expect(await readFile(second, 'utf8')).toBe(secondOriginal);
     expect((await readdir(dir)).filter((e) => e.endsWith('.tmp'))).toEqual([]);
+
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('does not call a batch rolled back when a file it wrote could not be put back', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'mdr-rollback-left-')));
+    const [first, second] = [join(dir, 'first.md'), join(dir, 'second.md')];
+    await writeFile(first, '# First\n\nAlpha anchor here.\n', 'utf8');
+    await writeFile(second, '# Second\n\nBravo anchor here.\n', 'utf8');
+    const { app: testApp } = await buildTestApp({ allowedRoots: [dir] });
+    const post = (path: string, body: unknown) =>
+      testApp.request(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const create = await post('/api/review-sessions', {
+      filePaths: [first, second],
+      origin: 'agent',
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+
+    // The first file is written, and nothing after that.
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    saveFault.target = '.md';
+    saveFault.passFirst = 1;
+    saveFault.failuresLeft = Number.MAX_SAFE_INTEGER;
+    const res = await post(`/api/review-sessions/${sessionId}/agent-comments`, {
+      questions: [
+        { filePath: first, anchor: 'Alpha anchor', text: 'a?' },
+        { filePath: second, anchor: 'Bravo anchor', text: 'b?' },
+      ],
+    });
+
+    expect(res.status).toBe(500);
+    const { error } = (await res.json()) as { error: string };
+    expect(error).not.toContain('rolled back');
+    expect(error).toContain(`already wrote to ${first} could not be undone`);
+    expect(await readFile(first, 'utf8')).toMatch(/agentInitiated/);
 
     await rm(dir, { recursive: true, force: true });
   });
