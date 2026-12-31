@@ -865,7 +865,7 @@ test("undo after an agent's reply brings back deleted words and keeps the reply 
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(saved).toEqual([whole, 'verification email', ['The welcome one.']]);
   await expect(line.locator('.cm-comment-anchor')).toHaveText('verification email');
-  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await page.keyboard.press('ControlOrMeta+Shift+Z');
   await expect.poll(() => saved()[0]).toBe(without);
   expect(notedOnDisk()?.replies?.map((r) => r.text)).toEqual(['The welcome one.']);
 });

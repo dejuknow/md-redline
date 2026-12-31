@@ -965,7 +965,7 @@ test("undo after an agent's reply keeps the reply and the comment's marker whole
   const had = (before.comments[0].replies ?? []).map((r) => r.text);
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(saved).toEqual([before.cleanMarkdown, words, [...had, 'Noted, thanks.']]);
-  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await page.keyboard.press('ControlOrMeta+Shift+Z');
   await expect
     .poll(saved)
     .toEqual([before.cleanMarkdown.replace(words, typed), typed, [...had, 'Noted, thanks.']]);
@@ -1027,7 +1027,8 @@ test('a code fence typed around commented lines keeps their comments, above the 
   // The markers go with the fences, both ways.
   for (let i = 0; i < 12; i++) await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(fileText).toBe(noted);
-  for (let i = 0; i < 12; i++) await page.keyboard.press('ControlOrMeta+Shift+z');
+  // A capital Z, as a keyboard sends it: with a small one Linux undoes first.
+  for (let i = 0; i < 12; i++) await page.keyboard.press('ControlOrMeta+Shift+Z');
   await expect.poll(saved).toBe(fenced);
 
   // Read as comments on the words in the block.
