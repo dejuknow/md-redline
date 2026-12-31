@@ -173,6 +173,13 @@ import { useCommentCardTriggers } from './hooks/useCommentCardTriggers';
 import { useDiffSnapshot, type DiffReference } from './hooks/useDiffSnapshot';
 import { useHandedOff, useSentToHandedOff } from './hooks/useHandedOff';
 import { canHandOff, givenMarks } from './lib/handed-off';
+import {
+  keepUnheardWords,
+  keptWordsMessage,
+  readersWords,
+  waitsInReview,
+  type KeptWords,
+} from './lib/unheard-words';
 import { useAgentBaselines } from './hooks/useAgentBaselines';
 import { shouldAdvanceFrontier, formatReferenceLabel } from './lib/review-frontier';
 import { useComments, focusRequestActivates, type CommentFocusOrigin } from './hooks/useComments';
@@ -477,7 +484,7 @@ export default function App() {
   // reader's edits (see FileSync). Set further down, once the state they use
   // exists; useTabs calls them only after a load.
   const diskInstallRef = useRef<
-    ((path: string, version: DiskVersion, prior: string) => void) | null
+    ((path: string, version: DiskVersion, prior: string, base?: string) => void) | null
   >(null);
   const diskHoldRef = useRef<((path: string, version: Observation) => void) | null>(null);
   // Bumped to open the watch stream again, which reads every open file and
@@ -606,9 +613,11 @@ export default function App() {
     retryLoad,
   } = useTabs({
     onPathResolved,
-    onDiskInstall: (path, version, prior) => diskInstallRef.current?.(path, version, prior),
+    onDiskInstall: (path, version, prior, base) =>
+      diskInstallRef.current?.(path, version, prior, base),
     onDiskHold: (path, version) => diskHoldRef.current?.(path, version),
     onUnplaced: () => setRewatchNonce((n) => n + 1),
+    onSending: handedOff.noteSending,
     onWrote: handedOff.noteWrite,
   });
   // A save of comment work refused over an agent's write is not over: the app
@@ -5366,6 +5375,23 @@ export default function App() {
     );
   }, [activeCommentId, activeFilePath, comments, markRepliesRead]);
 
+  /**
+   * The comments a newer version of `path` finished before the reader sent what
+   * they changed on them, open again on it (#531).
+   */
+  const readHandedOff = handedOff.readStored;
+  const reviewSessionsRef = useRef(reviewSessions);
+  reviewSessionsRef.current = reviewSessions;
+  const keepUnheard = useCallback(
+    (path: string, texts: { base: string; mine: string; disk: string }) => {
+      const record = readHandedOff(path);
+      return keepUnheardWords(texts, record, (c) =>
+        waitsInReview(c, path, reviewSessionsRef.current, record),
+      );
+    },
+    [readHandedOff],
+  );
+  const saveUnheardRef = useRef<(path: string, kept: KeptWords) => void>(() => {});
   /** Per file whose comment work is being put back: the version it was built on. */
   const yieldBaseRef = useRef(new Map<string, string>());
   /**
@@ -5376,7 +5402,7 @@ export default function App() {
    * takes the text at once.
    */
   const installFromDisk = useCallback(
-    (path: string, version: DiskVersion, prior: string) => {
+    (path: string, version: DiskVersion, prior: string, base?: string) => {
       const { content, mtime } = version;
       const snapshot = getTabSnapshot(path);
       if (!snapshot) return;
@@ -5405,7 +5431,15 @@ export default function App() {
       // Detect comment changes before updating so we can show toast/diff hints.
       let cleanContentChanged = false;
       let arrivingReplyIds: ReadonlySet<string> = NO_REPLY_IDS;
+      let kept: KeptWords | null = null;
+      /** What the toast says of the rest. */
+      let counted = '';
       try {
+        // What was saved: unsaved words go with the rest the reader chose to drop.
+        // Without it, what puts their comment work back sees to these.
+        if (base !== undefined) {
+          kept = keepUnheard(path, { base, mine: base, disk: content });
+        }
         const { comments: oldComments, cleanMarkdown: oldClean } = parseComments(priorContent);
         const { comments: newComments, cleanMarkdown: newClean } = parseComments(content);
         cleanContentChanged = oldClean !== newClean;
@@ -5414,6 +5448,7 @@ export default function App() {
         let deletedCount = 0;
         let resolvedCount = 0;
         for (const oldC of oldComments) {
+          if (kept?.opened.some((c) => c.id === oldC.id)) continue;
           const newC = newById.get(oldC.id);
           if (!newC) {
             deletedCount++;
@@ -5447,29 +5482,41 @@ export default function App() {
             if (r > 0) parts.push(`${r} resolved`);
             if (d > 0) parts.push(`${d} addressed`);
             if (rp > 0) parts.push(`${rp} ${rp > 1 ? 'replies' : 'reply'} added`);
-            const diffAction =
-              cleanContentChanged && currentSnapshotRef.current != null
-                ? {
-                    label: 'View diff',
-                    // Stay in whatever view the user is in — diff overlay
-                    // works in both raw and rendered now.
-                    onClick: () => {
-                      setDiffEnabled(true);
-                      setDiffPending(false);
-                    },
-                  }
-                : undefined;
-            showToast(`${parts.join(', ')} externally`, 'info', diffAction);
+            counted = `${parts.join(', ')} externally`;
           }
         }
       } catch {
         // Ignore parse errors — still update the content
       }
 
-      const { content: nextContent } = applyExternalContent(path, priorContent, content, mtime, {
+      const { content: arrived } = applyExternalContent(path, priorContent, content, mtime, {
         priorLoaded,
         arrivingReplyIds,
       });
+      if (kept && base !== undefined) {
+        kept = keepUnheard(path, { base, mine: base, disk: arrived });
+      }
+      const nextContent = kept?.text ?? arrived;
+      const opened = kept?.opened.length ?? 0;
+      const name = isActiveTab ? '' : `${path.split(/[\\/]/).pop()}: `;
+      const message = [opened > 0 && name + keptWordsMessage(opened), counted]
+        .filter(Boolean)
+        .join(' ');
+      if (message) {
+        const diffAction =
+          isActiveTab && cleanContentChanged && currentSnapshotRef.current != null
+            ? {
+                label: 'View diff',
+                // Stay in whatever view the user is in — diff overlay
+                // works in both raw and rendered now.
+                onClick: () => {
+                  setDiffEnabled(true);
+                  setDiffPending(false);
+                },
+              }
+            : undefined;
+        showToast(message, 'info', diffAction);
+      }
 
       // Into the editor now, not on the next render: a keystroke landing in
       // between would be typed into the old text. Typing still waiting to
@@ -5492,7 +5539,8 @@ export default function App() {
 
       // Persist the corrected timestamps back to disk so reloads see the right
       // values.
-      if (nextContent !== content) scheduleBackfillWrite(path, nextContent);
+      if (kept) saveUnheardRef.current(path, kept);
+      else if (nextContent !== content) scheduleBackfillWrite(path, nextContent);
 
       // Flag the diff button when content changed and a snapshot exists
       if (isActiveTab && cleanContentChanged && currentSnapshotRef.current != null) {
@@ -5505,6 +5553,7 @@ export default function App() {
       discardPendingEditorSave,
       editMode,
       getTabSnapshot,
+      keepUnheard,
       scheduleBackfillWrite,
       setDiffEnabled,
       showToast,
@@ -5532,6 +5581,23 @@ export default function App() {
     reportAgentFileChange(path, known, version.content);
     if (work) queueMicrotask(() => void yieldCommentsToDiskRef.current(path));
   };
+  /** Saves them: the reader's words, so not dropped for a newer version. */
+  saveUnheardRef.current = (path, kept) => {
+    noteOpenedAgain(path, kept);
+    if (kept.opened.length === 0) return;
+    // Not at once, so the agent can finish a batch first.
+    saveFileAt(path, kept.text, { delay: BACKFILL_WRITE_DELAY_MS });
+  };
+  function noteOpenedAgain(path: string, kept: KeptWords): void {
+    if (kept.opened.length > 0) handedOff.noteOpenedAgain(path, kept.opened);
+    // No place left for the marker: the words stay as an unsaved edit does.
+    if (kept.lost.length === 0) return;
+    const { comments: there } = parseComments(kept.text);
+    for (const c of kept.lost) {
+      const target = { mode: 'comment-edit', commentId: c.id } as const;
+      keepUnsavedCardText(path, target, readersWords(c), '', there);
+    }
+  }
   const putCommentWorkBackRef = useRef<
     (
       path: string,
@@ -5606,13 +5672,19 @@ export default function App() {
    */
   putCommentWorkBackRef.current = (path, { base: over, unheard, local }, disk, drafted) => {
     const base = builtOn(over, unheard, disk);
-    const onto = (text: string) => carryCommentWork(base, local, text, (id) => drafted.has(id));
+    const onto = (text: string) => {
+      const kept = keepUnheard(path, { base, mine: local, disk: text });
+      const open = kept?.text ?? text;
+      return { kept, work: carryCommentWork(base, local, open, (id) => drafted.has(id)) };
+    };
     const carried = onto(disk);
     return () => {
       // The install can have put right the time of a reply that came with it.
       const now = fileSync.textOf(path) ?? disk;
-      const work = now === disk ? carried : onto(now);
-      return showCarriedWork(path, work, work.text !== now, base === local);
+      const { kept, work } = now === disk ? carried : onto(now);
+      if (kept) noteOpenedAgain(path, kept);
+      const opened = kept?.opened.length ?? 0;
+      return showCarriedWork(path, work, work.text !== now, base === local, opened);
     };
   };
   /** Says whether all of it went back into the file. */
@@ -5621,6 +5693,7 @@ export default function App() {
     carried: CarriedCommentWork,
     toSave: boolean,
     unchanged: boolean,
+    opened: number,
   ): boolean {
     if (toSave) {
       if (path === activeFilePathRef.current) {
@@ -5629,7 +5702,8 @@ export default function App() {
         liveEditorRef.current?.syncText(carried.text);
       }
       updateTab(path, { rawMarkdown: carried.text });
-      saveFileAt(path, carried.text);
+      // As for those a plain install opened again: not between two writes of the agent's.
+      saveFileAt(path, carried.text, opened > 0 ? { delay: BACKFILL_WRITE_DELAY_MS } : undefined);
     }
     if (carried.stranded.length > 0) {
       const { comments: there } = parseComments(carried.text);
@@ -5646,13 +5720,18 @@ export default function App() {
         draftStore.upsert({ ...draft, text }, { immediate: true });
       }
     }
-    const message = commentYieldMessage({
-      unchanged,
-      drafts: carried.added.length,
-      stranded: carried.stranded,
-      keptDeletes: carried.keptDeletes,
-      dropped: carried.dropped,
-    });
+    const message = [
+      opened > 0 && keptWordsMessage(opened),
+      commentYieldMessage({
+        unchanged: unchanged && opened === 0,
+        drafts: carried.added.length,
+        stranded: carried.stranded,
+        keptDeletes: carried.keptDeletes,
+        dropped: carried.dropped,
+      }),
+    ]
+      .filter(Boolean)
+      .join(' ');
     const name = path === activeFilePathRef.current ? undefined : path.split(/[\\/]/).pop();
     if (message) showToast(name ? `${name}: ${message}` : message, 'info');
     const { added, stranded, keptDeletes, dropped } = carried;
@@ -6474,8 +6553,6 @@ export default function App() {
   // menus and keys, the tab menu, the palette) goes through the functions
   // below, so the steps around each action exist once.
   const fileActionsOn = settings.enableEditMode === true;
-  const reviewSessionsRef = useRef(reviewSessions);
-  reviewSessionsRef.current = reviewSessions;
   const {
     renameFile: renameDraftSessionFile,
     setAsideFile: setAsideDraftSessionFile,

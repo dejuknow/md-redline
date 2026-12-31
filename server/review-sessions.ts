@@ -424,6 +424,11 @@ export interface ReviewSession {
    * waits for saves on every finish); one loaded before an update still does.
    */
   hasQueuedBatch: boolean;
+  /**
+   * The comments of that batch the agent is to look at again although it finished
+   * them; absent without any. The page opens no comment again that is here (#531).
+   */
+  queuedRevisitIds?: string[];
   /** The last deck this session sent; absent until one is. */
   lastDeck?: LastDeck;
   /**
@@ -465,10 +470,16 @@ export type SessionTerminalReason =
   | 'agent_silent'
   | null;
 
-// hasQueuedBatch, agentWaiting and openQuestions are derived in toPublic, never stored.
+// hasQueuedBatch, queuedRevisitIds, agentWaiting and openQuestions are derived in
+// toPublic, never stored.
 interface InternalSession extends Omit<
   ReviewSession,
-  'lastAgentActivityAt' | 'hasQueuedBatch' | 'agentWaiting' | 'openQuestions' | 'toldEdits'
+  | 'lastAgentActivityAt'
+  | 'hasQueuedBatch'
+  | 'queuedRevisitIds'
+  | 'agentWaiting'
+  | 'openQuestions'
+  | 'toldEdits'
 > {
   /**
    * Question markers whose ask restoreState closed as file_untrusted (#273).
@@ -2855,6 +2866,9 @@ export class ReviewSessionStore {
       waitingForAgent: s.waitingForAgent,
       agentRounds: s.agentRounds,
       hasQueuedBatch: s.queuedBatch !== null,
+      ...(s.queuedBatch?.revisitIds.length
+        ? { queuedRevisitIds: [...s.queuedBatch.revisitIds] }
+        : {}),
       ...(s.lastDeck ? { lastDeck: { ...s.lastDeck } } : {}),
       agentWaiting: this.isAgentWaiting(s),
       openQuestions: this.getPendingAsks(s.id)

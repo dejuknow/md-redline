@@ -176,6 +176,21 @@ const rendererParser = unified()
   .use(remarkFrontmatter, ['yaml', 'toml'])
   .use(remarkGfm);
 
+/**
+ * Whether a comment marker put at the end of `markdown` would be markup there, and
+ * not text of a container that runs on to the end (code, an HTML comment).
+ */
+export function takesMarkerAtEnd(markdown: string): boolean {
+  const probe = '<!-- x -->';
+  // The parser drops a leading BOM, and its offsets count without it.
+  const text = markdown.replace(/^\uFEFF/, '');
+  let found = false;
+  visit(rendererParser.parse(text + probe), 'html', (node) => {
+    if (node.value === probe && node.position?.start.offset === text.length) found = true;
+  });
+  return found;
+}
+
 /** A code block as the renderer parses it, and where a marker for it goes. */
 interface ParsedCodeBlock extends CodeBlockRange {
   /**
@@ -1179,7 +1194,7 @@ const MAX_RECOVERED_ANCHOR = 120;
 const MIN_RECOVERED_ANCHOR = 8;
 /** List bullets, heading hashes, blockquote arrows, ordered-list numbering and
  * leading table pipes: document scaffolding that is never part of an anchor. */
-const LEADING_SCAFFOLDING = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+|\|\s*)+/;
+export const LEADING_SCAFFOLDING = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+|\|\s*)+/;
 /**
  * Lines recovery refuses, because nothing it could extract from them would be
  * findable in the rendered document. Recovery is the ONLY producer of anchors

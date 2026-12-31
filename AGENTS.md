@@ -114,6 +114,7 @@ failure.
 - `src/lib/fileSync.ts`: `FileSync`, the per-file sync store between a tab and its file on disk (see "Keeping a tab and its file in step")
 - `src/lib/reader-edits.ts`: `textWithoutMarkers`, `textKeyOf` (that text named by hash) and `mergeReaderEdit`, what is remembered of the reader's own edits until an agent is told, by the server for a review and by the page for Hand off. Both name a text the same way, so the page can tell which edits a review passed on
 - `src/lib/handed-off.ts`: what the agent has been given from each file and what the reader changed since (`HandedOffRecord`), and what that leaves Hand off to offer (`handoffState`); `src/hooks/useHandedOff.ts` keeps it in localStorage (see "What it counts" under Handoff button)
+- `src/lib/unheard-words.ts`: `keepUnheardWords`, which opens a comment again when the agent finished it before the reader's newest words on it were sent (#531, see "What it counts")
 - `server/file-version.ts`: `revOf` (a file version's name, the sha256 of its bytes), the version clock (`seq`, `boot`) and `VersionConflict`
 - `server/document-lock.ts`: `createDocumentLock`, one change to a document at a time across every mdr server of this user (#332)
 - `server/file-watch.ts`: `followFile`, the watcher behind `/api/watch`. It follows the path, not the inode it attached to: every atomic save replaces the file (a new inode, which a macOS kqueue watcher cannot see past), so it reattaches when any event in a debounce window was a `rename` or when the path now names a different inode. `ensureCurrent()` runs that check on demand
@@ -415,7 +416,7 @@ chooses, not about every byte that can reach disk during a request.
 **Review sessions**
 
 - `POST /api/review-sessions` — create a session (`{ filePaths, enableResolve?, origin?: 'user' | 'agent', clientId? }`). `enableResolve` defaults to the READER's saved setting, falling back to `DEFAULT_ENABLE_RESOLVE` in `src/lib/settings.ts` (currently resolve mode) when none is saved; an explicit boolean from the caller still wins. The two used to be independent, which let the sidebar show Open/Resolved while the agent had been handed remove-mode instructions telling it to delete every marker it addressed, destroying any comment that was a question. `origin` defaults to `'user'`; the `mdr_comment` MCP tool passes `'agent'` to enable agent-specific banner states and GC behavior. `clientId` is an opaque caller identity that scopes dedupe: two different agents on the same files get distinct sessions, while the same agent batching successive calls reuses its own. Reuse needs an exact match on the requested file set, compared against both the session's current files and the files it started with, so a session widened by `mdr_add_files` is found again when its original files are asked for (#117). A larger session is never joined for a smaller request, since one Done would then end both reviews. The MCP client sends a process-scoped UUID, or `MD_REDLINE_CLIENT_ID` when set (`resolveClientId` in `server/mcp-stdio/client.ts`), for clients that start a fresh `mdr mcp` per tool call and would otherwise never match their own session. It must be at most 256 characters, checked when `mdr mcp` starts.
-- `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in; the page no longer reads it), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session. Whose turn the review is on comes from `agentWaiting`, `lastGiven` and `agentPosted` (see Review banner). `openQuestions` (`{ commentId, filePath }[]`) lists the questions of a pending `mdr_ask` (not a critique's), worked out as it is asked for, for the files the page has no tab on (#524).
+- `GET /api/review-sessions` — list open sessions. Each carries `hasQueuedBatch`, true while a batch sent during a busy agent waits for delivery (a finish folds it in; the page no longer reads it), `queuedRevisitIds`, the comments of that batch its prompt tells the agent to look at again although it finished them (absent without any), and `agentRounds`, the rounds of work the agent has finished and handed back to the reader (#244): on a user-origin session +1 each time the agent comes back to `/wait` after a batch was handed to it (not when a queued batch goes straight back out, and not when the 60s sweep clears `waitingForAgent`, which happens whether or not the agent is back); on an agent-origin session +1 each time `/agent-wait` is called with an agent post (any `recordAgentComments`, counted, not timed; a rolled-back post, `unrecordAgentComments`, does not count) since the last count, checked only after the request's `timeout` was accepted. Persisted with the session. Whose turn the review is on comes from `agentWaiting`, `lastGiven` and `agentPosted` (see Review banner). `openQuestions` (`{ commentId, filePath }[]`) lists the questions of a pending `mdr_ask` (not a critique's), worked out as it is asked for, for the files the page has no tab on (#524).
 - `GET /api/review-sessions/:id` — get session details; 404 from 5 minutes after the review ended, so a page reloaded on its link does not open its files again
 - `POST /api/review-sessions/:id/batch` — send a batch of comments to the waiting agent. When the agent is busy with the previous batch, or no `/wait` poll is parked, the batch is queued instead (`{ ok: true, queued: true }`): its ids count as sent right away, and the next `/wait` delivers it with a prompt rebuilt from `commentCounts`. Optional `commentCounts` (`{ [filePath]: n }`) keeps the per-file counts in that prompt accurate; keys outside the session's files are ignored. Optional `replyIds` (array of strings, else 400) says how the comments the batch carries stand: the keys `standingKeys` (`src/lib/answered-comments.ts`) gives them, each comment's together with its wording first, which is how the server knows whose a reply is. Each starts with a tag for its file (a hash of the path), since a copy of a file holds the same comment ids. Each comment has one for its wording (its id plus a hash of its text), and one for the reviewer's last word on it when there is one: the last reply (`replyKey`: its id plus a hash of its text, so an edited one counts as new), or that a comment the agent had answered is to be looked at again (`againKey`, after an edit or Reopen). They are recorded in the session's `sentReplyIds` next to `sentCommentIds`, each once and newest last (one sent again moves to the end, so a comment put back to its old wording is known by the one that went out last), and never join `commentIds`, which the agent's prompt is built from verbatim; the prompt says which comments no earlier answer settles (`toRevisit`): the ones marked to be looked at again, and every one that changed since the agent was sent it from that file, since it can still answer the old wording after the new one went out. One that stands as it last went out (a window that had not heard of the send sent it again) is not named, so the agent leaves what it already answered. Only the server knows them all (another window may have sent some), so it works them out as a batch or a finish arrives, and rebuilds the page's `prompt` when there are any. The replies that answered an `mdr_ask` and the answers a critique's Send delivered are recorded there too. The banner uses `sentReplyIds` to stop offering what already went out.
 - `POST /api/review-sessions/:id/finish` — send final batch and close session (`{ prompt?, commentIds?, replyIds?, commentCounts?, leftUnsent? }`). `leftUnsent: true` says the reader ended the review with comments of theirs not sent (or with a file not loaded, so the page cannot tell); it goes out on the `/wait` result, and `mdr_request_review` tells the agent not to take the end as approval. A batch still queued is delivered with the finishing result, not dropped: the terminal prompt is rebuilt for the queued ids plus `commentIds`, with `commentCounts` taking precedence over the counts recorded at queue time, and replaces any `prompt` sent. With nothing queued the `prompt` passes through unchanged. `replyIds` is validated and recorded exactly as on `/batch`. Pending asks do not block finish: inline replies found in the markers are delivered to the agent first, and remaining unanswered asks close as `done_without_reply` with their markers preserved (flags cleared).
@@ -4248,8 +4249,57 @@ lands on something it never read. The file does not say who resolved a comment, 
 agent knows what it did, so the prompt has it reopen one it resolved before reading the
 newest words (`revisitRule`). One the reader resolves after sending it, while the batch
 waits, is done: the server sees that save and takes it off the batch's `revisitIds`
-(`dropResolvedFromQueue`). Known limits: with resolving off the agent removes the marker,
-new words and all, and words not sent yet can still go under its resolve (#531).
+(`dropResolvedFromQueue`).
+
+Words not sent yet can go under the agent's resolve too, or with the marker where
+resolving is off (#531). So when a newer version of an open file finishes a comment the
+reader changed since it was given (`changedSinceGiven`, whoever spoke last: an answer is
+no sign that the newest words were read), the page opens it again as they left it, with
+what the agent answered, and says so (`keepUnheardWords` in `src/lib/unheard-words.ts`,
+called where a version is taken in: `installFromDisk`, and `putCommentWorkBackRef` when
+unsaved comment work goes back on top of it). It counts as reopened by the reader, so
+Hand off offers it. A removed one returns to its place, else to what its line became (it
+reads "Re-anchored"), else to the end of the file, or above a block that runs on to the
+end; with no place at all its words are kept aside as an unsaved edit's are. The save
+waits two seconds (`BACKFILL_WRITE_DELAY_MS`), so an agent can finish a batch first. It
+goes by what was saved, so *Use the file on disk* drops unsaved words as it drops the
+rest.
+
+The page can't tell whether the agent did read the new words, so one it handled can open
+again as well. What stays finished is on the record as the comment reads
+(`HandedOffRecord.settled`, by `wordsKey`), so new words make it count again:
+
+- `finished`: what the reader finished themselves, in any window. Every save about to go
+  out is compared with the version it goes over (`FileSync`'s `sending` hook,
+  `recordSending`), so another window knows by the time it sees the file change. What
+  that noted is taken back when the save did not land (`recordNotSent`);
+- `replaced`: words the reader has written something else for since, noted by the same
+  comparison. A window that missed the new ones would put its old ones over them;
+- `opened`: what was opened again once already and saved. By then the words were there to
+  be read.
+
+One that waits in a review's queue also stays finished, when that batch tells the agent to
+look at it again (`queuedRevisitIds`, `waitsInReview`) and its marker there reads as it does
+on the page. With the marker gone, or older words in it, the agent would not find the
+newest ones.
+
+Known limits:
+
+- words that Hand off had already copied when the agent finished the ones before them;
+- a review's send names the newest reply only, so an earlier one the reader corrected
+  before it still counts as not sent, and the comment opens again once;
+- a queued batch the agent cancels: a comment it finished meanwhile stays finished, with
+  the words in it;
+- an answer of the agent's that the reader deleted comes back with an older copy;
+- a file no page has open, or none that has seen the newest words;
+- an agent's older copy that leaves the comment open puts its old words over the newest
+  ones (#561);
+- two windows changing the same comment at once, where the last save wins;
+- a marker gone for another reason (another branch checked out, say) reads as finished,
+  so a comment changed since it was handed off goes into the file as it is now;
+- a queued batch is known to be picked up at the next poll (five seconds), so a comment
+  taken out within that time opens again although its words were read;
+- a window from before this was added drops the list, so one can open again once more.
 
 The reader's edits are those their own saves put on disk (`FileSync`'s `wrote` hook),
 compared without comment markers, so commenting is not an edit, and one that is
