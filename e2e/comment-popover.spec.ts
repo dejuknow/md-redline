@@ -1,8 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
+import { removeDir } from './helpers/remove-dir';
 import { resetTestAppState } from './helpers/test-state';
 import { addComment, clickCardAction, getCard } from './helpers/comments';
 import { withMod } from './helpers/shortcuts';
@@ -40,7 +41,7 @@ test.beforeEach(async ({ page }, testInfo) => {
 });
 
 test.afterEach(async () => {
-  if (fixtureDir) rmSync(fixtureDir, { recursive: true, force: true });
+  if (fixtureDir) await removeDir(fixtureDir);
 });
 
 async function openFixture(page: Page) {
