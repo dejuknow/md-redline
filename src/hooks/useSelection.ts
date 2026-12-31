@@ -370,16 +370,18 @@ export function useSelection(
       // selection, but only when the caller offered to take it over.
       const replacing = lockedRef.current && !continuesCommit;
       if (replacing && !replaceLockedRef?.current) return;
-      if ((e.target as Element)?.closest?.('[data-comment-form]')) {
-        // A selection dragged in the editor and let go over the form is still
-        // one. Over an open form the read that waited for the release takes it.
-        // Over the pill it is taken at once, or a quick click there would still
-        // comment on the selection before.
-        if (!mousePendingRef.current || pointerInPreserved) return;
+      if (
+        (e.target as Element)?.closest?.(
+          '[data-comment-form], [data-drag-handle], [data-preserve-selection]',
+        )
+      ) {
+        // A selection dragged in the editor and let go over one of these is
+        // still one. Beside an open form the read that waited for the release
+        // takes it. With only a pill up it is taken at once, or a quick click
+        // there would still act on the selection before.
+        if (!mousePendingRef.current || pointerInPreserved || isSecondaryClick(e)) return;
         if (lockedRef.current) return handleSelectionChange();
       }
-      if ((e.target as Element)?.closest?.('[data-drag-handle]')) return;
-      if ((e.target as Element)?.closest?.('[data-preserve-selection]')) return;
       if (document.body.classList.contains('anchor-dragging')) return;
       if (!containerRef.current) return;
 

@@ -1236,17 +1236,46 @@ describe('useSelection with mouse selections pending (edit mode)', () => {
     expect(hook().selection).toBeNull();
   });
 
-  it('takes a drag let go over the comment form', () => {
+  // The pill is a comment form too; "Re-anchor to selection" preserves it.
+  it.each(['data-comment-form', 'data-preserve-selection', 'data-drag-handle'])(
+    'takes a drag let go over %s at once, for the click that may follow',
+    (attribute) => {
+      const over = document.createElement('div');
+      over.setAttribute(attribute, '');
+      document.body.appendChild(over);
+      mockResolve.mockReturnValue(PART);
+      pointerDown('mouse');
+      mouseUp();
+      expect(hook().pendingSelection).toEqual(PART);
+      mockResolve.mockReturnValue(INFO);
+      pointerDown('mouse');
+      mouseUp(0, over);
+      expect(hook().pendingSelection).toEqual(INFO);
+      over.remove();
+    },
+  );
+
+  it('takes a drag let go over an open form only once it has settled', () => {
+    const containerRef = { current: document.body };
+    const replaceLocked = { current: vi.fn(() => true) };
+    cleanup();
+    ({ result } = renderHook(() =>
+      useSelection(containerRef, undefined, { mousePending: true, replaceLocked }),
+    ));
     const form = document.createElement('div');
     form.setAttribute('data-comment-form', '');
     document.body.appendChild(form);
+    act(() => {
+      hook().adoptSelection(PART);
+      hook().lockSelection();
+    });
     pointerDown('mouse');
-    selectionChange();
     mouseUp(0, form);
+    expect(replaceLocked.current).not.toHaveBeenCalled();
     act(() => {
       vi.advanceTimersByTime(200);
     });
-    expect(hook().pendingSelection).toEqual(INFO);
+    expect(replaceLocked.current).toHaveBeenCalledWith(INFO);
     form.remove();
   });
 

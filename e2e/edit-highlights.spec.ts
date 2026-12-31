@@ -134,9 +134,9 @@ test('a selection that ends under the Comment button of the one before is the on
   await page.mouse.move(line.x + 1, line.y + line.height / 2);
   await page.mouse.down();
   await page.mouse.move(pill.x + pill.width / 2, pill.y + pill.height / 2, { steps: 5 });
-  await expect(button).toBeVisible();
   await page.mouse.up();
-  // At once, as a double-click there would.
+  // At once, as a double-click there would. (After 150 ms without a move the
+  // button is gone and the release lands in the editor, which was never wrong.)
   await button.evaluate((el: HTMLElement) => el.click());
   await expect(page.getByPlaceholder('Add your comment...')).toBeFocused();
   await expect(page.locator('[data-comment-form]')).toContainText('“Another line of words.”');
