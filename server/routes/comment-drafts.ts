@@ -8,6 +8,7 @@ import {
   upsertDraft,
 } from '../comment-drafts';
 import type { StoredDraft } from '../draft-texts';
+import { DriveError } from '../slow-drives';
 import { isFullPath } from '../trusted-folders';
 
 const DRAFT_ID_PREFIX = 'draft:';
@@ -49,7 +50,9 @@ export function registerCommentDraftRoutes(app: Hono, deps: CommentDraftRoutesDe
       return { ok: true, path: await resolveAndValidate(input) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'invalid path';
-      return { ok: false, status: msg.startsWith('Access denied') ? 403 : 400, error: msg };
+      // A drive that fails keeps the file out of reach just as well (see writablePath).
+      const outOfReach = msg.startsWith('Access denied') || err instanceof DriveError;
+      return { ok: false, status: outOfReach ? 403 : 400, error: msg };
     }
   }
 
@@ -58,8 +61,9 @@ export function registerCommentDraftRoutes(app: Hono, deps: CommentDraftRoutesDe
   /**
    * The file a draft is written or deleted for. One whose folder is not trusted
    * goes by the name the page has: its folder was removed while the file was open
-   * (#412), and the words typed since are the reader's own. They go in md-redline's
-   * folder, not the file's, and are not read back until that one is trusted again.
+   * (#412), or its drive fails, and the words typed since are the reader's own. They
+   * go in md-redline's folder, not the file's, and are not read back until that one
+   * can be opened again.
    * Only by the texts they replace (`basedOn`): the rest says nothing of what is
    * stored, and would replace or delete it unseen.
    */

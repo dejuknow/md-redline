@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { readFileSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
@@ -96,6 +96,26 @@ test.describe('Error states', () => {
     await card.getByTestId('load-error-retry').click();
     await expect(page.getByRole('heading', { name: 'Back again' })).toBeVisible();
     await expect(card).toHaveCount(0);
+  });
+
+  test('a file loads by itself, and its folder is listed, once they are there', async ({
+    page,
+  }) => {
+    const folder = resolve(__dirname, 'fixtures/comes-back');
+    const missing = resolve(folder, 'here-now.md');
+    rmSync(folder, { recursive: true, force: true });
+    try {
+      await page.goto(`/?file=${missing}`);
+      const card = page.getByTestId('load-error');
+      await expect(card).toBeVisible({ timeout: 10_000 });
+      mkdirSync(folder);
+      writeFileSync(missing, '# Here now\n');
+      await expect(page.getByRole('heading', { name: 'Here now' })).toBeVisible();
+      await expect(card).toHaveCount(0);
+      await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('comes-back');
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   test('a non-.md file under a denied root shows the permission card', async ({ page }) => {

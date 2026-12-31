@@ -1,0 +1,199 @@
+// A drive that answers with an error says nothing about whether a file may be read,
+// so a file on it is not refused: that would ask for a folder the reader has allowed (#581).
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { createAppFull } from './index';
+
+/** Every call of `kinds` on what is under a folder named "failing" fails with `code`. */
+const drive = vi.hoisted(() => ({
+  code: '',
+  kinds: [] as string[],
+  check(kind: string, path: unknown) {
+    if (!drive.code || !drive.kinds.includes(kind) || !String(path).includes('failing')) return;
+    throw Object.assign(new Error(`${drive.code}: simulated`), { code: drive.code });
+  },
+}));
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  const failing =
+    <A extends [unknown, ...unknown[]], R>(kind: string, call: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      drive.check(kind, args[0]);
+      return call(...args);
+    };
+  return {
+    ...actual,
+    realpath: failing('realpath', actual.realpath as (path: string) => Promise<string>),
+    open: failing('open', actual.open),
+    stat: failing('stat', actual.stat),
+  };
+});
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const watch = (...args: Parameters<typeof actual.watch>) => {
+    drive.check('watch', args[0]);
+    return actual.watch(...args);
+  };
+  return { ...actual, watch };
+});
+
+const cleanups: (() => Promise<unknown> | void)[] = [];
+afterEach(async () => {
+  drive.code = '';
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  vi.restoreAllMocks();
+});
+
+const GAVE_AN_ERROR = 'The drive gave an error. Check that it is connected, then try again.';
+
+async function setup() {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  drive.kinds = ['realpath', 'open', 'stat', 'watch'];
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mdr-fault-')));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const [trusted, home] = [join(root, 'trusted'), join(root, 'home')];
+  const file = join(trusted, 'failing', 'a.md');
+  const outside = join(root, 'other', 'failing', 'b.md');
+  for (const f of [file, outside]) {
+    await mkdir(join(f, '..'), { recursive: true });
+    await writeFile(f, 'v0\n');
+  }
+  await mkdir(home);
+  const start = () => {
+    const server = createAppFull({ cwd: trusted, homeDir: home, platformName: 'linux' });
+    cleanups.push(() => server.reviewSessions.dispose());
+    return server;
+  };
+  const server = start();
+  const get = async (route: string, path: string) => {
+    const res = await server.app.request(`${route}=${encodeURIComponent(path)}`);
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  const send = async (method: string, route: string, body: object) => {
+    const res = await server.app.request(route, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  return { ...server, file, outside, start, get, send };
+}
+
+describe('a file on a drive that gives errors', () => {
+  it.each(['EIO', 'ETIMEDOUT', 'UNKNOWN', 'Unknown system error -70'])(
+    'is not refused, and the page is told why (%s)',
+    async (code) => {
+      const { file, get } = await setup();
+      drive.code = code;
+      const said = { status: 503, body: { error: GAVE_AN_ERROR } };
+      expect(await get('/api/file?path', file)).toEqual(said);
+      expect(await get('/api/browse?dir', join(file, '..'))).toEqual(said);
+      // Failing only once it is read.
+      drive.kinds = ['open'];
+      expect(await get('/api/file?path', file)).toEqual(said);
+      drive.code = '';
+      expect(await get('/api/file?path', file)).toMatchObject({ status: 200 });
+    },
+  );
+
+  it('is refused all the same outside the trusted folders, or when it may not be read', async () => {
+    const { file, outside, get } = await setup();
+    const refused = { status: 403, body: { error: 'Access denied: cannot resolve path' } };
+    drive.code = 'EIO';
+    expect(await get('/api/file?path', outside)).toEqual(refused);
+    drive.code = 'EACCES';
+    expect(await get('/api/file?path', file)).toEqual(refused);
+  });
+
+  it('is not taken to be where its name says while that can be a link', async () => {
+    const { file, get, send } = await setup();
+    const link = join(file, '..', '..', 'failing.md');
+    await writeFile(link, 'v0\n');
+    // Its folder is on a drive that works.
+    drive.code = 'EIO';
+    drive.kinds = ['realpath'];
+    expect(await get('/api/file?path', link)).toMatchObject({ status: 503 });
+    expect(await send('PUT', '/api/file', { path: link, content: 'v1\n' })).toEqual({
+      status: 503,
+      body: { error: GAVE_AN_ERROR },
+    });
+    expect(await readFile(link, 'utf8')).toBe('v0\n');
+  });
+
+  it('keeps the words of a comment being written', async () => {
+    const { file, get, send } = await setup();
+    const draft = {
+      id: 'draft:a',
+      commentId: 'c-a',
+      file,
+      author: 'Sam',
+      text: 'Which week?',
+      prefillPristine: false,
+      failed: false,
+      selection: { text: 'v0', contextBefore: '', contextAfter: '', offset: 0 },
+      underDiff: false,
+      docHash: 'h',
+      rev: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    drive.code = 'EIO';
+    const sent = await send('PUT', '/api/comment-drafts/draft:a', { ...draft, basedOn: [] });
+    expect(sent.body.applied).toBe(true);
+    expect((await get('/api/comment-drafts?path', file)).body).toEqual({
+      drafts: [],
+      skipped: [file],
+    });
+    drive.code = '';
+    expect((await get('/api/comment-drafts?path', file)).body).toEqual({
+      drafts: [draft],
+      skipped: [],
+    });
+  });
+
+  it('stays in a review that is restored meanwhile', async () => {
+    const { file, send, reviewSessions, start } = await setup();
+    const made = await send('POST', '/api/review-sessions', { filePaths: [file] });
+    const state = JSON.parse(JSON.stringify(reviewSessions.exportState()));
+    reviewSessions.dispose();
+    const after = start();
+    drive.code = 'EIO';
+    await after.restoreReviewSessions(state, { now: new Date(), savedAt: Date.now() });
+    const got = await after.app.request(`/api/review-sessions/${made.body.sessionId}`);
+    expect(await got.json()).toMatchObject({ filePaths: [file] });
+  });
+
+  it.each([
+    ['looked up', ['realpath', 'open', 'stat', 'watch']],
+    ['watched', ['stat', 'watch']],
+  ])(
+    'is followed again once the drive works, and not called gone or refused (failing as it is %s)',
+    async (_, kinds) => {
+      const { app, file } = await setup();
+      drive.code = 'EIO';
+      drive.kinds = kinds;
+      const page = new AbortController();
+      cleanups.push(() => page.abort());
+      const url = `http://localhost/api/watch?path=${encodeURIComponent(file)}`;
+      const response = await app.request(new Request(url, { signal: page.signal }));
+      let text = '';
+      void response
+        .body!.pipeTo(
+          new WritableStream({
+            write(chunk) {
+              text += new TextDecoder().decode(chunk);
+            },
+          }),
+        )
+        .catch(() => {});
+      await new Promise((r) => setTimeout(r, 1200));
+      expect(text).not.toContain('event: error');
+      drive.code = '';
+      await vi.waitFor(() => expect(text).toContain('event: connected'), 4000);
+    },
+  );
+});

@@ -5879,14 +5879,22 @@ export default function App() {
   const onWatcherConnected = useCallback(
     (path: string) => {
       if (pendingFileActionsRef.current.has(path)) return;
+      const tab = getTabSnapshot(path);
       // Its folder was allowed again, in another window.
-      if (getTabSnapshot(path)?.errorKind === 'access-denied') {
+      if (tab?.errorKind === 'access-denied') {
         void retryAccessDenied(path).then(rereadDrafts, () => {});
+        return;
+      }
+      // It never loaded: the file is there now, or its drive works again.
+      if (tab?.error && !tab.lastSaved) {
+        void retryLoad(path).then(rereadDrafts, () => {});
+        // Its folder can have failed to list for the same reason.
+        setExplorerListingNonce((n) => n + 1);
         return;
       }
       readIntoSync(path).catch(() => {});
     },
-    [getTabSnapshot, readIntoSync, rereadDrafts, retryAccessDenied],
+    [getTabSnapshot, readIntoSync, rereadDrafts, retryAccessDenied, retryLoad],
   );
 
   // Keep my edits / Use the file on disk act on the version the notice
