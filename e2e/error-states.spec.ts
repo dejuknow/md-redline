@@ -118,6 +118,29 @@ test.describe('Error states', () => {
     }
   });
 
+  test('on a drive that gives an error, the card, Show folder and the file list say so until it works', async ({
+    page,
+  }) => {
+    const error = 'The drive gave an error. Check that it is connected, then try again.';
+    const failing = (url: URL) => ['/api/file', '/api/browse'].includes(url.pathname);
+    await page.route(failing, (route) => route.fulfill({ status: 503, json: { error } }));
+    await page.goto(`/?file=${FIXTURE}`);
+    const card = page.getByTestId('load-error');
+    await expect(card).toContainText(error);
+    // In the file list as well.
+    await expect(page.getByText(error)).toHaveCount(2);
+    await card.getByTestId('load-error-show-folder').click();
+    await expect(page.getByRole('alert').or(page.getByRole('status')).getByText(error)).toHaveCount(
+      2,
+    );
+    await expect(page.getByText('That folder is gone too.')).toHaveCount(0);
+
+    await page.unroute(failing);
+    await card.getByTestId('load-error-retry').click();
+    await expect(page.getByText('valid credentials').first()).toBeVisible();
+    await expect(page.locator('[data-explorer-path] [aria-current]')).toHaveText('fixtures');
+  });
+
   test('a comment its drive would not take is saved once the file is there again', async ({
     page,
   }) => {

@@ -1857,8 +1857,10 @@ path whose name is under an allowed root, `resolveAndValidate` throws a
 strength of the name. Outside the roots it stays the 403 above, and so does a
 permission error. A draft is kept by the name the page has, as for a refused folder;
 session restore keeps the file; the watch stream says nothing, looks every second and
-sends `connected` once it works, whatever file a link's name leads to by then. The
-page sends edits that failed with this error (`isDriveError`) again on that word.
+sends `connected` once it works, whatever file a link's name leads to by then, or the
+gone frame if the file is no longer there. The page sends edits that failed with this
+error (`isDriveError`) again on `connected`; with a watcher that never lost the file
+there is none, and Retry is the way.
 
 **The card covers the document, it does not replace it.** It is an
 `absolute inset-0` overlay inside the viewer's relative wrapper, and the viewer

@@ -206,18 +206,36 @@ describe('a file on a drive that gives errors', () => {
     },
   );
 
+  it('is called gone when its drive works again without it', async () => {
+    const { file, watch } = await setup();
+    drive.code = 'EIO';
+    const seen = await watch(file);
+    await rm(file);
+    drive.code = '';
+    await vi.waitFor(() => expect(seen.text).toContain('"reason":"file_gone","seq":'), 4000);
+    // Once, and it is followed from when it is back.
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(seen.text.match(/file_gone/g)).toHaveLength(1);
+    await writeFile(file, 'v1\n');
+    await vi.waitFor(() => expect(seen.text).toContain('event: connected'), 4000);
+  });
+
   // Where a link leads is known only once its drive works.
   it.each([
-    ['in a trusted folder', 200],
-    ['in no trusted folder', 403],
-  ])('is read again by the name of a link to it, %s', async (_, status) => {
+    ['in a trusted folder', 200, ['realpath', 'open', 'stat', 'watch']],
+    ['in a trusted folder and found before the drive fails', 200, ['stat', 'watch']],
+    ['in no trusted folder', 403, ['realpath', 'open', 'stat', 'watch']],
+  ])('is read again by the name of a link to it, %s', async (_, status, kinds) => {
     const { trusted, file, outside, get, watch } = await setup();
     const link = join(trusted, 'failing-link');
     // A junction on Windows, where a link to a folder needs no rights.
     await symlink(join(status === 200 ? file : outside, '..'), link, 'junction');
     const named = join(link, status === 200 ? 'a.md' : 'b.md');
     drive.code = 'EIO';
-    expect(await get('/api/file?path', named)).toMatchObject({ status: 503 });
+    drive.kinds = kinds;
+    if (kinds.includes('open')) {
+      expect(await get('/api/file?path', named)).toMatchObject({ status: 503 });
+    }
     const seen = await watch(named);
     drive.code = '';
     const said = `event: connected\ndata: ${JSON.stringify({ path: named })}`;

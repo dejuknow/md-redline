@@ -2296,12 +2296,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
     const waiting = new Set<string>();
     const refusedOnce = new Set<string>();
     // `named`: the page's own name for a file it was refused, which may be a link's.
-    // `unplaced`: its drive could not say where that leads.
-    const rewatch = (path: string, named = path, unplaced = false) => {
+    // `untold`: its drive gave an error, so where that leads is not known, and the
+    // page has been told nothing of it.
+    const rewatch = (path: string, named = path, untold = false) => {
       if (closed || waiting.has(named)) return;
       waiting.add(named);
       let real = path;
-      const byLink = named !== path || unplaced;
+      const byLink = named !== path || untold;
       const later = () => void setTimeout(() => void look(), REWATCH_POLL_MS).unref?.();
       const connected = () => say(sseFrame('connected', JSON.stringify({ path: named })));
       // Not this file, or not allowed, for now: it may still come back as itself, so
@@ -2324,9 +2325,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
         } catch (err) {
           if (byLink && err instanceof OutsideTrustedError) {
             real = err.realPath;
-            // Now it is known to be refused: the page reads it, and asks for its folder.
-            if (unplaced) connected();
-            unplaced = false;
+            // The page reads it, and asks for its folder.
+            if (untold) connected();
+            untold = false;
+          }
+          if (untold && isMissing(err)) {
+            untold = false;
+            sayGone(named, true);
           }
           const denied = err instanceof Error && err.message.startsWith('Access denied');
           return denied ? elsewhere() : later();
@@ -2350,6 +2355,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
       say(refusedFrame(named));
       rewatch(real, named);
     };
+    const isMissing = (err: unknown) =>
+      err instanceof PathMissingError || (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+    // Stamped only when the file is confirmed missing, as fileGone does.
+    const sayGone = (named: string, confirmed: boolean) => {
+      const stamp = confirmed ? { seq: versionClock.next(), boot: versionClock.boot } : {};
+      say(sseFrame('error', JSON.stringify({ path: named, reason: 'file_gone', ...stamp })));
+    };
     // Not there to be watched: reported gone, and looked for from then on. `named` is
     // the page's name for it, `real` where it would be.
     const reportGone = async (named: string, real = named) => {
@@ -2358,11 +2370,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
         (err: NodeJS.ErrnoException) => err,
       );
       // Not gone, for all its drive says.
-      if (DriveError.from(why)) return rewatch(real, named);
-      const missing = why?.code === 'ENOENT';
-      // Stamped only when the file is confirmed missing, as fileGone does.
-      const stamp = missing ? { seq: versionClock.next(), boot: versionClock.boot } : {};
-      say(sseFrame('error', JSON.stringify({ path: named, reason: 'file_gone', ...stamp })));
+      if (DriveError.from(why)) return rewatch(real, named, true);
+      sayGone(named, isMissing(why));
       rewatch(real, named);
     };
 
@@ -2397,7 +2406,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // Its folder may have been removed since the check above.
       if (!isAllowed(resolved)) return refuse(resolved, resolved);
       // Nothing to watch (the file is missing, say): the stream goes on for the others.
-      if (!subscribe(resolved)) return void reportGone(resolved);
+      if (!subscribe(resolved)) return void reportGone(named, resolved);
       // By the page's own name: a tab that never got its file goes by the one it
       // was opened with, which may be a link's.
       say(sseFrame('connected', JSON.stringify({ path })));
