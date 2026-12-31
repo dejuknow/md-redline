@@ -668,15 +668,23 @@ export default function App() {
     },
     [flushTabSaves, getTabSnapshot],
   );
-  /** Waits for the saves of `paths`, and for what becomes of one refused that way. */
+  // How many times some of the reader's comment work did not get back into a file.
+  const leftOutRef = useRef(new Map<string, number>());
+  /**
+   * Waits for the saves of `paths`, and for what becomes of one refused that way.
+   * Names the files that some of the reader's work was left out of meanwhile,
+   * which they have been told.
+   */
   const whenSettled = useCallback(
     async (paths: readonly string[]) => {
+      const before = new Map(leftOutRef.current);
       await whenSaved(paths);
       await Promise.all(
         paths.map(async (path) => {
           if (getSaveState(path) === 'failed') await flushSaves(path);
         }),
       );
+      return paths.filter((path) => leftOutRef.current.get(path) !== before.get(path));
     },
     [whenSaved, getSaveState, flushSaves],
   );
@@ -2072,9 +2080,15 @@ export default function App() {
       });
     };
     // Escape on a card itself (no box open) closes nothing, so no focusout
-    // fires; it still means "back to the text".
+    // fires; it still means "back to the text". One that closed a menu is kept
+    // from here (useDismiss), and the menu's button has the focus by now.
+    let heard = false;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.repeat) heard = true;
+    };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || !heard) return;
+      heard = false;
       const active = document.activeElement;
       if (!(active instanceof HTMLElement)) return;
       if (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') return;
@@ -2082,9 +2096,11 @@ export default function App() {
       liveEditorRef.current?.focus();
     };
     document.addEventListener('focusout', onFocusOut);
+    document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('keyup', onKeyUp);
     return () => {
       document.removeEventListener('focusout', onFocusOut);
+      document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('keyup', onKeyUp);
     };
   }, [editMode]);
@@ -5918,7 +5934,9 @@ export default function App() {
       .join(' ');
     if (message || removed.told.length > 0) tellOfChange(path, message);
     const { added, keptDeletes, dropped } = carried;
-    return added.length + carried.stranded.length + keptDeletes + dropped === 0;
+    const isWhole = added.length + carried.stranded.length + keptDeletes + dropped === 0;
+    if (!isWhole) leftOutRef.current.set(path, (leftOutRef.current.get(path) ?? 0) + 1);
+    return isWhole;
   }
   /** Has the tab hold `text`, in its editor as well, and saves it. */
   function replaceTabText(path: string, text: string, delay?: number): void {

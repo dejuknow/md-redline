@@ -17,8 +17,12 @@ export interface UseHandoffParams {
   rawMarkdownRef: RefObject<string | undefined>;
   tabs: ReadonlyArray<{ filePath: string; rawMarkdown: string }>;
   getSaveState: (path: string) => SaveState;
-  /** Settles once every write queued so far on these files has finished. */
-  whenSaved: (filePaths: readonly string[]) => Promise<void>;
+  /**
+   * Settles once every write queued so far on these files has finished. Names
+   * those the agent wrote first, where some of the reader's words did not get
+   * back in: they are told of it.
+   */
+  whenSaved: (filePaths: readonly string[]) => Promise<readonly string[] | void>;
   /**
    * Resolves true when the prompt reached the clipboard. With `ready`, the
    * write starts at once and copies only if `ready` resolves true.
@@ -44,6 +48,12 @@ export interface UseHandoffParams {
 export interface PreparedSend {
   /** Files whose latest changes are not on disk, so the agent would miss them. */
   unsaved: readonly string[];
+  /**
+   * There when what the reader asked to send is not in the files after all, so
+   * none of it should go: why, or '' when they have been told (a new comment
+   * came back as a draft, say).
+   */
+  stopped?: string;
   /** Each file's comments as the agent will find them, on disk. */
   onDisk: ReadonlyMap<string, readonly MdComment[]>;
   /**
@@ -64,6 +74,9 @@ export interface PreparedSend {
 export function didntSaveMessage(filePath: string): string {
   return `${getPathBasename(filePath)} didn't save, so an agent would miss your latest changes.`;
 }
+
+const goneMessage = (filePath: string) =>
+  `${getPathBasename(filePath)} was closed or deleted before it saved, so nothing was sent.`;
 
 function commentsIn(text: string | undefined): MdComment[] {
   if (text === undefined) return [];
@@ -99,9 +112,15 @@ export function useHandoff({
   giveHandedOff,
   diskTextOf,
 }: UseHandoffParams) {
-  /** Waits for the files' writes, for at most `atMostMs`, and names those that did not land. */
+  /**
+   * Waits for the files' writes, for at most `atMostMs`. Names those that did not
+   * land, and says when to stop for another reason (`PreparedSend.stopped`).
+   */
   const settleSaves = useCallback(
-    async (filePaths: string[], atMostMs?: number): Promise<string[]> => {
+    async (
+      filePaths: string[],
+      atMostMs?: number,
+    ): Promise<{ failed: string[]; stopped?: string }> => {
       // Saves are local and usually land in milliseconds, so wait rather than
       // make the reviewer click again. Hand off starts its clipboard write
       // before this wait, since Safari refuses one that begins after it (#226).
@@ -110,12 +129,16 @@ export function useHandoff({
       flushPendingEdits?.();
       // Only these files' writes: another tab's stalled save is no reason to wait.
       let gaveUp = false;
+      let changed: readonly string[] = [];
+      let gone: string | undefined;
       if (filePaths.some((path) => getSaveState(path) === 'saving')) {
+        const there = filePaths.filter((path) => diskTextOf?.(path) !== undefined);
+        const settled = whenSaved(filePaths).then((paths) => void (changed = paths ?? []));
         let timer: ReturnType<typeof setTimeout> | undefined;
         await (atMostMs === undefined
-          ? whenSaved(filePaths)
+          ? settled
           : Promise.race([
-              whenSaved(filePaths),
+              settled,
               new Promise<void>((resolve) => {
                 timer = setTimeout(() => {
                   gaveUp = true;
@@ -124,23 +147,27 @@ export function useHandoff({
               }),
             ]));
         clearTimeout(timer);
+        gone = there.find((path) => diskTextOf?.(path) === undefined);
       }
       // Only a failure refuses. A write queued after the wait began is an edit
       // made after the click, not part of what is being handed off. One still
       // out when the wait ran out is.
-      return filePaths.filter((path) => {
+      const failed = filePaths.filter((path) => {
         const state = getSaveState(path);
         return state === 'failed' || (gaveUp && state === 'saving');
       });
+      if (gone !== undefined) return { failed, stopped: goneMessage(gone) };
+      return changed.some((path) => !failed.includes(path)) ? { failed, stopped: '' } : { failed };
     },
-    [flushPendingEdits, getSaveState, whenSaved],
+    [flushPendingEdits, getSaveState, whenSaved, diskTextOf],
   );
 
   const ensureSaved = useCallback(
     async (filePaths: string[]): Promise<boolean> => {
-      const [failed] = await settleSaves(filePaths);
-      if (failed === undefined) return true;
-      showToast(didntSaveMessage(failed), 'error');
+      const { failed, stopped } = await settleSaves(filePaths);
+      if (failed.length === 0 && stopped === undefined) return true;
+      const why = failed.length > 0 ? didntSaveMessage(failed[0]) : stopped;
+      if (why) showToast(why, 'error');
       return false;
     },
     [settleSaves, showToast],
@@ -213,7 +240,8 @@ export function useHandoff({
   const prepareSend = useCallback(
     async (filePaths: string[], atMostMs?: number): Promise<PreparedSend> => {
       const atClick = contentsOf(filePaths);
-      const failed = new Set(await settleSaves(filePaths, atMostMs));
+      const { failed: unsaved, stopped } = await settleSaves(filePaths, atMostMs);
+      const failed = new Set(unsaved);
       const readable = filePaths.map((path) => {
         const onDisk = diskTextOf?.(path);
         if (failed.has(path)) return { path, comments: commentsIn(onDisk) };
@@ -223,7 +251,8 @@ export function useHandoff({
         return { path, comments: there ? comments.filter((c) => there.has(c.id)) : comments };
       });
       return {
-        unsaved: [...failed],
+        unsaved,
+        stopped,
         onDisk: new Map(readable.map(({ path, comments }) => [path, comments])),
         commit: (sentIds, queued = false, { keepReferences = false } = {}) => {
           const saved = [...atClick].filter(([path]) => !failed.has(path));

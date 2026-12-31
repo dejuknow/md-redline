@@ -2032,11 +2032,15 @@ in the fullscreen diagram, where the row and its notices are out of sight.
   says the comment is still in the file.
 - An agent at work saves the file at any moment, so a send (this one, the row's own and Hand
   off) waits for a save refused over the agent's version to be made again on that version
-  (`whenSettled` in `App`). A new comment comes back as a draft then, as ever, and is not sent.
-- It goes as any batch does (`/batch` with one id), so a busy agent gets it on coming back,
-  the card says "Sent", and one that could not be sent stays in the row's count. A thread goes
-  as a whole, as everywhere: a reply sent this way on a comment that never went out takes the
-  comment along.
+  (`whenSettled` in `App`). When some of the reader's work did not get back in, a new comment
+  that came back as a draft, say, nothing goes at all, not even the rest: what they asked to
+  send is not what is in the file, they are told what became of it, and the buttons are there
+  to press again. The same holds for a file closed or deleted before it saved
+  (`PreparedSend.stopped`), and for an end that was to send comments.
+- It goes as any batch does (`/batch` with one id, its prompt naming only its file), so a
+  busy agent gets it on coming back, the card says "Sent", and one that could not be sent
+  stays in the row's count. A thread goes as a whole, as everywhere: a reply sent this way on
+  a comment that never went out takes the comment along.
 - The diff keeps its starting point (`keepReferences` in `useHandoff`): one comment sent in
   the middle of a read must not take the marks of the agent's last round with it. A file that
   has none yet gets one, from its text at that moment.
@@ -2044,6 +2048,8 @@ in the fullscreen diagram, where the row and its notices are out of sight.
   the page's edge, while in the document it stays in its box, so a press in it is not one
   outside the box. It opens upwards when there is no room below, closes when the page scrolls,
   and gives the focus back to the words, or to the arrow when it was opened with the keyboard.
+- Known limit: a thread sent from two windows at the same moment reaches the agent twice, as
+  with the row's own Send. An open window hears of what another sent within a poll.
 
 The band shows one review. `pickHeaderSessions` picks it. A review of the file
 the reader has open comes first, so the row's buttons act on what they are

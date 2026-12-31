@@ -322,6 +322,47 @@ describe('useHandoff', () => {
       expect(params.showToast).not.toHaveBeenCalled();
     });
 
+    it.each([
+      // They came back as drafts, say: the app says so itself.
+      ["the agent's version got in first", ['/b.md'], ['/a.md', '/b.md'], '', []],
+      [
+        'the file was closed meanwhile',
+        undefined,
+        ['/a.md'],
+        'b.md was closed or deleted before it saved, so nothing was sent.',
+        [['b.md was closed or deleted before it saved, so nothing was sent.', 'error']],
+      ],
+    ])('sends nothing when %s', async (_why, changed, left, stopped, toasts) => {
+      let states = new Map<string, SaveState>();
+      let there: string[] = [];
+      const { params, result } = setup({
+        getSaveState: (path) => states.get(path) ?? 'saved',
+        diskTextOf: (path) => (there.includes(path) ? 'text' : undefined),
+        whenSaved: async () => {
+          states = new Map();
+          there = left;
+          return changed;
+        },
+        copyAgentPrompt: vi.fn(
+          async (_paths: string[], ready?: Promise<boolean>) => !!(await ready),
+        ),
+      });
+      const saving = () => {
+        states = new Map([['/b.md', 'saving']]);
+        there = ['/a.md', '/b.md'];
+      };
+      saving();
+      expect(await act(() => result.current.handOff(['/a.md', '/b.md']))).toBe(false);
+      expect(params.captureReferences).not.toHaveBeenCalled();
+      expect(vi.mocked(params.showToast).mock.calls).toEqual(toasts);
+
+      saving();
+      const prepared = await act(() => result.current.prepareSend(['/a.md', '/b.md']));
+      expect(prepared).toMatchObject({ unsaved: [], stopped });
+      // The caller says it.
+      expect(params.showToast).toHaveBeenCalledTimes(toasts.length);
+    });
+
     it('hands nothing off when the write still out then fails', async () => {
       const saving = savingB();
       const { params, result } = setup(saving.overrides);

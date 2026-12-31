@@ -543,6 +543,23 @@ describe('ReviewBanner: sending comments', () => {
     expect(prepareSend).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['says why', 'spec-a.md was closed.', [['spec-a.md was closed.', 'error']]],
+    ['is quiet when the reader has been told', '', []],
+  ])('sends nothing when what they wrote is not in the file, and %s', async (_n, stopped, told) => {
+    const showToast = vi.fn();
+    const prepareSend = async () => saved({ stopped });
+    renderBanner({ prepareSend, showToast });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(showToast.mock.calls).toEqual(told);
+    fireEvent.click(endButton());
+    fireEvent.click(button('Send and end'));
+    await waitFor(() => expect(endButton()).toBeEnabled());
+    expect(showToast.mock.calls).toEqual([...told, ...told]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("one waiting on a save leaves another review's buttons working", async () => {
     const other: ReviewSession = { ...asked, id: 'rev_2', filePaths: ['/tmp/spec-c.md'] };
     const prepareSend = (paths: string[]) =>
@@ -599,6 +616,8 @@ describe('ReviewBanner: one comment sent now', () => {
     expect(urls()).toEqual(['/api/review-sessions/rev_1/batch']);
     expect(bodyOf(0)).toMatchObject(ONE);
     expect(bodyOf(0).prompt).toContain('ONLY the comments with the following IDs: `c2`.');
+    // A copy of the file, in the same review, has a comment of the same id.
+    expect(bodyOf(0).prompt).not.toContain(B);
     expect(showToast.mock.calls).toEqual([['Sent 1 comment to the agent', 'success']]);
     // Only its own file has to be saved, and the reader is not done with the diff.
     expect(prepareSend.mock.calls).toEqual([[[A]]]);
@@ -637,6 +656,16 @@ describe('ReviewBanner: one comment sent now', () => {
       ]),
     );
     expect(button('Send 2 comments')).toBeEnabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not go when the file was closed before it saved', async () => {
+    const showToast = vi.fn();
+    const prepareSend = async () =>
+      saved({ onDisk: onDisk('c1', 'c2'), stopped: 'It was closed.' });
+    render(<Wanting wanted={[now('c2')]} prepareSend={prepareSend} showToast={showToast} />);
+    await waitFor(() => expect(showToast.mock.calls).toEqual([['It was closed.', 'error']]));
+    expect(app.list).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -863,6 +892,14 @@ describe('ReviewBanner: ending a review', () => {
       fireEvent.click(endButton());
       choose('Send and end');
       await waitFor(() => expect(commit.mock.calls).toEqual([[['c1'], queued]]));
+    });
+
+    it('End without sending goes on though what they wrote is not all in the file', async () => {
+      fetchMock.mockResolvedValue(closed());
+      renderBanner({ prepareSend: async () => saved({ stopped: '' }) }, three);
+      fireEvent.click(endButton());
+      choose('End without sending');
+      await waitFor(() => expect(urls()).toEqual(['/api/review-sessions/rev_1/finish']));
     });
 
     it('End without sending tells the server they were left, and records nothing', async () => {

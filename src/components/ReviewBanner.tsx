@@ -356,6 +356,14 @@ export function ReviewBanner({
     },
     [prepareSend, showSend],
   );
+  /** Whether nothing should go after all, saying why if that is not known yet. */
+  const isStopped = useCallback(
+    ({ stopped }: PreparedSend): boolean => {
+      if (stopped) showToast?.(stopped, 'error');
+      return stopped !== undefined;
+    },
+    [showToast],
+  );
   // Ending a review whose file won't save is the reader's call: the review
   // would otherwise be stuck open behind a save that may never land.
   // One entry per review: ending a second must not drop the first's question.
@@ -375,9 +383,14 @@ export function ReviewBanner({
   // `stayingOpen` is false for a send that ends the review: the session closes
   // with it, so the prompt must not offer mdr_ask on it.
   const buildPromptForSession = useCallback(
-    (s: ReviewSession, ids: string[], stayingOpen: boolean): string => {
+    (
+      s: ReviewSession,
+      ids: string[],
+      stayingOpen: boolean,
+      filePaths: string[] = s.filePaths,
+    ): string => {
       return buildAddressCommentsPrompt({
-        filePaths: s.filePaths,
+        filePaths,
         commentCounts,
         enableResolve: s.enableResolve,
         commentIds: ids,
@@ -393,9 +406,10 @@ export function ReviewBanner({
       s: ReviewSession,
       unsent: readonly Unsent[],
       commit: (sentIds: readonly string[], queued: boolean) => void,
+      filePaths?: string[],
     ) => {
       const unsentIds = unsent.map((c) => c.id);
-      const prompt = buildPromptForSession(s, unsentIds, true);
+      const prompt = buildPromptForSession(s, unsentIds, true, filePaths);
       // Pass per-file commentCounts so the server can rebuild an accurate
       // prompt if this batch ends up merged into an existing queued one
       // (waitingForAgent path).
@@ -452,12 +466,22 @@ export function ReviewBanner({
           showToast?.(didntSaveMessage(prepared.unsaved[0]), 'error');
           return;
         }
+        if (isStopped(prepared)) return;
         await postBatch(s, unsent, prepared.commit);
       } finally {
         release(s.id, own);
       }
     },
-    [claim, release, waitForSaves, commentIdsByFile, commentStanding, postBatch, showToast],
+    [
+      claim,
+      release,
+      waitForSaves,
+      isStopped,
+      commentIdsByFile,
+      commentStanding,
+      postBatch,
+      showToast,
+    ],
   );
 
   const sendOneNow = useCallback(
@@ -474,6 +498,7 @@ export function ReviewBanner({
           showToast?.(didntSaveMessage(one.path), 'error');
           return;
         }
+        if (isStopped(prepared)) return;
         // As the agent will find it. Gone, or out with the others meanwhile, is seen to.
         const inFile = prepared.onDisk.get(one.path) ?? [];
         const standing = standingKeys(inFile, one.path);
@@ -483,14 +508,18 @@ export function ReviewBanner({
           new Map([[one.path, standing]]),
         );
         if (unsent.length === 0) return;
-        await postBatch(s, unsent, (ids, queued) =>
-          prepared.commit(ids, queued, { keepReferences: true }),
+        await postBatch(
+          s,
+          unsent,
+          (ids, queued) => prepared.commit(ids, queued, { keepReferences: true }),
+          // Named by itself: a copy of the file in the review has a comment of the same id.
+          [one.path],
         );
       } finally {
         release(s.id, own);
       }
     },
-    [claim, release, waitForSaves, postBatch, changeSendNow, showToast],
+    [claim, release, waitForSaves, isStopped, postBatch, changeSendNow, showToast],
   );
   // Again after every send that ends (`sends`), for what had to wait for it.
   useEffect(() => {
@@ -522,6 +551,8 @@ export function ReviewBanner({
           askAboutUnsaved({ sessionId: s.id, files: prepared.unsaved, send });
           return;
         }
+        // Not what the reader asked to send: the review stays open for them to look.
+        if (send && unsent.length > 0 && isStopped(prepared)) return;
         if (prepared.unsaved.length > 0) {
           // The agent finds only what is on disk: a comment that never got
           // there stays unsent, and so does a reply on one it already has.
@@ -613,6 +644,7 @@ export function ReviewBanner({
       release,
       waitForSaves,
       askAboutUnsaved,
+      isStopped,
       commentIdsByFile,
       commentCounts,
       commentStanding,

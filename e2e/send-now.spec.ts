@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { parseComments } from '../src/lib/comment-parser';
+import { grantClipboard } from './helpers/clipboard';
 import { getCard, openCommentsDrawer, selectText } from './helpers/comments';
 import { removeDir } from './helpers/remove-dir';
 import { switchView } from './helpers/strip';
@@ -215,6 +216,108 @@ test('goes too when the agent saved the file at that moment', async ({ page }) =
   await expect(card.locator('[data-given="sent"]')).toHaveText('Sent');
 });
 
+/** The next save is refused: the agent's version gets to disk just before it. */
+async function agentSavesFirst(page: Page, says = 'Invites are sent') {
+  let saves = 0;
+  let asked!: () => void;
+  const sent = new Promise<void>((done) => (asked = done));
+  let letGo!: () => void;
+  const held = new Promise<void>((done) => (letGo = done));
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() === 'PUT' && ++saves === 1) {
+      asked();
+      await held;
+      writeFileSync(file, PLAN.replace('Invites go out', says));
+    }
+    await route.continue();
+  });
+  return { sent, letGo };
+}
+
+const BACK = "The file changed on disk before your comment saved. It's back as a draft.";
+
+test('nothing goes when a comment is back in its box, with a send or with the end', async ({
+  page,
+}) => {
+  const { wait } = await review(page);
+  const batches: string[] = [];
+  page.on('request', (r) => {
+    if (/\/(batch|finish)$/.test(r.url())) batches.push(r.url());
+  });
+  for (const [words, send] of [
+    ['Monday', () => row(page).getByRole('button', { name: 'Send 2 comments' }).click()],
+    [
+      'Launch',
+      async () => {
+        await row(page).getByRole('button', { name: 'End review' }).click();
+        await page.getByRole('button', { name: 'Send and end' }).click();
+      },
+    ],
+  ] as const) {
+    const { sent, letGo } = await agentSavesFirst(page, `Invites, for ${words}, go out`);
+    await write(page, words, `About ${words}`);
+    await page.keyboard.press('ControlOrMeta+Enter');
+    await sent;
+    await send();
+    letGo();
+    await expect(page.getByText(BACK)).toBeVisible();
+    // The other one is still there to send, and the draft to post.
+    await expect(row(page).getByRole('button', { name: 'Send 1 comment' })).toBeEnabled();
+    await expect(page.getByText(`About ${words}`)).toBeVisible();
+    await page.unroute('**/api/file');
+    await page.getByRole('button', { name: 'Dismiss notification' }).click();
+  }
+  expect(batches).toEqual([]);
+  expect(comments()).toHaveLength(1);
+
+  const answer = wait();
+  await row(page).getByRole('button', { name: 'Send 1 comment' }).click();
+  expect((await answer).prompt).toContain('following IDs: `c-earlier`.');
+});
+
+test('nor is it handed off', async ({ page, context, browserName }) => {
+  await grantClipboard(context, browserName);
+  await page.goto(`/?file=${encodeURIComponent(file)}`);
+  await expect(page.getByRole('heading', { name: 'Launch plan' })).toBeVisible();
+  const { sent, letGo } = await agentSavesFirst(page);
+  await write(page, 'Monday', 'Which Monday?');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await sent;
+  await page.getByTestId('handoff-button').click();
+  letGo();
+  await expect(page.getByText(BACK)).toBeVisible();
+  await expect(page.getByText(/^Copied/)).toHaveCount(0);
+  await page.getByTestId('handoff-button').click();
+  await expect(page.getByText('Copied 1 comment. Now paste into your agent.')).toBeVisible();
+});
+
+test('nor sent once its file was closed before it saved', async ({ page }) => {
+  const other = join(dir, 'other.md');
+  writeFileSync(other, '# Other\n');
+  await review(page, 'user', [file, other]);
+  let letGo!: () => void;
+  const held = new Promise<void>((done) => (letGo = done));
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    await held;
+    return route.fulfill({ status: 500 });
+  });
+  const batches: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().endsWith('/batch')) batches.push(r.url());
+  });
+  await write(page, 'Monday', 'Which Monday?');
+  await page.keyboard.press('ControlOrMeta+Shift+Enter');
+  await page.locator(`[data-doc-strip] button[title^="${file}"]`).click({ button: 'middle' });
+  const leave = page.getByRole('alertdialog').getByRole('button', { name: /close/i });
+  await leave.click();
+  letGo();
+  await expect(
+    page.getByText('plan.md was closed or deleted before it saved, so nothing was sent.'),
+  ).toBeVisible();
+  expect(batches).toEqual([]);
+});
+
 test('says so when its file was closed before it went', async ({ page }) => {
   const other = join(dir, 'other.md');
   writeFileSync(other, '# Other\n');
@@ -297,6 +400,23 @@ test('the menu is worked with the keys, and Escape leaves the box as it was', as
     await page.keyboard.type(' Hm?');
   }
   await expect(field).toHaveValue('Which Monday? Hm? Hm?');
+});
+
+test('in edit mode, Escape goes back to the reply and not to the document', async ({ page }) => {
+  await resetTestAppState(page, { enableEditMode: true });
+  await review(page);
+  await page.keyboard.press('ControlOrMeta+Shift+e');
+  await expect(page.locator('.cm-content')).toBeVisible();
+  const card = getCard(page, 'Which week is that?');
+  await card.getByText('Which week is that?').click();
+  await card.getByRole('button', { name: 'Write a reply...' }).click();
+  await card.getByPlaceholder('Write a reply...').fill('June?');
+  await arrow(card).focus();
+  await page.keyboard.press('Enter');
+  await expect(item(page, 'Reply')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(item(page, 'Reply')).toHaveCount(0);
+  await expect(arrow(card)).toBeFocused();
 });
 
 test('the menu opens upwards at the bottom of the window', async ({ page }) => {
