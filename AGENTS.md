@@ -550,14 +550,16 @@ list, heartbeats and `/asks`), which get a 503 at once: held, they would use up
 the browser's six connections. A held request whose caller hung up is not
 carried out. Saves go through, and the reviews hear of them after
 (`noteReaderEdit`, `deliverRepliesIn`), a read leaves `expectsReply` flags for
-later, and the reviews' files cannot be renamed or trashed. The restore looks
-paths up two at a time, since a stuck lookup keeps one of the few threads all
-file reads share, and gives up on them after 30 seconds
-(`server/bounded-lookups.ts`): a drive that has not answered by then counts as
-one that is not there. A deck's file is read first, before the reader can change
-it, because it says whether a send the restart cut short had been written. The
-saved file is not written before the reviews are back, so a server stopped
-earlier leaves it for the next start. Nothing
+later, and the reviews' files cannot be renamed or trashed. The restore asks
+two drives at once, each one thing at a time (`server/bounded-lookups.ts`: which
+drive a file is on goes by its name), since a call that is stuck keeps one of
+the few threads all file reads share. A drive that has kept it waiting for 25
+seconds in all is given up on, and counts as one that is not there; the files of
+other drives are not affected. A deck's file is read first, before the reader
+can change it, because it says whether a send the restart cut short had been
+written. The saved file is not written before the reviews are back. A server
+stopped earlier leaves it for the next start, or saves it with the reader's
+edits in it if there were any (`bringBackForNextStart`). Nothing
 edits a markdown file at load, except clearing the flags of an ask the
 trusted-folder check below closes. `ReviewSessionStore.exportState`/`restoreState`
 hold the serialization; `setOnChange` fires on every saved-state change

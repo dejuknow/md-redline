@@ -14,7 +14,7 @@ import { createRequire } from 'module';
 import { readPreferences, writePreferences } from './preferences';
 import { createTrustedFolders, MAX_TRUSTED_FOLDERS } from './trusted-folders';
 import { atomicWriteFile } from './fs-retry';
-import { createBoundedLookups, NoAnswerError, type Lookup } from './bounded-lookups';
+import { createBoundedLookups, lookupNow, NoAnswerError, type Lookup } from './bounded-lookups';
 import { createVersionClock, revOf, VersionConflict } from './file-version';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
 import { createStampReader, folderStamp, listingStamp } from './folder-stamp';
@@ -328,12 +328,14 @@ const MAX_STAMPED_DIRS = 500;
 const STAMP_WAIT_MS = 300;
 // Coming back from a restart, the saved reviews' files are looked up on disk,
 // and one can be on a drive that is asleep or gone (#559). How long the server
-// waits for them before it answers everything that is not about a review, how
-// long the reviews wait before such a file counts as not there, as on a volume
-// not mounted yet, and how many of the lookups go at once.
+// waits for them before it answers everything that is not about a review.
 const OPEN_WITHOUT_REVIEWS_MS = 1000;
-const GIVE_UP_ON_DRIVE_MS = 30_000;
-const RESTORE_LOOKUPS_AT_ONCE = 2;
+// How long the reviews go on waiting for such a drive, and how many drives are
+// asked at once. A drive given up on counts as not there, like a volume not
+// mounted yet. An agent's poll waits this long on top of its own 90 seconds,
+// and some hosts end a call at two minutes.
+const DRIVE_PATIENCE_MS = 25_000;
+const DRIVES_AT_ONCE = 2;
 
 export function createAppFull(options: CreateAppOptions = {}) {
   const cwd = options.cwd ? resolve(options.cwd) : process.cwd();
@@ -766,17 +768,38 @@ export function createAppFull(options: CreateAppOptions = {}) {
       .catch(() => {})
       .then(() => {
         reviewsComingBack = null;
-        const saves = [...savedMeanwhile];
-        savedMeanwhile.clear();
         // Before any request that waited: an answer to an agent names the
         // files the reader changed.
-        for (const [path, edits] of saves) {
-          for (const { from, to } of edits) reviewSessions.recordReaderEdit(path, from, to);
-        }
-        for (const [path] of saves) void deliverRepliesIn(path);
+        for (const path of recordSavesMeanwhile()) void deliverRepliesIn(path);
       });
     reviewsComingBack = over;
     return over;
+  }
+
+  /** Tells the reviews what the reader saved while they were coming back, and
+   *  returns the files. */
+  function recordSavesMeanwhile(): string[] {
+    const saves = [...savedMeanwhile];
+    savedMeanwhile.clear();
+    for (const [path, edits] of saves) {
+      for (const { from, to } of edits) reviewSessions.recordReaderEdit(path, from, to);
+    }
+    return saves.map(([path]) => path);
+  }
+
+  /**
+   * The server is stopping before the reviews were back. True when the reader
+   * saved a file meanwhile: the store then holds the reviews as they were
+   * saved, with that in them, to be saved again for the next start. False when
+   * the saved ones are still right as they are.
+   */
+  function bringBackForNextStart(state: PersistedStoreState, savedAt: number): boolean {
+    if (savedMeanwhile.size === 0) return false;
+    if (!reviewSessions.hasSessions()) {
+      reviewSessions.restoreState(state, { now: new Date(), savedAt });
+    }
+    recordSavesMeanwhile();
+    return true;
   }
 
   /** Tells the reviews of a file what the reader's save changed in it. */
@@ -2507,24 +2530,26 @@ export function createAppFull(options: CreateAppOptions = {}) {
     });
   }
 
+  /** What releaseAskMarkers needs, with each file written in its turn. */
+  const markerDepsFor = (lookup: Lookup) => ({
+    reviewSessions,
+    transformFile: (...args: Parameters<typeof transformFile>) =>
+      lookup(args[0], () => transformFile(...args)),
+    notifyFileChanged,
+  });
+
   /**
    * After a restore: deliver a reply that landed on a follow-up thread while
    * the server was down, and give the thread back to its prior owner.
    */
-  async function sweepRestoredFollowUps(lookup: Lookup = (work) => work()): Promise<void> {
+  async function sweepRestoredFollowUps(lookup = lookupNow): Promise<void> {
     const delivered = await deliverInlineAskReplies({
       reviewSessions,
-      readFileText: (p) => lookup(() => readSessionFile(p)),
+      readFileText: (p) => lookup(p, () => readSessionFile(p)),
       followUpsOnly: true,
       requireComplete: true,
     });
-    if (delivered.length === 0) return;
-    await lookup(() =>
-      releaseAskMarkers(
-        { reviewSessions, transformFile, notifyFileChanged },
-        delivered.map(endedQuestionsOf),
-      ),
-    );
+    await releaseAskMarkers(markerDepsFor(lookup), delivered.map(endedQuestionsOf));
   }
 
   /**
@@ -2550,13 +2575,13 @@ export function createAppFull(options: CreateAppOptions = {}) {
     state: PersistedStoreState,
     opts: { now: Date; savedAt: number; lookup?: Lookup },
   ): Promise<{ markersCleared: Promise<void>; readDeck: (path: string) => Promise<string> }> {
-    const { now, savedAt, lookup = (work) => work() } = opts;
+    const { now, savedAt, lookup = lookupNow } = opts;
     const startedAt = Date.now();
     const decks = new Map<string, Promise<string>>();
     for (const ask of state.pendingAsks) {
       if (ask.kind !== 'focus') continue;
       const path = ask.questions[0].filePath;
-      const text = lookup(() => readSessionFile(path));
+      const text = lookup(path, () => readSessionFile(path));
       text.catch(() => {}); // For whoever asks for it.
       decks.set(path, text);
     }
@@ -2587,7 +2612,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     await Promise.all(
       [...paths].map(async (p) => {
         try {
-          await lookup(() => checkSessionFile(p));
+          await lookup(p, () => checkSessionFile(p));
         } catch (err) {
           const unresolvable =
             err instanceof NoAnswerError ||
@@ -2624,7 +2649,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     // get the same cleanup, so their flags go even if nobody opens the file.
     // Both go through releaseAskMarkers, so a question asked on an existing
     // thread also gives the thread back to its owner.
-    const markerDeps = { reviewSessions, transformFile, notifyFileChanged };
+    const markerDeps = markerDepsFor(lookup);
     const markersCleared = Promise.all([
       releaseAskMarkers(
         markerDeps,
@@ -2655,6 +2680,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     sweepRestoredFollowUps,
     restoreReviewSessions,
     holdReviewsUntil,
+    bringBackForNextStart,
   };
 }
 
@@ -2722,6 +2748,7 @@ const {
   sweepRestoredFollowUps,
   restoreReviewSessions,
   holdReviewsUntil,
+  bringBackForNextStart,
 } = createAppFull({
   staticDir: detectStaticDir(),
   defaultTrustHome: true,
@@ -2833,6 +2860,8 @@ if (isMainModule) {
       let saver: ReturnType<typeof createSessionSaver> | null = null;
       let periodicSave: ReturnType<typeof startPeriodicSave> | null = null;
       let baselinePersister: BaselinePersister | null = null;
+      // Set until the saver is there.
+      let saveUnrestored: (() => void) | null = null;
 
       // Registered before anything is waited for: before the request gate
       // opens and before writePortFile advertises this server, so a Ctrl-C
@@ -2852,7 +2881,8 @@ if (isMainModule) {
         // 'exit' listener. /api/shutdown's process.exit(0) reaches this same
         // listener, so this one call also covers a graceful HTTP shutdown;
         // there is no separate wiring for that route.
-        saver?.flushSync();
+        if (saver) saver.flushSync();
+        else saveUnrestored?.();
         baselinePersister?.flushSync();
       };
       process.on('exit', cleanup);
@@ -2887,12 +2917,23 @@ if (isMainModule) {
         baselinePersister.touch();
         baselinePersister.startTouching();
 
+        const createSaver = () =>
+          createSessionSaver({
+            path: sessionsPath,
+            getState: () => reviewSessions.exportState(),
+          });
+        if (loaded) {
+          saveUnrestored = () => {
+            if (bringBackForNextStart(loaded.state, loaded.savedAt)) createSaver().flushSync();
+          };
+        }
+
         const bringBackReviews = async () => {
           let restored = false;
           if (loaded) {
             const lookup = createBoundedLookups({
-              atOnce: RESTORE_LOOKUPS_AT_ONCE,
-              giveUpAt: Date.now() + GIVE_UP_ON_DRIVE_MS,
+              atOnce: DRIVES_AT_ONCE,
+              patienceMs: DRIVE_PATIENCE_MS,
             });
             try {
               const { readDeck } = await restoreReviewSessions(loaded.state, {
@@ -2916,10 +2957,7 @@ if (isMainModule) {
 
           // Not before the reviews are back: a save would put the empty store
           // over the ones on disk.
-          saver = createSessionSaver({
-            path: sessionsPath,
-            getState: () => reviewSessions.exportState(),
-          });
+          saver = createSaver();
           reviewSessions.setOnChange(saver.schedule);
           reviewSessions.setPersistNow(saver.flushDurable);
           if (restored) {

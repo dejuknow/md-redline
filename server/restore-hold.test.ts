@@ -58,7 +58,7 @@ async function restartWithSleepingDrive(
   const after = createAppFull(options);
   let wake!: () => void;
   const awakened = new Promise<void>((r) => (wake = r));
-  const lookup: Lookup = async (work) => {
+  const lookup: Lookup = async (_path, work) => {
     // It has looked, but the answer is not there yet.
     const answer = work();
     await Promise.all([answer.catch(() => {}), awakened]);
