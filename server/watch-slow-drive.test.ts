@@ -21,6 +21,16 @@ vi.mock('fs/promises', async (importOriginal) => {
     },
   };
 });
+// As on two drives, on Windows too, where all of the temp folder is on C:.
+vi.mock('./slow-drives', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./slow-drives')>();
+  const createTurns = (atOnce: number) => {
+    const inTurn = actual.createTurns(atOnce);
+    return <T>(path: string, work: () => Promise<T>) =>
+      inTurn(path.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/'), work);
+  };
+  return { ...actual, createTurns };
+});
 
 const cleanups: (() => Promise<unknown> | void)[] = [];
 afterEach(async () => {
@@ -71,6 +81,8 @@ async function setup() {
   return { awake, first, second, watch, wake };
 }
 
+/** A watcher can miss a write that comes before it has settled. */
+const settled = () => new Promise((r) => setTimeout(r, 300));
 const connected = (file: string) => `event: connected\ndata: ${JSON.stringify({ path: file })}`;
 
 describe('a stream with a file on a drive that does not answer', () => {
@@ -79,12 +91,14 @@ describe('a stream with a file on a drive that does not answer', () => {
     const page = await watch(first, awake);
     expect(page.status).toBe(200);
     await vi.waitFor(() => expect(page.text).toContain(connected(awake)));
+    await settled();
     await writeFile(awake, 'v1\n');
     await vi.waitFor(() => expect(page.text).toContain('"content":"v1\\n"'), 4000);
     expect(page.text).not.toContain(first);
 
     wake();
     await vi.waitFor(() => expect(page.text).toContain(connected(first)));
+    await settled();
     await writeFile(first, 'v2\n');
     await vi.waitFor(() => expect(page.text).toContain('"content":"v2\\n"'), 4000);
   });

@@ -2336,6 +2336,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
           return denied ? elsewhere() : later();
         }
         if (closed) return;
+        // Its folder may have been removed during the look.
+        if (!isAllowed(again)) return later();
         // Known to the page by a link's name, it is watched once the page has read it:
         // the tab goes by the file's own name from then on.
         if (again !== named && named === path) return elsewhere();
