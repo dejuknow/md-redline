@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createTurns, driveOf, NoAnswerError, patienceOf } from './slow-drives';
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -61,6 +61,23 @@ describe('createTurns', () => {
     end.get('/Volumes/nas/b/2')!();
     await tick();
     expect(answered.sort()).toEqual(files.sort());
+  });
+
+  it('lets what is called off leave the line at once', async () => {
+    const { inTurn, ask, end, started } = setup();
+    ask('/Volumes/nas/1');
+    const caller = new AbortController();
+    const late = vi.fn(async () => 'text');
+    const calledOff = inTurn('/Volumes/nas/2', late, caller.signal);
+    ask('/Volumes/nas/3');
+    caller.abort(new Error('called off'));
+    // With the drive still silent.
+    await expect(calledOff).rejects.toThrow('called off');
+    await expect(inTurn('/Volumes/nas/4', late, caller.signal)).rejects.toThrow('called off');
+    end.get('/Volumes/nas/1')!();
+    await tick();
+    expect(late).not.toHaveBeenCalled();
+    expect(started).toEqual(['/Volumes/nas/1', '/Volumes/nas/3']);
   });
 });
 

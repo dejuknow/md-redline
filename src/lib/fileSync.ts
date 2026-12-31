@@ -769,10 +769,12 @@ export class FileSync {
    * throws, the reader's text stays, with the read held beside it. What it
    * returns runs right after the install, before anyone waiting for the file
    * to settle hears of it: an edit made there is the reader's, not on disk yet.
+   *
+   * `read` calls `onSend` whenever its request goes out, if not at once.
    */
   async takeDisk(
     path: string,
-    read: () => Promise<Observation | null>,
+    read: (onSend: () => void) => Promise<Observation | null>,
     shownKey?: string,
     carry?: (replaced: ReplacedText, disk: string) => () => void,
   ): Promise<TakeDiskResult> {
@@ -795,8 +797,12 @@ export class FileSync {
     let asked = this.mark();
     try {
       while (r.inFlight) await new Promise<void>((resolve) => r.flightWaiters.push(resolve));
-      asked = this.mark();
-      v = await read().catch(() => null);
+      if (!r.open) return 'stale-choice';
+      const onSend = () => {
+        asked = this.mark();
+      };
+      onSend();
+      v = await read(onSend).catch(() => null);
     } finally {
       r.paused--;
     }
@@ -816,7 +822,9 @@ export class FileSync {
     // reader has not seen that failure, so the edit it carried is kept.
     if (shownKey === undefined && r.failures !== failuresBefore) return finish('save-failed');
     if (!v) return finish('read-failed');
-    if (!this.take(r, v, asked)) return finish('superseded');
+    // Another reader of the file can have had this same answer, and placed it.
+    const isPlaced = v.boot === this.trusted && r.head?.boot === v.boot && r.head.seq === v.seq;
+    if (!isPlaced && !this.take(r, v, asked)) return finish('superseded');
     if (r.userGen !== gen) {
       // Edited during the read: those edits are kept, and the read is placed
       // like any sighting (held beside them, unless it is nothing new).

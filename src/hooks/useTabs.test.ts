@@ -407,7 +407,8 @@ describe('findAccessDeniedTabs', () => {
 
 /** A version stamp for test answers: rev names the text, seq orders answers. */
 let testSeq = 0;
-const stamp = (content: string) => ({ rev: `r:${content}`, seq: ++testSeq, boot: 'b' });
+let testBoot = 'b';
+const stamp = (content: string) => ({ rev: `r:${content}`, seq: ++testSeq, boot: testBoot });
 
 describe('useTabs: external content hooks', () => {
   afterEach(() => {
@@ -693,7 +694,8 @@ describe('useTabs: saves and the file on disk', () => {
   // applies. Every answer carries an order stamp. A PUT to `slowPath` waits
   // for `release`. After `holdGet(path)`, a GET of that path reads the file
   // at once but answers only after `releaseGet`, like a read that reaches the
-  // server before a write and comes back after it.
+  // server before a write and comes back after it. A GET under /asleep, or of a
+  // path in `asleep`, never answers.
   function stubDisk(slowPath: string, afterWrite?: (path: string) => void) {
     let slowGetPath: string | undefined;
     const disk = new Map<string, { content: string; mtime: number }>([
@@ -710,7 +712,10 @@ describe('useTabs: saves and the file on disk', () => {
       releaseGet = resolve;
     });
     const gets: string[] = [];
+    const asleep = new Set<string>();
+    const unanswered = new Set<string>();
     let failPuts = false;
+    let putGate = Promise.resolve();
     // Paths whose folder the server no longer reads: it answers 403.
     const refused = new Set<string>();
     // Paths that grew past what the server reads: it answers 413.
@@ -733,6 +738,7 @@ describe('useTabs: saves and the file on disk', () => {
           };
           puts.push(body);
           if (body.path === slowPath) await slowGate;
+          await putGate;
           if (failPuts) return json(500, { error: 'disk full' });
           const file = disk.get(body.path);
           if (!file) return json(409, { code: 'CONFLICT', gone: true, seq: ++testSeq, boot: 'b' });
@@ -753,6 +759,15 @@ describe('useTabs: saves and the file on disk', () => {
         }
         const asked = decodeURIComponent(String(url).split('path=')[1] ?? '');
         gets.push(asked);
+        if (asked.startsWith('/asleep/') || asleep.has(asked)) {
+          unanswered.add(asked);
+          return new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              unanswered.delete(asked);
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+        }
         const path = aliases.get(asked) ?? asked;
         const found = disk.get(path);
         // Read at once, answered (found or not) only after the gate.
@@ -771,6 +786,8 @@ describe('useTabs: saves and the file on disk', () => {
       tooLarge,
       puts,
       gets,
+      asleep,
+      unanswered,
       aliases,
       refused,
       release: () => release(),
@@ -780,6 +797,12 @@ describe('useTabs: saves and the file on disk', () => {
       releaseGet: () => releaseGet(),
       failPuts: (on: boolean) => {
         failPuts = on;
+      },
+      /** Has the PUTs from here on wait for what it returns to be called. */
+      holdPuts: () => {
+        let letGo!: () => void;
+        putGate = new Promise((resolve) => (letGo = resolve));
+        return letGo;
       },
     };
   }
@@ -1169,6 +1192,182 @@ describe('useTabs: saves and the file on disk', () => {
     });
     expect(disk.get(A)!.content).toBe('# A\nfirst\nsecond\n');
     expect(onSaveError).not.toHaveBeenCalled();
+  });
+
+  // Reads wait in line behind those of a drive that does not answer (#573), so
+  // what a read is judged by has to be as of its sending.
+  describe('a read that waited in line', () => {
+    afterEach(() => {
+      testBoot = 'b';
+    });
+
+    /** Tabs whose reads never answer, one more than go out. The return value closes them. */
+    async function fillLine(result: { current: ReturnType<typeof useTabs> }) {
+      await act(async () => {
+        for (let i = 0; i < 4; i++) void result.current.openTabInBackground(`/asleep/${i}.md`);
+      });
+      return () =>
+        act(async () => {
+          for (let i = 0; i < 4; i++) result.current.closeTab(`/asleep/${i}.md`);
+        });
+    }
+
+    it('waits for a save under another path that began meanwhile', async () => {
+      const { gets, aliases, release } = stubDisk(A);
+      const { result } = await openBoth();
+      const link = '/tmp/link-to-a.md';
+      aliases.set(link, A);
+      const makeRoom = await fillLine(result);
+      let opened!: Promise<string | null>;
+      act(() => {
+        opened = result.current.openTabInBackground(link);
+      });
+      act(() => {
+        result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+        result.current.saveFileAt(A, '# A\nfirst\n');
+      });
+      await waitFor(() => expect(result.current.fileSync.isBusy(A)).toBe(true));
+      act(() => result.current.closeTab(A));
+      expect(gets).not.toContain(link);
+      await makeRoom();
+      expect(gets).toContain(link);
+      await act(async () => {
+        release();
+        await opened;
+      });
+      expect(result.current.getTabSnapshot(A)!.rawMarkdown).toBe('# A\nfirst\n');
+    });
+
+    it('waits again when another such save began before it could be made again', async () => {
+      const { gets, aliases, holdPuts } = stubDisk('');
+      const { result } = await openBoth();
+      const link = '/tmp/link-to-a.md';
+      aliases.set(link, A);
+      const saveAndClose = async (text: string) => {
+        act(() => {
+          result.current.updateTab(A, { rawMarkdown: text, dirty: true });
+          result.current.saveFileAt(A, text);
+        });
+        await waitFor(() => expect(result.current.fileSync.isBusy(A)).toBe(true));
+        act(() => result.current.closeTab(A));
+      };
+      const letFirst = holdPuts();
+      await saveAndClose('# A\nfirst\n');
+      let opened!: Promise<string | null>;
+      act(() => {
+        opened = result.current.openTabInBackground(link);
+      });
+      await vi.waitFor(() => expect(gets.filter((path) => path === link)).toHaveLength(1));
+      const makeRoom = await fillLine(result);
+      await act(async () => letFirst());
+      // The read is to be made again, and waits in line.
+      await act(() => result.current.openTab(A));
+      const letSecond = holdPuts();
+      await saveAndClose('# A\nfirst\nsecond\n');
+      expect(gets.filter((path) => path === link)).toHaveLength(1);
+      await makeRoom();
+      await vi.waitFor(() => expect(gets.filter((path) => path === link)).toHaveLength(2));
+      await act(async () => {
+        letSecond();
+        await opened;
+      });
+      expect(result.current.getTabSnapshot(A)!.rawMarkdown).toBe('# A\nfirst\nsecond\n');
+    });
+
+    it('is not made once its tab is closed', async () => {
+      const { gets } = stubDisk('');
+      const { result } = await openBoth();
+      const makeRoom = await fillLine(result);
+      gets.length = 0;
+      act(() => {
+        void result.current.recheckAccess();
+        result.current.readVersion(B, () => {}).catch(() => {});
+        result.current.closeTab(B);
+      });
+      await makeRoom();
+      expect(gets).toEqual([A]);
+    });
+
+    it('ends with its tab, a Reload and a check alike, and with a rename', async () => {
+      const { asleep, unanswered, disk } = stubDisk('');
+      const { result } = await openBoth();
+      asleep.add(A).add(B);
+      act(() => {
+        void result.current.reloadFile();
+        result.current.readVersion(B, () => {}).catch(() => {});
+      });
+      expect([...unanswered].sort()).toEqual([A, B]);
+      await act(async () => result.current.closeTab(A));
+      expect([...unanswered]).toEqual([B]);
+      const to = '/tmp/renamed.md';
+      disk.set(to, disk.get(B)!);
+      await act(async () => {
+        result.current.renameTab(B, to);
+      });
+      expect([...unanswered]).toEqual([]);
+      expect(result.current.getTabSnapshot(to)!.rawMarkdown).toBe('# B\n');
+    });
+
+    it('is not begun for a tab closed while a save was still out', async () => {
+      const { gets, holdPuts } = stubDisk('');
+      const { result } = await openBoth();
+      const letGo = holdPuts();
+      act(() => {
+        result.current.updateTab(A, { rawMarkdown: '# A\nmore\n', dirty: true });
+        result.current.saveFileAt(A, '# A\nmore\n');
+      });
+      await waitFor(() => expect(result.current.fileSync.isBusy(A)).toBe(true));
+      gets.length = 0;
+      let reloaded!: Promise<void>;
+      act(() => {
+        reloaded = result.current.reloadFile();
+        result.current.closeTab(A);
+      });
+      await act(async () => {
+        letGo();
+        await reloaded;
+      });
+      expect(gets).toEqual([]);
+    });
+
+    it('clears a failure from before it was sent', async () => {
+      const { gets } = stubDisk('');
+      const { result } = await openBoth();
+      const makeRoom = await fillLine(result);
+      gets.length = 0;
+      act(() => {
+        void result.current.recheckAccess();
+      });
+      act(() =>
+        result.current.updateTab(B, {
+          error: 'Failed to reload file',
+          errorKind: 'generic',
+          errorAt: performance.now(),
+        }),
+      );
+      expect(gets).not.toContain(B);
+      await makeRoom();
+      expect(gets).toContain(B);
+      expect(result.current.getTabSnapshot(B)!.error).toBeNull();
+    });
+
+    it('is not taken for an answer to something asked of an earlier server', async () => {
+      const { disk } = stubDisk('');
+      const { result } = await openBoth();
+      const makeRoom = await fillLine(result);
+      let taken!: Promise<unknown>;
+      act(() => {
+        taken = result.current.takeDisk(B);
+      });
+      // The server restarts, is heard from, and restarts again.
+      testBoot = 'c';
+      agentWrites(result, disk, '# A, later\n');
+      testBoot = 'd';
+      disk.set(B, { content: '# B, later\n', mtime: 3000 });
+      await makeRoom();
+      expect(await taken).toBe('installed');
+      expect(result.current.getTabSnapshot(B)!.rawMarkdown).toBe('# B, later\n');
+    });
   });
 
   it('reports a failed save, and whether the disk changed beside it, through getSaveFailure', async () => {
@@ -1596,7 +1795,7 @@ describe('useTabs: saves and the file on disk', () => {
     const { result } = await openBoth();
     tooLarge.add(A);
     await act(async () => {
-      expect(await result.current.readVersion(A)).toBeNull();
+      expect(await result.current.readVersion(A, () => {})).toBeNull();
     });
     expect(result.current.getTabSnapshot(A)).toMatchObject({
       error: TOO_LARGE,
@@ -1607,7 +1806,7 @@ describe('useTabs: saves and the file on disk', () => {
     const file = disk.get(A)!;
     holdGet(A);
     await act(async () => {
-      const old = result.current.readVersion(A);
+      const old = result.current.readVersion(A, () => {});
       await new Promise((resolve) => setTimeout(resolve, 5));
       result.current.observeDisk(
         A,
@@ -1623,7 +1822,7 @@ describe('useTabs: saves and the file on disk', () => {
 
     // The same with the watcher's word for it, which carries no read's start.
     await act(async () => {
-      const old = result.current.readVersion(A);
+      const old = result.current.readVersion(A, () => {});
       agentWrites(result, disk, '# A, small again\n');
       await old;
     });
@@ -1675,7 +1874,7 @@ describe('useTabs: saves and the file on disk', () => {
     tooLarge.add(A);
     holdGet(A);
     await act(async () => {
-      const old = result.current.readVersion(A);
+      const old = result.current.readVersion(A, () => {});
       result.current.updateTab(A, {
         error: 'Access denied',
         errorKind: 'access-denied',
@@ -2061,7 +2260,7 @@ describe('useTabs: saves and the file on disk', () => {
     refused.delete(A);
     disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
     const startedAt = performance.now();
-    const version = await result.current.readVersion(A);
+    const version = await result.current.readVersion(A, () => {});
     act(() => {
       result.current.observeDisk(A, version!, result.current.fileSync.mark(), startedAt);
     });
@@ -2470,6 +2669,94 @@ describe('useTabs: retrying a tab that never loaded', () => {
     expect(onPathResolved).toHaveBeenCalledWith('/link/gone.md', '/real/gone.md');
     expect(result.current.activeFilePath).toBe('/real/gone.md');
     expect(result.current.tabs.map((t) => t.filePath)).toEqual(['/real/gone.md']);
+  });
+});
+
+describe('useTabs: files on a drive that does not answer', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** A server whose /asleep never answers. How many reads are out, now and at most. */
+  function halfAsleep() {
+    const kept = { out: 0, most: 0 };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        const path = new URL(url, 'http://localhost').searchParams.get('path')!;
+        kept.out += 1;
+        kept.most = Math.max(kept.most, kept.out);
+        if (!path.startsWith('/asleep/')) {
+          return new Promise((resolve) => setTimeout(resolve, 1)).then(() => {
+            kept.out -= 1;
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({ path, content: `# ${path}\n`, mtime: 1, ...stamp(path) }),
+            } as unknown as Response;
+          });
+        }
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            kept.out -= 1;
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }),
+    );
+    return kept;
+  }
+
+  it('leaves room for the file on screen, and for other requests', async () => {
+    const kept = halfAsleep();
+    const { result } = renderHook(() => useTabs());
+    await act(async () => {
+      for (let i = 0; i < 8; i++) void result.current.openTabInBackground(`/asleep/${i}.md`);
+    });
+    expect(kept.out).toBe(3);
+
+    await act(async () => {
+      await result.current.openTab('/notes/plan.md');
+    });
+    expect(result.current.rawMarkdown).toBe('# /notes/plan.md\n');
+    expect(kept.out).toBe(3);
+
+    // Reading a tab again takes a turn too.
+    await act(async () => {
+      await result.current.reloadFile();
+    });
+    const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(urls.filter((url) => url.includes('plan.md'))).toHaveLength(2);
+    expect(kept).toEqual({ out: 3, most: 3 });
+  });
+
+  it('reads a waiting tab at once when it is shown', async () => {
+    halfAsleep();
+    const { result } = renderHook(() => useTabs());
+    await act(async () => {
+      for (let i = 0; i < 4; i++) void result.current.openTabInBackground(`/asleep/${i}.md`);
+      void result.current.openTabInBackground('/notes/plan.md');
+    });
+    await act(async () => {
+      result.current.switchTab('/notes/plan.md');
+    });
+    await waitFor(() => expect(result.current.rawMarkdown).toBe('# /notes/plan.md\n'));
+  });
+
+  it('gives a closed tab’s place to the next', async () => {
+    const kept = halfAsleep();
+    const { result } = renderHook(() => useTabs());
+    await act(async () => {
+      for (let i = 0; i < 4; i++) void result.current.openTabInBackground(`/asleep/${i}.md`);
+    });
+    for (const left of [3, 2, 1, 0]) {
+      expect(kept.out).toBe(Math.min(left + 1, 3));
+      await act(async () => {
+        result.current.closeTab(`/asleep/${left}.md`);
+      });
+      expect(kept.out).toBe(left);
+    }
   });
 });
 

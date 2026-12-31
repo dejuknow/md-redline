@@ -26,8 +26,8 @@ vi.mock('./slow-drives', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./slow-drives')>();
   const createTurns = (atOnce: number) => {
     const inTurn = actual.createTurns(atOnce);
-    return <T>(path: string, work: () => Promise<T>) =>
-      inTurn(path.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/'), work);
+    return <T>(path: string, work: () => Promise<T>, signal?: AbortSignal) =>
+      inTurn(path.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/'), work, signal);
   };
   return { ...actual, createTurns };
 });
@@ -78,7 +78,7 @@ async function setup() {
       .catch(() => {});
     return seen;
   };
-  return { awake, first, second, watch, wake };
+  return { app, awake, first, second, watch, wake };
 }
 
 /** A watcher can miss a write that comes before it has settled. */
@@ -116,5 +116,26 @@ describe('a stream with a file on a drive that does not answer', () => {
       expect(page.text).toContain(connected(second));
     });
     expect(left.text).not.toContain(first);
+  });
+});
+
+describe('reads of files on a drive that does not answer', () => {
+  it('are not made for a page that has called them off', async () => {
+    const { app, first, second, wake } = await setup();
+    const read = (file: string) => {
+      const page = new AbortController();
+      const url = `http://localhost/api/file?path=${encodeURIComponent(file)}`;
+      const answer = app.request(new Request(url, { signal: page.signal }));
+      return { answer, leave: () => page.abort() };
+    };
+    const calledOff = [read(first), read(first), read(first)];
+    await vi.waitFor(() => expect(drive.lookups).toEqual([first]));
+    for (const { leave } of calledOff) leave();
+    const kept = read(second);
+    // Those that waited are done with, the drive still silent.
+    await Promise.all(calledOff.slice(1).map(({ answer }) => answer));
+    wake();
+    expect(await (await kept.answer).json()).toMatchObject({ content: 'v0\n' });
+    expect(drive.lookups).toEqual([first, second]);
   });
 });

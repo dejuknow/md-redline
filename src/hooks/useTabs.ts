@@ -9,6 +9,7 @@ import {
   type PutResult,
   type ReplacedText,
 } from '../lib/fileSync';
+import { ReadTurns, type HowToRead } from '../lib/read-turns';
 
 export interface TabState {
   filePath: string;
@@ -467,6 +468,16 @@ export function useTabs(options?: {
   // after it has got it since (two Reloads, the older answering last).
   const goodReadRef = useRef(new Map<number, number>());
   const abortControllersRef = useRef(new Map<string, AbortController>());
+  const [reads] = useState(
+    () =>
+      new ReadTurns(
+        (path) => path === activeFilePathRef.current,
+        async (path, signal) => {
+          const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
+          return { res, data: await readJsonResponse<FileResponse & ApiErrorPayload>(res) };
+        },
+      ),
+  );
   // Re-renders readers of the save state (Saving…/Saved, the conflict
   // notice) when the sync store reports a visible change.
   const [, setSyncVersion] = useState(0);
@@ -512,34 +523,34 @@ export function useTabs(options?: {
    *
    * Writes are keyed by the path the server resolved, and a file can be opened
    * again under another spelling (a symlink, /tmp for /private/tmp). The read
-   * says which file it was, so when writes to that one were out as it went,
-   * it is made again once they land. Not when that file is already open and
+   * says which file it was, so when writes to that one were out as it went
+   * (one that settles before the answer is parsed could still have landed after
+   * the server read the file), it is made again once they land. Not when that
+   * file is already open and
    * loaded: the open then keeps that tab and drops this read (keptExisting).
    * The tab is new and still loading, so nothing queues another write for it
    * meanwhile.
    */
   const readForLoad = useCallback(
     async (path: string, signal: AbortSignal) => {
-      const read = async () => {
-        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        const asked = sync.mark();
-        const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
-        return { res, data: await readJsonResponse<FileResponse>(res), asked };
-      };
       // Only when a write is out, so an ordinary open sends its read at once.
       if (sync.isBusy(path)) await waitForOwnWrites(path);
-      // Taken as the read goes out: a write that settles before its answer is
-      // parsed could still have landed after the server read the file.
-      const pendingAtSend = new Set(sync.busyPaths());
-      const first = await read();
-      const resolved = first.data?.path;
-      if (!resolved || resolved === path || !pendingAtSend.has(resolved)) return first;
-      const open = tabDataRef.current.get(resolved);
-      if (open && !open.isLoading && open.error === null) return first;
-      await waitForOwnWrites(resolved);
-      return read();
+      for (;;) {
+        let asked = sync.mark();
+        let writing = new Set<string>();
+        const onSend = () => {
+          asked = sync.mark();
+          writing = new Set(sync.busyPaths());
+        };
+        const answer = { ...(await reads.read(path, onSend, { signal })), asked };
+        const resolved = answer.data?.path;
+        if (!resolved || resolved === path || !writing.has(resolved)) return answer;
+        const open = tabDataRef.current.get(resolved);
+        if (open && !open.isLoading && open.error === null) return answer;
+        await waitForOwnWrites(resolved);
+      }
     },
-    [sync, waitForOwnWrites],
+    [reads, sync, waitForOwnWrites],
   );
 
   const setTabDataState = useCallback(
@@ -562,8 +573,9 @@ export function useTabs(options?: {
       const next = typeof updater === 'function' ? updater(activeFilePathRef.current) : updater;
       activeFilePathRef.current = next;
       setActiveFilePath(next);
+      reads.next();
     },
-    [],
+    [reads],
   );
 
   const setClosedTabsState = useCallback((next: ClosedTab[]) => {
@@ -607,11 +619,15 @@ export function useTabs(options?: {
     }
   }, []);
 
-  const cancelLoadRequest = useCallback((path: string) => {
-    loadRequestIdsRef.current.delete(path);
-    abortControllersRef.current.get(path)?.abort();
-    abortControllersRef.current.delete(path);
-  }, []);
+  const cancelLoadRequest = useCallback(
+    (path: string) => {
+      loadRequestIdsRef.current.delete(path);
+      abortControllersRef.current.get(path)?.abort();
+      abortControllersRef.current.delete(path);
+      reads.closed(path);
+    },
+    [reads],
+  );
 
   const updateTab = useCallback(
     (path: string, updates: Partial<TabState>) => {
@@ -918,11 +934,14 @@ export function useTabs(options?: {
     }
     abortControllersRef.current.clear();
     loadRequestIdsRef.current.clear();
-    for (const path of tabDataRef.current.keys()) sync.close(path);
+    for (const path of tabDataRef.current.keys()) {
+      reads.closed(path);
+      sync.close(path);
+    }
     setTabOrderState([]);
     setTabDataState(new Map());
     setActiveFilePathState(null);
-  }, [rememberClosedTabs, setActiveFilePathState, setTabDataState, setTabOrderState, sync]);
+  }, [reads, rememberClosedTabs, setActiveFilePathState, setTabDataState, setTabOrderState, sync]);
 
   const closeTabsToRight = useCallback(
     (path: string) => {
@@ -1084,6 +1103,7 @@ export function useTabs(options?: {
       setTabOrderState(order.map((p) => (p === from ? to : p)));
       if (wasActive) setActiveFilePathState(to);
 
+      reads.closed(from);
       const requestId = loadRequestIdsRef.current.get(from);
       loadRequestIdsRef.current.delete(from);
       if (requestId !== undefined) loadRequestIdsRef.current.set(to, requestId);
@@ -1095,6 +1115,7 @@ export function useTabs(options?: {
       cancelLoadRequest,
       openTabAt,
       openTabInBackground,
+      reads,
       setActiveFilePathState,
       setClosedTabsState,
       setTabDataState,
@@ -1279,19 +1300,22 @@ export function useTabs(options?: {
    * Reads `path` from disk as a version of the file, or null when the read
    * failed. A refusal of the file's folder (403 "Access denied") comes with
    * the server's message: a reload then asks for the folder, since reading
-   * again cannot help.
+   * again cannot help. `onSend` runs as the read goes out, which can be later,
+   * and more than once (see ReadTurns).
    */
-  const readDisk = useCallback(async (path: string, signal?: AbortSignal): Promise<DiskRead> => {
-    const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
-    const data = await readJsonResponse<FileResponse & ApiErrorPayload>(res);
-    if (!res.ok) {
-      const refusal = new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
-      return res.status === 403 && isAccessDeniedError(refusal)
-        ? { version: null, accessDenied: refusal.message }
-        : { version: null, tooLarge: res.status === 413 };
-    }
-    return { version: versionOf(data) };
-  }, []);
+  const readDisk = useCallback(
+    async (path: string, onSend: () => void, how?: HowToRead): Promise<DiskRead> => {
+      const { res, data } = await reads.read(path, onSend, how);
+      if (!res.ok) {
+        const refusal = new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
+        return res.status === 403 && isAccessDeniedError(refusal)
+          ? { version: null, accessDenied: refusal.message }
+          : { version: null, tooLarge: res.status === 413 };
+      }
+      return { version: versionOf(data) };
+    },
+    [reads],
+  );
 
   /**
    * The file changed on disk but the server could not read it (it grew past the
@@ -1333,13 +1357,22 @@ export function useTabs(options?: {
    * large to read is noted on its tab here: a page that was hidden when it grew
    * got no word of it from the watcher. Not when a version came in meanwhile:
    * the watcher is on, and would say so if the file had grown after that.
+   * `onSend`: see `readDisk`.
    */
   const readVersion = useCallback(
-    async (path: string, signal?: AbortSignal): Promise<DiskVersion | null> => {
-      const startedAt = performance.now();
+    async (path: string, onSend: () => void, signal?: AbortSignal): Promise<DiskVersion | null> => {
       const newest = () => sync.headOf(findTabKey(tabDataRef.current, path) ?? path);
-      const atStart = newest();
-      const { version, tooLarge } = await readDisk(path, signal);
+      let startedAt = performance.now();
+      let atStart = newest();
+      const { version, tooLarge } = await readDisk(
+        path,
+        () => {
+          startedAt = performance.now();
+          atStart = newest();
+          onSend();
+        },
+        { signal, whileOpen: true },
+      );
       if (tooLarge && !signal?.aborted && newest() === atStart) noteUnreadable(path, startedAt);
       return version;
     },
@@ -1455,9 +1488,13 @@ export function useTabs(options?: {
       let failed = readFailure({});
       const result = await sync.takeDisk(
         key,
-        () => {
+        (onSend) => {
           readAt = startedAt = performance.now();
-          return readDisk(key)
+          const sent = () => {
+            readAt = startedAt = performance.now();
+            onSend();
+          };
+          return readDisk(key, sent, { whileOpen: true })
             .catch((): DiskRead => ({ version: null }))
             .then(({ version, ...failure }) => {
               if (!version) readAt = undefined;
@@ -1531,12 +1568,19 @@ export function useTabs(options?: {
       const genOf = () =>
         instanceId === undefined ? 0 : (reloadGenRef.current.get(instanceId) ?? 0);
       const gen = genOf();
-      const startedAt = performance.now();
-      const asked = sync.mark();
+      let startedAt = performance.now();
+      let asked = sync.mark();
+      const onSend = () => {
+        startedAt = performance.now();
+        asked = sync.mark();
+      };
       // A read that hangs would leave Retry spinning: give up like a failure.
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), RETRY_READ_TIMEOUT_MS);
-      const { version, ...failure } = await readDisk(key, controller.signal)
+      const { version, ...failure } = await readDisk(key, onSend, {
+        signal: controller.signal,
+        whileOpen: true,
+      })
         .catch((): DiskRead => ({ version: null }))
         .finally(() => clearTimeout(timer));
       // A failed read leaves the error up. A tab closed meanwhile, or closed
