@@ -75,6 +75,21 @@ function answerReplies(
   return replies.slice(at + 1).filter((r) => !isAgentThreadReply(r));
 }
 
+/** Takes the pending flag off a marker. */
+function stopAsking(cm: MdComment) {
+  if (!cm.expectsReply) return { type: 'keep' } as const;
+  const comment = { ...cm };
+  delete comment.expectsReply;
+  return { type: 'replace', comment } as const;
+}
+
+/** What becomes of the marker of a question that has ended: it goes, unless the
+ *  reader has written on it. Their words stay, and it stops asking. */
+export function endQuestionMarker(cm: MdComment) {
+  const written = cm.replies?.some((r) => !isAgentThreadReply(r) && r.text.trim());
+  return written ? stopAsking(cm) : ({ type: 'remove' } as const);
+}
+
 /** True for a question asked on an existing thread rather than a new marker. */
 export function isFollowUp(q: AskQuestion): boolean {
   return q.afterReplyId !== undefined;
@@ -165,12 +180,7 @@ export async function releaseAskMarkers(
             held.add(cm.id);
             return { type: 'keep' };
           }
-          if (target.afterReplyId === undefined) {
-            if (!cm.expectsReply) return { type: 'keep' };
-            const cleared = { ...cm };
-            delete cleared.expectsReply;
-            return { type: 'replace', comment: cleared };
-          }
+          if (target.afterReplyId === undefined) return stopAsking(cm);
           const back = handedBack(cm, target);
           return back ? { type: 'replace', comment: back } : { type: 'keep' };
         });
@@ -395,10 +405,11 @@ export function registerReviewSessionRoutes(
 
   /**
    * The /reply and mdr_comment-matcher cleanup for an ended anchored ask:
-   * remove the answered questions' markers, clear the flag on the rest. Run
-   * after the ask left pendingAsks, so another session may have asked on one
-   * of those markers since; a marker another live question holds, or whose
-   * session is no longer the ended ask's, is left as it is.
+   * remove the answered questions' markers (see endQuestionMarker), clear the
+   * flag on the rest. Run after the ask left pendingAsks, so another session
+   * may have asked on one of those markers since; a marker another live
+   * question holds, or whose session is no longer the ended ask's, is left as
+   * it is.
    */
   function closeAnsweredMarkers(
     current: string,
@@ -407,25 +418,13 @@ export function registerReviewSessionRoutes(
     toRemove: readonly string[],
     toCloseFlag: readonly string[],
   ): string {
-    const sessions = new Map(parseComments(current).comments.map((c) => [c.id, c.sessionId]));
-    const stillOurs = (commentId: string) =>
-      sessions.get(commentId) === askSessionId &&
-      !reviewSessions.isThreadAsked(filePath, commentId);
-    let next = current;
-    for (const commentId of toRemove) {
-      if (stillOurs(commentId)) next = removeComment(next, commentId);
-    }
-    const closeSet = new Set(toCloseFlag.filter(stillOurs));
-    if (closeSet.size > 0) {
-      next = transformCommentMarkers(next, (c) => {
-        if (!c?.id || !closeSet.has(c.id)) return { type: 'keep' };
-        if (!c.expectsReply) return { type: 'keep' };
-        const cleared = { ...c };
-        delete cleared.expectsReply;
-        return { type: 'replace', comment: cleared };
-      });
-    }
-    return next;
+    return transformCommentMarkers(current, (c) => {
+      const stillOurs =
+        c?.id && c.sessionId === askSessionId && !reviewSessions.isThreadAsked(filePath, c.id);
+      if (!stillOurs) return { type: 'keep' };
+      if (toRemove.includes(c.id)) return endQuestionMarker(c);
+      return toCloseFlag.includes(c.id) ? stopAsking(c) : { type: 'keep' };
+    });
   }
 
   /**
@@ -1610,7 +1609,7 @@ export function registerReviewSessionRoutes(
 
     // If any of these replies target a pending mdr_ask's commentId, resolve
     // that ask so the agent's waitForAsk unblocks AND apply the same on-disk
-    // cleanup the /asks/:askId/reply route uses: remove answered markers,
+    // cleanup the /asks/:askId/reply route uses: end answered markers,
     // clear expectsReply on unanswered ones. Without this mirror, the in-
     // memory ask resolves but the markers stay with expectsReply=true,
     // surfacing in the agent-asks UI with no live resolution channel.
@@ -1891,7 +1890,8 @@ export function registerReviewSessionRoutes(
     // Partial-reply semantics:
     //   - Markers for questions that DID receive a reply → remove (the answer
     //     is now persisted via resolveReplies' in-memory payload, and the
-    //     marker is no longer needed for the ask UI).
+    //     marker is no longer needed for the ask UI), unless the reader has
+    //     written on it (endQuestionMarker).
     //   - Markers for questions that did NOT receive a reply → preserve, but
     //     clear `expectsReply` so the marker reflects "closed without reply"
     //     rather than "still pending." Same semantic as setSessionDone's
