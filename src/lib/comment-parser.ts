@@ -1948,6 +1948,8 @@ export function updateCommentAnchor(
   rawMarkdown: string,
   commentId: string,
   newAnchor: string,
+  /** Where the new anchor is in the clean markdown, for a caller that knows. */
+  anchorAt?: number,
 ): string {
   // Recompute contextBefore/contextAfter from the clean markdown so they stay
   // consistent with the new anchor. Without this, later fuzzy re-matching can
@@ -1959,29 +1961,16 @@ export function updateCommentAnchor(
   let newContextBefore: string | undefined;
   let newContextAfter: string | undefined;
   if (target?.cleanOffset !== undefined) {
-    // The new anchor starts at the comment's existing position in clean
-    // markdown, or just past the backticks when the marker sits in front of a
-    // code span (#123).
-    let anchorIdx = target.cleanOffset;
-    if (!cleanMarkdown.startsWith(newAnchor, anchorIdx)) {
-      // A marker moved in front of the code it belongs to: the backticks of
-      // a code span (#123), or the list, quote or block around a code block
-      // (#136). The anchor is inside that code, not at the marker. The same
-      // goes for one moved in front of a link (#562).
-      const { inline, blocks } = getParsedCode(cleanMarkdown);
-      const holders = [
-        ...inline.filter((r) => r.start === anchorIdx),
-        ...getParsedText(cleanMarkdown).wholeLinks.filter((r) => r.start === anchorIdx),
-        ...blocks.filter((b) => b.target === anchorIdx),
-      ];
-      for (const holder of holders) {
-        const found = cleanMarkdown.indexOf(newAnchor, holder.start);
-        if (found !== -1 && found + newAnchor.length <= holder.end) {
-          anchorIdx = found;
-          break;
-        }
-      }
-    }
+    // Where the comment's words are now, which is not always at its marker: one
+    // for code or for a link stands in front of all of it (#123, #136, #562).
+    // A highlight dragged by one edge keeps the other where it was.
+    const words = target.wordsAt ?? target.cleanOffset;
+    const anchorIdx =
+      anchorAt ??
+      [words, words + target.anchor.length - newAnchor.length].find(
+        (at) => at >= 0 && cleanMarkdown.startsWith(newAnchor, at),
+      ) ??
+      words;
     const CONTEXT_LEN = 30;
     const beforeStart = Math.max(0, anchorIdx - CONTEXT_LEN);
     newContextBefore = cleanMarkdown.slice(beforeStart, anchorIdx);
@@ -2037,6 +2026,8 @@ export function moveComment(
   }
 
   const withoutOld = removeComment(rawMarkdown, commentId);
+  // The marker may go in front of what holds the words, which can have them twice.
+  const anchorAt = resolveAnchorOffset(cleanMarkdown, newAnchor, { hintOffset }) ?? undefined;
 
   const reinserted = insertComment(
     withoutOld,
@@ -2072,7 +2063,7 @@ export function moveComment(
     };
   });
 
-  return updateCommentAnchor(patched, commentId, newAnchor);
+  return updateCommentAnchor(patched, commentId, newAnchor, anchorAt);
 }
 
 export function addReply(

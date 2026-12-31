@@ -290,8 +290,8 @@ a `<!--` inside a fence or a code span is sample text). Code spans (#123) and
 the code blocks the fence regex misses (#136) come from the parse
 (`getParsedCode`: remark-parse with frontmatter and GFM, the renderer's parser,
 one cached parse per text, skipped for a text with nothing that could be code),
-links (#562) from the same one, and only ever for PLACEMENT, to decide where not to write. Detection keeps its
-regexes. That split is the point: #30 let the parse decide where detection
+links (#562) from that parse too, never skipped (`getParsedText`), and only ever
+for PLACEMENT, to decide where not to write. Detection keeps its regexes. That split is the point: #30 let the parse decide where detection
 looks, and it corrupted documents six ways, since block node boundaries do not
 match the source. Only placement learns from the parse, and a move it makes
 has to land outside detection's ranges too. Read [#30's review
@@ -299,11 +299,9 @@ map](https://github.com/dejuknow/md-redline/issues/30#issuecomment-5259649223)
 before changing this split; the rejected rewrite is archived as tag
 `archive/parse-derived-container-ranges`.
 
-Known limits of the code-block relocation: the same code text twice inside
-one list means a drag onto the second copy records the first copy's context;
-and a mermaid diagram inside a list item, or after a line that only looks like
-a fence, loses a comment from its diagram thread because the marker now sits
-before the whole list. Comment order uses the anchor's position within the
+Known limit of the code-block relocation: a mermaid diagram inside a list item,
+or after a line that only looks like a fence, loses a comment from its diagram
+thread because the marker now sits before the whole list. Comment order uses the anchor's position within the
 top-level block, not the marker's, so a comment on code in item 20 still sorts
 after items 1 to 19 (`orderCommentsByAnchor`). An own-line marker at the start
 of a top-level block holding code, or a line the fence regex takes for a

@@ -4221,13 +4221,39 @@ describe('web addresses (#562)', () => {
     expect(parseComments(result).comments[0].wordsAt).toBe(from);
   });
 
-  it('keeps what is around the words when a comment is dragged into an address', () => {
-    const raw = `${marker({ id: 'c1', anchor: 'See' })}See https://example.com/docs for more.\n`;
-    const moved = moveComment(raw, 'c1', 'docs');
-    expect(shape(moved)).toBe('See [M]https://example.com/docs for more.\n');
-    const c = parseComments(moved).comments[0];
-    expect(c.contextBefore?.endsWith('https://example.com/')).toBe(true);
-    expect(c.contextAfter?.startsWith(' for more.')).toBe(true);
+  describe('keeps what is around the words', () => {
+    const on = (raw: string, words: string) => [raw.indexOf(words), raw.lastIndexOf(words)];
+    const around = (raw: string) => {
+      const c = parseComments(raw).comments[0];
+      return `${c.contextBefore?.slice(-8)}[${c.anchor}]${c.contextAfter?.slice(0, 8)}`;
+    };
+    const raw = 'See https://docs.example.com/docs for more.\n';
+    const noted = `${marker({ id: 'c1', anchor: 'See' })}${raw}`;
+
+    it('when a comment is dragged into an address', () => {
+      const [first, last] = on(raw, 'docs');
+      const moved = (to: number) => moveComment(noted, 'c1', 'docs', to);
+      expect(shape(moved(last))).toBe('See [M]https://docs.example.com/docs for more.\n');
+      expect(around(moved(last))).toBe('ple.com/[docs] for mor');
+      expect(parseComments(moved(last)).comments[0].wordsAt).toBe(last);
+      expect(around(moved(first))).toBe('https://[docs].example');
+      expect(parseComments(moved(first)).comments[0].wordsAt).toBe(first);
+    });
+
+    it('when it is dragged onto words that start in one and end after it', () => {
+      const moved = moveComment(noted, 'c1', 'docs for', on(raw, 'docs for')[0]);
+      expect(around(moved)).toBe('ple.com/[docs for] more.\n');
+    });
+
+    it('when its highlight is made longer or shorter', () => {
+      const docs = moveComment(noted, 'c1', 'docs', on(raw, 'docs')[1]);
+      const longer = updateCommentAnchor(docs, 'c1', 'docs for');
+      expect(around(longer)).toBe('ple.com/[docs for] more.\n');
+      expect(around(updateCommentAnchor(longer, 'c1', 'docs'))).toBe('ple.com/[docs] for mor');
+      expect(around(updateCommentAnchor(docs, 'c1', 'com/docs'))).toBe(
+        'example.[com/docs] for mor',
+      );
+    });
   });
 });
 
@@ -4437,6 +4463,18 @@ describe('placing a marker never changes how the document renders (#136)', () =>
     const edited = placed.replace('retries = 3', 'retries = 5');
     const [comment] = parseComments(edited).comments;
     expect(comment.recoveredAnchor).toBeUndefined();
+  });
+
+  it('tells two copies of the same code in one list apart when a comment is dragged there', () => {
+    const list =
+      '1. first\n\n   ```\n   retries = 3\n   ```\n\n2. second\n\n   ```\n   retries = 3\n   ```\n';
+    const raw = `${marker({ id: 'c1', anchor: 'Intro' })}Intro.\n\n${list}`;
+    const { cleanMarkdown } = parseComments(raw);
+    const at = cleanMarkdown.lastIndexOf('retries = 3');
+    const hint = stripInlineFormatting(cleanMarkdown).plain.lastIndexOf('retries = 3');
+    const moved = parseComments(moveComment(raw, 'c1', 'retries = 3', hint)).comments[0];
+    expect(moved.contextBefore).toContain('second');
+    expect(moved.wordsAt).toBe(at);
   });
 
   it('records the context of code a comment is dragged onto, not of the list start', () => {
