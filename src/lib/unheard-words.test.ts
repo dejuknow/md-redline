@@ -581,6 +581,25 @@ describe('an older copy saved over what the reader did since', () => {
     }
   });
 
+  it('is known by the marks its answers have since, when it has none', () => {
+    const texts = (raw: string) => inFile(raw, 'a')?.replies?.map((r) => [r.text, r.agent]);
+    // An agent's answer, signed as the reader and marked as its own once it came in.
+    const plain = transform(SENT, 'a', { id: 'r-agent', text: 'Done.', author: READER });
+    const marked = transform(SENT, 'a', { ...REPLY, author: READER });
+    const own = editComment(marked, 'a', 'week two');
+    const kept = keep(own, stale(plain), saved(marked, own))!;
+    expect(kept).toMatchObject({ restored: 1, undone: 0 });
+    expect(inFile(kept.text, 'a')?.text).toBe('week two');
+    expect(texts(kept.text)).toEqual([['Done.', true]]);
+    // One they resolved or deleted since stays so, unless there is another answer.
+    for (const now of [resolveComment(marked, 'a'), removeComment(marked, 'a')]) {
+      const record = saved(marked, now);
+      expect(keep(now, stale(plain), record)!.text).toBe(stale(now));
+      const more = addReply(stale(plain), 'a', 'And this.', READER);
+      expect(keep(now, more, record)).toBeNull();
+    }
+  });
+
   it('leaves the replies in the order they were in', () => {
     const replied = addReply(later, 'a', 'Or week two?', READER);
     const both = addReply(replied, 'a', 'Two it is.', 'Claude').replace(

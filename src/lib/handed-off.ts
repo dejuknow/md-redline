@@ -190,6 +190,10 @@ export const wordsKey = (c: MdComment): string => `${c.id}~${wordsHash(c)}`;
 /** The same, where the record says how they finished it. */
 const finishKey = (c: MdComment): string => `${c.id}~t${wordsHash(c)}`;
 
+/** Whether the record has the comment as it reads, or how the reader finished it. */
+export const isOnRecord = ({ settled = {} }: HandedOffRecord, c: MdComment): boolean =>
+  settled[wordsKey(c)] !== undefined || settled[finishKey(c)] !== undefined;
+
 const answerIds = (c: MdComment): string[] =>
   (c.replies ?? []).filter((r) => !isReaderReply(c, r)).map((r) => r.id);
 
@@ -415,7 +419,7 @@ export function recordSending(
     const { settled = {} } = next;
     const isOld = was.some(
       (c) =>
-        isReplaced(settled[wordsKey(c)]) ||
+        isOldWords(settled[wordsKey(c)]) ||
         (isOpen(c) && finishedBy(next!, c, { stands: true }) !== undefined),
     );
     next = withVersion(next, before, isOld ? '!' : '');
@@ -490,7 +494,7 @@ export function recordUndone(
   after: string,
 ): HandedOffRecord | undefined {
   // Gone back to and forward again, it is all noted, and can be gone back to once more.
-  if (!record || wentOn(record, before, after)) return record;
+  if (!record || before === after || wentOn(record, before, after)) return record;
   const [was, is] = [before, after].map(commentsIn);
   const turn = newlyIn(was, is);
   // The words that were the newest, so they are known as such when they come back.

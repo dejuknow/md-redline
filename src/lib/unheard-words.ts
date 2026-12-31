@@ -17,6 +17,7 @@ import {
   givenReplyIds,
   isGiven,
   isOldWords,
+  isOnRecord,
   isOpen,
   isReaderReply,
   isReplaced,
@@ -176,11 +177,11 @@ function putRight(
     const open = unread.has(c.id) || (isOpen(own) && (isOpen(c) || !isGiven(record, own)));
     (open && !isOpen(c) ? opened : restored).add(c.id);
     const read = asRead(c, known);
-    const isOnRecord = isOlder(read, own, record);
-    const isOld = isOnRecord || !unread.has(c.id);
+    const hasOldWords = isOlder(read, own, record);
+    const isOld = hasOldWords || !unread.has(c.id);
     const isDeleted = (reply: CommentReply) =>
       had.has(reply.id) ||
-      (isOnRecord && isReaders(reply, own) && read.replies!.some((r) => r.id === reply.id)) ||
+      (hasOldWords && read.replies!.some((r) => r.id === reply.id && isReaders(r, own))) ||
       // Theirs, from before replies said so: coming in, it is taken for an agent's.
       (reply.agent !== false && given.has(reply.id));
     return { type: 'replace', comment: asLeft(c, own, { isOld, isDeleted, open }) };
@@ -220,13 +221,13 @@ function leftSince(c: MdComment, from: Known): MdComment | null | undefined {
   const mine = comments.find((x) => x.id === c.id) ?? known[0];
   const isKnown = (x: MdComment) =>
     known.some((k) => wordsKey(k) === wordsKey(x) && isOpen(k) === isOpen(x));
-  if (!mine) return finishedBy(record, c) === 'deleted' ? null : undefined;
   const read = asRead(c, from);
+  if (!mine) return finishedBy(record, read) === 'deleted' ? null : undefined;
   // As the last version had it: what the reader did since is not saved yet.
   if (isKnown(read)) return undefined;
   if (wordsKey(read) === wordsKey(mine)) {
     // Anything new on it, as a question that opens it again, is no older copy.
-    const isStale = isOpen(c) && !isOpen(mine) && finishedBy(record, c) === 'resolved';
+    const isStale = isOpen(c) && !isOpen(mine) && finishedBy(record, read) === 'resolved';
     return isStale ? mine : undefined;
   }
   if (!isOlder(read, mine, record)) return undefined;
@@ -244,31 +245,32 @@ function leftSince(c: MdComment, from: Known): MdComment | null | undefined {
 }
 
 /**
- * `c` without the replies that read as the reader's and that no copy in `known` has: an
- * agent can sign its answer as a person's.
+ * `c` with word of whose its replies are, which an agent can leave out, or sign as a
+ * person: as in the copies in `known`. Any other from `at` on is an agent's.
  */
-function asKnown(c: MdComment, known: readonly MdComment[]): MdComment {
-  const ids = new Set(known.flatMap((x) => x.replies ?? []).map((r) => r.id));
-  return { ...c, replies: c.replies?.filter((r) => ids.has(r.id) || !isReaders(r, c)) };
+function asKnown(c: MdComment, known: readonly MdComment[], at = 0): MdComment {
+  const copies = new Map(known.flatMap((x) => (x.replies ?? []).map((r) => [r.id, r])));
+  const replies = c.replies?.map((r, i) => {
+    if (!isReaders(r, c)) return r;
+    const copy = copies.get(r.id);
+    const agent = copy ? (r.agent ?? copy.agent) : i >= at ? true : r.agent;
+    return agent === r.agent ? r : { ...r, agent };
+  });
+  return { ...c, replies };
 }
 
 /**
- * `c` as the record has it, without such answers, when it does; else as `asKnown`. They
- * are the last ones there: a reply before them is one the reader deleted since.
+ * `c` as the record has it, when it does, else as `asKnown`. What an agent said since is
+ * last there: a reply of the reader's before that is one they have deleted.
  */
 function asRead(c: MdComment, { comments, before, record }: Known): MdComment {
-  const known = asKnown(
-    c,
-    [...comments, ...before].filter((x) => x.id === c.id),
-  );
-  const ids = new Set(known.replies?.map((r) => r.id));
-  let read = c;
-  while (record.settled?.[wordsKey(read)] === undefined) {
-    const last = read.replies?.findLast((r) => !ids.has(r.id));
-    if (!last) return known;
-    read = { ...read, replies: read.replies!.filter((r) => r !== last) };
+  if (isOnRecord(record, c)) return c;
+  const copies = [...comments, ...before].filter((x) => x.id === c.id);
+  for (let at = c.replies?.length ?? 0; at > 0; at--) {
+    const read = asKnown(c, copies, at);
+    if (isOnRecord(record, read)) return read;
   }
-  return read;
+  return asKnown(c, copies);
 }
 
 /**
@@ -309,7 +311,8 @@ function asLeft(
     .filter((r) => left.has(r.id) || !as.isDeleted(r))
     .map((r) => {
       const here = left.get(r.id);
-      return here && isReaders(here, mine) ? here : r;
+      if (here && isReaders(here, mine)) return here;
+      return here?.agent !== undefined && r.agent === undefined ? { ...r, agent: here.agent } : r;
     });
   // Ones that are missing go before the next one that is there, else last: what is new
   // was said without them.

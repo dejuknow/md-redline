@@ -470,6 +470,11 @@ describe('what stays finished', () => {
     const forward = recordUndone(back, file(reworded), file());
     expect(forward).toBe(back);
     expect(wentOn(forward!, file(), file(reworded))).toBe(false);
+    // Loaded once more as it is.
+    expect(recordUndone(back, file(reworded), file(reworded))).toBe(back);
+    // An older copy is one still.
+    const copy = file(comment('a'), comment('b'));
+    expect(wasOlderCopy(recordSending(back, copy, file(comment('b')))!, copy)).toBe(true);
   });
 
   it('is not what they brought back', () => {
