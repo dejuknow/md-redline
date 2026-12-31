@@ -817,7 +817,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
     return reconcileRestoredSends(reviewSessions, readSessionFile, (path, settling) => {
       const key = lockKey(path);
       settledLate.set(key, Promise.all([settledLate.get(key), settling]));
-      return waitFor(settling);
+      const settled = settling.then((released) => {
+        if (released) releaseMarkers([released]);
+      });
+      return waitFor(settled);
     });
   }
 
@@ -851,7 +854,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
   function bringBackForNextStart(state: PersistedStoreState, savedAt: number): boolean {
     if (savedMeanwhile.size === 0) return false;
     if (beforeRestore) {
-      reviewSessions.restoreState(state, { now: new Date(), savedAt });
+      reviewSessions.restoreState(state, { now: new Date(), savedAt, isPathAllowed: isAllowed });
       storeIsFilled();
     }
     return true;
@@ -865,6 +868,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
    * /agent-done delivers partials when they explicitly finish.
    */
   async function deliverRepliesIn(saves: ReadonlyMap<string, string>): Promise<void> {
+    for (const path of saves.keys()) readLate.delete(path);
     if (saves.size === 0) return;
     if (reviewsComingBack) {
       for (const [path, text] of saves) savedMeanwhile.set(path, text);
@@ -878,16 +882,28 @@ export function createAppFull(options: CreateAppOptions = {}) {
     }
   }
 
+  /** Files a sweep below gave up on, with their reading, which goes on. */
+  const stillReading = new Map<string, Promise<string>>();
+  /** The text of those read since, until it is looked at or the reader saves the file. */
+  const readLate = new Map<string, string>();
+
+  /** Starts no second reading of a file that is stuck on one. */
+  function readForReplies(path: string): Promise<string> {
+    const going = stillReading.get(path);
+    if (going) return going;
+    const reading = readSessionFile(path).finally(() => stillReading.delete(path));
+    stillReading.set(path, reading);
+    return reading;
+  }
+
   /**
    * Delivers the answers in the files, of all pending asks or only of those with a
    * question in `known`, files whose text the caller has. An ask with a question in
-   * a file that `waitFor` gives up on is looked at again once that file is read;
-   * `late` has the text of those read so by now.
+   * a file that `waitFor` gives up on is looked at again once that file is read.
    */
   async function sweepReplies(
     waitFor: Patience,
     known?: ReadonlyMap<string, string>,
-    late: ReadonlyMap<string, string> = new Map(),
   ): Promise<void> {
     const silent = new Map<string, Promise<string>>();
     // A plain question's marker needs no write here: the reply already cleared
@@ -898,7 +914,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // The ask can have questions in other files too, which the check of a save's
       // own path did not cover.
       readFileText: (path) => {
-        const reading = readSessionFile(path);
+        const reading = readForReplies(path);
         return waitFor(reading).catch((err) => {
           if (err instanceof NoAnswerError) silent.set(path, reading);
           throw err;
@@ -909,20 +925,23 @@ export function createAppFull(options: CreateAppOptions = {}) {
     });
     for (const [path, reading] of silent) {
       const again = reading.then(async (text) => {
+        readLate.set(path, text);
         await reviewsComingBack;
-        const read = new Map([...late, [path, text]]);
-        await sweepReplies(waitForOtherFile, read, read);
+        // With those read before it, or two slow files would go on taking turns.
+        await sweepReplies(waitForOtherFile, new Map(readLate));
       });
       again.catch((err) => console.warn(`[review-session] late reply sweep of ${path}:`, err));
     }
+    if (silent.size === 0) for (const path of known?.keys() ?? []) readLate.delete(path);
     // The hand-back can rewrite a file just saved. The save's answer keeps its own
     // version on purpose: the editor's text lacks the hand-back, so a save queued
     // behind this one must get a conflict, not overwrite it. The change broadcast
-    // brings the editor up to date.
-    await releaseAskMarkers(
+    // brings the editor up to date. It goes on when nobody waits for it any more.
+    const handedBack = releaseAskMarkers(
       { reviewSessions, transformFile, notifyFileChanged },
       delivered.map(endedQuestionsOf),
     );
+    await waitFor(handedBack).catch(() => {});
   }
 
   // Build SSE notifier: triggers the file watcher broadcast for a given path.
@@ -1441,7 +1460,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
       // gone. This read answers as is, and the flags are looked at after.
       if (reviewsComingBack && content.includes('"expectsReply"')) {
         void reviewsComingBack
-          .then(() => sweepStrandedAskMarkers(resolved, content))
+          .then(async () => {
+            // The path can lead somewhere else by now.
+            if ((await resolveAndValidate(resolved)) !== resolved) return;
+            await sweepStrandedAskMarkers(resolved, content);
+          })
           .catch((err) => console.warn('[review-session] stranded-marker sweep failed:', err));
       }
       const swept = reviewsComingBack ? null : await sweepStrandedAskMarkers(resolved, content);

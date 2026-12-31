@@ -2,7 +2,8 @@
 // files is on a drive that does not answer), everything else works and only
 // what is about reviews waits (#559).
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'fs/promises';
+import { readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { createAppFull } from './index';
@@ -19,15 +20,23 @@ const drive = vi.hoisted(() => ({
   asked: 0,
   /** Every file opened so far. */
   opened: [] as string[],
+  /** What opening a file has to wait for, if anything. */
+  opens: (() => {}) as (path: string) => Promise<void> | void,
+  /** `readFile`, in here too. */
+  holding: <A extends unknown[], R>(read: (...args: A) => Promise<R>) => {
+    return async (...args: A): Promise<R> => {
+      drive.opened.push(String(args[0]));
+      await drive.opens(String(args[0]));
+      return read(...args);
+    };
+  },
 }));
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
   return {
     ...actual,
-    open: (...args: Parameters<typeof actual.open>) => {
-      drive.opened.push(String(args[0]));
-      return actual.open(...args);
-    },
+    open: drive.holding(actual.open),
+    readFile: drive.holding(actual.readFile as (path: string, encoding: 'utf8') => Promise<string>),
     realpath: async (path: string) => {
       if (String(path).includes('asleep')) {
         drive.asked++;
@@ -38,12 +47,33 @@ vi.mock('fs/promises', async (importOriginal) => {
     },
   };
 });
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const readFile = drive.holding(actual.promises.readFile as (path: string) => Promise<string>);
+  return { ...actual, promises: { ...actual.promises, readFile } };
+});
 /** Puts it to sleep, until what this returns is called. */
 function sleep(): () => void {
   let wake!: () => void;
   drive.awake = new Promise((r) => (wake = r));
   cleanups.push(() => wake());
   return wake;
+}
+
+/** Has opening any of `paths` wait, each until its function here is called. */
+function holdOpening(...paths: string[]): (() => void)[] {
+  const held = new Map<string, Promise<void>>();
+  const release = paths.map((path) => {
+    let open!: () => void;
+    held.set(path, new Promise((r) => (open = r)));
+    return open;
+  });
+  drive.opens = (path) => held.get(path);
+  cleanups.push(() => {
+    drive.opens = () => {};
+    for (const open of release) open();
+  });
+  return release;
 }
 
 const cleanups: (() => Promise<unknown> | void)[] = [];
@@ -135,6 +165,13 @@ async function ask({ app, awake, sessionId }: Before, more: object[] = []) {
 const askInBoth = (before: Before) =>
   ask(before, [{ filePath: before.asleep, anchor: 'Hello', text: 'Who?' }]);
 
+/** The same, with the second one answered in its file. */
+async function answeredInAsleep(before: Before) {
+  const asked = await askInBoth(before);
+  await writeFile(before.asleep, answer(await readFile(before.asleep, 'utf8'), 'Everyone.'));
+  return asked;
+}
+
 /** `text` with an answer to its first question. */
 const answer = (text: string, reply: string) =>
   addReply(text, parseComments(text).comments[0].id, reply, 'Reader');
@@ -157,11 +194,9 @@ async function sendDeck({ app, awake, sessionId, reviewSessions }: Before) {
     ],
   });
   const { askId, commentIds } = (await made.json()) as { askId: string; commentIds: string[] };
+  const unsent = await readFile(awake, 'utf8');
   const verdict = { option: 1, label: 'Next' };
-  await writeFile(
-    awake,
-    setVerdict(await readFile(awake, 'utf8'), commentIds[0], verdict, '', 'Reader'),
-  );
+  await writeFile(awake, setVerdict(unsent, commentIds[0], verdict, '', 'Reader'));
   let state: PersistedStoreState | undefined;
   reviewSessions.setPersistNow(() => {
     state ??= snapshot({ reviewSessions });
@@ -171,7 +206,7 @@ async function sendDeck({ app, awake, sessionId, reviewSessions }: Before) {
     expected: [{ commentId: commentIds[0], verdict, note: '' }],
   });
   expect(sent.status).toBe(200);
-  return { askId, state };
+  return { askId, state, unsent };
 }
 
 describe('while the saved reviews are still coming back', () => {
@@ -242,6 +277,24 @@ describe('while the saved reviews are still coming back', () => {
       expect(await readFile(other, 'utf8')).not.toContain('expectsReply'),
     );
     expect(await readFile(awake, 'utf8')).toContain('"expectsReply":true');
+  });
+
+  it('unless its path leads out of the trusted folders by then', async () => {
+    const { awake, read, wake, back } = await restartWithSleepingDrive();
+    const outside = await realpath(await mkdtemp(join(tmpdir(), 'mdr-hold-')));
+    cleanups.push(() => rm(outside, { recursive: true, force: true }));
+    const flag =
+      '<!-- @comment{"id":"q","anchor":"Doc","text":"?","author":"A","sessionId":"rev_gone","expectsReply":true} -->';
+    const folder = join(dirname(awake), 'folder');
+    await mkdir(folder);
+    for (const dir of [folder, outside]) await writeFile(join(dir, 'a.md'), `# ${flag}Doc\n`);
+    await read(join(folder, 'a.md'));
+    await rename(folder, `${folder}-moved`);
+    await symlink(outside, folder);
+    wake();
+    await back;
+    await settle();
+    expect(await readFile(join(outside, 'a.md'), 'utf8')).toContain('"expectsReply":true');
   });
 
   it('saves go through at once, and the agent hears of them after', async () => {
@@ -352,13 +405,28 @@ describe('while the saved reviews are still coming back', () => {
     expect(reviewSessions.getSession(sessionId)?.status).not.toBe('open');
   });
 
+  it('a deck let go of before its file is read no longer asks there', async () => {
+    const { app, reviewSessions, asleep, sessionId, askId, wake, back } =
+      await restartWithSleepingDrive(async (before) => {
+        const { unsent, ...sent } = await sendDeck({ ...before, awake: before.asleep });
+        // The server stopped before it wrote the deck as sent.
+        await writeFile(before.asleep, unsent);
+        return sent;
+      }, 40);
+    await back;
+    const release = `/api/review-sessions/${sessionId}/asks/${askId}/release`;
+    expect((await send(app, 'POST', release)).status).toBe(200);
+    expect(await readFile(asleep, 'utf8')).toContain('"expectsReply":true');
+    wake();
+    await vi.waitFor(async () =>
+      expect(await readFile(asleep, 'utf8')).not.toContain('expectsReply'),
+    );
+    expect(reviewSessions.getPendingAsks(sessionId)).toEqual([]);
+  });
+
   it('answers in several files reach the agent once the last of them can be read', async () => {
     const { awake, asleep, reviewSessions, sessionId, askId, wake, back, save } =
-      await restartWithSleepingDrive(async (before) => {
-        const asked = await askInBoth(before);
-        await writeFile(before.asleep, answer(await readFile(before.asleep, 'utf8'), 'Everyone.'));
-        return asked;
-      }, 80);
+      await restartWithSleepingDrive(answeredInAsleep, 80);
     const text = await readFile(awake, 'utf8');
     expect((await save(awake, text, answer(text, 'The first.'))).status).toBe(200);
     await back;
@@ -376,11 +444,7 @@ describe('while the saved reviews are still coming back', () => {
 
   it('a save later on does not wait for that file, nor ask its drive again', async () => {
     const { awake, reviewSessions, sessionId, askId, wake, back, save } =
-      await restartWithSleepingDrive(async (before) => {
-        const asked = await askInBoth(before);
-        await writeFile(before.asleep, answer(await readFile(before.asleep, 'utf8'), 'Everyone.'));
-        return asked;
-      }, 40);
+      await restartWithSleepingDrive(answeredInAsleep, 40);
     await back;
     const text = await readFile(awake, 'utf8');
     const answered = answer(text, 'The first.');
@@ -394,6 +458,114 @@ describe('while the saved reviews are still coming back', () => {
         replies: [{ text: 'The second.' }, { text: 'Everyone.' }],
       }),
     );
+  });
+
+  it('nor when the file is found and only its reading hangs', async () => {
+    let open!: () => void;
+    const { awake, asleep, reviewSessions, sessionId, askId, wake, back, save } =
+      await restartWithSleepingDrive(async (before) => {
+        const asked = await answeredInAsleep(before);
+        [open] = holdOpening(before.asleep);
+        return asked;
+      }, 40);
+    const opened = () => drive.opened.filter((path) => path === asleep).length;
+    const before = opened();
+    wake();
+    await back;
+    let text = await readFile(awake, 'utf8');
+    for (const word of ['big', 'grand', 'final']) {
+      const next = text.replace(/The \w* ?launch/, `The ${word} launch`);
+      expect((await save(awake, text, next)).status).toBe(200);
+      text = next;
+    }
+    expect((await save(awake, text, answer(text, 'The first.'))).status).toBe(200);
+    expect(opened() - before).toBe(1);
+    open();
+    await vi.waitFor(() =>
+      expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({
+        replies: [{ text: 'The first.' }, { text: 'Everyone.' }],
+      }),
+    );
+  });
+
+  it('two files that are always slow to read do not keep the answers waiting', async () => {
+    const { reviewSessions, sessionId, askId, wake } = await restartWithSleepingDrive(
+      async (before) => {
+        const asked = await answeredInAsleep(before);
+        await writeFile(before.awake, answer(await readFile(before.awake, 'utf8'), 'The first.'));
+        holdOpening();
+        drive.opens = (path) =>
+          new Promise((r) => setTimeout(r, path === before.awake ? 400 : 800));
+        return asked;
+      },
+      40,
+    );
+    wake();
+    await vi.waitFor(
+      () =>
+        expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({
+          replies: [{ text: 'The first.' }, { text: 'Everyone.' }],
+        }),
+      3000,
+    );
+  });
+
+  it('an answer corrected before the last file is read goes out as corrected', async () => {
+    let opens: (() => void)[] = [];
+    const { awake, reviewSessions, sessionId, askId, wake, back, save } =
+      await restartWithSleepingDrive(async (before) => {
+        const asked = await answeredInAsleep(before);
+        await writeFile(before.awake, answer(await readFile(before.awake, 'utf8'), 'The first.'));
+        opens = holdOpening(before.awake, before.asleep);
+        return asked;
+      }, 40);
+    wake();
+    await back;
+    opens[0]();
+    await settle();
+    expect(reviewSessions.getSettledAsk(sessionId, askId)).toBeFalsy();
+    const text = await readFile(awake, 'utf8');
+    const corrected = text.replace('The first.', 'The second.');
+    expect((await save(awake, text, corrected)).status).toBe(200);
+    opens[1]();
+    await vi.waitFor(() =>
+      expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({
+        replies: [{ text: 'The second.' }, { text: 'Everyone.' }],
+      }),
+    );
+  });
+
+  it('a save does not wait for a thread in another file to be handed back', async () => {
+    const thread = (id: string) =>
+      `<!-- @comment{"id":"${id}","anchor":"Monday","text":"Sure?","author":"Claude","agentInitiated":true} -->Monday`;
+    const { awake, asleep, reviewSessions, sessionId, askId, wake, back, save } =
+      await restartWithSleepingDrive(async (before) => {
+        const files = [before.awake, before.asleep];
+        const questions = [];
+        for (const [i, filePath] of files.entries()) {
+          await writeFile(filePath, `# Doc\n\nHello ${thread(`c${i}`)}.\n`);
+          questions.push({ filePath, commentId: `c${i}`, text: 'Which one?' });
+        }
+        const path = `/api/review-sessions/${before.sessionId}/agent-comments`;
+        const asked = await send(before.app, 'POST', path, { questions });
+        expect(asked.status).toBe(201);
+        await writeFile(files[1], answer(await readFile(files[1], 'utf8'), 'Everyone.'));
+        return (await asked.json()) as { askId: string };
+      });
+    wake();
+    await back;
+    // It can be read once more, and then no longer.
+    const [open] = holdOpening(asleep);
+    const hangs = drive.opens;
+    let reads = 0;
+    drive.opens = (path) => (path === asleep && reads++ > 0 ? hangs(path) : undefined);
+    const text = await readFile(awake, 'utf8');
+    expect((await save(awake, text, answer(text, 'The first.'))).status).toBe(200);
+    expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({ status: 'reply' });
+    expect(reads).toBeGreaterThan(1);
+    expect(readFileSync(asleep, 'utf8')).toContain(sessionId);
+    open();
+    await vi.waitFor(async () => expect(await readFile(asleep, 'utf8')).not.toContain(sessionId));
   });
 
   it('a comment resolved and opened again is not asked about any more', async () => {
@@ -473,51 +645,69 @@ describe('while the saved reviews are still coming back', () => {
     expect(reviewSessions.getSession(id)?.filePaths).toEqual([inside]);
   });
 
-  it('a folder taken off the trusted ones meanwhile takes its files along', async () => {
-    const parent = await realpath(await mkdtemp(join(tmpdir(), 'mdr-hold-')));
-    const [kept, dropped, homeDir] = ['asleep', 'dropped', 'home'].map((d) => join(parent, d));
-    for (const dir of [kept, dropped, homeDir]) await mkdir(dir);
-    const files = [join(kept, 'a.md'), join(dropped, 'b.md')];
-    const flag =
-      '<!-- @comment{"id":"q","anchor":"Doc","text":"?","author":"A","sessionId":"rev_gone","expectsReply":true} -->';
-    for (const file of files) await writeFile(file, `# ${flag}Doc\n`);
-    const gone = join(dropped, 'gone', 'c.md');
-    await writePreferences(homeDir, { trustedRoots: [kept, dropped] });
-    const { app, reviewSessions, restoreReviewSessions, holdReviewsUntil } = createAppFull({
-      cwd: kept,
-      homeDir,
-      platformName: 'linux',
-      followTrustedFolders: true,
+  describe('and a folder is taken off the trusted ones', () => {
+    /** A review of files in two trusted folders, the first on the drive that sleeps. */
+    async function restart() {
+      const parent = await realpath(await mkdtemp(join(tmpdir(), 'mdr-hold-')));
+      const [kept, dropped, homeDir] = ['asleep', 'dropped', 'home'].map((d) => join(parent, d));
+      for (const dir of [kept, dropped, homeDir]) await mkdir(dir);
+      const files = [join(kept, 'a.md'), join(dropped, 'b.md')];
+      const flag =
+        '<!-- @comment{"id":"q","anchor":"Doc","text":"?","author":"A","sessionId":"rev_gone","expectsReply":true} -->';
+      for (const file of files) await writeFile(file, `# ${flag}Doc\n`);
+      const gone = join(dropped, 'gone', 'c.md');
+      await writePreferences(homeDir, { trustedRoots: [kept, dropped] });
+      const full = createAppFull({
+        cwd: kept,
+        homeDir,
+        platformName: 'linux',
+        followTrustedFolders: true,
+      });
+      cleanups.push(async () => {
+        full.reviewSessions.dispose();
+        await rm(parent, { recursive: true, force: true });
+      });
+      const store = new ReviewSessionStore();
+      const { id } = store.createSession({
+        filePaths: [...files, gone],
+        origin: 'agent',
+        enableResolve: false,
+      });
+      const state = store.exportState();
+      store.dispose();
+      const wake = sleep();
+      const back = full.holdReviewsUntil(
+        full.restoreReviewSessions(state, { now: new Date(), savedAt: Date.now() }).then(() => {}),
+      );
+      const read = () => full.app.request(`/api/file?path=${encodeURIComponent(files[1])}`);
+      const drop = () => send(full.app, 'POST', '/api/trusted-folders/remove', { path: dropped });
+      return { ...full, id, files, state, wake, back, read, drop };
+    }
+
+    it('its files leave the review', async () => {
+      const { reviewSessions, id, files, wake, back, read, drop } = await restart();
+      expect((await read()).status).toBe(200);
+      await settle();
+      expect((await drop()).status).toBe(200);
+      expect((await read()).status).toBe(403);
+      const opened = drive.opened.length;
+      wake();
+      await back;
+      await settle();
+      // Its question is not looked at any more either.
+      expect(drive.opened.slice(opened)).not.toContain(files[1]);
+      expect(reviewSessions.getSession(id)?.filePaths).toEqual([files[0]]);
     });
-    cleanups.push(async () => {
-      reviewSessions.dispose();
-      await rm(parent, { recursive: true, force: true });
+
+    it('also when the server is stopped before the reviews are back', async () => {
+      const { app, id, files, state, drop, bringBackForNextStart, ...stopped } = await restart();
+      const from = await readFile(files[1], 'utf8');
+      const edit = { path: files[1], content: `${from}More.\n`, expectedRev: revOf(from) };
+      expect((await send(app, 'PUT', '/api/file', edit)).status).toBe(200);
+      expect((await drop()).status).toBe(200);
+      expect(bringBackForNextStart(state, Date.now())).toBe(true);
+      expect(stopped.reviewSessions.getSession(id)?.filePaths).toEqual([files[0]]);
     });
-    const read = () => app.request(`/api/file?path=${encodeURIComponent(files[1])}`);
-    const store = new ReviewSessionStore();
-    const { id } = store.createSession({
-      filePaths: [...files, gone],
-      origin: 'agent',
-      enableResolve: false,
-    });
-    const state = store.exportState();
-    store.dispose();
-    const wake = sleep();
-    const back = holdReviewsUntil(
-      restoreReviewSessions(state, { now: new Date(), savedAt: Date.now() }).then(() => {}),
-    );
-    expect((await read()).status).toBe(200);
-    await settle();
-    const removed = await send(app, 'POST', '/api/trusted-folders/remove', { path: dropped });
-    expect(removed.status).toBe(200);
-    expect((await read()).status).toBe(403);
-    const opened = drive.opened.length;
-    wake();
-    await back;
-    await settle();
-    // Its question is not looked at any more either.
-    expect(drive.opened.slice(opened)).not.toContain(files[1]);
-    expect(reviewSessions.getSession(id)?.filePaths).toEqual([files[0]]);
   });
 
   it('a restore that fails lets everything through', async () => {

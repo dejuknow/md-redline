@@ -718,12 +718,13 @@ function carriedComments(
  * `send_state_lost` rather than staying pending and unsendable.
  *
  * A deck whose file is not read yet when `waitFor` stops waiting is settled
- * once it is.
+ * once it is. `settling` gives a deck the agent let go of in between, whose
+ * markers still ask.
  */
 export async function reconcileRestoredSends(
   store: ReviewSessionStore,
   readFileText: (path: string) => Promise<string>,
-  waitFor: (path: string, settling: Promise<void>) => Promise<void> = (_, settling) => settling,
+  waitFor: (path: string, settling: Promise<PendingAsk | null>) => Promise<unknown> = (_, s) => s,
 ): Promise<void> {
   for (const ask of store.listPendingAsks()) {
     if (ask.kind !== 'focus') continue;
@@ -739,7 +740,7 @@ async function reconcileRestoredSend(
   ask: PendingAsk,
   stored: boolean,
   readFileText: (path: string) => Promise<string>,
-): Promise<void> {
+): Promise<PendingAsk | null> {
   const ids = new Set(ask.questions.map((q) => q.commentId));
   let written = false;
   let readOk = false;
@@ -751,7 +752,7 @@ async function reconcileRestoredSend(
     console.warn(`[focus] could not read the deck file for ${ask.askId} on restore:`, err);
   }
   // The file answered late, and the reader is sending the deck by now.
-  if (!stored && store.isSending(ask.askId)) return;
+  if (!stored && store.isSending(ask.askId)) return null;
   if (stored) {
     if (!readOk) {
       // The file could not be read, so whether the write landed is unknown.
@@ -759,11 +760,12 @@ async function reconcileRestoredSend(
       // the exact result, so end the ask as delivery unknown instead.
       store.endLostSend(ask.askId);
     } else if (written) store.settleSend(ask.askId);
-    else store.cancelSend(ask.askId);
+    else return store.cancelSend(ask.askId);
   } else if (written && store.endLostSend(ask.askId)) {
     // Written as sent with no result saved: it cannot be replayed, and left
     // pending it could never be sent again (its cards are no longer
     // decisions). It has ended, so the agent learns delivery is unknown.
     console.warn(`[focus] deck ${ask.askId} was written but its result was not saved`);
   }
+  return null;
 }
