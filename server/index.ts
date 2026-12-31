@@ -565,9 +565,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
    *  not answer is found out one call at a time. */
   const inTurn = createTurns(LOOKUPS_AT_ONCE);
 
-  async function resolveAndValidate(inputPath: string): Promise<string> {
+  async function resolveAndValidate(inputPath: string, signal?: AbortSignal): Promise<string> {
     const resolved = resolve(cwd, expandHomePath(inputPath, homeDir));
-    return inTurn(resolved, () => validate(resolved));
+    return inTurn(resolved, () => validate(resolved), signal);
   }
 
   async function validate(resolved: string): Promise<string> {
@@ -1414,8 +1414,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
     const path = c.req.query('path');
     if (!path) return c.json({ error: 'path query parameter is required' }, 400);
 
+    // A page calls off a read that takes long and asks again later (ReadTurns).
+    const signal: AbortSignal | undefined = c.req.raw.signal;
     try {
-      const resolved = await resolveAndValidate(path);
+      const resolved = await resolveAndValidate(path, signal);
       if (!isMdFile(resolved)) {
         return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
       }
@@ -1494,7 +1496,9 @@ export function createAppFull(options: CreateAppOptions = {}) {
       }
       // A missing folder is an ordinary 404 (a tab left on a deleted
       // folder reloads on every focus), not a failure worth a stack trace.
-      if (!(err instanceof PathMissingError)) console.error('GET /api/file failed:', err);
+      if (!(err instanceof PathMissingError) && !signal?.aborted) {
+        console.error('GET /api/file failed:', err);
+      }
       return c.json({ error: 'File not found or not readable' }, 404);
     }
   });

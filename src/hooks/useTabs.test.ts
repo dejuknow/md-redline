@@ -713,6 +713,7 @@ describe('useTabs: saves and the file on disk', () => {
     });
     const gets: string[] = [];
     let failPuts = false;
+    let putGate = Promise.resolve();
     // Paths whose folder the server no longer reads: it answers 403.
     const refused = new Set<string>();
     // Paths that grew past what the server reads: it answers 413.
@@ -735,6 +736,7 @@ describe('useTabs: saves and the file on disk', () => {
           };
           puts.push(body);
           if (body.path === slowPath) await slowGate;
+          await putGate;
           if (failPuts) return json(500, { error: 'disk full' });
           const file = disk.get(body.path);
           if (!file) return json(409, { code: 'CONFLICT', gone: true, seq: ++testSeq, boot: 'b' });
@@ -789,6 +791,12 @@ describe('useTabs: saves and the file on disk', () => {
       releaseGet: () => releaseGet(),
       failPuts: (on: boolean) => {
         failPuts = on;
+      },
+      /** Has the PUTs from here on wait for what it returns to be called. */
+      holdPuts: () => {
+        let letGo!: () => void;
+        putGate = new Promise((resolve) => (letGo = resolve));
+        return letGo;
       },
     };
   }
@@ -1187,12 +1195,15 @@ describe('useTabs: saves and the file on disk', () => {
       testBoot = 'b';
     });
 
-    /** Three tabs whose reads never answer. The return value makes room. */
+    /** Tabs whose reads never answer, one more than go out. The return value closes them. */
     async function fillLine(result: { current: ReturnType<typeof useTabs> }) {
       await act(async () => {
-        for (let i = 0; i < 3; i++) void result.current.openTabInBackground(`/asleep/${i}.md`);
+        for (let i = 0; i < 4; i++) void result.current.openTabInBackground(`/asleep/${i}.md`);
       });
-      return () => act(async () => result.current.closeTab('/asleep/0.md'));
+      return () =>
+        act(async () => {
+          for (let i = 0; i < 4; i++) result.current.closeTab(`/asleep/${i}.md`);
+        });
     }
 
     it('waits for a save under another path that began meanwhile', async () => {
@@ -1219,6 +1230,56 @@ describe('useTabs: saves and the file on disk', () => {
         await opened;
       });
       expect(result.current.getTabSnapshot(A)!.rawMarkdown).toBe('# A\nfirst\n');
+    });
+
+    it('waits again when another such save began before it could be made again', async () => {
+      const { gets, aliases, holdPuts } = stubDisk('');
+      const { result } = await openBoth();
+      const link = '/tmp/link-to-a.md';
+      aliases.set(link, A);
+      const saveAndClose = async (text: string) => {
+        act(() => {
+          result.current.updateTab(A, { rawMarkdown: text, dirty: true });
+          result.current.saveFileAt(A, text);
+        });
+        await waitFor(() => expect(result.current.fileSync.isBusy(A)).toBe(true));
+        act(() => result.current.closeTab(A));
+      };
+      const letFirst = holdPuts();
+      await saveAndClose('# A\nfirst\n');
+      let opened!: Promise<string | null>;
+      act(() => {
+        opened = result.current.openTabInBackground(link);
+      });
+      await vi.waitFor(() => expect(gets.filter((path) => path === link)).toHaveLength(1));
+      const makeRoom = await fillLine(result);
+      await act(async () => letFirst());
+      // The read is to be made again, and waits in line.
+      await act(() => result.current.openTab(A));
+      const letSecond = holdPuts();
+      await saveAndClose('# A\nfirst\nsecond\n');
+      expect(gets.filter((path) => path === link)).toHaveLength(1);
+      await makeRoom();
+      await vi.waitFor(() => expect(gets.filter((path) => path === link)).toHaveLength(2));
+      await act(async () => {
+        letSecond();
+        await opened;
+      });
+      expect(result.current.getTabSnapshot(A)!.rawMarkdown).toBe('# A\nfirst\nsecond\n');
+    });
+
+    it('is not made once its tab is closed', async () => {
+      const { gets } = stubDisk('');
+      const { result } = await openBoth();
+      const makeRoom = await fillLine(result);
+      gets.length = 0;
+      act(() => {
+        void result.current.recheckAccess();
+        result.current.readVersion(B, () => {}).catch(() => {});
+        result.current.closeTab(B);
+      });
+      await makeRoom();
+      expect(gets).toEqual([A]);
     });
 
     it('clears a failure from before it was sent', async () => {

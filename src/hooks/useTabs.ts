@@ -9,7 +9,7 @@ import {
   type PutResult,
   type ReplacedText,
 } from '../lib/fileSync';
-import { ReadTurns } from '../lib/read-turns';
+import { ReadTurns, type HowToRead } from '../lib/read-turns';
 
 export interface TabState {
   filePath: string;
@@ -468,7 +468,16 @@ export function useTabs(options?: {
   // after it has got it since (two Reloads, the older answering last).
   const goodReadRef = useRef(new Map<number, number>());
   const abortControllersRef = useRef(new Map<string, AbortController>());
-  const [reads] = useState(() => new ReadTurns((path) => path === activeFilePathRef.current));
+  const [reads] = useState(
+    () =>
+      new ReadTurns(
+        (path) => path === activeFilePathRef.current,
+        async (path, signal) => {
+          const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
+          return { res, data: await readJsonResponse<FileResponse & ApiErrorPayload>(res) };
+        },
+      ),
+  );
   // Re-renders readers of the save state (Saving…/Saved, the conflict
   // notice) when the sync store reports a visible change.
   const [, setSyncVersion] = useState(0);
@@ -514,38 +523,32 @@ export function useTabs(options?: {
    *
    * Writes are keyed by the path the server resolved, and a file can be opened
    * again under another spelling (a symlink, /tmp for /private/tmp). The read
-   * says which file it was, so when writes to that one were out as it went,
-   * it is made again once they land. Not when that file is already open and
+   * says which file it was, so when writes to that one were out as it went
+   * (one that settles before the answer is parsed could still have landed after
+   * the server read the file), it is made again once they land. Not when that
+   * file is already open and
    * loaded: the open then keeps that tab and drops this read (keptExisting).
    * The tab is new and still loading, so nothing queues another write for it
    * meanwhile.
    */
   const readForLoad = useCallback(
     async (path: string, signal: AbortSignal) => {
-      const read = async () => {
-        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        return reads.take(
-          path,
-          async (signal) => {
-            const asked = sync.mark();
-            // A write that settles before the answer is parsed could still
-            // have landed after the server read the file.
-            const writing = new Set(sync.busyPaths());
-            const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
-            return { res, data: await readJsonResponse<FileResponse>(res), asked, writing };
-          },
-          signal,
-        );
-      };
       // Only when a write is out, so an ordinary open sends its read at once.
       if (sync.isBusy(path)) await waitForOwnWrites(path);
-      const first = await read();
-      const resolved = first.data?.path;
-      if (!resolved || resolved === path || !first.writing.has(resolved)) return first;
-      const open = tabDataRef.current.get(resolved);
-      if (open && !open.isLoading && open.error === null) return first;
-      await waitForOwnWrites(resolved);
-      return read();
+      for (;;) {
+        let asked = sync.mark();
+        let writing = new Set<string>();
+        const onSend = () => {
+          asked = sync.mark();
+          writing = new Set(sync.busyPaths());
+        };
+        const answer = { ...(await reads.read(path, onSend, { signal })), asked };
+        const resolved = answer.data?.path;
+        if (!resolved || resolved === path || !writing.has(resolved)) return answer;
+        const open = tabDataRef.current.get(resolved);
+        if (open && !open.isLoading && open.error === null) return answer;
+        await waitForOwnWrites(resolved);
+      }
     },
     [reads, sync, waitForOwnWrites],
   );
@@ -616,11 +619,15 @@ export function useTabs(options?: {
     }
   }, []);
 
-  const cancelLoadRequest = useCallback((path: string) => {
-    loadRequestIdsRef.current.delete(path);
-    abortControllersRef.current.get(path)?.abort();
-    abortControllersRef.current.delete(path);
-  }, []);
+  const cancelLoadRequest = useCallback(
+    (path: string) => {
+      loadRequestIdsRef.current.delete(path);
+      abortControllersRef.current.get(path)?.abort();
+      abortControllersRef.current.delete(path);
+      reads.closed(path);
+    },
+    [reads],
+  );
 
   const updateTab = useCallback(
     (path: string, updates: Partial<TabState>) => {
@@ -927,11 +934,14 @@ export function useTabs(options?: {
     }
     abortControllersRef.current.clear();
     loadRequestIdsRef.current.clear();
-    for (const path of tabDataRef.current.keys()) sync.close(path);
+    for (const path of tabDataRef.current.keys()) {
+      reads.closed(path);
+      sync.close(path);
+    }
     setTabOrderState([]);
     setTabDataState(new Map());
     setActiveFilePathState(null);
-  }, [rememberClosedTabs, setActiveFilePathState, setTabDataState, setTabOrderState, sync]);
+  }, [reads, rememberClosedTabs, setActiveFilePathState, setTabDataState, setTabOrderState, sync]);
 
   const closeTabsToRight = useCallback(
     (path: string) => {
@@ -1292,16 +1302,8 @@ export function useTabs(options?: {
    * and more than once (see ReadTurns).
    */
   const readDisk = useCallback(
-    async (path: string, onSend: () => void, signal?: AbortSignal): Promise<DiskRead> => {
-      const { res, data } = await reads.take(
-        path,
-        async (signal) => {
-          onSend();
-          const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
-          return { res, data: await readJsonResponse<FileResponse & ApiErrorPayload>(res) };
-        },
-        signal,
-      );
+    async (path: string, onSend: () => void, how?: HowToRead): Promise<DiskRead> => {
+      const { res, data } = await reads.read(path, onSend, how);
       if (!res.ok) {
         const refusal = new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
         return res.status === 403 && isAccessDeniedError(refusal)
@@ -1367,7 +1369,7 @@ export function useTabs(options?: {
           atStart = newest();
           onSend();
         },
-        signal,
+        { signal, whileOpen: true },
       );
       if (tooLarge && !signal?.aborted && newest() === atStart) noteUnreadable(path, startedAt);
       return version;
@@ -1572,7 +1574,10 @@ export function useTabs(options?: {
       // A read that hangs would leave Retry spinning: give up like a failure.
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), RETRY_READ_TIMEOUT_MS);
-      const { version, ...failure } = await readDisk(key, onSend, controller.signal)
+      const { version, ...failure } = await readDisk(key, onSend, {
+        signal: controller.signal,
+        whileOpen: true,
+      })
         .catch((): DiskRead => ({ version: null }))
         .finally(() => clearTimeout(timer));
       // A failed read leaves the error up. A tab closed meanwhile, or closed

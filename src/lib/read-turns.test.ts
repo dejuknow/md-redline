@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ReadTurns } from './read-turns';
+import { ReadTurns, type HowToRead } from './read-turns';
 
 /** Reads that answer when told to, and end when their request is ended. */
 function drive() {
   const sent: string[] = [];
   const out = new Map<string, () => void>();
-  const read = (path: string) => (signal: AbortSignal) =>
+  const read = (path: string, signal: AbortSignal) =>
     new Promise<string>((resolve, reject) => {
       sent.push(path);
       out.set(path, () => {
@@ -27,9 +27,9 @@ function drive() {
 
 describe('ReadTurns', () => {
   let shown: string;
-  let turns: ReadTurns;
+  let turns: ReadTurns<string>;
   let files: ReturnType<typeof drive>;
-  const take = (path: string, signal?: AbortSignal) => turns.take(path, files.read(path), signal);
+  const take = (path: string, how?: HowToRead, onSend = () => {}) => turns.read(path, onSend, how);
   const show = (path: string) => {
     shown = path;
     turns.next();
@@ -39,8 +39,8 @@ describe('ReadTurns', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     shown = '';
-    turns = new ReadTurns((path) => path === shown);
     files = drive();
+    turns = new ReadTurns((path) => path === shown, files.read);
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -125,7 +125,7 @@ describe('ReadTurns', () => {
     expect(files.sent).toEqual(['a', 'b', 'c']);
   });
 
-  it('gives each file its turn, ever less often', async () => {
+  it('gives each file its turn, less often as time goes on', async () => {
     for (const path of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) void take(path);
     await pass(60_000);
     const first = files.sent.length;
@@ -133,8 +133,8 @@ describe('ReadTurns', () => {
     await pass(3_600_000);
     const times = [...'abcdefg'].map((path) => files.sent.filter((sent) => sent === path).length);
     expect(Math.max(...times) - Math.min(...times)).toBeLessThanOrEqual(2);
-    // An hour asleep is no hour of asking.
-    expect(files.sent.length - first).toBeLessThan(60);
+    // Three of them every 40 seconds.
+    expect(files.sent.length - first).toBeLessThan(300);
   });
 
   it('answers all once the drive wakes', async () => {
@@ -150,9 +150,9 @@ describe('ReadTurns', () => {
 
   it('ends a read whose caller called it off, out or waiting', async () => {
     const [out, waits] = [new AbortController(), new AbortController()];
-    const first = take('a', out.signal);
+    const first = take('a', { signal: out.signal });
     for (const path of ['b', 'c']) void take(path);
-    const last = take('d', waits.signal);
+    const last = take('d', { signal: waits.signal });
     void take('e');
     waits.abort();
     await expect(last).rejects.toMatchObject({ name: 'AbortError' });
@@ -163,14 +163,167 @@ describe('ReadTurns', () => {
   });
 
   it('does not send a read called off beforehand', async () => {
-    await expect(take('a', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(take('a', { signal: AbortSignal.abort() })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
     expect(files.sent).toEqual([]);
   });
 
   it('hands on what goes wrong with a read, and goes on to the next', async () => {
-    const failing = turns.take('a', () => Promise.reject(new Error('Backend unavailable')));
+    const sent: string[] = [];
+    turns = new ReadTurns(
+      () => false,
+      (path) => {
+        sent.push(path);
+        return path === 'a'
+          ? Promise.reject(new Error('Backend unavailable'))
+          : new Promise<string>(() => {});
+      },
+    );
+    const failing = take('a');
     await expect(failing).rejects.toThrow('Backend unavailable');
     for (const path of ['b', 'c', 'd']) void take(path);
-    expect(files.sent).toEqual(['b', 'c', 'd']);
+    expect(sent).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('answers all who asked for a waiting file with one read, sent after they asked', async () => {
+    for (const path of ['a', 'b', 'c']) void take(path);
+    const [first, second] = [vi.fn(), vi.fn()];
+    const reads = [take('d', {}, first), take('d', {}, second)];
+    expect(first).not.toHaveBeenCalled();
+    files.answer('a');
+    await pass(0);
+    expect(files.waitingFor()).toEqual(['b', 'c', 'd']);
+    files.answer('d');
+    expect(await Promise.all(reads)).toEqual(['text of d', 'text of d']);
+    expect(files.sent.filter((path) => path === 'd')).toHaveLength(1);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells a caller each time its read is sent', async () => {
+    const onSend = vi.fn();
+    void take('a', {}, onSend);
+    for (const path of ['b', 'c', 'd']) void take(path);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    await pass(5000);
+    files.answer('b');
+    await pass(0);
+    expect(onSend).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks at once when the file on screen is asked for again, for both who asked', async () => {
+    shown = 'a';
+    const reads = [take('a')];
+    for (const path of ['b', 'c', 'd', 'e']) void take(path);
+    reads.push(take('a'));
+    await pass(0);
+    expect(files.sent).toEqual(['a', 'b', 'c', 'a']);
+    files.answer('a');
+    expect(await Promise.all(reads)).toEqual(['text of a', 'text of a']);
+  });
+
+  it('reads a file again within 40 seconds, however often its drive was silent', async () => {
+    for (const path of ['a', 'b', 'c', 'd']) void take(path);
+    await pass(3_600_000);
+    for (let i = 0; i < 8; i++) {
+      const before = files.sent.length;
+      await pass(40_000);
+      expect(files.sent.length).toBeGreaterThan(before);
+    }
+  });
+
+  it('ends the reads of a closed file that are of no use then, and only those', async () => {
+    const [check, other] = [take('a', { whileOpen: true }), take('b', { whileOpen: true })];
+    const load = take('c');
+    const waits = take('d', { whileOpen: true });
+    const kept = take('d');
+    turns.closed('a');
+    turns.closed('c');
+    turns.closed('d');
+    await expect(check).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(waits).rejects.toMatchObject({ name: 'AbortError' });
+    await pass(0);
+    expect(files.waitingFor()).toEqual(['b', 'c', 'd']);
+    for (const path of ['b', 'c', 'd']) files.answer(path);
+    expect(await Promise.all([other, load, kept])).toEqual(['text of b', 'text of c', 'text of d']);
+  });
+
+  it('keeps its promises in any order of asking, showing, closing and sleeping', async () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      let state = seed;
+      const random = (below: number) => {
+        state = (state * 48271) % 2147483647;
+        return state % below;
+      };
+      const paths = [...'abcdefgh'];
+      const asleep = new Set<string>();
+      const wakes = new Map<string, Set<() => void>>();
+      let out = 0;
+      shown = 'a';
+      turns = new ReadTurns(
+        (path) => path === shown,
+        async (path, signal) => {
+          out += 1;
+          expect(out, `seed ${seed}`).toBeLessThanOrEqual(3);
+          try {
+            if (asleep.has(path)) {
+              await new Promise<void>((resolve, reject) => {
+                wakes.set(path, (wakes.get(path) ?? new Set()).add(resolve));
+                signal.addEventListener('abort', () => reject(new Error('aborted')));
+              });
+            }
+            return path;
+          } finally {
+            out -= 1;
+          }
+        },
+      );
+      const wake = (path: string) => {
+        asleep.delete(path);
+        for (const resolve of wakes.get(path) ?? []) resolve();
+        wakes.delete(path);
+      };
+      let open = 0;
+      const ask = (path: string, whileOpen: boolean) => {
+        open += 1;
+        const read = turns.read(path, () => {}, { whileOpen });
+        const settled = { yet: false };
+        read
+          .then((got) => expect(got).toBe(path))
+          .catch((err) => expect(err).toMatchObject({ name: 'AbortError' }))
+          .finally(() => {
+            settled.yet = true;
+            open -= 1;
+          });
+        return settled;
+      };
+      for (let step = 0; step < 60; step++) {
+        const path = paths[random(paths.length)];
+        const what = random(10);
+        if (what < 4) ask(path, random(2) === 0);
+        else if (what < 6) asleep.add(path);
+        else if (what === 6) wake(path);
+        else if (what === 7) turns.closed(path);
+        else if (what === 8) show(path);
+        else await pass(random(30_000));
+        // The file on screen is there at once if its drive is awake.
+        if (!asleep.has(shown)) {
+          const read = ask(shown, false);
+          await pass(0);
+          expect(read.yet, `seed ${seed}, step ${step}`).toBe(true);
+        }
+      }
+      // One drive awake among sleeping ones is found out; all, once all wake.
+      paths.forEach((path) => asleep.add(path));
+      const late = ask('h', false);
+      await pass(60_000);
+      wake('h');
+      await pass(400_000);
+      expect(late.yet, `seed ${seed}`).toBe(true);
+      paths.forEach(wake);
+      await pass(400_000);
+      expect(open, `seed ${seed}`).toBe(0);
+    }
   });
 });
