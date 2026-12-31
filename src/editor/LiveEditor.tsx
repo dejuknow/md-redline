@@ -22,7 +22,8 @@ import {
   richMarkdown,
   setFocus,
 } from './richMarkdown';
-import { syntaxTree } from '@codemirror/language';
+import { LanguageDescription, syntaxTree } from '@codemirror/language';
+import { languages } from '@codemirror/language-data';
 import type { SyntaxNode } from '@lezer/common';
 import {
   blockCommands,
@@ -851,7 +852,9 @@ function goToMatch(view: EditorView, hit: Match): void {
  *  them, and for codeColors.ts, which colours their words without spans. */
 const markdownSupport = markdown({
   base: markdownLanguage,
-  codeLanguages: codeLanguage,
+  // By part of a name too, as in ```cpp17: Enter goes by it, though no colour does.
+  codeLanguages: (info) =>
+    codeLanguage(info) ?? LanguageDescription.matchLanguageName(languages, info),
   extensions: readingSyntax,
 });
 keepMarkerLinesInParagraphs(markdownSupport.language);

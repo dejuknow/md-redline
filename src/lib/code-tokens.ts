@@ -104,9 +104,11 @@ export function codeTokens(
   return out;
 }
 
-/** What `code` was read as, newest last, so a page built again is not parsed again. */
+/** What `code` was read as, newest last, so a page built again is not parsed again,
+ *  up to so many characters of code in all. */
 const known = new Map<string, CodeToken[]>();
-const KEPT = 400;
+const KEPT = 2_000_000;
+let kept = 0;
 
 /** Who waits for a grammar: each once, however many blocks it asked for. */
 const waiting = new Map<LanguageDescription, Set<() => void>>();
@@ -144,10 +146,15 @@ export function tokensOf(
   let tokens = known.get(key);
   if (tokens) known.delete(key);
   else {
+    kept += key.length;
     const tree = language.support.language.parser.parse(code);
     tokens = codeTokens(tree, language, (from, to) => code.slice(from, to));
   }
   known.set(key, tokens);
-  if (known.size > KEPT) known.delete(known.keys().next().value!);
+  while (kept > KEPT) {
+    const oldest = known.keys().next().value!;
+    known.delete(oldest);
+    kept -= oldest.length;
+  }
   return tokens;
 }

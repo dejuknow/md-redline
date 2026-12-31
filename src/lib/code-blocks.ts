@@ -1,5 +1,5 @@
 import { addRanges, canPaintCode, clearCode, noRanges, paintCode } from './code-paint';
-import { codeLanguage, tokensOf, type CodeToken } from './code-tokens';
+import { codeLanguage, isTooLong, tokensOf, type CodeToken } from './code-tokens';
 
 export const CODE_BLOCKS = 'pre > code[class*="language-"]';
 
@@ -11,16 +11,30 @@ type Ranges = ReturnType<typeof noRanges>;
 /** Ten lines, or what is left. */
 const PIECE = /(?:[^\n]*\n){10}|[^]+$/g;
 
+/** The language to colour a block by, if there is one. */
+const languageOf = (code: Element) =>
+  codeLanguage(/(?:^|\s)language-(\S+)/.exec(code.className)?.[1] ?? '');
+
+export function textNodes(within: Node): Text[] {
+  const nodes = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
+  const all: Text[] = [];
+  while (nodes.nextNode()) all.push(nodes.currentNode as Text);
+  return all;
+}
+
 /**
- * Cuts the text of a long code block into pieces, at line ends, which draws the
- * same. WebKit holds every line it draws against every coloured word in the same
- * text: a block of 3,000 lines in one took it a tenth of a second to scroll.
+ * Cuts the text of long blocks that will be coloured into pieces, at line ends,
+ * which draws the same. WebKit holds every line it draws against every coloured
+ * word in the same text: a block of 3,000 lines in one took it a tenth of a second
+ * to scroll. What joins them again is to call this again.
  */
 export function cutLongCode(container: HTMLElement): void {
-  for (const code of container.querySelectorAll('pre > code')) {
-    if (code.childElementCount > 0) continue;
-    const pieces = code.textContent?.match(PIECE) ?? [];
-    if (pieces.length > 1) code.replaceChildren(...pieces);
+  for (const code of container.querySelectorAll(CODE_BLOCKS)) {
+    if (!languageOf(code) || isTooLong(code.textContent!)) continue;
+    for (const text of textNodes(code)) {
+      const pieces = text.data.match(PIECE) ?? [];
+      if (pieces.length > 1) text.replaceWith(...pieces);
+    }
   }
 }
 
@@ -96,7 +110,7 @@ export function addBlock(
   from = 0,
   to = 1,
 ): void {
-  const language = codeLanguage(/(?:^|\s)language-(\S+)/.exec(code.className)?.[1] ?? '');
+  const language = languageOf(code);
   if (!language) return;
   const text = code.textContent ?? '';
   let tokens: readonly CodeToken[] | null = tokensOf(text, language, again);
@@ -108,9 +122,8 @@ export function addBlock(
     const end = starts[Math.ceil(to * starts.length) + 2] ?? text.length;
     tokens = tokens.filter((token) => token.to > start && token.from < end);
   }
-  const nodes = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
   let at = 0;
-  for (let node = nodes.nextNode() as Text | null; node; node = nodes.nextNode() as Text | null) {
+  for (const node of textNodes(code)) {
     addRanges(into, node, at, tokens);
     at += node.data.length;
   }

@@ -7,6 +7,7 @@ import {
   searchedText,
   textMatches,
 } from '../lib/search-highlight';
+import { recolorCode } from './codeColors';
 import { markerPatternRanges } from './comments';
 import { searchConfig, searchField } from './search';
 import { tableAt, tableCellRange } from './tableCommands';
@@ -219,7 +220,10 @@ export const searchMarks = ViewPlugin.fromClass(
     update(u: ViewUpdate) {
       // A new search may change nothing CodeMirror draws itself.
       if (u.startState.field(searchField, false) === u.state.field(searchField, false)) return;
-      queueMicrotask(() => this.docViewUpdate());
+      queueMicrotask(() => {
+        this.docViewUpdate();
+        recolorCode(this.view);
+      });
     }
     docViewUpdate() {
       const drawn = this.view.contentDOM.querySelectorAll<HTMLElement>(

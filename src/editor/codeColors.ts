@@ -2,7 +2,7 @@ import { syntaxTree } from '@codemirror/language';
 import type { EditorState, Extension } from '@codemirror/state';
 import { EditorView, ViewPlugin } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
-import { addBlock, CODE_BLOCKS } from '../lib/code-blocks';
+import { addBlock, CODE_BLOCKS, textNodes } from '../lib/code-blocks';
 import { addRanges, canPaintCode, clearCode, noRanges, paintCode } from '../lib/code-paint';
 import { codeLanguage, codeTokens, isTooLong } from '../lib/code-tokens';
 
@@ -21,7 +21,6 @@ export function codeColors(): Extension {
   };
   return [
     ViewPlugin.define((view) => {
-      // A grammar that code in the file's own HTML waited for.
       again.set(view, () => view.contentDOM.isConnected && repaint(view));
       return { docViewUpdate: repaint, destroy: () => clearCode(view.contentDOM) };
     }),
@@ -34,6 +33,9 @@ export function codeColors(): Extension {
 }
 
 const again = new WeakMap<EditorView, () => void>();
+
+/** For what changes the text of a widget with no update of the editor's own. */
+export const recolorCode = (view: EditorView) => again.get(view)?.();
 
 function paint(view: EditorView): void {
   const ranges = noRanges();
@@ -49,6 +51,7 @@ function paint(view: EditorView): void {
     });
   }
   for (const code of view.contentDOM.querySelectorAll<HTMLElement>(CODE_BLOCKS)) {
+    // Once more when the grammar it waits for is there.
     if (code.textContent!.length <= LONGEST_IN_HTML) addBlock(ranges, code, again.get(view)!);
   }
   paintCode(view.contentDOM, ranges);
@@ -66,9 +69,9 @@ function paintFence(
   const info = fence.getChild('CodeInfo');
   const language = info && codeLanguage(read(info.from, info.to));
   if (!language) return;
-  // One node, or one a line in a list item or a quote.
+  // One node, or one a line, with its line end, in a list item or a quote.
   const code = fence.getChildren('CodeText');
-  if (isTooLong(code.map((part) => read(part.from, part.to)).join('\n'))) return;
+  if (isTooLong(code.map((part) => read(part.from, part.to)).join(''))) return;
   // Not the fence's own lines: in a list or a quote those have a kind too, theirs.
   const tokens = code.flatMap((part) => {
     const [start, end] = [Math.max(from, part.from), Math.min(to, part.to)];
@@ -79,12 +82,7 @@ function paintFence(
     const at = view.domAtPos(line.from).node;
     const el = (at instanceof Element ? at : at.parentElement)?.closest('.cm-line');
     if (el) {
-      const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      for (
-        let node = nodes.nextNode() as Text | null;
-        node;
-        node = nodes.nextNode() as Text | null
-      ) {
+      for (const node of textNodes(el)) {
         const start = view.posAtDOM(node);
         // What a widget draws in the line is not the document's text.
         if (read(start, start + node.data.length) === node.data)

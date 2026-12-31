@@ -7,6 +7,7 @@ function page(...blocks: string[]): HTMLElement {
   const div = document.createElement('div');
   for (const text of blocks) {
     const code = document.createElement('code');
+    code.className = 'language-js';
     code.append(text);
     const pre = document.createElement('pre');
     pre.append(code);
@@ -29,20 +30,31 @@ describe('cutLongCode', () => {
     expect(div.textContent).toBe(before);
   });
 
-  it('cuts text the page was built with in more than one node', () => {
-    const div = page('');
+  it('cuts each text of a block that has more than one', () => {
+    const div = page('', '');
+    const [long, marked] = div.querySelectorAll('code');
     // As browsers do with a text of more than 65,536 characters.
-    div.querySelector('code')!.replaceChildren('a\n'.repeat(12) + 'b', 'c\n' + 'd\n'.repeat(12));
+    long.replaceChildren('a\n'.repeat(12) + 'b', 'c\n' + 'd\n'.repeat(12));
+    marked.innerHTML = `${lines(12)}<mark>${lines(11)}</mark>${lines(2)}`;
+    const before = div.textContent;
     cutLongCode(div);
-    expect(pieces(div)).toEqual([[10, 10, 5]]);
+    expect(pieces(div)).toEqual([
+      [10, 2, 10, 3],
+      [10, 2, 11, 2],
+    ]);
+    expect(marked.querySelector('mark')!.childNodes).toHaveLength(2);
+    expect(div.textContent).toBe(before);
   });
 
-  it('leaves an empty block and one with elements in it alone', () => {
-    const div = page('', '');
-    div.querySelectorAll('code')[1].innerHTML = '<b>x</b>\n'.repeat(12);
-    const before = div.innerHTML;
+  // Two million lines of a log, cut, were more pieces than a call can take.
+  it('leaves a block alone that is not to be coloured', () => {
+    const div = page(lines(25), lines(25), lines(25), 'x\n'.repeat(60_000));
+    const [text, unknown, plain] = div.querySelectorAll('code');
+    text.className = 'language-text';
+    unknown.className = 'language-nothing';
+    plain.className = '';
     cutLongCode(div);
-    expect(div.innerHTML).toBe(before);
+    expect(pieces(div)).toEqual([[25], [25], [25], [60_000]]);
   });
 
   // Joined, they were slow to scroll again in WebKit for as long as the page stood.

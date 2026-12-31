@@ -218,6 +218,87 @@ test('a search takes the colour of what it finds, until it is closed', async ({ 
   await expect.poll(() => colored(page)).toEqual(COLORED);
 });
 
+test('a search in edit mode does the same, in code in the file’s own HTML too', async ({
+  page,
+}) => {
+  await open(page, DOC);
+  await editButton(page).click();
+  await page.locator('.mdr-live-editor').waitFor();
+  await expect.poll(() => colored(page)).toEqual(COLORED);
+  await page.keyboard.press('ControlOrMeta+f');
+  for (const word of ['let', 'html']) {
+    await page.keyboard.type(word);
+    await expect(page.locator('.cm-md-block-html mark.search-highlight')).toHaveText(word);
+    await expect.poll(() => colored(page)).toEqual(COLORED.filter((w) => w !== `keyword:${word}`));
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Backspace');
+    await expect(page.locator('mark.search-highlight')).toHaveCount(0);
+    await expect.poll(() => colored(page)).toEqual(COLORED);
+  }
+});
+
+test('a short document has its colours each time edit mode is opened', async ({ page }) => {
+  await open(page, '# Short\n\n```js\nlet a = 1;\n```\n');
+  const words = ['keyword:let', 'number:1'];
+  for (let i = 0; i < 2; i++) {
+    await expect.poll(() => colored(page)).toEqual(words);
+    await editButton(page).click();
+    await page.locator('.mdr-live-editor').waitFor();
+    await expect.poll(() => colored(page)).toEqual(words);
+    await page.getByRole('button', { name: /^Done/ }).first().click();
+    await page.locator('.mdr-live-editor').waitFor({ state: 'detached' });
+  }
+});
+
+test('Enter goes by the language of a fence that names it in part', async ({ page }) => {
+  await open(page, '```cpp\nreturn;\n```\n\n```cpp17\nvoid f() {}\n```\n');
+  await expect.poll(() => colored(page)).toEqual(['keyword:return']);
+  await editButton(page).click();
+  await page.locator('.cm-line', { hasText: 'void f()' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('return;');
+  await expect
+    .poll(() => readFileSync(fixturePath, 'utf-8'))
+    .toContain('```cpp17\nvoid f() {\n  return;\n}\n```');
+  await expect.poll(() => colored(page)).toEqual(['keyword:return']);
+});
+
+test('a block in a quote is as long in edit mode as in the reading view', async ({ page }) => {
+  // 99,989 characters, and as much as is coloured is 100,000.
+  const lines = Array.from({ length: 1010 }, () => `> let ${'a'.repeat(90)} = 1`.padEnd(100));
+  await open(page, `# Quoted\n\n> \`\`\`js\n${lines.join('\n')}\n> \`\`\`\n`);
+  await expect.poll(async () => (await colored(page))[0]).toBe('keyword:let');
+  await editButton(page).click();
+  await page.locator('.mdr-live-editor').waitFor();
+  await expect.poll(async () => (await colored(page))[0]).toBe('keyword:let');
+});
+
+// Joined, they are slow to scroll in WebKit (see cutLongCode).
+test('dragging a comment’s end leaves a long block in its pieces', async ({ page }) => {
+  const code = Array.from({ length: 35 }, (_, i) => `let a${i} = ${i};`).join('\n');
+  await open(page, `# Long\n\nWhat is said about the code below.\n\n\`\`\`js\n${code}\n\`\`\`\n`);
+  await addComment(page, 'about the code', 'Which code?');
+  await page.locator('.prose mark.comment-highlight').click();
+  const handle = page.locator('[data-drag-handle]').first();
+  await expect(handle).toBeVisible();
+  const pieces = () =>
+    page.evaluate(() => document.querySelector('.prose pre code')!.childNodes.length);
+  expect(await pieces()).toBe(4);
+  const box = (await handle.boundingBox())!;
+  const mark = page.locator('.prose mark.comment-highlight-active');
+  await handle.hover();
+  await page.mouse.down();
+  await page.mouse.move(box.x - 60, box.y + box.height / 2, { steps: 5 });
+  await expect(mark).not.toHaveText('about the code');
+  expect(await pieces()).toBe(4);
+  await page.keyboard.press('Escape');
+  await expect(mark).toHaveText('about the code');
+  expect(await pieces()).toBe(4);
+  await page.mouse.up();
+});
+
 test('only code near the screen is coloured, more as it is scrolled to', async ({ page }) => {
   const line = (n: number) => `const line${n} = ${n};`;
   const lines = Array.from({ length: 1000 }, (_, i) => line(i)).join('\n');
