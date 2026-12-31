@@ -279,6 +279,15 @@ describe('a comment changed since it was given', () => {
     const more = comment('a', { replies: [r1, r2, reply('r3', 'Three', false)] });
     expect(changedSinceGiven(record, more)).toBe(true);
 
+    // The page hears of a send some seconds after it: a first reply that reads otherwise
+    // than it was last given may have been put right after the agent read it.
+    const first = given(comment('a', { replies: [r1] }));
+    const heard = recordGiven(first, { comments: [corrected], wentOut }, AT);
+    expect(changedSinceGiven(heard, corrected)).toBe(true);
+    expect(changedSinceGiven(recordGiven(first, { comments: [thread], wentOut }, AT), thread)).toBe(
+      false,
+    );
+
     const all = given(thread);
     const edited = comment('a', { replies: [reply('r1', 'One, that is', false), r2] });
     expect(changedSinceGiven(all, thread)).toBe(false);

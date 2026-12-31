@@ -13,6 +13,7 @@ import {
 import { computeDiff } from './diff';
 import {
   changedSinceGiven,
+  givenReplyIds,
   isOpen,
   revisitKey,
   wordsKey,
@@ -75,13 +76,17 @@ export function keepUnheardWords(
   let text = disk;
   if (resolved.size > 0) {
     const had = new Set(before.flatMap((c) => c.replies ?? []).map((r) => r.id));
+    const given = givenReplyIds(record);
     text = transformCommentMarkers(disk, (c) => {
       const own = c && resolved.get(c.id);
       if (!own) return { type: 'keep' };
       // Words on record that are not the reader's last: a copy from before those.
       const isOld = wordsKey(c) !== wordsKey(own) && record.settled?.[wordsKey(c)] !== undefined;
       const isDeleted = (reply: CommentReply) =>
-        had.has(reply.id) || (isOld && isReaders(reply, own));
+        had.has(reply.id) ||
+        (isOld && isReaders(reply, own)) ||
+        // Theirs, from before replies said so: coming in, it is taken for an agent's.
+        (reply.agent !== false && given.has(reply.id));
       return { type: 'replace', comment: reopened(c, own, isDeleted) };
     });
   }

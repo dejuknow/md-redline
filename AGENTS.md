@@ -4234,6 +4234,11 @@ newest ones.
 Known limits:
 
 - words that Hand off had already copied when the agent finished the ones before them;
+- a review's send names the newest reply only, so an earlier one the reader corrected
+  before it still counts as not sent, and the comment opens again once;
+- a queued batch the agent cancels: a comment it finished meanwhile stays finished, with
+  the words in it;
+- an answer of the agent's that the reader deleted comes back with an older copy;
 - a file no page has open, or none that has seen the newest words;
 - an agent's older copy that leaves the comment open puts its old words over the newest
   ones (#561);

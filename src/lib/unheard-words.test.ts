@@ -130,6 +130,13 @@ describe('a comment changed since an agent was given it', () => {
     expect(texts(keep(mine, resolveComment(replied, 'a'), deleted))).toBeUndefined();
     const old = { base: editComment(replied, 'a', 'week two') };
     expect(texts(keep(mine, resolveComment(old.base, 'a'), given(SENT), old))).toBeUndefined();
+    // One from before replies said whose they are comes in marked as an agent's (#102).
+    const legacy = replied.replace(',"agent":false', '');
+    const stamped = replied.replace('"agent":false', '"agent":true');
+    expect(stamped).not.toBe(replied);
+    const gone = recordSending(given(legacy), legacy, mine);
+    for (const copy of [legacy, stamped])
+      expect(texts(keep(mine, resolveComment(copy, 'a'), gone))).toBeUndefined();
     // One this page never had was written in another window, whether it went out or not.
     for (const record of [given(SENT), given(replied)]) {
       const news = keep(mine, resolveComment(replied, 'a'), record, { base: SENT });

@@ -107,7 +107,7 @@ const readerReplies = (c: MdComment): string[] =>
     .map(replyKey);
 
 /** The ids of the reader's replies that an agent was given. */
-const givenReplyIds = (record: HandedOffRecord): Set<string> =>
+export const givenReplyIds = (record: HandedOffRecord): Set<string> =>
   new Set(record.replies.map(subjectOf));
 
 /** The agent's last word on a thread, or null when it is the reader's or there is no reply. */
@@ -349,11 +349,16 @@ export function recordGiven(
     // An agent's thread is known by the reader's reply on it.
     if (!c.agentInitiated) ids[c.id] = textHash(c);
   }
+  const known = givenReplyIds(base);
   const given = new Set(
     comments.flatMap((c) => {
       const replies = readerReplies(c);
-      // A send names the newest only, and the ones before it went out with it.
-      return wentOut ? replies.slice(0, replies.findLastIndex(wentOut) + 1) : replies;
+      if (!wentOut) return replies;
+      // A send names the newest only, and the ones before it went out with it. One
+      // corrected since it was last given may have been corrected after the send.
+      return replies
+        .slice(0, replies.findLastIndex(wentOut) + 1)
+        .filter((k) => wentOut(k) || !known.has(subjectOf(k)));
     }),
   );
   const replies = [...base.replies.filter((k) => !given.has(k)), ...given];
