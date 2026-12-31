@@ -133,12 +133,18 @@ export function useHandedOff(): HandedOff {
           }),
         );
       },
-      noteReopened: (path: string, comment: MdComment) =>
-        update((map) => changeRecord(map, path, (r) => recordReopened(r, comment, Date.now()))),
-      noteReworded: (path: string, comment: MdComment) =>
-        update((map) => changeRecord(map, path, (r) => recordReworded(r, comment, Date.now()))),
-      noteOpenedAgain: (path: string, comments: readonly MdComment[]) =>
-        update((map) => changeRecord(map, path, (r) => recordOpenedAgain(r, comments, Date.now()))),
+      noteReopened: (path: string, comment: MdComment) => {
+        const at = Date.now();
+        update((map) => changeRecord(map, path, (r) => recordReopened(r, comment, at)));
+      },
+      noteReworded: (path: string, comment: MdComment) => {
+        const at = Date.now();
+        update((map) => changeRecord(map, path, (r) => recordReworded(r, comment, at)));
+      },
+      noteOpenedAgain: (path: string, comments: readonly MdComment[]) => {
+        const at = Date.now();
+        update((map) => changeRecord(map, path, (r) => recordOpenedAgain(r, comments, at)));
+      },
       noteUndone: (path: string, before: string, after: string) =>
         update((map) => changeRecord(map, path, (r) => recordUndone(r, before, after))),
       isPutRightTwice: (path: string, raw: string) =>

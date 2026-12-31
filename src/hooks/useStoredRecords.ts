@@ -12,7 +12,10 @@ export interface StoredRecords<T> {
   read: (path: string) => T | undefined;
   /** Straight from storage: another window's change can be there before word of it is here. */
   readStored: (path: string) => T | undefined;
-  /** Changes the map in place, and says whether it did. A file set anew goes to its end. */
+  /**
+   * Changes the map in place, and says whether it did. A file set anew goes to its end.
+   * It is run again when storage refused it, so the time it notes is taken before.
+   */
   update: (change: (records: Map<string, T>) => boolean) => void;
 }
 

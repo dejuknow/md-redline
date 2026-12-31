@@ -40,7 +40,12 @@ export interface RemovedComments {
  * did not get there brought is not lost with it.
  */
 export function useRemovedComments(): RemovedComments {
-  const { records, read, update } = useStoredRecords(REMOVED_COMMENTS_STORAGE_KEY, parseRemoved);
+  // Always read from storage, for the words another window has just added to one.
+  const {
+    records,
+    readStored: read,
+    update,
+  } = useStoredRecords(REMOVED_COMMENTS_STORAGE_KEY, parseRemoved);
   // The texts they were on, by file path and comment id. For this window only: too large to store.
   const pagesRef = useRef(new Map<string, Map<string, string>>());
 
@@ -71,7 +76,7 @@ export function useRemovedComments(): RemovedComments {
         update((map) => changeRecord(map, path, (list) => withRemoved(list ?? [], loss, at)));
       },
       noteOnDisk: (path: string, raw: string) => {
-        // Read as it stands here first: this is asked at every version.
+        // Asked at every version, and mostly there is none.
         if (!read(path)) return;
         const there = byId(raw);
         change(path, (c) => (hasWords(there.get(c.id), c) ? null : c));

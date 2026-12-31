@@ -4461,8 +4461,8 @@ leaves the list for good only when it is on disk again with all its words (`note
 when a save of the reader's put it there or finished the one there (`noteSaved`). So a
 put-back that was never saved can be made again, and one that an agent wrote back as it was
 before the reader's last reply can still have that reply: Put it back then adds the words to
-the marker that is there. What the reader changes there meanwhile is changed in the list's
-entry as well (`withChanges`), so it is never undone by that.
+the marker that is there. What the reader changes or replies there meanwhile goes into
+the list's entry as well (`withChanges`), so it is never undone by that.
 
 `putRemovedBack` puts one back with its id, replies and time. While the page it was on is
 known (this window, until a reload) that goes as for one opened again (`putBack`): at its
@@ -4479,7 +4479,8 @@ Known limits: a file no page had open when it was saved; two copies of one marke
 only one is lost; another browser, which has its own record and can offer one that was
 handed off or deleted here; a different file that takes over the path, which is offered the
 comments of the one before (as with everything else kept by path); a comment reworded in one
-window and taken out before another window heard of it, which can be offered as it read before.
+window and taken out, or reworded again, before another window heard of it, which can be
+offered as it read before.
 
 The reader's edits are those their own saves put on disk (`FileSync`'s `wrote` hook),
 compared without comment markers, so commenting is not an edit, and one that is

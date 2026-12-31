@@ -110,8 +110,9 @@ describe('useRemovedComments', () => {
       localStorage.clear();
       const hook = open();
       act(() => hook.current.note(PATH, { ...LOSS, comments: parseComments(full).comments }));
-      act(() => hook.current.noteSaved(PATH, asked, change(asked)));
-      const back = hook.current.putBack(PATH, 'c1', change(asked));
+      const now = change(asked);
+      act(() => hook.current.noteSaved(PATH, asked, now));
+      const back = hook.current.putBack(PATH, 'c1', now);
       const [c] = parseComments(back!).comments;
       return [c.text, ...(c.replies ?? []).map((r) => r.text)];
     };
@@ -138,6 +139,16 @@ describe('useRemovedComments', () => {
     ]);
   });
 
+  it('still has the reply made to such a copy when the next has only the others', () => {
+    const full = addReply(RAW, 'c1', 'Or June?', 'Sam');
+    const hook = open();
+    act(() => hook.current.note(PATH, { ...LOSS, comments: parseComments(full).comments }));
+    act(() => hook.current.noteSaved(PATH, RAW, addReply(RAW, 'c1', 'Hm.', 'Sam')));
+    act(() => hook.current.noteOnDisk(PATH, full));
+    const [c] = parseComments(hook.current.putBack(PATH, 'c1', full)!).comments;
+    expect(c.replies?.map((r) => r.text)).toEqual(['Or June?', 'Hm.']);
+  });
+
   it('writes nothing when there is nothing to change', () => {
     const hook = open();
     const set = vi.spyOn(Storage.prototype, 'setItem');
@@ -158,6 +169,16 @@ describe('useRemovedComments', () => {
     act(() => here.current.noteOnDisk(PATH, RAW));
     hear();
     expect(idsIn(other)).toEqual([]);
+  });
+
+  it('has what another window added before word of it comes', () => {
+    const newest = addReply(RAW, 'c1', 'Or June?', 'Sam');
+    const [here, other] = [open(), open()];
+    act(() => here.current.note(PATH, LOSS));
+    const more = { ...LOSS, comments: parseComments(newest).comments };
+    act(() => other.current.note(PATH, more));
+    expect(here.current.read(PATH)[0].comment.replies).toHaveLength(1);
+    expect(here.current.putBack(PATH, 'c1', PAGE)).toBe(newest);
   });
 
   it('has the newest words of two windows, whichever is told last', () => {

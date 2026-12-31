@@ -96,12 +96,15 @@ function withReplies(replies: Replies = [], words: Replies = []): Replies | unde
 export function withChanges(c: MdComment, then: MdComment, now: MdComment): MdComment {
   const was = new Map(then.replies?.map((r) => [r.id, r.text]));
   const is = new Map(now.replies?.map((r) => [r.id, r]));
-  const replies = c.replies?.flatMap((r) => {
+  const kept = c.replies?.flatMap((r) => {
     const there = is.get(r.id);
     if (!there) return was.has(r.id) ? [] : [r];
     return [there.text === was.get(r.id) ? r : there];
   });
-  return { ...c, text: now.text === then.text ? c.text : now.text, replies };
+  // A new one too: the next older copy can have the others back, and be without it.
+  const added = now.replies?.filter((r) => !was.has(r.id));
+  const text = now.text === then.text ? c.text : now.text;
+  return { ...c, text, replies: withReplies(kept, added) };
 }
 
 /**
