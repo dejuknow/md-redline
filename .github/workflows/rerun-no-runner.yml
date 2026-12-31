@@ -54,16 +54,17 @@ jobs:
           newest=$(gh api --method GET "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs" \
             -f branch="$BRANCH" -f event="$EVENT" -F per_page=100 \
             --jq '[.workflow_runs[] | select(.head_repository.full_name == env.HEAD_REPO)][0].id')
-          # GitHub sometimes answers with no runs at all. The branch's newest
-          # commit then says whether this run is still the one that counts:
-          # rerunning a replaced one would cancel the run that replaced it.
-          if [ -z "$newest" ]; then
+          # GitHub sometimes answers with no runs at all, or only with older ones
+          # (run ids grow). The branch's newest commit then says whether this run
+          # is still the one that counts: rerunning a replaced one would cancel
+          # the run that replaced it.
+          if [ "${newest:-0}" -lt "$RUN" ]; then
             head=$(gh api "repos/$HEAD_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
             if [ "$head" != "$HEAD_SHA" ]; then
               echo "Run $RUN is for $HEAD_SHA, and $BRANCH is at $head. Nothing to do."
               exit 0
             fi
-          elif [ "$newest" != "$RUN" ]; then
+          elif [ "$newest" -gt "$RUN" ]; then
             echo "Run $RUN was replaced by run $newest. Nothing to do."
             exit 0
           fi
