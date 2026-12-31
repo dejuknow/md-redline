@@ -9,6 +9,7 @@ import {
   type PutResult,
   type ReplacedText,
 } from '../lib/fileSync';
+import { ReadTurns } from '../lib/read-turns';
 
 export interface TabState {
   filePath: string;
@@ -467,6 +468,7 @@ export function useTabs(options?: {
   // after it has got it since (two Reloads, the older answering last).
   const goodReadRef = useRef(new Map<number, number>());
   const abortControllersRef = useRef(new Map<string, AbortController>());
+  const [reads] = useState(() => new ReadTurns((path) => path === activeFilePathRef.current));
   // Re-renders readers of the save state (Saving…/Saved, the conflict
   // notice) when the sync store reports a visible change.
   const [, setSyncVersion] = useState(0);
@@ -522,9 +524,15 @@ export function useTabs(options?: {
     async (path: string, signal: AbortSignal) => {
       const read = async () => {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        const asked = sync.mark();
-        const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
-        return { res, data: await readJsonResponse<FileResponse>(res), asked };
+        return reads.take(
+          path,
+          async (signal) => {
+            const asked = sync.mark();
+            const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
+            return { res, data: await readJsonResponse<FileResponse>(res), asked };
+          },
+          signal,
+        );
       };
       // Only when a write is out, so an ordinary open sends its read at once.
       if (sync.isBusy(path)) await waitForOwnWrites(path);
@@ -539,7 +547,7 @@ export function useTabs(options?: {
       await waitForOwnWrites(resolved);
       return read();
     },
-    [sync, waitForOwnWrites],
+    [reads, sync, waitForOwnWrites],
   );
 
   const setTabDataState = useCallback(
@@ -562,8 +570,9 @@ export function useTabs(options?: {
       const next = typeof updater === 'function' ? updater(activeFilePathRef.current) : updater;
       activeFilePathRef.current = next;
       setActiveFilePath(next);
+      reads.next();
     },
-    [],
+    [reads],
   );
 
   const setClosedTabsState = useCallback((next: ClosedTab[]) => {
@@ -1281,17 +1290,26 @@ export function useTabs(options?: {
    * the server's message: a reload then asks for the folder, since reading
    * again cannot help.
    */
-  const readDisk = useCallback(async (path: string, signal?: AbortSignal): Promise<DiskRead> => {
-    const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
-    const data = await readJsonResponse<FileResponse & ApiErrorPayload>(res);
-    if (!res.ok) {
-      const refusal = new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
-      return res.status === 403 && isAccessDeniedError(refusal)
-        ? { version: null, accessDenied: refusal.message }
-        : { version: null, tooLarge: res.status === 413 };
-    }
-    return { version: versionOf(data) };
-  }, []);
+  const readDisk = useCallback(
+    async (path: string, signal?: AbortSignal): Promise<DiskRead> => {
+      const { res, data } = await reads.take(
+        path,
+        async (signal) => {
+          const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, { signal });
+          return { res, data: await readJsonResponse<FileResponse & ApiErrorPayload>(res) };
+        },
+        signal,
+      );
+      if (!res.ok) {
+        const refusal = new Error(getApiErrorMessage(res, data, 'Failed to reload file'));
+        return res.status === 403 && isAccessDeniedError(refusal)
+          ? { version: null, accessDenied: refusal.message }
+          : { version: null, tooLarge: res.status === 413 };
+      }
+      return { version: versionOf(data) };
+    },
+    [reads],
+  );
 
   /**
    * The file changed on disk but the server could not read it (it grew past the

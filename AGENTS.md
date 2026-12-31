@@ -5750,6 +5750,15 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   `Mark` is a type of its own, so a read's start time can't be passed for one.
   `boot` still leads with the start time, which nothing here reads: a page
   opened before an upgrade orders processes by it.
+- _Reads take turns_ (#573). A file on a drive that is asleep or gone keeps its
+  read waiting, and a browser opens six connections to one server in all, so a
+  few such tabs used to leave none for the file on screen, a save or anything
+  else. `ReadTurns` (`src/lib/read-turns.ts`) has at most three reads of files
+  out, a load or a read of a tab's file again. The file on screen is read at
+  once and never makes room; one behind it that has waited 5 seconds does, for
+  the next in line, and is sent again in its turn, ever less often. A read that
+  is sent again takes a new `FileSync.mark()`. The turns are per window: two
+  windows with many such tabs each can still use up the six.
 - _One record per file, one writer._ The record holds the disk version the
   tab's text was built on (`base`), the tab's text, which edits are the
   reader's own (`userGen`) and which of those are on disk (`savedGen`), the

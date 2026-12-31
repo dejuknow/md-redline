@@ -2473,6 +2473,90 @@ describe('useTabs: retrying a tab that never loaded', () => {
   });
 });
 
+describe('useTabs: files on a drive that does not answer', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** A server whose /asleep never answers; `out` counts the requests kept there. */
+  function halfAsleep() {
+    const kept = { out: 0 };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        const path = new URL(url, 'http://localhost').searchParams.get('path')!;
+        if (!path.startsWith('/asleep/')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({ path, content: `# ${path}\n`, mtime: 1, ...stamp(path) }),
+          } as unknown as Response);
+        }
+        kept.out += 1;
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            kept.out -= 1;
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }),
+    );
+    return kept;
+  }
+
+  it('leaves room for the file on screen, and for other requests', async () => {
+    const kept = halfAsleep();
+    const { result } = renderHook(() => useTabs());
+    await act(async () => {
+      for (let i = 0; i < 8; i++) void result.current.openTabInBackground(`/asleep/${i}.md`);
+    });
+    expect(kept.out).toBe(3);
+
+    await act(async () => {
+      await result.current.openTab('/notes/plan.md');
+    });
+    expect(result.current.rawMarkdown).toBe('# /notes/plan.md\n');
+    expect(kept.out).toBe(3);
+
+    // Reading a tab again takes a turn too.
+    await act(async () => {
+      await result.current.reloadFile();
+    });
+    const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(urls.filter((url) => url.includes('plan.md'))).toHaveLength(2);
+    expect(kept.out).toBe(3);
+  });
+
+  it('reads a waiting tab at once when it is shown', async () => {
+    halfAsleep();
+    const { result } = renderHook(() => useTabs());
+    await act(async () => {
+      for (let i = 0; i < 4; i++) void result.current.openTabInBackground(`/asleep/${i}.md`);
+      void result.current.openTabInBackground('/notes/plan.md');
+    });
+    await act(async () => {
+      result.current.switchTab('/notes/plan.md');
+    });
+    expect(result.current.rawMarkdown).toBe('# /notes/plan.md\n');
+  });
+
+  it('gives a closed tab’s place to the next', async () => {
+    const kept = halfAsleep();
+    const { result } = renderHook(() => useTabs());
+    await act(async () => {
+      for (let i = 0; i < 4; i++) void result.current.openTabInBackground(`/asleep/${i}.md`);
+    });
+    for (const left of [3, 2, 1, 0]) {
+      expect(kept.out).toBe(Math.min(left + 1, 3));
+      await act(async () => {
+        result.current.closeTab(`/asleep/${left}.md`);
+      });
+      expect(kept.out).toBe(left);
+    }
+  });
+});
+
 // A rename moves a tab to its new path in place: the same slot, the same
 // editor (instanceId), the same text and sync record, so a later save goes to
 // the new path against the version it was built on.
