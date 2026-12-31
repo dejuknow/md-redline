@@ -602,6 +602,21 @@ describe('FileSync reader choices', () => {
     expect(sync.isDirty(P)).toBe(false);
   });
 
+  it('Use the file on disk takes an answer another reader of the file had first', async () => {
+    const { sync } = setup();
+    sync.load(P, v('A'));
+    sync.edit(P, 'mine', { user: true, delay: 300 });
+    const b = v('B');
+    sync.observe(P, b);
+    const again = v('B');
+    const read = async () => {
+      sync.observe(P, again);
+      return again;
+    };
+    await expect(sync.takeDisk(P, read, heldKey(b))).resolves.toBe('installed');
+    expect(sync.textOf(P)).toBe('B');
+  });
+
   it('an edit made right after an install is unsaved work to anyone waiting for the file', async () => {
     const { sync, calls } = setup();
     sync.load(P, v('A'));

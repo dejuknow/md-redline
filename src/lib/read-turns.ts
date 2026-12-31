@@ -10,7 +10,7 @@ const GIVE_WAY_AT_MOST_MS = 40_000;
 export interface HowToRead {
   /** Ends the read when aborted. */
   signal?: AbortSignal;
-  /** Of no use once the file is closed (see `closed`). */
+  /** Of no use once no tab has the file open under this name (see `closed`). */
   whileOpen?: boolean;
 }
 

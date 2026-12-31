@@ -63,7 +63,7 @@ describe('createTurns', () => {
     expect(answered.sort()).toEqual(files.sort());
   });
 
-  it('does not do what was called off by the time its turn comes', async () => {
+  it('lets what is called off leave the line at once', async () => {
     const { inTurn, ask, end, started } = setup();
     ask('/Volumes/nas/1');
     const caller = new AbortController();
@@ -71,8 +71,10 @@ describe('createTurns', () => {
     const calledOff = inTurn('/Volumes/nas/2', late, caller.signal);
     ask('/Volumes/nas/3');
     caller.abort(new Error('called off'));
-    end.get('/Volumes/nas/1')!();
+    // With the drive still silent.
     await expect(calledOff).rejects.toThrow('called off');
+    await expect(inTurn('/Volumes/nas/4', late, caller.signal)).rejects.toThrow('called off');
+    end.get('/Volumes/nas/1')!();
     await tick();
     expect(late).not.toHaveBeenCalled();
     expect(started).toEqual(['/Volumes/nas/1', '/Volumes/nas/3']);

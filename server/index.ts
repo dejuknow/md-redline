@@ -1443,6 +1443,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         }
       };
       const read = await withFileLock(resolved, async () => {
+        signal?.throwIfAborted();
         assertAllowed(resolved);
         const version = await readThroughDescriptor();
         // An open descriptor goes on reading a file that was deleted

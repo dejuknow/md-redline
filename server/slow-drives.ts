@@ -21,8 +21,8 @@ export const driveOf = (path: string): string => DRIVE.exec(path)?.[0] ?? path;
  * unplugged or off the network, and a call the system is stuck on cannot be
  * taken back: it keeps one of the four threads all file reads of this process
  * share. So a drive gets one call at a time, and there are never more than
- * `atOnce` in all (#559). What is called off (`signal`) by the time its turn
- * comes is not done.
+ * `atOnce` in all (#559). What is called off (`signal`) before its turn leaves
+ * the line.
  */
 export function createTurns(atOnce: number) {
   const waiting: { drive: string; start: () => Promise<void> }[] = [];
@@ -43,9 +43,18 @@ export function createTurns(atOnce: number) {
 
   return <T>(path: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> =>
     new Promise((resolve, reject) => {
-      const start = async () =>
-        signal?.aborted ? reject(signal.reason) : work().then(resolve, reject);
-      waiting.push({ drive: driveOf(path), start });
+      if (signal?.aborted) return reject(signal.reason);
+      const leave = () => {
+        waiting.splice(waiting.indexOf(entry), 1);
+        reject(signal!.reason);
+      };
+      const start = () => {
+        signal?.removeEventListener('abort', leave);
+        return work().then(resolve, reject);
+      };
+      const entry = { drive: driveOf(path), start };
+      signal?.addEventListener('abort', leave, { once: true });
+      waiting.push(entry);
       startNext();
     });
 }

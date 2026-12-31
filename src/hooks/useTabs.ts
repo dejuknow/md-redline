@@ -1103,6 +1103,7 @@ export function useTabs(options?: {
       setTabOrderState(order.map((p) => (p === from ? to : p)));
       if (wasActive) setActiveFilePathState(to);
 
+      reads.closed(from);
       const requestId = loadRequestIdsRef.current.get(from);
       loadRequestIdsRef.current.delete(from);
       if (requestId !== undefined) loadRequestIdsRef.current.set(to, requestId);
@@ -1114,6 +1115,7 @@ export function useTabs(options?: {
       cancelLoadRequest,
       openTabAt,
       openTabInBackground,
+      reads,
       setActiveFilePathState,
       setClosedTabsState,
       setTabDataState,
@@ -1488,10 +1490,11 @@ export function useTabs(options?: {
         key,
         (onSend) => {
           readAt = startedAt = performance.now();
-          return readDisk(key, () => {
+          const sent = () => {
             readAt = startedAt = performance.now();
             onSend();
-          })
+          };
+          return readDisk(key, sent, { whileOpen: true })
             .catch((): DiskRead => ({ version: null }))
             .then(({ version, ...failure }) => {
               if (!version) readAt = undefined;

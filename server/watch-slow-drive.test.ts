@@ -132,9 +132,10 @@ describe('reads of files on a drive that does not answer', () => {
     await vi.waitFor(() => expect(drive.lookups).toEqual([first]));
     for (const { leave } of calledOff) leave();
     const kept = read(second);
+    // Those that waited are done with, the drive still silent.
+    await Promise.all(calledOff.slice(1).map(({ answer }) => answer));
     wake();
     expect(await (await kept.answer).json()).toMatchObject({ content: 'v0\n' });
     expect(drive.lookups).toEqual([first, second]);
-    await Promise.all(calledOff.map(({ answer }) => answer));
   });
 });

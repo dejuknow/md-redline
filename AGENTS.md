@@ -5761,9 +5761,9 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   All who ask for a file before its read goes out share the answer. So a read can
   go out long after it was asked for, and again: what its answer is judged by
   (`FileSync.mark()`, its start, the writes then out) is taken as it is sent
-  (`onSend`). Closing a tab ends the reads that only check on it (`whileOpen`),
-  not one the reader's work waits for. The server does not look up a file for a
-  read called off meanwhile (`createTurns`' `signal`). The turns are per window:
+  (`onSend`). Closing or renaming a tab ends the reads of its file. The
+  server does not look up a file for a read called off meanwhile (`createTurns`'
+  `signal`). The turns are per window:
   two windows with many such tabs each can still use up the six.
 - _One record per file, one writer._ The record holds the disk version the
   tab's text was built on (`base`), the tab's text, which edits are the

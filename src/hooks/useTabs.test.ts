@@ -694,8 +694,8 @@ describe('useTabs: saves and the file on disk', () => {
   // applies. Every answer carries an order stamp. A PUT to `slowPath` waits
   // for `release`. After `holdGet(path)`, a GET of that path reads the file
   // at once but answers only after `releaseGet`, like a read that reaches the
-  // server before a write and comes back after it. A GET under /asleep never
-  // answers.
+  // server before a write and comes back after it. A GET under /asleep, or of a
+  // path in `asleep`, never answers.
   function stubDisk(slowPath: string, afterWrite?: (path: string) => void) {
     let slowGetPath: string | undefined;
     const disk = new Map<string, { content: string; mtime: number }>([
@@ -712,6 +712,8 @@ describe('useTabs: saves and the file on disk', () => {
       releaseGet = resolve;
     });
     const gets: string[] = [];
+    const asleep = new Set<string>();
+    const unanswered = new Set<string>();
     let failPuts = false;
     let putGate = Promise.resolve();
     // Paths whose folder the server no longer reads: it answers 403.
@@ -757,11 +759,13 @@ describe('useTabs: saves and the file on disk', () => {
         }
         const asked = decodeURIComponent(String(url).split('path=')[1] ?? '');
         gets.push(asked);
-        if (asked.startsWith('/asleep/')) {
+        if (asked.startsWith('/asleep/') || asleep.has(asked)) {
+          unanswered.add(asked);
           return new Promise<Response>((_, reject) => {
-            init?.signal?.addEventListener('abort', () =>
-              reject(new DOMException('Aborted', 'AbortError')),
-            );
+            init?.signal?.addEventListener('abort', () => {
+              unanswered.delete(asked);
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
           });
         }
         const path = aliases.get(asked) ?? asked;
@@ -782,6 +786,8 @@ describe('useTabs: saves and the file on disk', () => {
       tooLarge,
       puts,
       gets,
+      asleep,
+      unanswered,
       aliases,
       refused,
       release: () => release(),
@@ -1280,6 +1286,48 @@ describe('useTabs: saves and the file on disk', () => {
       });
       await makeRoom();
       expect(gets).toEqual([A]);
+    });
+
+    it('ends with its tab, a Reload and a check alike, and with a rename', async () => {
+      const { asleep, unanswered, disk } = stubDisk('');
+      const { result } = await openBoth();
+      asleep.add(A).add(B);
+      act(() => {
+        void result.current.reloadFile();
+        result.current.readVersion(B, () => {}).catch(() => {});
+      });
+      expect([...unanswered].sort()).toEqual([A, B]);
+      await act(async () => result.current.closeTab(A));
+      expect([...unanswered]).toEqual([B]);
+      const to = '/tmp/renamed.md';
+      disk.set(to, disk.get(B)!);
+      await act(async () => {
+        result.current.renameTab(B, to);
+      });
+      expect([...unanswered]).toEqual([]);
+      expect(result.current.getTabSnapshot(to)!.rawMarkdown).toBe('# B\n');
+    });
+
+    it('is not begun for a tab closed while a save was still out', async () => {
+      const { gets, holdPuts } = stubDisk('');
+      const { result } = await openBoth();
+      const letGo = holdPuts();
+      act(() => {
+        result.current.updateTab(A, { rawMarkdown: '# A\nmore\n', dirty: true });
+        result.current.saveFileAt(A, '# A\nmore\n');
+      });
+      await waitFor(() => expect(result.current.fileSync.isBusy(A)).toBe(true));
+      gets.length = 0;
+      let reloaded!: Promise<void>;
+      act(() => {
+        reloaded = result.current.reloadFile();
+        result.current.closeTab(A);
+      });
+      await act(async () => {
+        letGo();
+        await reloaded;
+      });
+      expect(gets).toEqual([]);
     });
 
     it('clears a failure from before it was sent', async () => {
@@ -2629,22 +2677,26 @@ describe('useTabs: files on a drive that does not answer', () => {
     vi.unstubAllGlobals();
   });
 
-  /** A server whose /asleep never answers; `out` counts the requests kept there. */
+  /** A server whose /asleep never answers. How many reads are out, now and at most. */
   function halfAsleep() {
-    const kept = { out: 0 };
+    const kept = { out: 0, most: 0 };
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string, init?: RequestInit) => {
         const path = new URL(url, 'http://localhost').searchParams.get('path')!;
-        if (!path.startsWith('/asleep/')) {
-          return Promise.resolve({
-            ok: true,
-            status: 200,
-            text: async () =>
-              JSON.stringify({ path, content: `# ${path}\n`, mtime: 1, ...stamp(path) }),
-          } as unknown as Response);
-        }
         kept.out += 1;
+        kept.most = Math.max(kept.most, kept.out);
+        if (!path.startsWith('/asleep/')) {
+          return new Promise((resolve) => setTimeout(resolve, 1)).then(() => {
+            kept.out -= 1;
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({ path, content: `# ${path}\n`, mtime: 1, ...stamp(path) }),
+            } as unknown as Response;
+          });
+        }
         return new Promise<Response>((_, reject) => {
           init?.signal?.addEventListener('abort', () => {
             kept.out -= 1;
@@ -2676,7 +2728,7 @@ describe('useTabs: files on a drive that does not answer', () => {
     });
     const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
     expect(urls.filter((url) => url.includes('plan.md'))).toHaveLength(2);
-    expect(kept.out).toBe(3);
+    expect(kept).toEqual({ out: 3, most: 3 });
   });
 
   it('reads a waiting tab at once when it is shown', async () => {
@@ -2689,7 +2741,7 @@ describe('useTabs: files on a drive that does not answer', () => {
     await act(async () => {
       result.current.switchTab('/notes/plan.md');
     });
-    expect(result.current.rawMarkdown).toBe('# /notes/plan.md\n');
+    await waitFor(() => expect(result.current.rawMarkdown).toBe('# /notes/plan.md\n'));
   });
 
   it('gives a closed tab’s place to the next', async () => {

@@ -797,6 +797,7 @@ export class FileSync {
     let asked = this.mark();
     try {
       while (r.inFlight) await new Promise<void>((resolve) => r.flightWaiters.push(resolve));
+      if (!r.open) return 'stale-choice';
       const onSend = () => {
         asked = this.mark();
       };
@@ -821,7 +822,9 @@ export class FileSync {
     // reader has not seen that failure, so the edit it carried is kept.
     if (shownKey === undefined && r.failures !== failuresBefore) return finish('save-failed');
     if (!v) return finish('read-failed');
-    if (!this.take(r, v, asked)) return finish('superseded');
+    // Another reader of the file can have had this same answer, and placed it.
+    const isPlaced = v.boot === this.trusted && r.head?.boot === v.boot && r.head.seq === v.seq;
+    if (!isPlaced && !this.take(r, v, asked)) return finish('superseded');
     if (r.userGen !== gen) {
       // Edited during the read: those edits are kept, and the read is placed
       // like any sighting (held beside them, unless it is nothing new).
