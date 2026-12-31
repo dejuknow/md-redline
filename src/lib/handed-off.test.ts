@@ -11,6 +11,7 @@ import {
   handoffState,
   hasEditsToTell,
   isGiven,
+  isReplaced,
   isSendNews,
   revisitKey,
   parseRecord,
@@ -18,15 +19,18 @@ import {
   recordGiven,
   recordNotSent,
   recordOpenedAgain,
+  recordPutRight,
   recordReopened,
   recordReworded,
   recordSending,
   recordWrite,
-  versionKey,
+  wasPutRight,
+  wasVersion,
   wordsKey,
   type HandedOffRecord,
 } from './handed-off';
 import { replyKey } from './answered-comments';
+import { hashDocKey } from './comment-drafts';
 import { serializeComment } from './comment-parser';
 import { textKeyOf } from './reader-edits';
 
@@ -386,16 +390,33 @@ describe('what stays finished', () => {
         comments: {},
         replies: [],
       })!;
-    expect(record.versions).toEqual(texts.slice(19, 119).map(versionKey));
+    expect(record.versions).toEqual(texts.slice(19, 119).map(hashDocKey));
+    expect(texts.map((text) => wasVersion(record, text)).indexOf(true)).toBe(19);
+    expect(wasVersion(undefined, texts[50])).toBe(false);
     expect(recordSending(record, texts[50], texts[51])).toBe(record);
     // An edit undone again leaves them.
     const [was, now] = texts;
     const edited = recordWrite(recordSending(undefined, was, now), was, now);
     expect(edited?.edit).toBeDefined();
-    const versions = [versionKey(was)];
+    const versions = [hashDocKey(was)];
     expect(recordWrite(edited, now, was)).toEqual({ comments: {}, replies: [], versions });
     // Without comments there is nothing in it to come back.
     expect(recordSending(undefined, 'A', file(comment('b')))).toBeUndefined();
+  });
+
+  it('keeps no version that was put right, nor one saved the same way again', () => {
+    const [copy, right] = [file(comment('a')), file(reworded)];
+    for (const record of [given(comment('a')), recordSending(undefined, copy, right)!]) {
+      const put = recordPutRight(record, copy)!;
+      expect(wasVersion(put, copy)).toBe(false);
+      expect(wasPutRight(put, copy)).toBe(true);
+      const saved = recordSending(put, copy, right)!;
+      expect(wasVersion(saved, copy)).toBe(false);
+      expect(recordPutRight(saved, copy)).toBe(saved);
+      expect(saved.versions).toHaveLength(1);
+      expect(wasPutRight(saved, right)).toBe(false);
+    }
+    expect(recordPutRight(undefined, copy)).toBeUndefined();
   });
 
   it('is not what they brought back', () => {
@@ -405,6 +426,35 @@ describe('what stays finished', () => {
     expect(recordReopened(done, closed, 5)!.settled).toBeUndefined();
     expect(recordGiven(done, { comments: [reworded] }, 6).settled).toBeUndefined();
     expect(recordGiven(done, { comments: [comment('b')] }, 6).settled).toEqual(done.settled);
+  });
+
+  it('is not brought back by word of it going out that comes once it is resolved', () => {
+    const done = recordSending(given(comment('a')), file(reworded), file(closed))!;
+    expect(finishedBy(done, reworded)).toBe('resolved');
+    const told = recordGiven(done, { comments: [closed], byReview: true }, 6);
+    expect(finishedBy(told, reworded)).toBe('resolved');
+  });
+
+  it('is no answer that was only marked as an agent’s, or given another time', () => {
+    // Signed as a person's, as an agent can.
+    const plain = { ...reply('r1', 'Done', false), agent: undefined };
+    const answered = comment('a', { replies: [plain] });
+    const time = '2026-01-02T00:00:00.000Z';
+    const marked = comment('a', { replies: [{ ...plain, timestamp: time, agent: true }] });
+    expect(wordsKey(marked)).not.toBe(wordsKey(answered));
+    expect(recordSending(undefined, file(answered), file(marked))!.settled).toBeUndefined();
+  });
+
+  it('takes other words for the newest once they are, and for old ones after that', () => {
+    const last = comment('a', { text: 'newest words' });
+    const opened = recordOpenedAgain(given(comment('a')), [reworded], 5)!;
+    const later = recordSending(opened, file(reworded), file(last))!;
+    expect(later.settled).toEqual({ [key]: 'opened-replaced' });
+    // Opened once for these words already.
+    const back = recordSending(later, file(last), file(reworded))!;
+    expect(back.settled).toEqual({ [key]: 'opened', [wordsKey(last)]: 'replaced' });
+    expect(isReplaced(later.settled![key])).toBe(true);
+    expect(isReplaced(back.settled![key])).toBe(false);
   });
 
   it('is not what a save that never landed was to finish', () => {
@@ -459,8 +509,8 @@ describe('what stays finished', () => {
     // One opened again once, reworded then, and opened again.
     let record = later(recordOpenedAgain(given(first), [reworded], 5));
     record = recordOpenedAgain(record, [last], 6)!;
-    expect(record.settled).toEqual({ [key]: 'opened', [now]: 'opened' });
-    expect(recordGiven(record, { comments: [last] }, 7).settled).toEqual({ [key]: 'opened' });
+    expect(record.settled).toEqual({ [key]: 'replaced', [now]: 'opened' });
+    expect(recordGiven(record, { comments: [last] }, 7).settled).toEqual({ [key]: 'replaced' });
     // One finished, reworded while it was, and reopened.
     const done = { ...last, status: 'resolved' as const };
     record = recordSending(given(first), file(reworded), file(closed))!;

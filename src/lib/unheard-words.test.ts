@@ -11,6 +11,7 @@ import {
 import {
   recordGiven,
   recordOpenedAgain,
+  recordPutRight,
   recordReopened,
   recordSending,
   type HandedOffRecord,
@@ -439,14 +440,57 @@ describe('an older copy saved over what the reader did since', () => {
       if (version === later) expect(kept).toBeNull();
       else expect(kept).toMatchObject({ text: version, opened: [], restored: 0, undone: 1 });
     }
-    // Also once the times of the replies in it were put right.
-    const replied = addReply(SENT, 'a', 'Or week two?', READER);
-    const disk = replied.replace(/"timestamp":"[^"]*"/g, '"timestamp":"2026-01-02T00:00:00.000Z"');
-    const again = keepUnheardWords(
-      { base: SENT, mine: SENT, disk, read: replied },
-      saved(replied, SENT),
+    // One an agent saved, and saved the same way again once it was put right.
+    const copy = stale(SENT);
+    const put = recordSending(recordPutRight(saved(SENT, later), copy), copy, stale(later));
+    expect(keep(stale(later), copy, put)).toMatchObject({ restored: 1, undone: 0 });
+  });
+
+  it('is told apart from the one change another app of theirs made, which is only said', () => {
+    const none = removeComment(SENT, 'a');
+    const done = resolveComment(later, 'a');
+    // Reworded back, reopened, and brought back: nothing else in the file is new.
+    for (const [mine, disk, record] of [
+      [later, SENT, saved(SENT, later)],
+      [done, later, saved(later, done)],
+      [none, SENT, saved(SENT, none)],
+    ] as const) {
+      expect(keep(mine, disk, record)).toMatchObject({ text: disk, restored: 0, undone: 1 });
+    }
+    // The same with the marker written another way.
+    const closed = '"resolved":true,"status":"resolved"';
+    expect(done).toContain(closed);
+    const older = done.replace(closed, '"status":"resolved"');
+    expect(keep(older, later, saved(later, older))).toMatchObject({ restored: 0, undone: 1 });
+    // With unsaved work on another comment, too.
+    const two = commented(later, 'Monday', 'b');
+    const mine = editComment(two, 'b', 'or Friday');
+    const back = editComment(two, 'a', 'about week one');
+    const kept = keep(mine, back, saved(SENT, later, two), { base: two });
+    expect(kept).toMatchObject({ text: back, restored: 0, undone: 1 });
+  });
+
+  it('has the answer the reader gave to a decision, although the words with it stayed', () => {
+    const verdict = (raw: string, how: string) =>
+      raw.replace(/"verdict":"[^"]*"/, `"verdict":"${how}"`);
+    const asked = SENT.replace('"id":"a"', '"id":"a","agentInitiated":true');
+    const yes = addReply(asked, 'a', 'As we said.', READER).replace(
+      '"text":"As we said."',
+      '"text":"As we said.","verdict":"approved"',
     );
-    expect(again).toMatchObject({ text: disk, restored: 0, undone: 1 });
+    const no = verdict(yes, 'rejected');
+    expect(no).not.toBe(yes);
+    expect(keep(no, stale(yes), saved(yes, no))!.text).toBe(stale(no));
+  });
+
+  it('opens a comment again for its newest words, not once more for older ones', () => {
+    const last = editComment(later, 'a', 'week three');
+    const opened = recordOpenedAgain(given(SENT), parseComments(later).comments, 5)!;
+    const record = recordSending(opened, later, last);
+    // The words it was opened for are old now, so a copy that has them is older.
+    const kept = keep(last, stale(resolveComment(later, 'a')), record)!;
+    expect(ids(kept)).toEqual(['a']);
+    expect(inFile(kept.text, 'a')?.text).toBe('week three');
   });
 
   it('is judged marker by marker', () => {
@@ -482,12 +526,8 @@ it('says what it did, and to how many', () => {
   expect(said(0, 3)).toEqual([
     'An older copy of this file was saved over your changes to 3 comments. Your changes are back.',
   ]);
-  expect(said(0, 0, 1)).toEqual([
-    'This file went back to an earlier version, without your change to a comment.',
-  ]);
-  expect(said(0, 0, 2)).toEqual([
-    'This file went back to an earlier version, without your changes to 2 comments.',
-  ]);
+  expect(said(0, 0, 1)).toEqual(['Your change to a comment was undone in the file.']);
+  expect(said(0, 0, 2)).toEqual(['Your changes to 2 comments were undone in the file.']);
   expect(said(1, 1)).toHaveLength(2);
   expect(keptWordsMessages(null)).toEqual([]);
 });

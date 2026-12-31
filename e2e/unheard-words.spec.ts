@@ -8,6 +8,7 @@ import {
   parseComments,
   removeComment,
   resolveComment,
+  unresolveComment,
 } from '../src/lib/comment-parser';
 import { grantClipboard } from './helpers/clipboard';
 import { addComment, clickCardAction, getCard } from './helpers/comments';
@@ -322,6 +323,8 @@ test('a comment finished as it was handed over stays finished', async ({ page })
 test.describe('an older copy an agent saves over the newest words (#561)', () => {
   const changesBack = (page: Page) =>
     page.getByText(/An older copy of this file was saved over your changes? to/);
+  const changeUndone = (page: Page) =>
+    page.getByText('Your change to a comment was undone in the file.');
   /** Rewrites the file from `copy`, as an agent that read it a while ago does. */
   const saveOver = (copy: string) =>
     writeFileSync(file, copy.replaceAll('Invites go out on Monday.', 'Invites go out on Tuesday.'));
@@ -400,11 +403,7 @@ test.describe('an older copy an agent saves over the newest words (#561)', () =>
     // git stash, say, and git stash pop, which wants the file as git left it.
     const after = onDisk();
     writeFileSync(file, copy);
-    await expect(
-      page.getByText(
-        'This file went back to an earlier version, without your change to a comment.',
-      ),
-    ).toBeVisible();
+    await expect(changeUndone(page)).toBeVisible();
     await expect(getCard(page, 'Which week is that?')).toBeVisible();
     await pastTheNextSave(page);
     expect(onDisk()).toBe(copy);
@@ -412,6 +411,48 @@ test.describe('an older copy an agent saves over the newest words (#561)', () =>
     await expect(getCard(page, 'Make it week two.')).toBeVisible();
     await pastTheNextSave(page);
     expect(onDisk()).toBe(after);
+  });
+
+  test('is told apart from a change made in another app', async ({ page }) => {
+    await handOff(page);
+    await addComment(page, 'Monday', 'Why Monday?');
+    await expect.poll(() => comments().length).toBe(2);
+    const [{ id }] = comments();
+    await clickCardAction(page, 'Which week is that?', 'Resolve');
+    await expect.poll(() => comments()[0].status).toBe('resolved');
+    await clickCardAction(page, 'Why Monday?', 'Delete');
+    await expect.poll(() => comments().length).toBe(1);
+
+    // Reopened there: the file never read like this, and nothing else in it is new.
+    agent((text) => unresolveComment(text, id));
+    const reopened = onDisk();
+    await expect(changeUndone(page)).toBeVisible();
+    await expect(getCard(page, 'Which week is that?')).toBeVisible();
+    await pastTheNextSave(page);
+    expect(onDisk()).toBe(reopened);
+  });
+
+  test('has no news in a thread that was brought back in another app', async ({ page }) => {
+    await handOff(page);
+    await addComment(page, 'Monday', 'Why Monday?');
+    await expect.poll(() => comments().length).toBe(2);
+    const [first, second] = comments();
+    agent((text) => addReply(text, first.id, 'Week one it is.', 'Claude'));
+    await expect(getCard(page, first.text)).toContainText('1 new reply');
+    await pastTheNextSave(page);
+    const had = onDisk();
+    await clickCardAction(page, first.text, 'Delete');
+    await expect.poll(() => comments().length).toBe(1);
+    await clickCardAction(page, second.text, 'Delete');
+    await expect.poll(() => comments().length).toBe(0);
+
+    const back = removeComment(had, second.id);
+    writeFileSync(file, back);
+    await expect(changeUndone(page)).toBeVisible();
+    await expect(getCard(page, first.text)).toContainText('1 reply');
+    // The answer keeps the time it had.
+    await pastTheNextSave(page);
+    expect(onDisk()).toBe(back);
   });
 
   test('two windows with the file open agree on it', async ({ page, context }) => {
