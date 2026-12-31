@@ -11,7 +11,6 @@ import { Compartment, EditorState, Transaction, type Line, type Text } from '@co
 import { BlockType, EditorView, keymap, drawSelection } from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { languages } from '@codemirror/language-data';
 import {
   MARKER_ONLY_LINE,
   caretOffSpans,
@@ -23,7 +22,8 @@ import {
   richMarkdown,
   setFocus,
 } from './richMarkdown';
-import { syntaxTree } from '@codemirror/language';
+import { LanguageDescription, syntaxTree } from '@codemirror/language';
+import { languages } from '@codemirror/language-data';
 import type { SyntaxNode } from '@lezer/common';
 import {
   blockCommands,
@@ -98,8 +98,10 @@ import {
 import type { TocHeading, ViewerContextMenuInfo } from '../components/MarkdownViewer';
 import type { RawPlace } from '../components/RawSheet';
 import { isSecondaryClick } from '../lib/platform';
+import { codeLanguage } from '../lib/code-tokens';
 import { DRAFT_MARK, draftField, locateDraft, paintedDrafts, setDraftSpans } from './drafts';
 import { paintedSelection, paintSelection } from './paintedSelection';
+import { codeColors } from './codeColors';
 import type { PaintedDraft } from '../hooks/usePaintedDrafts';
 import { isDraftId } from '../lib/comment-drafts';
 import {
@@ -843,14 +845,16 @@ function goToMatch(view: EditorView, hit: Match): void {
  *  paragraphs they start lines of (see softBreaks.ts). Shared by every
  *  editor: the patch is to its parser, made once.
  *
- *  It has no highlight style. The reading view draws code and prose without
- *  token colours (#40), and a span around a token, even one with no style of
+ *  It has no highlight style: a span around a token, even one with no style of
  *  its own, ends the text run, which moves the letters beside it (in Inter
  *  `20:01:42` is spaced as one run; the parser takes `:01:` for an emoji's
- *  name). The fences' own languages are still parsed: Enter indents by them. */
+ *  name). The fences' own languages are parsed for Enter, which indents by
+ *  them, and for codeColors.ts, which colours their words without spans. */
 const markdownSupport = markdown({
   base: markdownLanguage,
-  codeLanguages: languages,
+  // By part of a name too, as in ```cpp17: Enter goes by it, though no colour does.
+  codeLanguages: (info) =>
+    codeLanguage(info) ?? LanguageDescription.matchLanguageName(languages, info),
   extensions: readingSyntax,
 });
 keepMarkerLinesInParagraphs(markdownSupport.language);
@@ -1056,6 +1060,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, Props>(function LiveEdito
           outsideHistory,
           paintedDrafts(),
           paintedSelection(),
+          codeColors(),
           searchExtension(),
           liveEditorTheme,
           EditorView.lineWrapping,

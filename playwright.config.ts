@@ -47,6 +47,8 @@ export default defineConfig({
         'handoff-clipboard.spec.ts',
         // The code block copy button: a clipboard write beside a live selection.
         'code-copy.spec.ts',
+        // Colours painted as highlights, on code cut into pieces.
+        'code-colors.spec.ts',
         // Find in a diagram: boxes measured from SVG text.
         'find-in-diagrams.spec.ts',
         // Jumps and the caret kept in view: WebKit animates a scroll its own way.

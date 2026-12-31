@@ -362,3 +362,26 @@ describe('author colors', () => {
     },
   );
 });
+
+describe('code colors', () => {
+  const kinds = ['keyword', 'string', 'number', 'type', 'comment'];
+
+  it.each(themeBlocks().map((t) => [t.name, t] as const))(
+    'read on a code block, a draft and a changed line on %s',
+    (_name, t) => {
+      const code = t.vars['bg-inset'];
+      const changed = ['diff-added-bg', 'diff-removed-bg'].map(
+        (name) => t.vars[name] ?? fillOver(code, t, name),
+      );
+      for (const kind of kinds) {
+        const ink = t.vars[`code-${kind}`];
+        for (const ground of [code, tintOver(code, t), ...changed]) {
+          expect(contrast(ink, ground), `${kind} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+        }
+        // Selected, for as long as the comment on it is written.
+        const selected = t.vars['selection-bg'] ?? fillOver(code, t, 'selection-bg');
+        expect(contrast(ink, selected), `${kind} selected`).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
+});
