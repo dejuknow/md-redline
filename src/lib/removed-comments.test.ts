@@ -17,6 +17,7 @@ import {
   putRemovedBack,
   removedMessage,
   removedUnsent,
+  stillKept,
   withRemoved,
   type Removed,
 } from './removed-comments';
@@ -45,6 +46,13 @@ describe('removedUnsent', () => {
     );
     expect(comments).toEqual([C1]);
     expect(page).toBe(PAGE);
+  });
+
+  it('finds one that was there twice, pasted with its marker, once', () => {
+    const [, marker] = /(<!-- @comment.*?-->)/.exec(ADDED)!;
+    const twice = ADDED.replace('Monday', `${marker}Monday`);
+    expect(parseComments(twice).comments).toHaveLength(2);
+    expect(gone(twice, PAGE)).toEqual(['c1']);
   });
 
   it('leaves out one that is there, whatever became of it', () => {
@@ -228,11 +236,20 @@ describe('what is kept', () => {
     ]);
   });
 
-  it('is the newest 50 of a file', () => {
-    const kept = withRemoved(list(50, 1), [C1, { ...C1, id: 'new' }], PAGE, 2);
-    expect(kept).toHaveLength(50);
+  it('is the newest 200 of a file, and all of the latest removal', () => {
+    const kept = withRemoved(list(200, 1), [C1, { ...C1, id: 'new' }], PAGE, 2);
+    expect(kept).toHaveLength(200);
     expect(kept.at(-1)!.comment.id).toBe('new');
-    expect(ids(kept.map((r) => r.comment))).not.toContain('c0');
+    const left = ids(kept.map((r) => r.comment));
+    expect([left.includes('c0'), left.includes('c2')]).toEqual([false, true]);
+
+    const many = list(201, 2).map((r) => ({ ...r.comment, id: `many-${r.comment.id}` }));
+    expect(ids(withRemoved(kept, many, PAGE, 3).map((r) => r.comment))).toEqual(ids(many));
+  });
+
+  it('is not shown past a week in a page left open', () => {
+    const [old, recent] = [list(1, 1)[0], { ...list(1, Date.now())[0] }];
+    expect(stillKept([old, recent])).toEqual([recent]);
   });
 
   it('comes back from storage as it was, for a week', () => {

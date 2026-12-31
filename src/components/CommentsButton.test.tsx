@@ -192,6 +192,26 @@ describe('CommentsButton', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
+  it('has the focus once an item that opens a dialog is picked', () => {
+    renderButton({ removedCount: 1, onShowRemoved: vi.fn() });
+    const options = screen.getByRole('button', { name: 'Comment options' });
+    for (const name of [/Removed comments/, /Delete all comments/]) {
+      openMenu();
+      const item = screen.getByRole('menuitem', { name });
+      item.focus();
+      fireEvent.click(item);
+      if (name.source.startsWith('Delete')) {
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      }
+      expect(document.activeElement).toBe(options);
+      options.blur();
+    }
+    // One picked with a click that focuses nothing (Safari) leaves the focus alone.
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Removed comments/ }));
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it('offers them in a file with no comments left, and not when none was removed', () => {
     const { props, rerender } = renderButton({
       openCount: 0,

@@ -213,6 +213,18 @@ describe('Toast that waits for the reader', () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
+  it('goes on after a look away with nothing left of them', () => {
+    const onDismiss = show({ ...undo, waitsForView: true });
+    // A busy page: the clock is past them, and what ends the toast has not run yet.
+    vi.setSystemTime(Date.now() + 6000);
+    look(true);
+    vi.advanceTimersByTime(60_000);
+    expect(onDismiss).not.toHaveBeenCalled();
+    look(false);
+    vi.advanceTimersByTime(300);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
   it('is only for a toast that asks for it', () => {
     hidden = true;
     const onDismiss = show(undo);

@@ -1,12 +1,22 @@
 import { useEffect, useState, type RefObject } from 'react';
 
+/** The dialogs that are up, the last one opened on top. */
+const open: RefObject<HTMLElement | null>[] = [];
+
 /**
  * The keyboard in a dialog over the page: Escape closes it, Tab stays among its
- * buttons, and the focus goes back where it came from afterwards.
+ * buttons, and the focus goes back where it came from afterwards. With one over
+ * another (the quit question), only the one on top has it.
  */
 export function useModalKeys(panelRef: RefObject<HTMLElement | null>, onClose: () => void): void {
   useEffect(() => {
+    open.push(panelRef);
+    return () => void open.splice(open.indexOf(panelRef), 1);
+  }, [panelRef]);
+
+  useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (open.at(-1) !== panelRef) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();

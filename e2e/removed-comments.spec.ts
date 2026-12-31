@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -32,7 +32,7 @@ test.afterEach(async ({ page }) => {
 const onDisk = (path = file) => readFileSync(path, 'utf8');
 const comments = (path = file) => parseComments(onDisk(path)).comments;
 const notice = (page: Page) => page.getByText('A comment you had not handed off was removed.');
-const putBack = (page: Page) => page.getByRole('button', { name: 'Put it back' });
+const putBack = (page: Page | Locator) => page.getByRole('button', { name: 'Put it back' });
 
 async function open(page: Page, path = file) {
   await page.goto(`/?file=${encodeURIComponent(path)}`);
@@ -191,6 +191,71 @@ test('one added since the hand-off is told apart from those the agent addressed'
   await putBack(page).click();
   await expect.poll(() => comments().map((c) => c.text)).toEqual(['Why Monday?']);
   expect(onDisk()).toContain('week two');
+  // Back in the file, it is the last one like any other.
+  await clickCardAction(page, 'Why Monday?', 'Delete');
+  await expect(page.getByText('Comment deleted. Diff reset.')).toBeVisible();
+});
+
+test('the list has the keys to itself, and says over it what came back', async ({ page }) => {
+  await open(page);
+  await comment(page, 'Launch', 'Whose launch?');
+  const copy = onDisk();
+  await comment(page, 'week one', 'Which week is that?');
+  await comment(page, 'Monday', 'Why Monday?');
+  writeFileSync(file, copy);
+  await expect(page.getByText('2 comments you had not handed off were removed.')).toBeVisible();
+
+  await getCard(page, 'Whose launch?').getByText('Whose launch?').click();
+  // By keyboard from here on, so the focus shows and is given back.
+  await page.keyboard.press('Tab');
+  const options = page.getByRole('button', { name: 'Comment options' });
+  await options.focus();
+  await page.keyboard.press('Enter');
+  await menuEntry(page).focus();
+  await page.keyboard.press('Enter');
+  const list = page.getByRole('dialog', { name: 'Removed comments' });
+  await expect(list).toBeVisible();
+  for (const key of ['d', 'x']) await page.keyboard.press(key);
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(options).toBeFocused();
+  expect(comments().map((c) => [c.text, c.status ?? 'open'])).toEqual([['Whose launch?', 'open']]);
+  // The same key does it once the list is closed.
+  await page.keyboard.press('x');
+  await expect.poll(() => comments()[0].status).toBe('resolved');
+
+  await openMenu(page);
+  await menuEntry(page).click();
+  await putBack(list).first().click();
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Show', exact: true }).click();
+  await expect(list).toHaveCount(0);
+  await expect(getCard(page, 'Why Monday?')).toBeVisible();
+});
+
+test('the notice that is up goes with a file that is renamed', async ({ page }) => {
+  await resetTestAppState(page, { enableResolve: true, enableEditMode: true });
+  await open(page);
+  const copy = onDisk();
+  await comment(page, 'week one', 'Which week is that?');
+  writeFileSync(file, copy.replace('Monday', 'Tuesday'));
+  await expect(notice(page)).toBeVisible();
+  // Its time stands still while the page is out of view.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
+  await page.locator(`[data-doc-strip] button[title^="${file}"]`).click({ button: 'right' });
+  await page.locator('.context-menu-enter').getByText('Rename…').click();
+  await page.getByRole('textbox', { name: 'File name' }).fill('renamed');
+  await page.keyboard.press('Enter');
+  const renamed = join(dir, 'renamed.md');
+  await expect(page.locator(`[data-doc-strip] button[title^="${renamed}"]`)).toBeVisible();
+  await putBack(page).click();
+  await expect(page.getByText('The comment is back.')).toBeVisible();
+  await expect.poll(() => comments(renamed).map((c) => c.text)).toEqual(['Which week is that?']);
+  expect(onDisk(renamed)).toContain('Tuesday');
 });
 
 test('one deleted in another window is not told of', async ({ page, context }) => {

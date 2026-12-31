@@ -71,6 +71,7 @@ export function CommentsButton({
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const optionsRef = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => setMenuOpen(false), []);
   useDismiss(menuOpen, ref, close);
 
@@ -88,6 +89,12 @@ export function CommentsButton({
     setMenuOpen(false);
     action();
   };
+  /** For what opens a dialog: closing it gives the focus back, and the menu is gone by then. */
+  const pickDialog = (action: () => void) =>
+    pick(() => {
+      if (ref.current?.contains(document.activeElement)) optionsRef.current?.focus();
+      action();
+    });
 
   const draftCountLabel = draftCount === 1 ? '1 unsent draft' : `${draftCount} unsent drafts`;
   const canResolveAll = resolveEnabled && openCount > 0 && !!onBulkResolve;
@@ -150,6 +157,7 @@ export function CommentsButton({
           </span>
         )}
         <button
+          ref={optionsRef}
           type="button"
           data-rail-actions
           className={`pl-0.5 pr-1.5 flex items-center justify-center transition-colors ${
@@ -231,7 +239,7 @@ export function CommentsButton({
               type="button"
               role="menuitem"
               className={menuItemClass}
-              onClick={pick(onShowRemoved!)}
+              onClick={pickDialog(onShowRemoved!)}
             >
               <span className="flex-1">Removed comments&hellip;</span>
               <span className="text-[12px] text-content-muted tabular-nums">{removedCount}</span>
@@ -263,7 +271,7 @@ export function CommentsButton({
                 type="button"
                 role="menuitem"
                 className={`${menuItemClass} text-danger`}
-                onClick={pick(() => setConfirmDeleteAll(true))}
+                onClick={pickDialog(() => setConfirmDeleteAll(true))}
               >
                 Delete all comments&hellip;
               </button>

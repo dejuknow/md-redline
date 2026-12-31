@@ -44,8 +44,8 @@ export interface Removed {
 
 /** How long a removed comment is kept. */
 const KEPT_MS = 7 * 24 * 60 * 60 * 1000;
-/** Kept per file, past which the oldest go first. */
-const MAX_PER_FILE = 50;
+/** Kept per file, past which the oldest go first. Never those of the latest removal. */
+const MAX_PER_FILE = 200;
 
 type Sessions = ReadonlyArray<{
   filePaths: readonly string[];
@@ -83,8 +83,13 @@ export function removedUnsent(
   );
   if ([...wasOpen].every((id) => there.has(id))) return { comments: [], page: '' };
   const { comments, cleanMarkdown: page } = parseComments(mine);
-  const gone = comments.filter((c) => wasOpen.has(c.id) && !there.has(c.id));
-  return { comments: handoffComments(gone).filter((c) => !isDealtWith(record, c)), page };
+  // By id: words pasted with their marker are the same comment there twice.
+  const gone = new Map<string, MdComment>();
+  for (const c of comments) {
+    if (wasOpen.has(c.id) && !there.has(c.id) && !gone.has(c.id)) gone.set(c.id, c);
+  }
+  const unsent = handoffComments([...gone.values()]).filter((c) => !isDealtWith(record, c));
+  return { comments: unsent, page };
 }
 
 /**
@@ -143,7 +148,14 @@ export function withRemoved(
     };
   });
   const ids = new Set(comments.map((c) => c.id));
-  return [...list.filter((r) => !ids.has(r.comment.id)), ...added].slice(-MAX_PER_FILE);
+  const others = list.filter((r) => !ids.has(r.comment.id));
+  return [...others.slice(Math.max(0, others.length + added.length - MAX_PER_FILE)), ...added];
+}
+
+/** Those of `list` that are not too old, for a page left open longer than they are kept. */
+export function stillKept(list: readonly Removed[]): readonly Removed[] {
+  const since = Date.now() - KEPT_MS;
+  return list.filter((r) => r.at >= since);
 }
 
 /**
@@ -164,11 +176,10 @@ export function putRemovedBack(raw: string, removed: Removed, page?: string): st
 /** One file's entry in storage, without what is too old, or undefined for one that is none. */
 export function parseRemoved(value: unknown): readonly Removed[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  const since = Date.now() - KEPT_MS;
   const list = value.flatMap((entry: unknown): Removed[] => {
     if (typeof entry !== 'object' || entry === null) return [];
     const { comment, at, before, after } = entry as Record<string, unknown>;
-    if (typeof at !== 'number' || at < since) return [];
+    if (typeof at !== 'number') return [];
     if (typeof before !== 'string' || typeof after !== 'string') return [];
     if (typeof comment !== 'object' || comment === null) return [];
     // Read as a marker in a file is, so nothing else gets into one.
@@ -188,7 +199,8 @@ export function parseRemoved(value: unknown): readonly Removed[] | undefined {
       },
     ];
   });
-  return list.length > 0 ? list : undefined;
+  const kept = stillKept(list);
+  return kept.length > 0 ? kept : undefined;
 }
 
 /** What the notice says of comments that were removed, and its button. */

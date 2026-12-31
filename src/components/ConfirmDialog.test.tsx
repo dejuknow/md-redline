@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ConfirmDialog } from './ConfirmDialog';
+import { RemovedCommentsDialog } from './RemovedCommentsDialog';
 
 afterEach(cleanup);
 
@@ -52,6 +53,41 @@ describe('ConfirmDialog', () => {
     (document.activeElement as HTMLElement).blur();
     tab(true);
     expect(button('Delete')).toHaveFocus();
+  });
+
+  // The one under it can have its keys bound before it or after, as its caller renders.
+  it.each([true, false])('has the keys to itself over another dialog (%s)', (sameEachTime) => {
+    const [under, over] = [vi.fn(), vi.fn()];
+    const page = (open: boolean) => (
+      <>
+        <RemovedCommentsDialog
+          fileName="plan.md"
+          comments={[]}
+          onPutBack={vi.fn()}
+          onClose={sameEachTime ? under : () => under()}
+        />
+        <ConfirmDialog
+          open={open}
+          title="Quit?"
+          message="Not saved."
+          onConfirm={vi.fn()}
+          onCancel={over}
+        />
+      </>
+    );
+    const { rerender } = render(page(false));
+    over.mockImplementation(() => rerender(page(false)));
+    rerender(page(true));
+    tab();
+    expect(button('Cancel')).toHaveFocus();
+    // Not fireEvent, which has it close only after everything heard the key.
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(under).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect([under.mock.calls.length, over.mock.calls.length]).toEqual([1, 1]);
   });
 
   it('leaves Ctrl+Tab, the desktop app switching tabs, alone', () => {

@@ -79,9 +79,13 @@ export function Toast({ message, visible, onDismiss, action, kind = 'info', toas
     if (shouldPause && timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = undefined;
-      remainingRef.current -= Date.now() - startedAtRef.current;
+      // Never none: it could not go on, and the toast would stay for good.
+      remainingRef.current = Math.max(
+        1,
+        remainingRef.current - (Date.now() - startedAtRef.current),
+      );
       setPaused(true);
-    } else if (!shouldPause && !timerRef.current && remainingRef.current > 0) {
+    } else if (!shouldPause && !timerRef.current) {
       startClock();
       setPaused(false);
     }

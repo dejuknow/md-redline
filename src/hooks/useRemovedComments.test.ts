@@ -82,6 +82,9 @@ describe('useRemovedComments', () => {
     act(() => hook.current.note(PATH, comments, PAGE));
     act(() => hook.current.rename(PATH, '/docs/new.md'));
     expect([idsIn(hook), idsIn(hook, '/docs/new.md')]).toEqual([[], ['c1']]);
+    // With the page it was on.
+    const now = PAGE.replace('The beta opens in week one', 'It opens in June');
+    expect(hook.current.putBack('/docs/new.md', 'c1', now)).toMatch(/-->It opens in June/);
     act(() => hook.current.forget('/docs/new.md'));
     expect(idsIn(hook, '/docs/new.md')).toEqual([]);
   });

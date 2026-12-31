@@ -4447,8 +4447,8 @@ is known: in `installFromDisk`, or, when the reader's unsaved comment work goes 
 new version, after that (`putCommentWorkBackRef`). An unsaved reply to a comment that was
 taken out is kept with it and not set aside a second time.
 
-They stay for a week in localStorage (`md-redline-removed-comments`, the newest 50 of a
-file), and **Removed comments...** in the comments button's menu lists them, each with its
+They stay for a week in localStorage (`md-redline-removed-comments`, the newest 200 of a
+file and never fewer than the last removal took), and **Removed comments...** in the comments button's menu lists them, each with its
 own Put it back. The list leaves out what is in the file, was finished by the reader, or
 was given to an agent after all (`isStillUnsent`): a review's Send can be heard of late, so
 `useSentToHandedOff` also matches the removed ones. One leaves the list for good only when
@@ -4458,9 +4458,10 @@ it is on disk again (`noteOnDisk`), so a put-back that was never saved can be ma
 known (this window, until a reload) that goes as for one opened again (`putBack`): at its
 words, else at what their line became. Otherwise it goes to its words by the text around
 them, else near where it was. "The comment is back." offers **Show**; the page does not
-move by itself.
+move by itself. With the list still open for others that notice is over it, and Show closes
+it.
 
-While a comment of the active file is in the notice, the diff does not reset when the last
+While a comment of the active file is in the notice and not back, the diff does not reset when the last
 open comment goes (see Auto-advance): the round is not over.
 
 Known limits: a file no page had open when it was saved; two copies of one marker of which
@@ -7774,6 +7775,9 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 | `+` / `-`                                     | Zoom in / out (Mermaid fullscreen)                                                                            |
 | `0`                                           | Fit to screen (Mermaid fullscreen)                                                                            |
 | Arrow keys                                    | Pan diagram (Mermaid fullscreen)                                                                              |
+
+The single keys (`N`, `P`, `J`, `K`, `A`, `X`, `U`, `D`) leave the document alone while a dialog
+is open over it.
 
 ### Settings panel
 

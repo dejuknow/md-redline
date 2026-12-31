@@ -181,7 +181,13 @@ import { useDiffSnapshot, type DiffReference } from './hooks/useDiffSnapshot';
 import { useHandedOff, useSentToHandedOff } from './hooks/useHandedOff';
 import { canHandOff, commentsIn, givenMarks, wasVersion } from './lib/handed-off';
 import { useRemovedComments } from './hooks/useRemovedComments';
-import { isNewLoss, isStillUnsent, removedMessage, removedUnsent } from './lib/removed-comments';
+import {
+  isNewLoss,
+  isStillUnsent,
+  removedMessage,
+  removedUnsent,
+  stillKept,
+} from './lib/removed-comments';
 import {
   keepUnheardWords,
   keptWordsMessages,
@@ -578,7 +584,7 @@ export default function App() {
   const handedOff = useHandedOff();
   const { give: giveHandedOff, rename: renameHandedOff, forget: forgetHandedOff } = handedOff;
   const removedComments = useRemovedComments();
-  const { rename: renameRemoved, forget: forgetRemoved } = removedComments;
+  const { read: readRemoved, rename: renameRemoved, forget: forgetRemoved } = removedComments;
   const {
     tabs,
     activeTab,
@@ -1369,6 +1375,14 @@ export default function App() {
   const accRepliesRef = useRef(0);
   /** The removed comments the toast offers to put back, by file and id. */
   const accRemovedRef = useRef(new Map<string, { path: string; comment: MdComment }>());
+  /** Those of them that did not get back into their file. */
+  const removedOnOffer = useCallback(
+    () =>
+      [...accRemovedRef.current.values()].filter(({ path, comment }) =>
+        readRemoved(path).some((r) => r.comment.id === comment.id),
+      ),
+    [readRemoved],
+  );
 
   useEffect(() => {
     if (!toast.visible) {
@@ -2526,7 +2540,7 @@ export default function App() {
     // A new open comment starts a fresh episode.
     if (commentCount > 0) advancedForEpisodeRef.current = false;
     // Nor is the round over when some of them were taken out unread, as the notice says.
-    const isUnread = [...accRemovedRef.current.values()].some((r) => r.path === activeFilePath);
+    const isUnread = removedOnOffer().some((r) => r.path === activeFilePath);
 
     if (
       !isUnread &&
@@ -2560,6 +2574,7 @@ export default function App() {
     settings.enableResolve,
     resetDiffWithUndo,
     peekUndo,
+    removedOnOffer,
   ]);
 
   // A rail can exist in this view at all: rendered mode, not showing a diff
@@ -5455,19 +5470,22 @@ export default function App() {
   );
   /**
    * What `now`, the text that took the place of the reader's (`mine`), is without that no
-   * agent was given (#569): `keep` has it kept, to put back. Answers with what to tell of.
+   * agent was given (#569): `keep` has it kept, to put back. Answers with what can be, and
+   * what to tell of.
    */
   const findRemoved = useCallback(
     (path: string, texts: { base: string; mine: string; now: string }, { keep = true } = {}) => {
       const record = readHandedOff(path);
       const { comments, page } = removedUnsent(texts.base, texts.mine, texts.now, record);
-      const told = comments.filter((c) => isNewLoss(c, record) && isRemovedUnsent(path, c));
-      if (!keep) return { comments, told };
+      // One a review has queued is kept as well, for when the review is cancelled.
+      const back = comments.filter((c) => isRemovedUnsent(path, c));
+      const told = back.filter((c) => isNewLoss(c, record));
+      if (!keep) return { back, told };
       noteRemovedComments(path, comments, page);
       for (const comment of told) {
         accRemovedRef.current.set(`${path}\n${comment.id}`, { path, comment });
       }
-      return { comments, told };
+      return { back, told };
     },
     [isRemovedUnsent, noteRemovedComments, readHandedOff],
   );
@@ -5483,7 +5501,7 @@ export default function App() {
       const active = activeFilePathRef.current;
       const name = path === active ? '' : `${path.split(/[\\/]/).pop()}: `;
       const said = change && name + change;
-      const removed = [...accRemovedRef.current.values()].filter(
+      const removed = removedOnOffer().filter(
         ({ path: from, comment }) =>
           isRemovedUnsent(from, comment) &&
           !commentsIn(fileSync.textOf(from) ?? '').some((c) => c.id === comment.id),
@@ -5500,7 +5518,7 @@ export default function App() {
         waitsForView: true,
       });
     },
-    [fileSync, isRemovedUnsent, showToast],
+    [fileSync, isRemovedUnsent, removedOnOffer, showToast],
   );
   /** Per file whose comment work is being put back: the version it was built on. */
   const yieldBaseRef = useRef(new Map<string, string>());
@@ -5828,7 +5846,7 @@ export default function App() {
     if (toSave) replaceTabText(path, carried.text, delay);
     // Words on a comment that can be put back are kept with it.
     const stranded = carried.stranded.filter(
-      ({ target }) => !removed.comments.some((c) => c.id === target.commentId),
+      ({ target }) => !removed.back.some((c) => c.id === target.commentId),
     );
     if (stranded.length > 0) {
       const { comments: there } = parseComments(carried.text);
@@ -5908,7 +5926,9 @@ export default function App() {
         ? {
             label: 'Show',
             onClick: () => {
-              if (path === activeFilePathRef.current) requestCommentFocus(comment.id, 'jump');
+              if (path !== activeFilePathRef.current) return;
+              setActiveModal((m) => (m === 'removedComments' ? null : m));
+              requestCommentFocus(comment.id, 'jump');
             },
           }
         : undefined;
@@ -6876,6 +6896,13 @@ export default function App() {
         restoreReference(null, from);
         renameHandedOff(from, to);
         renameRemoved(from, to);
+        // In place: the notice that is up has the same ones.
+        for (const [key, removed] of [...accRemovedRef.current]) {
+          if (removed.path !== from) continue;
+          accRemovedRef.current.delete(key);
+          removed.path = to;
+          accRemovedRef.current.set(`${to}\n${removed.comment.id}`, removed);
+        }
         moveCritiqueNotes(from, to);
         moveBaselinePath(from, to);
         return tabMoved ? 'moved' : keepTab ? 'kept' : 'closed';
@@ -7695,10 +7722,10 @@ export default function App() {
       // would come back behind it, and a Delete all confirm would go on
       // counting without it. The find bar leaves the document in use, so it
       // doesn't count. Nothing to undo in this file leaves the key alone.
+      const dialogOpen =
+        (activeModal !== null && activeModal !== 'search') ||
+        document.querySelector('[role="alertdialog"]') !== null;
       if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
-        const dialogOpen =
-          (activeModal !== null && activeModal !== 'search') ||
-          document.querySelector('[role="alertdialog"]') !== null;
         if (!dialogOpen && undoLast()) e.preventDefault();
         return;
       }
@@ -7710,7 +7737,8 @@ export default function App() {
         return;
       }
 
-      if (mod || e.shiftKey || e.altKey) return;
+      // Nor the comment under a dialog.
+      if (mod || e.shiftKey || e.altKey || dialogOpen) return;
 
       // The deck owns the letter keys while it is open (FocusDeck listens
       // for them); the comment bindings below would otherwise delete or
@@ -8684,7 +8712,7 @@ export default function App() {
   const removedShown = useMemo(() => {
     if (!activeFilePath || !activeRemoved) return NO_COMMENTS;
     const there = new Set(comments.map((c) => c.id));
-    return activeRemoved
+    return stillKept(activeRemoved)
       .map((r) => r.comment)
       .filter(
         (c) =>
@@ -9951,9 +9979,12 @@ export default function App() {
           <div
             data-corner-notices
             // Over the opener while it is up, for the Undo of a file removed
-            // from its list. Under every other dialog.
+            // from its list, and over the removed comments, for what became of
+            // one put back. Under every other dialog.
             className={`fixed bottom-[calc(3rem+var(--review-dock-offset,0px))] right-4 ${
-              activeModal === 'fileOpener' && toast.visible ? 'z-[110]' : 'z-50'
+              (activeModal === 'fileOpener' || activeModal === 'removedComments') && toast.visible
+                ? 'z-[110]'
+                : 'z-50'
             } flex flex-col-reverse items-end gap-2 pointer-events-none [&>*]:pointer-events-auto`}
           >
             <SaveFailedNotice
