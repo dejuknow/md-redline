@@ -10,6 +10,7 @@ import type {
   ReviewSession,
   ReviewSessionStore,
 } from '../review-sessions';
+import { lookupNow, type Lookup } from '../bounded-lookups';
 import type { ReviewSessionRoutesDeps } from './review-sessions';
 import {
   insertComment,
@@ -716,38 +717,53 @@ function carriedComments(
  * the markers. A deck written as sent with no stored result (which the
  * durable save before the write should prevent) ends as no_reply
  * `send_state_lost` rather than staying pending and unsendable.
+ *
+ * Each deck is settled in its turn (`inTurn`). One whose drive has no answer
+ * yet stays as it is, and is settled when it has.
  */
 export async function reconcileRestoredSends(
   store: ReviewSessionStore,
   readFileText: (path: string) => Promise<string>,
+  inTurn: Lookup = lookupNow,
 ): Promise<void> {
   for (const ask of store.listPendingAsks()) {
     if (ask.kind !== 'focus') continue;
-    const stored = store.getSendRecord(ask.askId) !== null;
-    const ids = new Set(ask.questions.map((q) => q.commentId));
-    let written = false;
-    let readOk = false;
-    try {
-      const comments = parseComments(await readFileText(ask.questions[0].filePath)).comments;
-      written = comments.some((c) => ids.has(c.id) && c.decided !== undefined);
-      readOk = true;
-    } catch (err) {
-      console.warn(`[focus] could not read the deck file for ${ask.askId} on restore:`, err);
-    }
-    if (stored) {
-      if (!readOk) {
-        // The file could not be read, so whether the write landed is unknown.
-        // Reopening could resend over a compacted file (409 forever) and lose
-        // the exact result, so end the ask as delivery unknown instead.
-        store.endLostSend(ask.askId);
-      } else if (written) store.settleSend(ask.askId);
-      else store.cancelSend(ask.askId);
-    } else if (written) {
-      // Written as sent with no result saved: it cannot be replayed, and left
-      // pending it could never be sent again (its cards are no longer
-      // decisions). End it so the agent learns delivery is unknown.
-      console.warn(`[focus] deck ${ask.askId} was written but its result was not saved`);
+    const settling = inTurn(ask.questions[0].filePath, () =>
+      reconcileRestoredSend(store, ask, readFileText),
+    );
+    await settling.catch(() => {});
+  }
+}
+
+async function reconcileRestoredSend(
+  store: ReviewSessionStore,
+  ask: PendingAsk,
+  readFileText: (path: string) => Promise<string>,
+): Promise<void> {
+  const ids = new Set(ask.questions.map((q) => q.commentId));
+  let written = false;
+  let readOk = false;
+  try {
+    const comments = parseComments(await readFileText(ask.questions[0].filePath)).comments;
+    written = comments.some((c) => ids.has(c.id) && c.decided !== undefined);
+    readOk = true;
+  } catch (err) {
+    console.warn(`[focus] could not read the deck file for ${ask.askId} on restore:`, err);
+  }
+  // The reader is sending it, for the first time: that is not ours to settle.
+  if (store.isSending(ask.askId)) return;
+  if (store.getSendRecord(ask.askId)) {
+    if (!readOk) {
+      // The file could not be read, so whether the write landed is unknown.
+      // Reopening could resend over a compacted file (409 forever) and lose
+      // the exact result, so end the ask as delivery unknown instead.
       store.endLostSend(ask.askId);
-    }
+    } else if (written) store.settleSend(ask.askId);
+    else store.cancelSend(ask.askId);
+  } else if (written && store.endLostSend(ask.askId)) {
+    // Written as sent with no result saved: it cannot be replayed, and left
+    // pending it could never be sent again (its cards are no longer
+    // decisions). It has ended, so the agent learns delivery is unknown.
+    console.warn(`[focus] deck ${ask.askId} was written but its result was not saved`);
   }
 }

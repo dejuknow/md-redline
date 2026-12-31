@@ -76,7 +76,7 @@ describe('createBoundedLookups', () => {
   });
 
   it('gives up on a drive that does not answer, until it does, and not on the others', async () => {
-    const { ask, read, started, answers, end } = setup({ patienceMs: 30 });
+    const { ask, read, started, answers, end } = setup({ patienceMs: 30, lateMs: 1000 });
     const silent = ['/Volumes/a/1', '/Volumes/a/2'];
     for (const file of silent) void ask(file);
     expect(await read('/docs/3')).toBe('text');
@@ -85,15 +85,18 @@ describe('createBoundedLookups', () => {
     expect(started).toEqual(['/Volumes/a/1']);
     await expect(read('/Volumes/a/4')).rejects.toBeInstanceOf(NoAnswerError);
     expect(await read('/docs/5')).toBe('text');
-    // It has woken up.
+    // It has woken up. What was given up on is still done, in its turn.
     end.get('/Volumes/a/1')!();
     await tick();
-    expect(answers['/Volumes/a/1']).toBe('NoAnswerError');
+    expect(started).toEqual(silent);
+    end.get('/Volumes/a/2')!();
+    await tick();
+    expect(answers).toEqual(all(silent, 'NoAnswerError'));
     expect(await read('/Volumes/a/4')).toBe('text');
   });
 
   it('counts stuck calls, so that they never take more threads than it may', async () => {
-    const { ask, read, started, answers } = setup({ patienceMs: 30 });
+    const { ask, read, started, answers } = setup({ patienceMs: 30, lateMs: 1000 });
     const silent = ['/Volumes/a/1', '/Volumes/b/2', '/Volumes/c/3'];
     for (const file of silent) void ask(file);
     await tick(60);
@@ -107,5 +110,15 @@ describe('createBoundedLookups', () => {
     const slow = () => lookup('/Volumes/nas/a.md', () => tick(50));
     const asked = await Promise.allSettled([slow(), slow(), slow(), slow()]);
     expect(asked.map((a) => a.status)).toEqual(['fulfilled', 'fulfilled', 'rejected', 'rejected']);
+  });
+
+  it('gives all that is asked after that a little more, once', async () => {
+    const { read, lookup } = setup({ patienceMs: 0, lateMs: 60 });
+    expect(await read('/docs/a.md')).toBe('text');
+    await tick(80);
+    let done = false;
+    const late = lookup('/docs/a.md', async () => (done = true));
+    await expect(late).rejects.toBeInstanceOf(NoAnswerError);
+    expect(done).toBe(true);
   });
 });

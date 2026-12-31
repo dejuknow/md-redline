@@ -18,7 +18,11 @@ const DRIVE =
  */
 export const driveOf = (path: string): string => DRIVE.exec(path)?.[0] ?? dirname(path);
 
-/** Runs `work`, which reads or writes the file at `path`, in its turn. */
+/**
+ * Runs `work`, which reads or writes the file at `path`, in its turn. A caller
+ * told NoAnswerError has stopped waiting, but the work is still done once the
+ * drive answers.
+ */
 export type Lookup = <T>(path: string, work: () => Promise<T>) => Promise<T>;
 
 /** Runs `work` at once, for as long as it takes. */
@@ -33,8 +37,9 @@ export const lookupNow: Lookup = (_path, work) => work();
  * time, and there are never more than `atOnce` in all, stuck ones included.
  *
  * What has no answer after `patienceMs`, counted from now for everything
- * together, fails with a NoAnswerError. What is asked later gets `lateMs`, and
- * fails at once when its drive is still stuck.
+ * together, fails with a NoAnswerError. What is asked later gets what is left
+ * of `lateMs` more, and fails at once when its drive is still stuck. Its work
+ * keeps its place either way, and is done when its turn comes.
  */
 export function createBoundedLookups(opts: {
   atOnce: number;
@@ -64,7 +69,10 @@ export function createBoundedLookups(opts: {
   return <T>(path: string, work: () => Promise<T>) =>
     new Promise<T>((resolve, reject) => {
       const drive = driveOf(path);
-      if (stuck.has(drive) || stuck.size >= opts.atOnce) return reject(new NoAnswerError());
+      const noAnswer = () => {
+        if (!waiting.includes(job)) stuck.add(drive);
+        reject(new NoAnswerError());
+      };
       const job = {
         drive,
         start: async () => {
@@ -76,16 +84,12 @@ export function createBoundedLookups(opts: {
           clearTimeout(timer);
         },
       };
-      const timer = setTimeout(
-        () => {
-          const at = waiting.indexOf(job);
-          if (at === -1) stuck.add(drive);
-          else waiting.splice(at, 1);
-          reject(new NoAnswerError());
-        },
-        Math.max(giveUpAt - Date.now(), opts.lateMs),
-      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const early = giveUpAt - Date.now();
+      const left = early > 0 ? early : early + opts.lateMs;
       waiting.push(job);
+      if (left <= 0 || stuck.has(drive) || stuck.size >= opts.atOnce) noAnswer();
+      else timer = setTimeout(noAnswer, left);
       startNext();
     });
 }

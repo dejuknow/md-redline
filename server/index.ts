@@ -25,7 +25,12 @@ import { createVersionClock, revOf, VersionConflict } from './file-version';
 import { followFile, type FollowedFile, type WatchLogEntry } from './file-watch';
 import { createStampReader, folderStamp, listingStamp } from './folder-stamp';
 import { injectSvgDimensions } from './svg-dimensions';
-import { ReviewSessionStore, type PendingAsk, type PersistedStoreState } from './review-sessions';
+import {
+  newlyResolved,
+  ReviewSessionStore,
+  type PendingAsk,
+  type PersistedStoreState,
+} from './review-sessions';
 import {
   deliverInlineAskReplies,
   isFollowUp,
@@ -336,9 +341,9 @@ const STAMP_WAIT_MS = 300;
 // and one can be on a drive that is asleep or gone (#559). How long the server
 // waits for them before it answers everything that is not about a review.
 const OPEN_WITHOUT_REVIEWS_MS = 1000;
-// How long the reviews go on waiting for such drives, and how long for one asked
-// after that. A file with no answer counts as not there, like one on a volume
-// not mounted yet. An agent's poll waits this long on top of its own 90
+// How long the reviews go on waiting for such drives, and how much longer for all
+// that is asked after that. A file with no answer counts as not there, like one on
+// a volume not mounted yet. An agent's poll waits this long on top of its own 90
 // seconds, and some hosts end a call at two minutes.
 const DRIVE_PATIENCE_MS = 25_000;
 const DRIVE_LATE_MS = 1000;
@@ -772,28 +777,44 @@ export function createAppFull(options: CreateAppOptions = {}) {
    *  hold, by lockKey, and the reader's edits it has not been told of. */
   let beforeRestore: {
     files: ReadonlySet<string>;
-    edits: { path: string; from: string | null; to: string }[];
+    edits: { path: string; from: string | null; to: string; resolves: boolean }[];
   } | null = null;
   /** The files, by lockKey, that say whether a deck's send the restart cut
-   *  short had been written. */
+   *  short had been written, and must not be written before they are read. */
   let sendsToSettle: ReadonlySet<string> = new Set();
+  /** For those of them read later than the reviews came back, when they are. */
+  const settledLate = new Map<string, Promise<unknown>>();
 
   /** Has everything about reviews wait for `back`, and returns when it is over. */
-  function holdReviewsUntil(back: Promise<void>): Promise<void> {
+  function holdReviewsUntil(back: Promise<void>, lookup = lookupNow): Promise<void> {
     const over = back
       .catch(() => {})
       .then(async () => {
         reviewsComingBack = null;
-        sendsToSettle = new Set();
-        const saves = [...savedMeanwhile];
+        const saves = new Map(savedMeanwhile);
         savedMeanwhile.clear();
+        if (saves.size === 0) return;
         // Before any request that waited: a Release must not end a question
         // whose answer is in the file.
-        const delivered = saves.map(([path, text]) => deliverRepliesIn(path, text));
-        await settledWithin(OPEN_WITHOUT_REVIEWS_MS, Promise.all(delivered));
+        const delivered = sweepRestoredReplies(lookup, saves).catch((err) => {
+          console.warn('[review-session] inline-reply sweep after the restore failed:', err);
+        });
+        await settledWithin(OPEN_WITHOUT_REVIEWS_MS, delivered);
       });
     reviewsComingBack = over;
     return over;
+  }
+
+  /** Settles the decks whose send the restart cut short. A deck whose file has
+   *  no answer yet is settled when it has, and its file waits until then. */
+  function settleRestoredSends(lookup = lookupNow): Promise<void> {
+    return reconcileRestoredSends(reviewSessions, readSessionFile, (path, work) => {
+      const settling = { done: () => {} };
+      const settled = new Promise<void>((done) => (settling.done = done));
+      const key = lockKey(path);
+      settledLate.set(key, Promise.all([settledLate.get(key), settled]));
+      return lookup(path, () => work().finally(settling.done));
+    });
   }
 
   /** Tells the reviews of a file what the reader's save changed in it. */
@@ -803,9 +824,11 @@ export function createAppFull(options: CreateAppOptions = {}) {
       return;
     }
     const last = beforeRestore.edits.findLast((edit) => edit.path === path);
+    // A comment resolved and then opened again was resolved all the same.
+    const resolves = from !== null && newlyResolved(from, to).size > 0;
     // One step for a run of saves, so typing does not pile up whole documents.
-    if (last && last.to === from) last.to = to;
-    else beforeRestore.edits.push({ path, from, to });
+    if (last && last.to === from && !last.resolves && !resolves) last.to = to;
+    else beforeRestore.edits.push({ path, from, to, resolves });
   }
 
   /** The store holds the reviews now: tells them of the edits made before. */
@@ -852,7 +875,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
         // The ask can have questions in other files too, which this save's
         // path check did not cover.
         readFileText: readSessionFile,
-        filePath: path,
+        filePaths: new Set([path]),
         knownContent: new Map([[path, savedText]]),
         requireComplete: true,
       });
@@ -1434,7 +1457,10 @@ export function createAppFull(options: CreateAppOptions = {}) {
         return c.json({ error: 'Only markdown files (.md, .markdown) are supported' }, 400);
       }
       // Not before the reviews have read it: see sendsToSettle.
-      if (sendsToSettle.has(lockKey(resolved))) await reviewsComingBack;
+      if (sendsToSettle.has(lockKey(resolved))) {
+        await reviewsComingBack;
+        await settledLate.get(lockKey(resolved));
+      }
       // Serialize writes to the same path to prevent concurrent write races
       const commentCount = (body.content.match(/@comment\{/g) ?? []).length;
       let conflictResponse: Response | null = null;
@@ -2557,15 +2583,37 @@ export function createAppFull(options: CreateAppOptions = {}) {
   /**
    * After a restore: deliver answers already in the files, which a save before
    * the restart, or an edit while the server was down, left there with nobody
-   * told. A follow-up's thread goes back to its prior owner.
+   * told. A follow-up's thread goes back to its prior owner. With `saves`, the
+   * text the reader has just given some files, only what is asked in those.
+   *
+   * A file whose drive has no answer yet is looked at once it has.
    */
-  async function sweepRestoredReplies(lookup = lookupNow): Promise<void> {
+  async function sweepRestoredReplies(
+    lookup = lookupNow,
+    saves?: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    const silent = new Set<string>();
     const delivered = await deliverInlineAskReplies({
       reviewSessions,
-      readFileText: (p) => lookup(p, () => readSessionFile(p)),
+      readFileText: async (p) => {
+        try {
+          return await lookup(p, () => readSessionFile(p));
+        } catch (err) {
+          if (err instanceof NoAnswerError) silent.add(p);
+          throw err;
+        }
+      },
+      ...(saves ? { filePaths: new Set(saves.keys()), knownContent: saves } : {}),
       requireComplete: true,
     });
     await releaseAskMarkers(markerDepsFor(lookup), delivered.map(endedQuestionsOf));
+    for (const p of silent) {
+      const later = lookup(p, async () => {
+        await reviewsComingBack;
+        await deliverRepliesIn(p, await readSessionFile(p));
+      });
+      later.catch(() => {}); // no answer yet, or none to be had
+    }
   }
 
   /**
@@ -2619,23 +2667,22 @@ export function createAppFull(options: CreateAppOptions = {}) {
     // check returned when they joined the session, so comparing them as
     // written is sound.
     const refused = new Set<string>();
-    const realPaths = new Map<string, string>();
+    const found = new Map<string, string>();
     await Promise.all(
       [...paths].map(async (p) => {
         try {
-          realPaths.set(p, await lookup(p, () => checkSessionFile(p)));
+          found.set(p, await lookup(p, () => checkSessionFile(p)));
         } catch (err) {
           const unresolvable =
             err instanceof NoAnswerError ||
             err instanceof PathMissingError ||
             (err instanceof Error && err.message.includes('cannot resolve path'));
-          const underRoot = isAllowed(p);
-          if (!unresolvable || !underRoot) refused.add(p);
+          if (!unresolvable) refused.add(p);
         }
       }),
     );
     // The reader can have taken a folder off the trusted ones meanwhile.
-    for (const [path, real] of realPaths) if (!isAllowed(real)) refused.add(path);
+    for (const p of paths) if (!isAllowed(found.get(p) ?? p)) refused.add(p);
     if (refused.size > 0) {
       console.warn(
         `[sessions] not restoring ${refused.size} file(s) from saved review sessions: ` +
@@ -2690,6 +2737,7 @@ export function createAppFull(options: CreateAppOptions = {}) {
     reviewSessions,
     baselines,
     sweepRestoredReplies,
+    settleRestoredSends,
     restoreReviewSessions,
     holdReviewsUntil,
     bringBackForNextStart,
@@ -2758,6 +2806,7 @@ const {
   reviewSessions,
   baselines,
   sweepRestoredReplies,
+  settleRestoredSends,
   restoreReviewSessions,
   holdReviewsUntil,
   bringBackForNextStart,
@@ -2940,14 +2989,14 @@ if (isMainModule) {
           };
         }
 
+        const lookup = createBoundedLookups({
+          atOnce: DRIVES_AT_ONCE,
+          patienceMs: DRIVE_PATIENCE_MS,
+          lateMs: DRIVE_LATE_MS,
+        });
         const bringBackReviews = async () => {
           let restored = false;
           if (loaded) {
-            const lookup = createBoundedLookups({
-              atOnce: DRIVES_AT_ONCE,
-              patienceMs: DRIVE_PATIENCE_MS,
-              lateMs: DRIVE_LATE_MS,
-            });
             try {
               await restoreReviewSessions(loaded.state, {
                 now: new Date(),
@@ -2957,9 +3006,7 @@ if (isMainModule) {
               restored = true;
               // A deck send cut short by the restart: settled if its markers were
               // written, pending again if not.
-              await reconcileRestoredSends(reviewSessions, (p) =>
-                lookup(p, () => readFile(p, 'utf-8')),
-              );
+              await settleRestoredSends(lookup);
               // A reply may have landed while the server was down, or just
               // before it stopped, when no sweep could see it.
               await sweepRestoredReplies(lookup);
@@ -2998,7 +3045,7 @@ if (isMainModule) {
         // server to talk to, so nobody can observe this process without them
         // (#116). Unless one has a file on a drive that is slow to answer: then
         // the rest opens, and only what is about reviews goes on waiting (#559).
-        await settledWithin(OPEN_WITHOUT_REVIEWS_MS, holdReviewsUntil(bringBackReviews()));
+        await settledWithin(OPEN_WITHOUT_REVIEWS_MS, holdReviewsUntil(bringBackReviews(), lookup));
       }
 
       gate.open();

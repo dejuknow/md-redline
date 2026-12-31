@@ -9,7 +9,7 @@ import {
   toRevisit,
 } from '../src/lib/answered-comments';
 import { parseComments } from '../src/lib/comment-parser';
-import { getEffectiveStatus, type CommentStatus, type MdComment } from '../src/types';
+import { getEffectiveStatus, type CommentStatus } from '../src/types';
 import { fileLockKey } from './file-lock-key';
 import {
   mergeReaderEdit,
@@ -107,6 +107,16 @@ const WAITING_FOR_AGENT_TIMEOUT_MS = 60_000;
  * if the agent hangs.
  */
 const AGENT_SILENT_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** The comments resolved in `next` that were not in `previous`. */
+export function newlyResolved(previous: string, next: string): Set<string> {
+  const resolvedIn = (text: string) =>
+    parseComments(text)
+      .comments.filter((c) => getEffectiveStatus(c) === 'resolved')
+      .map((c) => c.id);
+  const before = new Set(resolvedIn(previous));
+  return new Set(resolvedIn(next).filter((id) => !before.has(id)));
+}
 
 /** A saved counter, or 0 for one that is missing or not a non-negative integer. */
 function countOrZero(value: unknown): number {
@@ -994,17 +1004,7 @@ export class ReviewSessionStore {
   private dropResolvedFromQueue(covering: InternalSession[], previous: string, next: string): void {
     const waiting = covering.flatMap(({ queuedBatch: q }) => (q?.revisitIds.length ? [q] : []));
     if (waiting.length === 0) return;
-    const isResolved = (c: MdComment) => getEffectiveStatus(c) === 'resolved';
-    const before = new Set(
-      parseComments(previous)
-        .comments.filter(isResolved)
-        .map((c) => c.id),
-    );
-    const done = new Set(
-      parseComments(next)
-        .comments.filter((c) => isResolved(c) && !before.has(c.id))
-        .map((c) => c.id),
-    );
+    const done = newlyResolved(previous, next);
     if (done.size === 0) return;
     for (const batch of waiting) {
       batch.revisitIds = batch.revisitIds.filter((id) => !done.has(id));
@@ -2086,11 +2086,13 @@ export class ReviewSessionStore {
    * re-poll keeps parking on it, and the session's closes are held (End
    * review, finish, cancel, tab close, expiry all queue) until settleSend or
    * cancelSend. False when the ask is not a pending deck of this session, is
-   * already being sent, or the session is not open.
+   * already being sent, was being sent when the server stopped and is not
+   * settled yet, or the session is not open.
    */
   beginSend(sessionId: string, askId: string): boolean {
     const ask = this.pendingAsks.get(askId);
-    if (!ask || ask.sessionId !== sessionId || ask.kind !== 'focus' || ask.sending) return false;
+    if (!ask || ask.sessionId !== sessionId || ask.kind !== 'focus') return false;
+    if (ask.sending || ask.sendRecord) return false;
     const release = this.holdClose(sessionId);
     if (!release) return false;
     ask.sending = true;
@@ -2251,7 +2253,7 @@ export class ReviewSessionStore {
     if (!ask || ask.sessionId !== sessionId) return false;
     // The deck is going out: the send delivers it, or, if it fails,
     // cancelSend honours this release.
-    if (ask.sending) {
+    if (ask.sending || ask.sendRecord) {
       ask.releaseRequested = true;
       return true;
     }
