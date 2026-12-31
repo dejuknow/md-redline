@@ -18,6 +18,8 @@ const drive = vi.hoisted(() => ({
   awake: Promise.resolve(),
   /** How many such calls wait now. */
   asked: 0,
+  /** How often the files were looked at for answers. */
+  sweeps: 0,
   /** Every file opened so far. */
   opened: [] as string[],
   /** What opening a file has to wait for, if anything. */
@@ -51,6 +53,24 @@ vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
   const readFile = drive.holding(actual.promises.readFile as (path: string) => Promise<string>);
   return { ...actual, promises: { ...actual.promises, readFile } };
+});
+// As on two drives, on Windows too, where all of the temp folder is on C:.
+vi.mock('./slow-drives', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./slow-drives')>();
+  const createTurns = (atOnce: number) => {
+    const inTurn = actual.createTurns(atOnce);
+    return <T>(path: string, work: () => Promise<T>) =>
+      inTurn(path.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/'), work);
+  };
+  return { ...actual, createTurns };
+});
+vi.mock('./routes/review-sessions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./routes/review-sessions')>();
+  const deliverInlineAskReplies: typeof actual.deliverInlineAskReplies = (opts) => {
+    drive.sweeps++;
+    return actual.deliverInlineAskReplies(opts);
+  };
+  return { ...actual, deliverInlineAskReplies };
 });
 /** Puts it to sleep, until what this returns is called. */
 function sleep(): () => void {
@@ -480,12 +500,16 @@ describe('while the saved reviews are still coming back', () => {
     }
     expect((await save(awake, text, answer(text, 'The first.'))).status).toBe(200);
     expect(opened() - before).toBe(1);
+    const sweeps = drive.sweeps;
     open();
     await vi.waitFor(() =>
       expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({
         replies: [{ text: 'The first.' }, { text: 'Everyone.' }],
       }),
     );
+    await settle();
+    // Once for all the saves.
+    expect(drive.sweeps - sweeps).toBe(1);
   });
 
   it('two files that are always slow to read do not keep the answers waiting', async () => {
@@ -697,6 +721,41 @@ describe('while the saved reviews are still coming back', () => {
       // Its question is not looked at any more either.
       expect(drive.opened.slice(opened)).not.toContain(files[1]);
       expect(reviewSessions.getSession(id)?.filePaths).toEqual([files[0]]);
+    });
+
+    it('nor is an answer read there before that sent once the last file is read', async () => {
+      const { app, reviewSessions, files, wake, back, drop } = await restart();
+      wake();
+      await back;
+      const { sessionId } = (await (
+        await send(app, 'POST', '/api/review-sessions', { filePaths: files, origin: 'agent' })
+      ).json()) as { sessionId: string };
+      const questions = files.map((filePath) => ({ filePath, anchor: 'Doc', text: 'Which?' }));
+      const path = `/api/review-sessions/${sessionId}/agent-comments`;
+      const asked = await send(app, 'POST', path, { questions });
+      const { askId } = (await asked.json()) as { askId: string };
+      const id = (text: string) =>
+        parseComments(text).comments.find((c) => c.sessionId === sessionId)!.id;
+      const texts = files.map((file) => readFileSync(file, 'utf8'));
+      await writeFile(files[1], addReply(texts[1], id(texts[1]), 'Private.', 'Reader'));
+      // The first file's answer comes in by a save, the others' drives are slow.
+      const [openKept, openDropped] = holdOpening(...files);
+      const hangs = drive.opens;
+      let saved = false;
+      drive.opens = (p) => (saved || p === files[1] ? hangs(p) : undefined);
+      const edit = {
+        path: files[0],
+        content: addReply(texts[0], id(texts[0]), 'This.', 'Reader'),
+        expectedRev: revOf(texts[0]),
+      };
+      expect((await send(app, 'PUT', '/api/file', edit)).status).toBe(200);
+      saved = true;
+      openDropped();
+      await new Promise((r) => setTimeout(r, 400));
+      expect((await drop()).status).toBe(200);
+      openKept();
+      await settle();
+      expect(reviewSessions.getSettledAsk(sessionId, askId)).toBeFalsy();
     });
 
     it('also when the server is stopped before the reviews are back', async () => {

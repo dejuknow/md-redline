@@ -884,6 +884,8 @@ export function createAppFull(options: CreateAppOptions = {}) {
 
   /** Files a sweep below gave up on, with their reading, which goes on. */
   const stillReading = new Map<string, Promise<string>>();
+  /** Those of these readings that are followed by a sweep. */
+  const followed = new WeakSet<Promise<string>>();
   /** The text of those read since, until it is looked at or the reader saves the file. */
   const readLate = new Map<string, string>();
 
@@ -924,11 +926,15 @@ export function createAppFull(options: CreateAppOptions = {}) {
       requireComplete: true,
     });
     for (const [path, reading] of silent) {
+      // However many saves there are until then.
+      if (followed.has(reading)) continue;
+      followed.add(reading);
       const again = reading.then(async (text) => {
         readLate.set(path, text);
         await reviewsComingBack;
         // With those read before it, or two slow files would go on taking turns.
-        await sweepReplies(waitForOtherFile, new Map(readLate));
+        const trusted = [...readLate].filter(([read]) => isAllowed(read));
+        await sweepReplies(waitForOtherFile, new Map(trusted));
       });
       again.catch((err) => console.warn(`[review-session] late reply sweep of ${path}:`, err));
     }
