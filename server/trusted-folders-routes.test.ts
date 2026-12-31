@@ -253,10 +253,11 @@ describe('trusted folders in Settings', () => {
 
   it('gives out no picture and changes no file once the folder is removed meanwhile', async () => {
     const trash = vi.fn(async () => {});
-    const links = { allowed: true };
+    const links: { fail: (() => unknown) | null } = { fail: null };
     const linkImpl = async (src: string, dst: string) => {
-      if (!links.allowed) throw Object.assign(new Error('EPERM: simulated'), { code: 'EPERM' });
-      await link(src, dst);
+      if (!links.fail) return link(src, dst);
+      await links.fail();
+      throw Object.assign(new Error('EPERM: simulated'), { code: 'EPERM' });
     };
     const server = start([docs], { fileActionSeams: { trash, linkImpl } });
     const picture = join(docs, 'map.png');
@@ -291,9 +292,19 @@ describe('trusted folders in Settings', () => {
     await atLook(2, renameIt);
     // Under its new name already, the old one is still kept.
     await atLook(3, renameIt);
-    links.allowed = false;
-    await atLook(3, renameIt);
-    await atLook(4, renameIt);
+    // Without hard links: before the new name is claimed, and after.
+    const renamed = join(docs, 'plan.md');
+    links.fail = () => server.remove(docs);
+    let claimed = false;
+    afterLook.path = renamed;
+    afterLook.run = async () => {
+      claimed = true;
+    };
+    expect((await renameIt()).status).toBe(403);
+    expect(claimed).toBe(false);
+    await server.post('/api/pick-folder');
+    links.fail = () => undefined;
+    await removedAt(renamed, renameIt);
     // Copied text is not kept either.
     await atLook(1, () => server.post('/api/baselines', { filePaths: [file] }));
     expect((await server.get('/api/baselines')).body).toEqual({ baselines: [] });

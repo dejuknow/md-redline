@@ -6989,11 +6989,15 @@ test, to have Windows ask about a file over the limit.
   `TRASH_FAILED` and the file stays.
 - No moves between folders and no folder actions (create, rename, delete), and
   only Markdown files.
-- Rename is not atomic: it is a link plus an unlink, with a copy fallback on
-  volumes without hard links, which keeps the permission bits and times but not
-  extended attributes or ownership. An outside writer
+- Rename is not atomic: it is a link plus an unlink. An outside writer
   replacing the file in the microseconds between the identity check and the unlink
   is not caught; Node has no atomic no-replace rename without a native module.
+  A volume without hard links (exFAT and FAT32, so most USB sticks, and some
+  network shares) gets an empty file under the new name first, and the old file is
+  renamed over it (`claimThenRename`, #557): a save to the old name moves along, and
+  only an outside write to the new name, between the last look and the rename, is lost.
+  Do not tell a file by its inode there: on macOS it changes with the first text
+  written into an empty file.
 - The locks serialize md-redline's own writers only. An outside program writing
   the destination in place (not by an atomic replace) during the commit window,
   between the link and the source's unlink or a rollback, is not caught: a

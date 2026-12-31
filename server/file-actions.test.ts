@@ -14,7 +14,7 @@ import {
   utimes,
   writeFile,
 } from 'fs/promises';
-import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { basename, join, posix, win32 } from 'path';
 import { tmpdir } from 'os';
 import { Hono } from 'hono';
@@ -484,12 +484,13 @@ describe('POST /api/files/rename', () => {
     expect(existsSync(join(root, 'b.md'))).toBe(false);
   });
 
-  it('copies then unlinks on a volume without hard links', async () => {
+  // The answers of Linux, macOS and Windows on a FAT volume.
+  it.each(['EPERM', 'ENOTSUP', 'EISDIR'])('renames where links fail with %s', async (code) => {
     const src = join(root, 'a.md');
     await writeFile(src, 'A bytes');
     const { app } = makeApp({
       linkImpl: async () => {
-        throw errnoError('EPERM');
+        throw errnoError(code);
       },
     });
     const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
@@ -506,7 +507,7 @@ describe('POST /api/files/rename', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
-    'keeps the mode and the modified time through the copy fallback',
+    'keeps the mode and the modified time on a volume without hard links',
     async () => {
       const src = join(root, 'a.md');
       await writeFile(src, 'A bytes');
@@ -526,86 +527,69 @@ describe('POST /api/files/rename', () => {
     },
   );
 
-  // Not on Windows: there an outside save cannot replace b.md while the copy
-  // still holds it open (the rename is refused with EPERM), so the race these
-  // two tests stage cannot happen.
-  it.skipIf(process.platform === 'win32')(
-    'never removes a destination that a save replaced during the copy fallback',
-    async () => {
-      const src = join(root, 'a.md');
-      const dst = join(root, 'b.md');
-      await writeFile(src, 'A bytes');
-      // The moment the copy creates b.md, an outside save replaces it (and the
-      // source changes too, so the byte check fails and the rollback runs).
-      // Sync calls, so the swap lands between two of the route's awaits.
-      let stop = false;
-      let swapped = false;
-      const watch = () => {
-        if (stop) return;
-        if (existsSync(dst)) {
-          const tmp = join(outside, 'outside-save');
-          writeFileSync(tmp, 'saved by someone else');
-          renameSync(tmp, dst);
-          const tmpSrc = join(outside, 'outside-src');
-          writeFileSync(tmpSrc, 'new source');
-          renameSync(tmpSrc, src);
-          swapped = true;
-          return;
-        }
+  /**
+   * Renames `a.md` to `b.md` without hard links. The moment `b.md` is claimed,
+   * `meanwhile` runs: sync calls, so it lands between two of the route's awaits.
+   */
+  async function renameWithoutLinks(meanwhile: (src: string, dst: string) => void) {
+    const src = join(root, 'a.md');
+    const dst = join(root, 'b.md');
+    await writeFile(src, 'A bytes');
+    let stop = false;
+    let ran = false;
+    const watch = () => {
+      if (stop) return;
+      if (existsSync(dst)) {
+        meanwhile(src, dst);
+        ran = true;
+        return;
+      }
+      setImmediate(watch);
+    };
+    const { app } = makeApp({
+      linkImpl: async () => {
         setImmediate(watch);
-      };
-      const { app } = makeApp({
-        linkImpl: async () => {
-          setImmediate(watch);
-          throw errnoError('EPERM');
-        },
-      });
-      const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
-      stop = true;
-      expect(swapped).toBe(true);
+        throw errnoError('EPERM');
+      },
+    });
+    const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
+    stop = true;
+    expect(ran).toBe(true);
+    return res;
+  }
+
+  const outsideSave = (file: string, text: string) => {
+    const tmp = join(outside, 'outside-save');
+    writeFileSync(tmp, text);
+    renameSync(tmp, file);
+  };
+
+  it('takes a save to the old name along on a volume without hard links', async () => {
+    const res = await renameWithoutLinks((src) => outsideSave(src, 'saved meanwhile'));
+    expect(res).toEqual({ status: 200, body: { path: join(root, 'b.md') } });
+    expect(await readdir(root)).toEqual(['b.md']);
+    expect(await readFile(join(root, 'b.md'), 'utf8')).toBe('saved meanwhile');
+  });
+
+  // Not on Windows: there an outside save cannot replace b.md while the action
+  // still holds it open, so this race cannot happen.
+  it.skipIf(process.platform === 'win32')(
+    'leaves a save to the new name alone on a volume without hard links',
+    async () => {
+      const res = await renameWithoutLinks((_src, dst) => outsideSave(dst, 'someone else'));
       expect(res.status).toBe(409);
       expect(res.body.code).toBe('CHANGED');
-      expect(await readFile(dst, 'utf8')).toBe('saved by someone else');
-      expect(await readFile(src, 'utf8')).toBe('new source');
+      expect(await readFile(join(root, 'b.md'), 'utf8')).toBe('someone else');
+      expect(await readFile(join(root, 'a.md'), 'utf8')).toBe('A bytes');
     },
   );
 
-  // Not on Windows: there an outside save cannot replace b.md while the copy
-  // still holds it open (the rename is refused with EPERM), so the race these
-  // two tests stage cannot happen.
-  it.skipIf(process.platform === 'win32')(
-    'never unlinks the source when the copy fallback lost the new name',
-    async () => {
-      const src = join(root, 'a.md');
-      const dst = join(root, 'b.md');
-      await writeFile(src, 'A bytes');
-      // Only the destination is replaced: the bytes still match, but b.md is no
-      // longer the copy, so the source must stay.
-      let stop = false;
-      const watch = () => {
-        if (stop) return;
-        if (existsSync(dst)) {
-          const tmp = join(outside, 'outside-save');
-          writeFileSync(tmp, 'saved by someone else');
-          renameSync(tmp, dst);
-          return;
-        }
-        setImmediate(watch);
-      };
-      const { app } = makeApp({
-        linkImpl: async () => {
-          setImmediate(watch);
-          throw errnoError('EPERM');
-        },
-      });
-      const res = await post(app, '/api/files/rename', { path: src, name: 'b' });
-      stop = true;
-      expect(res.status).toBe(409);
-      expect(res.body.code).toBe('CHANGED');
-      expect(await readFile(dst, 'utf8')).toBe('saved by someone else');
-      expect(await readFile(src, 'utf8')).toBe('A bytes');
-    },
-  );
+  it('leaves no empty file behind when the old name goes meanwhile', async () => {
+    const res = await renameWithoutLinks((src) => unlinkSync(src));
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CHANGED');
+    expect(await readdir(root)).toEqual([]);
+  });
 
   it('answers success with a warning when the drafts cannot follow', async () => {
     const src = join(root, 'a.md');
