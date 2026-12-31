@@ -390,7 +390,7 @@ const said = (c: MdComment) =>
   JSON.stringify([c.text, ...(c.replies ?? []).map((r) => [r.id, r.text, r.verdict])]);
 
 /** The comments in `raw`, without working out where they are. */
-function commentsIn(raw: string): MdComment[] {
+export function commentsIn(raw: string): MdComment[] {
   const found: MdComment[] = [];
   transformCommentMarkers(raw, (c) => {
     if (c) found.push(c);

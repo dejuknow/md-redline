@@ -68,6 +68,30 @@ describe('useHandedOff', () => {
     expect(isGiven(record, comment('c1')) && isGiven(record, comment('c2'))).toBe(true);
   });
 
+  it('asks for the same second look when storage takes the wish only later', () => {
+    const reply = { id: 'r1', text: 'Done.', author: 'Claude', timestamp: '', agent: true };
+    const answered = comment('c1', { replies: [reply] });
+    const [here, there] = [renderHook(() => useHandedOff()), renderHook(() => useHandedOff())];
+    act(() => here.result.current.give([{ path: '/a.md', comments: [answered] }]));
+    const [clock, refuse] = [
+      vi.spyOn(Date, 'now').mockReturnValue(1000),
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('QuotaExceededError');
+      }),
+    ];
+    act(() => here.result.current.noteReopened('/a.md', answered));
+    const wish = revisitKey(here.result.current.read('/a.md'), answered);
+    expect(wish).not.toBeNull();
+    refuse.mockRestore();
+    clock.mockReturnValue(2000);
+    act(() => there.result.current.give([{ path: '/b.md', comments: [comment('c2')] }]));
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: HANDED_OFF_STORAGE_KEY }));
+    });
+    expect(here.result.current.read('/b.md')).toBeDefined();
+    expect(revisitKey(here.result.current.read('/a.md'), answered)).toBe(wish);
+  });
+
   it('leaves its records alone for a save that only touched comments', () => {
     const { result } = renderHook(() => useHandedOff());
     const before = result.current.records;

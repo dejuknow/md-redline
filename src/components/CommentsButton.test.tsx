@@ -181,4 +181,48 @@ describe('CommentsButton', () => {
     rerender(<CommentsButton {...props} draftCount={0} />);
     expect(screen.queryByText(/unsent draft/)).toBeNull();
   });
+
+  it('offers the removed comments with their count, above Resolve all open', () => {
+    const { props } = renderButton({ removedCount: 2, onShowRemoved: vi.fn() });
+    openMenu();
+    const names = screen.getAllByRole('menuitem').map((el) => el.textContent);
+    expect(names.indexOf('Removed comments…2')).toBe(names.indexOf('Resolve all open') - 1);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Removed comments/ }));
+    expect(props.onShowRemoved).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('has the focus once an item that opens a dialog is picked', () => {
+    renderButton({ removedCount: 1, onShowRemoved: vi.fn() });
+    const options = screen.getByRole('button', { name: 'Comment options' });
+    for (const name of [/Removed comments/, /Delete all comments/]) {
+      openMenu();
+      const item = screen.getByRole('menuitem', { name });
+      item.focus();
+      fireEvent.click(item);
+      if (name.source.startsWith('Delete')) {
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      }
+      expect(document.activeElement).toBe(options);
+      options.blur();
+    }
+    // One picked with a click that focuses nothing (Safari) leaves the focus alone.
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Removed comments/ }));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('offers them in a file with no comments left, and not when none was removed', () => {
+    const { props, rerender } = renderButton({
+      openCount: 0,
+      totalCount: 0,
+      removedCount: 1,
+      onShowRemoved: vi.fn(),
+    });
+    openMenu();
+    expect(screen.getByRole('menuitem', { name: /Removed comments/ })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /Delete all/ })).toBeNull();
+    rerender(<CommentsButton {...props} removedCount={0} />);
+    expect(screen.queryByRole('menuitem', { name: /Removed comments/ })).toBeNull();
+  });
 });

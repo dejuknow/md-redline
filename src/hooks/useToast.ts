@@ -3,6 +3,8 @@ import { useState, useCallback, useRef } from 'react';
 export interface ToastAction {
   label: string;
   onClick: () => void;
+  /** For what happens while the reader is elsewhere: its time runs only while the page is in view. */
+  waitsForView?: boolean;
 }
 
 /** Semantic kind drives the toast's color + icon. `success` reads green,

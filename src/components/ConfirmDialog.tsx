@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef } from 'react';
+import { useModalKeys } from '../hooks/useModalKeys';
 import { ActionButton } from './ActionButton';
 
 /**
@@ -24,45 +25,11 @@ export function AlertDialog({
   const messageId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCancel();
-      } else if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        // Not Ctrl+Tab, which switches document tabs in the desktop app. Every Tab, not just the ones at the ends: Safari's own skips buttons.
-        const buttons = [
-          ...(panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? []),
-        ];
-        if (buttons.length === 0) return;
-        e.preventDefault();
-        const at = buttons.indexOf(document.activeElement as HTMLElement);
-        const next = e.shiftKey ? (at <= 0 ? buttons.length : at) - 1 : (at + 1) % buttons.length;
-        buttons[next].focus();
-      }
-    };
-    document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
-  }, [onCancel]);
-
-  // Read while rendering, before the caller moves the focus to a button. Only
-  // focus the reader can see goes back: a button they clicked would come out
-  // of it holding a focus they never gave it.
-  const [opener] = useState(() => {
-    const el = document.activeElement;
-    return el instanceof HTMLElement && el.matches(':focus-visible') ? el : null;
-  });
-  useEffect(
-    () => () => {
-      if (document.activeElement === document.body && opener?.isConnected) {
-        opener.focus({ preventScroll: true });
-      }
-    },
-    [opener],
-  );
+  useModalKeys(panelRef, onCancel);
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center" onClick={onCancel}>
+    // Over the other dialogs, and over a notice that is over one of them.
+    <div className="fixed inset-0 z-[120] flex items-center justify-center" onClick={onCancel}>
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/40 overlay-backdrop-enter" />
 

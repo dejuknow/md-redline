@@ -54,6 +54,8 @@ export function Toast({ message, visible, onDismiss, action, kind = 'info', toas
   const startedAtRef = useRef(0);
   const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
+  const waitsForView = action?.waitsForView ?? false;
+  const isAway = useCallback(() => waitsForView && document.hidden, [waitsForView]);
   const containerRef = useRef<HTMLDivElement>(null);
   const [paused, setPaused] = useState(false);
 
@@ -73,17 +75,27 @@ export function Toast({ message, visible, onDismiss, action, kind = 'info', toas
   }, [fadeOut]);
 
   const syncPause = useCallback(() => {
-    const shouldPause = hoveredRef.current || focusedRef.current;
+    const shouldPause = hoveredRef.current || focusedRef.current || isAway();
     if (shouldPause && timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = undefined;
-      remainingRef.current -= Date.now() - startedAtRef.current;
+      // Never none: it could not go on, and the toast would stay for good.
+      remainingRef.current = Math.max(
+        1,
+        remainingRef.current - (Date.now() - startedAtRef.current),
+      );
       setPaused(true);
-    } else if (!shouldPause && !timerRef.current && remainingRef.current > 0) {
+    } else if (!shouldPause && !timerRef.current) {
       startClock();
       setPaused(false);
     }
-  }, [startClock]);
+  }, [isAway, startClock]);
+
+  useEffect(() => {
+    if (!visible || !waitsForView) return;
+    document.addEventListener('visibilitychange', syncPause);
+    return () => document.removeEventListener('visibilitychange', syncPause);
+  }, [visible, waitsForView, syncPause]);
 
   // Clean up fade timer on unmount
   useEffect(() => {
@@ -103,7 +115,7 @@ export function Toast({ message, visible, onDismiss, action, kind = 'info', toas
       // focused button (Undo swapped for "Couldn't undo") without a blur.
       remainingRef.current = TOAST_DURATION_MS;
       focusedRef.current = Boolean(containerRef.current?.contains(document.activeElement));
-      const startPaused = hoveredRef.current || focusedRef.current;
+      const startPaused = hoveredRef.current || focusedRef.current || isAway();
       setPaused(startPaused);
       if (!startPaused) startClock();
       return () => {
@@ -118,7 +130,7 @@ export function Toast({ message, visible, onDismiss, action, kind = 'info', toas
       hoveredRef.current = false;
       focusedRef.current = false;
     }
-  }, [visible, message, toastId, startClock]);
+  }, [visible, message, toastId, isAway, startClock]);
 
   if (!visible) return null;
 

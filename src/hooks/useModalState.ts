@@ -7,6 +7,7 @@ export type ModalId =
   | 'shortcuts'
   | 'search'
   | 'mermaidFullscreen'
+  | 'removedComments'
   | null;
 
 export function useModalState(): {

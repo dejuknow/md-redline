@@ -19,7 +19,7 @@ import {
 import { tmpdir } from 'os';
 import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { addReply, insertComment, parseComments } from '../src/lib/comment-parser';
+import { addReply, insertComment, parseComments, removeComment } from '../src/lib/comment-parser';
 import {
   addComment,
   clickCardAction,
@@ -767,7 +767,7 @@ test('a comment reworded after a save whose answer was lost keeps the new words'
   await expect(page.getByText(/kept aside|before your changes? saved/)).toHaveCount(0);
 });
 
-test('a refused reply whose comment the agent took away is kept aside to copy', async ({
+test('a refused reply whose comment the agent took away can be put back with it', async ({
   page,
 }) => {
   writeFileSync(FIXTURE, NOTED);
@@ -778,15 +778,16 @@ test('a refused reply whose comment the agent took away is kept aside to copy', 
   await expect.poll(() => state.held).toBe(true);
   writeFileSync(FIXTURE, AGENT_TEXT);
   release();
-  await expect(page.getByText('Your reply is kept aside at the top of the page.')).toBeVisible();
-  const aside = page.locator('[data-card-draft-notice]');
-  await expect(aside).toContainText('the comment it belongs to is no longer in this file');
-  await expect(aside.getByRole('button', { name: 'Copy' })).toHaveAttribute(
-    'title',
-    'The short one, please.',
-  );
+  await expect(page.getByText('A comment you had not handed off was removed.')).toBeVisible();
+  // Kept with its comment, not a second time beside it.
+  await expect(page.locator('[data-card-draft-notice]')).toHaveCount(0);
   await page.waitForTimeout(600);
   expect(readFileSync(FIXTURE, 'utf-8')).toBe(AGENT_TEXT);
+  await page.getByRole('button', { name: 'Put it back' }).click();
+  await expect
+    .poll(() => notedOnDisk()?.replies?.map((r) => r.text))
+    .toEqual(['The short one, please.']);
+  expect(removeComment(readFileSync(FIXTURE, 'utf-8'), 'noted')).toBe(AGENT_TEXT);
 });
 
 test('a comment replied to before it could save comes back as a draft with both', async ({
