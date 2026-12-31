@@ -269,6 +269,7 @@ highlighting, orphan detection, and agent handoff are unaffected.
 | YAML/TOML frontmatter (offset 0 only)                                                            | After the closing fence, own line                                                                   | It can't go before, and a comment body containing `: ` breaks the YAML parse                                                                                |
 | HTML comment                                                                                     | Before the block; own line only when the comment owns its line                                      | Nested comments don't exist: the first `-->` closes the outer one and the rest becomes visible text                                                         |
 | Inline code span                                                                                 | Before the opening backticks, inline                                                                | Inside, every other renderer shows the marker as literal code (#123)                                                                                        |
+| Web or email address (bare or `<...>`), or a link named by its label (`[label]`, `[label][]`)    | Before the whole of it, inline, unless it opens its line: then where the words start                | Inside, no other renderer has the link (#562). At a line's start a marker makes an HTML block of the line, and GitHub drops `<https://...>` as a tag        |
 
 Placement protects the union of detection's regex fences and every code block
 the parser finds (`getParsedCode`: nested in a blockquote or list item,
@@ -289,7 +290,7 @@ a `<!--` inside a fence or a code span is sample text). Code spans (#123) and
 the code blocks the fence regex misses (#136) come from the parse
 (`getParsedCode`: remark-parse with frontmatter and GFM, the renderer's parser,
 one cached parse per text, skipped for a text with nothing that could be code),
-and only ever for PLACEMENT, to decide where not to write. Detection keeps its
+links (#562) from the same one, and only ever for PLACEMENT, to decide where not to write. Detection keeps its
 regexes. That split is the point: #30 let the parse decide where detection
 looks, and it corrupted documents six ways, since block node boundaries do not
 match the source. Only placement learns from the parse, and a move it makes

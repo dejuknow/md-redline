@@ -219,6 +219,12 @@ interface ParsedText {
    * `*`, `_` and `~` is text.
    */
   formattingMarks: ReadonlySet<number>;
+  /**
+   * Links a marker anywhere inside would break (#562): web and email addresses,
+   * bare or in angle brackets, and `[label]` or `[label][]`, whose label also
+   * names where they go. A marker in the words of any other link does no harm.
+   */
+  wholeLinks: CodeBlockRange[];
 }
 
 // A few recent results, keyed by the text. A batch of agent comments inserts
@@ -322,6 +328,7 @@ function getParsedText(markdown: string): ParsedText {
   if (cached) return cached;
   const code: ParsedCode = { inline: [], blocks: [], topLevel: [] };
   const formattingMarks = new Set<number>();
+  const wholeLinks: CodeBlockRange[] = [];
   // micromark drops a leading byte-order mark and counts offsets without it,
   // as src/markdown/pipeline.ts also corrects for. Nothing may be placed
   // before the mark, so a line start is never earlier than it.
@@ -354,6 +361,12 @@ function getParsedText(markdown: string): ParsedText {
       if (node.type === 'code') {
         code.blocks.push({ start: start + bom, end: end + bom, target: lineStart });
       }
+      if (
+        (node.type === 'link' && markdown[start + bom] !== '[') ||
+        (node.type === 'linkReference' && node.referenceType !== 'full')
+      ) {
+        wholeLinks.push({ start: start + bom, end: end + bom });
+      }
       if (node.type === 'thematicBreak') markRun(start, end, isEmphasisChar);
       if (
         (node.type === 'listItem' || node.type === 'blockquote' || node.type === 'heading') &&
@@ -383,7 +396,7 @@ function getParsedText(markdown: string): ParsedText {
       }
     });
   }
-  const parsed: ParsedText = { code, formattingMarks };
+  const parsed: ParsedText = { code, formattingMarks, wholeLinks };
   if (markdown.length < DOCUMENT_MEMO_MIN_LENGTH) {
     lastShortParse = { text: markdown, parsed };
     return parsed;
@@ -1687,6 +1700,10 @@ export function insertComment(
   );
 }
 
+/** The start of a line up to its text: the marks of any quotes, list items and
+ *  footnotes it opens. A marker right after them makes an HTML block of the line. */
+const OPENS_LINE = /^\uFEFF?(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])|\[\^[^\]\s]+\]:))*[ \t]*$/;
+
 /** Where a marker is written, and whether it takes a line of its own there. */
 interface MarkerPlace {
   offset: number;
@@ -1724,6 +1741,8 @@ export function markerPlacement(cleanMarkdown: string): (offset: number) => Mark
   const codeSpans = getInlineCodeRanges(cleanMarkdown);
   const htmlComments = getHtmlCommentRanges(cleanMarkdown, [...nonHtmlRegions, ...codeSpans]);
   const protectedRanges = [...nonHtmlRegions, ...htmlComments];
+  const { wholeLinks: links } = getParsedText(cleanMarkdown);
+  const lineStartAt = (at: number) => (at === 0 ? 0 : cleanMarkdown.lastIndexOf('\n', at - 1) + 1);
   return (from) => {
     let { offset, ownLine } = outsideCode(from);
     let leadingNewline = false;
@@ -1770,6 +1789,17 @@ export function markerPlacement(cleanMarkdown: string): (offset: number) => Mark
     // line of its own above the label does not.
     const note = ownLine ? null : footnoteSyntaxAt(cleanMarkdown, offset);
     if (note !== null && !isInsideCodeBlock(offset, protectedRanges)) offset = note;
+    // An address, or a link named by its label: in front of all of it (#562).
+    // Not where it opens its line: a marker there makes an HTML block of the
+    // line, and an address in angle brackets is then a tag, which GitHub drops.
+    const link = ownLine ? undefined : links.find((r) => offset > r.start && offset < r.end);
+    if (
+      link &&
+      !OPENS_LINE.test(cleanMarkdown.slice(lineStartAt(link.start), link.start)) &&
+      !isInsideCodeBlock(link.start, protectedRanges)
+    ) {
+      offset = link.start;
+    }
     return { offset, ownLine, leadingNewline };
   };
 }
@@ -1936,10 +1966,12 @@ export function updateCommentAnchor(
     if (!cleanMarkdown.startsWith(newAnchor, anchorIdx)) {
       // A marker moved in front of the code it belongs to: the backticks of
       // a code span (#123), or the list, quote or block around a code block
-      // (#136). The anchor is inside that code, not at the marker.
+      // (#136). The anchor is inside that code, not at the marker. The same
+      // goes for one moved in front of a link (#562).
       const { inline, blocks } = getParsedCode(cleanMarkdown);
       const holders = [
         ...inline.filter((r) => r.start === anchorIdx),
+        ...getParsedText(cleanMarkdown).wholeLinks.filter((r) => r.start === anchorIdx),
         ...blocks.filter((b) => b.target === anchorIdx),
       ];
       for (const holder of holders) {

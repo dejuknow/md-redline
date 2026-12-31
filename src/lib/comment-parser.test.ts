@@ -4097,6 +4097,140 @@ describe('inline code spans (#123)', () => {
   });
 });
 
+describe('web addresses (#562)', () => {
+  const at = (raw: string, anchor: string) =>
+    insertComment(raw, anchor, 'why?', 'A', undefined, undefined, undefined, 'ID1');
+  const shape = (raw: string) => raw.replace(/<!-- @comment\{.*?\} -->/gs, '[M]');
+
+  it.each([
+    [
+      'all of one in angle brackets',
+      'See <https://example.com/docs> for more.\n',
+      'https://example.com/docs',
+      'See [M]<https://example.com/docs> for more.\n',
+    ],
+    [
+      'part of a bare one',
+      'See https://example.com/docs for more.\n',
+      'example.com',
+      'See [M]https://example.com/docs for more.\n',
+    ],
+    [
+      'an email address in angle brackets',
+      'Ask <name@example.com> first.\n',
+      'name@example.com',
+      'Ask [M]<name@example.com> first.\n',
+    ],
+    [
+      'part of a bare email address',
+      'Ask name@example.com first.\n',
+      'example.com',
+      'Ask [M]name@example.com first.\n',
+    ],
+    [
+      'one in bold',
+      'Use **https://example.com** now.\n',
+      'example',
+      'Use **[M]https://example.com** now.\n',
+    ],
+    ['one in a heading', '# <https://example.com>\n', 'https', '# [M]<https://example.com>\n'],
+    [
+      'one after a task box',
+      '- [ ] <https://example.com>\n',
+      'https',
+      '- [ ] [M]<https://example.com>\n',
+    ],
+    [
+      'one in a table',
+      '| a |\n|---|\n| <https://a.test> |\n',
+      'https',
+      '| a |\n|---|\n| [M]<https://a.test> |\n',
+    ],
+    [
+      'one after a byte-order mark',
+      '\uFEFFSee <https://a.test>.\n',
+      'https',
+      '\uFEFFSee [M]<https://a.test>.\n',
+    ],
+    [
+      'a link named by its label',
+      'Read [the docs][] or [the notes].\n\n[the docs]: /d\n[the notes]: /n\n',
+      'notes',
+      'Read [the docs][] or [M][the notes].\n\n[the docs]: /d\n[the notes]: /n\n',
+    ],
+  ])('goes in front of %s', (_what, raw, anchor, expected) => {
+    const result = at(raw, anchor);
+    expect(shape(result)).toBe(expected);
+    const { comments, cleanMarkdown } = parseComments(result);
+    expect(cleanMarkdown).toBe(raw);
+    // The words are the ones picked, not the address the marker stands at.
+    expect(comments[0].anchor).toBe(anchor);
+    expect(comments[0].wordsAt).toBe(raw.indexOf(anchor));
+  });
+
+  // There a marker makes an HTML block of the line, and what GitHub then
+  // reads as a tag, `<https://...>`, it leaves out.
+  it.each([
+    ['a line', '<https://a.test> is up.\n', '<[M]https://a.test> is up.\n'],
+    ['a later line of a paragraph', 'See\n<https://a.test>.\n', 'See\n<[M]https://a.test>.\n'],
+    ['a list item', '- <https://a.test>\n', '- <[M]https://a.test>\n'],
+    [
+      'a list item in a quote in a list',
+      '1. > - <https://a.test>\n',
+      '1. > - <[M]https://a.test>\n',
+    ],
+    ['a footnote', 'Up[^1].\n\n[^1]: <https://a.test>\n', 'Up[^1].\n\n[^1]: <[M]https://a.test>\n'],
+    ['a file with a byte-order mark', '\uFEFF<https://a.test>.\n', '\uFEFF<[M]https://a.test>.\n'],
+  ])('does not go in front of one that opens %s', (_what, raw, expected) => {
+    expect(shape(at(raw, 'https'))).toBe(expected);
+  });
+
+  it.each([
+    [
+      'the words of a link',
+      '[the docs](https://a.test/docs)',
+      'docs',
+      '[the [M]docs](https://a.test/docs)',
+    ],
+    [
+      'the words of a link by reference',
+      '[the docs][d]\n\n[d]: /d',
+      'docs',
+      '[the [M]docs][d]\n\n[d]: /d',
+    ],
+    ['an address in code', '`https://a.test`', 'a.test', '[M]`https://a.test`'],
+    ['square brackets that name no link', 'a [side note] here', 'note', 'a [side [M]note] here'],
+  ])('leaves a comment on %s where it was', (_what, raw, anchor, expected) => {
+    expect(shape(at(`Now ${raw}\n`, anchor))).toBe(`Now ${expected}\n`);
+  });
+
+  it('keeps the comment on the words picked when the address has them twice', () => {
+    const raw = 'See https://docs.example.com/docs for more.\n';
+    const from = raw.lastIndexOf('docs');
+    const result = insertComment(
+      raw,
+      'docs',
+      'why?',
+      'A',
+      raw.slice(0, from),
+      raw.slice(from + 4),
+      from,
+      'ID1',
+    );
+    expect(shape(result)).toBe('See [M]https://docs.example.com/docs for more.\n');
+    expect(parseComments(result).comments[0].wordsAt).toBe(from);
+  });
+
+  it('keeps what is around the words when a comment is dragged into an address', () => {
+    const raw = `${marker({ id: 'c1', anchor: 'See' })}See https://example.com/docs for more.\n`;
+    const moved = moveComment(raw, 'c1', 'docs');
+    expect(shape(moved)).toBe('See [M]https://example.com/docs for more.\n');
+    const c = parseComments(moved).comments[0];
+    expect(c.contextBefore?.endsWith('https://example.com/')).toBe(true);
+    expect(c.contextAfter?.startsWith(' for more.')).toBe(true);
+  });
+});
+
 describe('code blocks the fence regex misses (#136)', () => {
   const at = (raw: string, anchor: string) =>
     insertComment(raw, anchor, 'why?', 'A', undefined, undefined, undefined, 'ID1');
@@ -4247,6 +4381,9 @@ describe('placing a marker never changes how the document renders (#136)', () =>
     ],
     ['a fence in a blockquote', 'Intro.\n\n> ```\n> `x` inside fence\n> ```\n', 'inside fence'],
     ['an indented code block', 'Intro.\n\n    const secret = computeToken();\n', 'computeToken'],
+    ['a web address in angle brackets (#562)', 'See <https://example.com/docs>.\n', 'https'],
+    ['part of a bare web address (#562)', 'See https://example.com/docs.\n', 'example.com'],
+    ['a link named by its label (#562)', 'See [the docs].\n\n[the docs]: /d\n', 'docs'],
   ])('%s', (_name, raw, anchor) => {
     unchanged(raw, anchor);
   });
