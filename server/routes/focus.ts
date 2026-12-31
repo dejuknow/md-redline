@@ -26,7 +26,6 @@ import {
   replyKey,
   sentInSession,
   standingKeys,
-  toRevisit,
 } from '../../src/lib/answered-comments';
 import {
   decisionVerdict,
@@ -271,10 +270,10 @@ export function registerFocusRoutes(
     // and a racing ask cannot slip in between the write and the registration.
     const reservation = reviewSessions.reserveAsk(id);
     if (!reservation) {
-      return c.json(
-        { error: 'a previous ask or deck is still pending; send or end the current deck first' },
-        409,
-      );
+      // It can end while the request was read and the sessions were saved.
+      if (reviewSessions.getSession(id)?.status !== 'open')
+        return c.json({ error: 'session not found or already finished' }, 409);
+      return c.json({ error: pendingAskError(reviewSessions.getPendingAsks(id)[0]?.kind) }, 409);
     }
     try {
       return await postDeck(reservation);
@@ -417,7 +416,10 @@ export function registerFocusRoutes(
       // ask registered, as /agent-comments does, so a rolled-back deck cannot
       // lock in its name. The banner reads the name from the session.
       reviewSessions.recordAgentAuthor(id, author);
-      return c.json({ askId, commentIds: inserted, warnings, superseded: 0 }, 201);
+      return c.json(
+        { askId, commentIds: inserted, warnings, superseded: 0, origin: session?.origin },
+        201,
+      );
     }
   });
 
@@ -538,6 +540,21 @@ export function registerFocusRoutes(
       console.warn(`[focus] could not clear expectsReply in ${filePath}:`, err);
     }
   }
+}
+
+/** Why a review can't take a deck now, and what its agent can do about it. */
+function pendingAskError(kind: PendingAsk['kind'] | undefined): string {
+  if (kind === 'ask')
+    return (
+      "a question asked with mdr_ask is still waiting for the user's answer in this review, " +
+      'which takes one question or deck at a time. Post the deck once it is answered'
+    );
+  if (kind === 'focus')
+    return (
+      'an earlier deck is still waiting for the user to send it in this review, which takes one ' +
+      'question or deck at a time. Post this one once that is sent or ended'
+    );
+  return 'something else is being posted to this review; try again in a moment';
 }
 
 /** The replies a sent deck's verdicts now read as, by `replyKey`: the agent has them. */
@@ -681,7 +698,7 @@ function carriedComments(
     keys.push(...(standing.get(c.id) ?? []));
   }
   const commentIds = out.map((c) => c.commentId);
-  const revisit = new Set(toRevisit(commentIds, keys, sent));
+  const revisit = new Set(store.revisitWithDeck(sessionId, commentIds, keys));
   return {
     comments: out.map((c) => (revisit.has(c.commentId) ? { ...c, revisit: true } : c)),
     commentIds,

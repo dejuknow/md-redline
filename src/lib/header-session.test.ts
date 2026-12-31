@@ -136,6 +136,13 @@ describe('pickHeaderSessions', () => {
       expect(pickHeaderSessions([sent], needs()).primary?.id).toBe('sent');
     });
 
+    it('goes on as before when the reader started it (#503)', () => {
+      const mine = { ...sent, id: 'mine', origin: 'user' as const };
+      const other = session('other', { origin: 'user' });
+      const { primary } = pickHeaderSessions([mine, other], needs(), { id: 'mine' }, '/tmp/x.md');
+      expect(primary?.id).toBe('mine');
+    });
+
     it('is live again once its agent asks, posts, or comes back', () => {
       const other = session('other');
       const posted = { ...sent, lastAgentActivityAt: '2026-01-01T00:20:00.000Z' };

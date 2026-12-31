@@ -92,7 +92,12 @@ describe('mdr_critique', () => {
   });
   it('takes no enableResolve, which nothing in a deck would read', () => {
     const tool = MDR_TOOLS.find((t) => t.name === 'mdr_critique')!;
-    expect(Object.keys(tool.inputSchema.properties)).toEqual(['filePath', 'author', 'decisions']);
+    expect(Object.keys(tool.inputSchema.properties)).toEqual([
+      'filePath',
+      'sessionId',
+      'author',
+      'decisions',
+    ]);
   });
   it('triggers on triage only, never on a plain review request', () => {
     const d = describeOf('mdr_critique');
@@ -117,6 +122,11 @@ describe('mdr_critique', () => {
     expect(d).toContain('mdr_ask');
     expect(d).toContain('commentId');
     expect(d).not.toContain('mdr_comment');
+  });
+  it('says a deck can join a session that is open already (#503)', () => {
+    expect(describeOf('mdr_critique')).toMatch(/already open with the user, pass its `sessionId`/);
+    const tool = MDR_TOOLS.find((t) => t.name === 'mdr_critique')!;
+    expect(tool.inputSchema.required).toEqual(['filePath', 'decisions']);
   });
   it('says the mdr_critique Session ID works for mdr_ask', () => {
     const tool = MDR_TOOLS.find((t) => t.name === 'mdr_ask')!;

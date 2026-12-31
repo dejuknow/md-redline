@@ -4,7 +4,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { removeDir } from './helpers/remove-dir';
 import { withMod } from './helpers/shortcuts';
-import { commentsDrawer, openCommentsDrawer, selectText } from './helpers/comments';
+import { addComment, commentsDrawer, openCommentsDrawer, selectText } from './helpers/comments';
 import { clearPersistedPreferences, setPersistedSettings } from './helpers/test-state';
 import { setSavedTabs } from './helpers/session';
 
@@ -525,6 +525,86 @@ test.describe('Focus', () => {
       .first()
       .click();
     await expect(page.locator('[data-focus-deck]')).toBeVisible();
+  });
+
+  test("a deck in the reader's own review is answered there, and the review goes on (#503)", async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    fixtureDir = makeFixtureDir('own-review');
+    const file = resolve(fixtureDir, 'spec.md');
+    writeFileSync(file, DOC, 'utf8');
+    const create = await request.post(`${baseURL}/api/review-sessions`, {
+      data: { filePaths: [file], origin: 'user' },
+    });
+    const { sessionId } = (await create.json()) as { sessionId: string };
+    const url = `${baseURL}/api/review-sessions/${sessionId}`;
+    const batch = async (wait: ReturnType<typeof request.get>) =>
+      (await (await wait).json()) as { status: string; commentIds?: string[] };
+
+    await page.goto(`/?review=${encodeURIComponent(sessionId)}`);
+    const banner = page.getByTestId('review-banner');
+    await expect(banner).toContainText('Your turn. Review spec.md', { timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: 'Onboarding' })).toBeVisible();
+    await addComment(page, 'invite step is optional', 'Optional for whom?');
+    const first = request.get(`${url}/wait`);
+    await banner.getByRole('button', { name: 'Send 1 comment' }).click();
+    expect((await batch(first)).status).toBe('batch');
+    await expect(banner).toContainText("The agent's turn. You sent 1 comment");
+
+    // Its agent has a decision for the reader, and puts it in this review.
+    const focus = await request.post(`${url}/focus`, {
+      data: {
+        filePath: file,
+        author: 'Claude',
+        decisions: [
+          {
+            anchor: 'capped at 3 seats',
+            question: 'Cap at 3?',
+            why: 'Only lever.',
+            stakes: 'blocks',
+            options: [{ label: 'Keep' }, { label: 'Raise' }],
+          },
+        ],
+      },
+    });
+    const { askId } = (await focus.json()) as { askId: string };
+    const answers = request.get(`${url}/asks/${askId}/wait`);
+    await expect(page.getByRole('heading', { name: 'Cap at 3?' })).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByTestId('review-banner')).toHaveCount(1);
+    await expect(banner).toContainText('Your turn. 0 of 1 decision answered');
+    await page.keyboard.press('2');
+    await banner.getByRole('button', { name: 'Go to summary' }).click();
+    await page.getByRole('button', { name: 'Send 1 decision' }).click();
+    expect(await (await answers).json()).toMatchObject({
+      status: 'decided',
+      decisions: [{ verdict: { option: 1, label: 'Raise' } }],
+    });
+
+    // Out of the deck and back in the review, which is still open.
+    await expect(page.locator('[data-focus-deck]')).toBeHidden();
+    await expect(banner).toContainText("Claude's turn. You sent 1 decision");
+    const second = request.get(`${url}/wait`);
+    await expect(banner).toContainText('Your turn. Claude is ready for more feedback', {
+      timeout: 12_000,
+    });
+    await addComment(page, 'Onboarding', 'Rename this part.');
+    // The first comment went out before the deck: only the new one is left to send.
+    await banner.getByRole('button', { name: 'Send 1 comment' }).click();
+    const more = await batch(second);
+    expect(more.status).toBe('batch');
+    expect(more.commentIds).toHaveLength(1);
+
+    const third = request.get(`${url}/wait`);
+    await expect(banner).toContainText('Your turn. Claude is ready for more feedback', {
+      timeout: 12_000,
+    });
+    await banner.getByRole('button', { name: 'End review' }).click();
+    expect((await batch(third)).status).toBe('done');
+    await expect(banner).toBeHidden();
   });
 
   test('a deck that arrives while the reader is typing is offered, not forced', async ({

@@ -1666,6 +1666,153 @@ describe('handleFocusToolCall', () => {
     expect(result.content[0].text).toContain('failedDecisions: [1]');
   });
 
+  describe('into a review that is open already (#503)', () => {
+    const decided = {
+      status: 'decided' as const,
+      decisions: [{ commentId: 'c1', question: 'Cap?', verdict: { option: 0, label: 'Keep' } }],
+    };
+    const join = async (overrides: Partial<MdrClient>) => {
+      const client = makeClient(overrides);
+      const openInBrowser = vi.fn().mockResolvedValue(undefined);
+      const result = await handleFocusToolCall(
+        { ...input, sessionId: 'rev_mine' },
+        { client, openInBrowser, baseUrl: 'http://x', focusEnabled: () => true },
+      );
+      return { client, openInBrowser, isError: result.isError, text: result.content[0].text };
+    };
+    const posted = (origin?: 'user' | 'agent') =>
+      vi.fn().mockResolvedValue({ askId: 'ask_1', commentIds: ['c1'], warnings: [], origin });
+
+    it('posts there, with no access grant, session or tab of its own', async () => {
+      const { client, openInBrowser, text } = await join({
+        postFocus: posted('user'),
+        waitForAsk: vi.fn().mockResolvedValue(decided),
+      });
+      expect(client.grantAccess).not.toHaveBeenCalled();
+      expect(client.createSession).not.toHaveBeenCalled();
+      expect(openInBrowser).not.toHaveBeenCalled();
+      // Not the session: that is the address, and the server knows no such field.
+      expect(client.postFocus).toHaveBeenCalledWith('rev_mine', {
+        filePath: '/abs/spec.md',
+        decisions: input.decisions,
+        author: 'Claude',
+      });
+      expect(client.waitForAsk).toHaveBeenCalledWith(
+        'rev_mine',
+        'ask_1',
+        expect.anything(),
+        undefined,
+      );
+      expect(text).toContain('Session ID: rev_mine.');
+    });
+
+    it.each([
+      [
+        'user',
+        'acted on the answers, call mdr_request_review with sessionId "rev_mine" (no filePaths), not mdr_wait.',
+      ],
+      ['agent', 'acted on the answers, call mdr_wait with sessionId "rev_mine".'],
+      // From a server that does not say.
+      [undefined, 'if the user opened it, or mdr_wait with sessionId "rev_mine" if you did'],
+    ] as const)('says how to go on with one opened by: %s', async (origin, call) => {
+      const { text } = await join({
+        postFocus: posted(origin),
+        waitForAsk: vi.fn().mockResolvedValue(decided),
+      });
+      expect(text).toContain('The review this deck was part of is still open:');
+      expect(text).toContain(call);
+    });
+
+    it('says nothing of the kind for a deck with a session of its own', async () => {
+      const client = makeClient({ waitForAsk: vi.fn().mockResolvedValue(decided) });
+      const result = await handleFocusToolCall(input, {
+        client,
+        openInBrowser: vi.fn(),
+        baseUrl: 'http://x',
+        focusEnabled: () => true,
+      });
+      expect(result.content[0].text).not.toContain('still open');
+    });
+
+    const ASKING = 'call mdr_request_review with sessionId "rev_mine" (no filePaths), not mdr_wait';
+    const WAITING = 'call mdr_wait with sessionId "rev_mine"';
+    // From a server that does not say who opened it.
+    const EITHER =
+      'call mdr_request_review with sessionId "rev_mine" (no filePaths) if the user opened it, ' +
+      'or mdr_wait with sessionId "rev_mine" if you did';
+
+    it.each([
+      ['released', 'user', 'is still open', ASKING],
+      ['released', 'agent', 'is still open', WAITING],
+      // After a restart it is not known whether the review came through it.
+      ['file_untrusted', 'user', 'may still be open', ASKING],
+      ['send_state_lost', 'agent', 'may still be open', WAITING],
+    ] as const)('goes on with it after: %s, opened by: %s', async (reason, origin, is, call) => {
+      const { text } = await join({
+        postFocus: posted(origin),
+        waitForAsk: vi.fn().mockResolvedValue({ status: 'no_reply', reason }),
+      });
+      expect(text).toContain('no verdicts received');
+      expect(text).toContain(`The review this deck was part of ${is}: to go on with it, ${call}.`);
+    });
+
+    // Their last comments, or their answers to the agent's, come with the end of the review.
+    it.each([
+      ['done_without_reply', 'user', ASKING],
+      ['done_without_reply', 'agent', WAITING],
+      ['done_without_reply', undefined, EITHER],
+      ['tab_closed', 'agent', WAITING],
+      ['cancelled', 'user', ASKING],
+    ] as const)(
+      'fetches what was left there after: %s, opened by: %s',
+      async (reason, origin, call) => {
+        const { text } = await join({
+          postFocus: posted(origin),
+          waitForAsk: vi.fn().mockResolvedValue({ status: 'no_reply', reason }),
+        });
+        expect(text).toContain(
+          `The review it was part of has ended too: for what the user left there, ${call}. ` +
+            'Then continue with your plan.',
+        );
+      },
+    );
+
+    it.each([
+      ['cannot be reached', new ServerUnreachableError('http://x', 'ECONNREFUSED'), 'later'],
+      ['fails', new Error('waitForAsk failed (HTTP 500)'), 'again with the same sessionId'],
+    ])('says how to go on when the server %s', async (_, error, says) => {
+      const { isError, text } = await join({
+        postFocus: posted('user'),
+        waitForAsk: vi.fn().mockRejectedValue(error),
+      });
+      expect(isError).toBe(true);
+      expect(text).toContain(says);
+      expect(text).toContain(`may still be open: to go on with it, ${ASKING}.`);
+    });
+
+    it.each([
+      ['Session not found', '. Call mdr_critique without sessionId'],
+      [
+        'session not found or already finished',
+        `. For what the user left in that review, ${EITHER}. Call mdr_critique without sessionId`,
+      ],
+    ])('says what to do when that review is over: %s', async (error, next) => {
+      const { isError, text } = await join({
+        postFocus: vi.fn().mockRejectedValue(new Error(error)),
+      });
+      expect(isError).toBe(true);
+      expect(text).toBe(`mdr_critique: ${error}${next} to give the deck a review of its own.`);
+    });
+
+    it('says how to add a file the review does not have', async () => {
+      const { isError, text } = await join({
+        postFocus: vi.fn().mockRejectedValue(new Error('filePath not part of this session')),
+      });
+      expect(isError).toBe(true);
+      expect(text).toContain('Add the file to the session first with mdr_add_files');
+    });
+  });
+
   it('tells the agent to re-read the file on a no_reply', async () => {
     const client = makeClient({
       waitForAsk: vi.fn().mockResolvedValue({ status: 'no_reply', reason: 'tab_closed' }),

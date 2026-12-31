@@ -1183,7 +1183,17 @@ export function registerReviewSessionRoutes(
       }
       await reviewSessions.persistBeforeAsking();
       // A deck being written holds the slot before it has an ask to show.
-      if (reviewSessions.getPendingAsks(id).length > 0 || reviewSessions.hasAskReservation(id)) {
+      const [pending] = reviewSessions.getPendingAsks(id);
+      if (pending?.kind === 'focus')
+        return c.json(
+          {
+            error:
+              'a deck is still waiting for the user to send it in this review, which takes one ' +
+              'question or deck at a time. Ask once that is sent or ended',
+          },
+          409,
+        );
+      if (pending || reviewSessions.hasAskReservation(id)) {
         return c.json(
           { error: 'a previous mdr_ask is still pending; receive its reply first' },
           409,

@@ -449,7 +449,8 @@ required when suggested is set`; capped at 8 KB), and `cites` holds at most 5 en
   anchor writes nothing at all (single file, so the whole deck is one write, never a partial
   deck). A new deck leaves every earlier deck's markers as
   they are (answered, unanswered or replied), so the reader can resume them later. 201 `{ askId,
-commentIds, warnings, superseded }`; `superseded` is always 0 (kept for compatibility), and
+commentIds, warnings, superseded, origin }`; `superseded` is always 0 (kept for compatibility),
+  `origin` is the session's (`mdr_critique` names the next call by it), and
   `warnings` names any `cites[].anchor` not found in
   the document (the citation is dropped, the decision is still written). Answers 403 while the
   `enableFocus` setting is off.
@@ -1180,7 +1181,7 @@ tools do. Files the session already covers are skipped, and the result says whic
 added. A session that has ended (409, or 404 with `Session not found`) can't grow: the tool says so and
 points at starting a new review. A bare 404 means the server predates the route, and the tool
 says to restart mdr. The reviewer's open tab opens the added files by itself (below), so the tool opens
-no browser. When `mdr_comment` or `mdr_ask` is rejected for a file outside the session, the
+no browser. When `mdr_comment`, `mdr_ask` or `mdr_critique` is rejected for a file outside the session, the
 error tells the agent to add it with `mdr_add_files` first (`withAddFilesHint`).
 
 **`mdr_baseline`** — `{ filePaths, agentName? }`, at most 64 paths. Non-blocking. Asks the
@@ -1214,6 +1215,7 @@ review. Called with:
 ```ts
 {
   filePath: string                // absolute path to the markdown file
+  sessionId?: string              // post into this open review instead of one of its own
   author?: string                 // shown on every card; defaults to "Agent"
   decisions: Array<{              // 1 to 30 entries
     anchor: string                 // exact text in the file this decision is about
@@ -1230,7 +1232,7 @@ review. Called with:
 }
 ```
 
-The tool opens a session for that one file (`grantAccess` + `createSession`, same as
+Without a `sessionId` the tool opens a session for that one file (`grantAccess` + `createSession`, same as
 `mdr_comment`'s `filePaths` form, except that it takes no `enableResolve`: nothing in a deck
 reads it, so the session takes the reader's own resolve setting) and writes one decision
 marker per entry, **ordered by
@@ -1243,6 +1245,24 @@ and is enforced twice: the input schema, then the server route, which additional
 every `anchor` to actually be found in the file. A failed anchor leaves the file untouched:
 the deck is one write, so nothing lands unless all of it does. Only one ask or deck can be
 pending per session; call `mdr_critique` again once the current one is sent or closed.
+
+**Into a review that is already open (#503).** With `sessionId` the deck goes into that review,
+of either origin, and the tool makes no grant, session or browser tab of its own (the open tab
+picks the deck up). The file must be one of the review's (`mdr_add_files` adds one), and an ask or
+deck waiting there refuses it with what it is waiting for (`pendingAskError`). An ended review
+is refused too, with the advice to call without `sessionId`. Send gives the answers to this
+call, as always, and the review stays open. The 201 carries the session's `origin`, so the
+result can name the call that goes on with it: `mdr_request_review` with the `sessionId` for
+a review the reader started, `mdr_wait` for one the agent opened. A deck that got no verdicts
+names the same call (`afterNoVerdicts`): to go on after a cancelled call, or where a restart leaves
+the review in doubt, and otherwise, where it ended with the deck, for what the reader left there. The prompt behind the **Critique** button asks an agent that is in a review of the file
+to pass its `sessionId`.
+
+A review the reader started has a Send of its own beside the deck. Its comments wait in the
+queue, since the agent is busy with the deck, and go out on its next `mdr_request_review`.
+One reworded after that is unsent again, so the deck takes it along as it reads now, and
+`settleSend` takes it out of the queue (`dropFromQueue`): the agent gets it once. The same
+comment waiting from a copy of the file stays, told apart by the file its keys name.
 
 The user sees the cards one at a time in md-redline (`Cmd+.` opens the deck, or the banner's
 **Open critique**) and sends the whole deck at once. The tool call blocks on that send, polling
@@ -1940,8 +1960,8 @@ longer calls `/abort`.
 
 The band shows one review. `pickHeaderSessions` picks it. A review of the file
 the reader has open comes first, so the row's buttons act on what they are
-looking at; then reviews of other files; and last, whatever file it covers, a
-review on the agent's turn whose critique has gone out with nothing asked or posted by its
+looking at; then reviews of other files; and last, whatever file it covers, an agent's own
+review on its turn whose critique has gone out with nothing asked or posted by its
 agent since (`lastDeck.sentAt` against `lastAgentActivityAt`), which stays open only so
 the reader can end it. Within each of those: a review with an agent
 question awaiting a reply or a live critique deck (any card count, answered or not, since it

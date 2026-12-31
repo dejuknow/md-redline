@@ -372,6 +372,8 @@ Then call the \`mdr_critique\` tool with \`filePath\` set to that exact path, \`
 - \`unless\`: required whenever you set \`suggested\`: what would make your suggestion the wrong call
 - \`cites\`: optional list of \`{ "anchor", "note"? }\` naming other passages the decision rests on, at most 5 per decision
 
+If you are already in an md-redline review with me that has this file, pass its \`sessionId\` too: the decisions go into that review instead of a second one beside it.
+
 One decision per card. The tool opens the document in md-redline, shows me the decisions one at a time, and returns my verdicts when I send them. Picked options and own answers are resolved in the file; Discuss threads stay open for your reply; decisions I skip stay in the file for me to decide later, so leave them alone. An own answer is my final call in my own words: apply it as written. For any verdict marked Discuss, answer after the call with \`mdr_ask\`, passing that decision's \`commentId\` and the returned Session ID, then continue.`;
 }
 
