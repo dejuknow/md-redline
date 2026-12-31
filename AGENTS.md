@@ -165,6 +165,7 @@ failure.
 - `src/components/CommentsButton.tsx`: the comments split button in the tab strip: the rail toggle plus a menu with Anchored/List, prev/next and the bulk actions
 - `src/components/ReviewBanner.tsx`: the review rows' state and what Send and End review do, in the review band's one row
 - `src/components/ReviewRow.tsx`: one review's row: whose turn it is and why, and its actions
+- `src/components/SplitButton.tsx`: a comment box's submit button with Send now behind an arrow (see "Sending one comment right away"); `src/contexts/SendNowContext.tsx` says where there is one
 - `src/lib/review-turn.ts`: `reviewTurn`, whose turn a review is on, and `reviewLeftover`, what ending it now would leave behind
 - `src/components/EndReviewDialog.tsx`: what End review asks when something is left over
 - `src/components/ReviewHeaderMenus.tsx`: the review band's Other reviews popover, the More review actions menu, and `useDismiss`
@@ -1983,7 +1984,8 @@ a row whose reason does not name its file ends with it, and a critique's with it
 too. "Your turn." is a live region (`role="status"`) of its own, so a changed turn is
 read out and the ticking time is not.
 
-**Send N comments** is the only way comments go out, and is crimson as the primary
+**Send N comments** is how comments go out, unless the reader sends one by itself (see
+Sending one comment right away), and is crimson as the primary
 (beside **Go to question** or **Open critique** it is outlined, and it leaves the row to
 the deck's own Send while its summary shows). **End review** is the only way to end a
 review: quiet beside other actions, outlined when it is all there is left to do on the
@@ -2010,6 +2012,38 @@ end with a file that is not open here, or that did not save (**End anyway**). On
 the agent opened, whose agent reads the files anyway, only a file that did not save counts
 (`leftUnsent` on `/agent-done`, then on `/agent-wait`). A review the reader ends always goes through `/finish` or `/agent-done`; the page no
 longer calls `/abort`.
+
+**Sending one comment right away** (#502). While the open file is in a review the agent
+asked for, the submit button of the comment box and of a reply has an arrow
+(`src/components/SplitButton.tsx`, `SubmitOrSendNow`). Its menu has **Comment** (or
+**Reply**; `Cmd+Enter`, "Goes along when you send the rest") and **Send now**
+(`Cmd+Shift+Enter`, "The agent gets just this one"), and takes the place of the box's own
+key hint. Elsewhere there is the one button, and Shift changes nothing: without a review, in
+one the agent opened, on an agent's own question (its answer goes back through the ask), and
+in the fullscreen diagram, where the row and its notices are out of sight.
+
+- Whether a box has the arrow is `SendNowContext`: null, or what to call with the comment's
+  id once it is in the file. `App` keeps those asked for (`sendNow`: the review, the file and
+  the id, taken when the reader submits), and `ReviewBanner` sends them (`sendOneNow`), since
+  it owns every send: one after the other, each once no other send of that review is out, and
+  only when its own file has saved. It says nothing of one that is gone from the file or went
+  out with the others meanwhile. End review takes along those that still wait, and leaves them
+  wanted when it does not go through. If the review or the file's tab closes first, a notice
+  says the comment is still in the file.
+- An agent at work saves the file at any moment, so a send (this one, the row's own and Hand
+  off) waits for a save refused over the agent's version to be made again on that version
+  (`whenSettled` in `App`). A new comment comes back as a draft then, as ever, and is not sent.
+- It goes as any batch does (`/batch` with one id), so a busy agent gets it on coming back,
+  the card says "Sent", and one that could not be sent stays in the row's count. A thread goes
+  as a whole, as everywhere: a reply sent this way on a comment that never went out takes the
+  comment along.
+- The diff keeps its starting point (`keepReferences` in `useHandoff`): one comment sent in
+  the middle of a read must not take the marks of the agent's last round with it. A file that
+  has none yet gets one, from its text at that moment.
+- The menu is a popover in the browser's top layer, because the margin's boxes are clipped at
+  the page's edge, while in the document it stays in its box, so a press in it is not one
+  outside the box. It opens upwards when there is no room below, closes when the page scrolls,
+  and gives the focus back to the words, or to the arrow when it was opened with the keyboard.
 
 The band shows one review. `pickHeaderSessions` picks it. A review of the file
 the reader has open comes first, so the row's buttons act on what they are
@@ -7744,6 +7778,7 @@ stable. The active tab's top lines up with the sidebar's, with or without a revi
 | `N` / `J`                                     | Next comment                                                                                                  |
 | `P` / `K`                                     | Previous comment                                                                                              |
 | `Cmd+Enter`                                   | Start commenting on selection (or commit the open block when editing)                                         |
+| `Cmd+Shift+Enter`                             | In a comment box or reply, during a review the agent asked for: send just this one now                        |
 | `Cmd+Shift+M`                                 | Lock selection for commenting                                                                                 |
 | `D`                                           | Delete active comment (undo from the toast or `Cmd+Z` while the file is unchanged)                            |
 | `Cmd+Z`                                       | Undo the last toast's delete, draft discard or diff reset (outside text fields)                               |

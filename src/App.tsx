@@ -50,6 +50,7 @@ import {
 import { remapSelection } from './lib/selection-remap';
 import { useCardDrafts } from './hooks/useCardDrafts';
 import { AuthorColorsProvider } from './contexts/AuthorColorsContext';
+import { SendNowContext } from './contexts/SendNowContext';
 import { CardDraftsContext } from './contexts/CardDraftsContext';
 import { CardDraftNotice } from './components/CardDraftNotice';
 import { MAX_RECENT, useRecentFiles } from './hooks/useRecentFiles';
@@ -275,7 +276,7 @@ import {
 } from './components/FocusDeck';
 import { applySpotlight, clearSpotlight, sectionLabel } from './lib/focus-spotlight';
 import { paintCites } from './lib/cite-highlights';
-import { ReviewBanner, type ShownReview } from './components/ReviewBanner';
+import { ReviewBanner, type SendNow, type ShownReview } from './components/ReviewBanner';
 import { stripReviewParamFromUrl } from './lib/review-url';
 import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
 import { selectAgentAsks } from './lib/agent-asks';
@@ -646,8 +647,8 @@ export default function App() {
   });
   // A save of comment work refused over an agent's write is not over: the app
   // takes that version in and saves the work again on it (yieldCommentsToDisk,
-  // where these are set). A file action waits for that too, or it would refuse
-  // with nothing for the reader to pick (#517). Not when some of the work was
+  // where these are set). A file action and a send wait for that too, or they
+  // would refuse with nothing for the reader to pick (#517). Not when some of the work was
   // left out of the file, a new comment that came back as a draft, say: then
   // the refusal stands.
   const yieldingRef = useRef(new Map<string, Promise<boolean>>());
@@ -666,6 +667,18 @@ export default function App() {
       return flushed;
     },
     [flushTabSaves, getTabSnapshot],
+  );
+  /** Waits for the saves of `paths`, and for what becomes of one refused that way. */
+  const whenSettled = useCallback(
+    async (paths: readonly string[]) => {
+      await whenSaved(paths);
+      await Promise.all(
+        paths.map(async (path) => {
+          if (getSaveState(path) === 'failed') await flushSaves(path);
+        }),
+      );
+    },
+    [whenSaved, getSaveState, flushSaves],
   );
   useEffect(() => {
     const open = new Set(tabs.map((t) => t.filePath));
@@ -2378,18 +2391,44 @@ export default function App() {
   // The review the docked row shows. Its files are what the tab strip marks,
   // so the marks match what the row's Send covers even with other reviews
   // open, and whether it needs the reader sets the row's emphasis.
+  const [shownReview, setShownReview] = useState<ShownReview | null>(null);
   // A user review brings its own Send for its files, so Hand off (the strip
   // button and the palette command alike) steps aside while the active file
   // is in one. An agent's review has no send of its own, only End review, so
   // the reader's own comments can still be handed off there.
-  const reviewOwnsSending = useMemo(
+  const sendingReviewId = useMemo(() => {
+    const [first, ...others] = shownReviewSessions.filter(
+      (s) => s.origin === 'user' && activeFilePath && s.filePaths.includes(activeFilePath),
+    );
+    return (others.find((s) => s.id === shownReview?.id) ?? first)?.id ?? null;
+  }, [activeFilePath, shownReviewSessions, shownReview?.id]);
+  const reviewOwnsSending = sendingReviewId !== null;
+  // Comments to go to that review's agent without waiting for the others (#502). The row
+  // sends them, as it does the rest.
+  const [sendNow, setSendNow] = useState<readonly SendNow[]>([]);
+  const sendCommentNow = useMemo(
     () =>
-      !!activeFilePath &&
-      shownReviewSessions.some(
-        (session) => session.origin === 'user' && session.filePaths.includes(activeFilePath),
-      ),
-    [activeFilePath, shownReviewSessions],
+      sendingReviewId && activeFilePath
+        ? (id: string) =>
+            setSendNow((list) => [
+              ...list,
+              { sessionId: sendingReviewId, path: activeFilePath, id },
+            ])
+        : null,
+    [sendingReviewId, activeFilePath],
   );
+  useEffect(() => {
+    const isOpen = (x: SendNow) => tabs.some((t) => t.filePath === x.path);
+    const late = sendNow.filter(
+      (x) => !isOpen(x) || !shownReviewSessions.some((s) => s.id === x.sessionId),
+    );
+    if (late.length === 0) return;
+    setSendNow((list) => list.filter((x) => !late.includes(x)));
+    // A review with no file open is not among those shown, so the file is asked first.
+    const closed = late.find((x) => !isOpen(x));
+    const what = closed ? getPathBasename(closed.path) : 'The review';
+    showToast(`${what} closed before your comment was sent. It is still in the file.`, 'error');
+  }, [sendNow, tabs, shownReviewSessions, showToast]);
   // The server's pending deck per shown session: which questions it holds, in
   // what order, under which askId, on which file. The banner counts and opens
   // decks from this rather than from the markers, so a deck whose markers were
@@ -2424,7 +2463,6 @@ export default function App() {
       deckSinceByFile,
     };
   }, [reviewSessions, pendingDecks]);
-  const [shownReview, setShownReview] = useState<ShownReview | null>(null);
   const reviewFilePaths = useMemo(() => new Set(shownReview?.filePaths ?? []), [shownReview]);
   // An agent thread in a review that is still open belongs to the live agent
   // there: an mdr_ask answer already went back through mdr_ask. Hand off
@@ -3197,9 +3235,10 @@ export default function App() {
     rawMarkdownRef,
     tabs,
     getSaveState,
-    whenSaved,
+    whenSaved: whenSettled,
     copyAgentPrompt: handleCopyAgentPrompt,
     captureReferences,
+    seedReference,
     showToast,
     draftCountFor,
     giveHandedOff,
@@ -9869,6 +9908,8 @@ export default function App() {
                           prepareSend={prepareBannerSend}
                           onResolved={handleReviewResolved}
                           onBatchSent={refreshReviewSessions}
+                          sendNow={sendNow}
+                          changeSendNow={setSendNow}
                           showToast={showToast}
                           commentIdsByFile={commentIdsByFile}
                           commentStanding={commentStanding}
@@ -9928,7 +9969,7 @@ export default function App() {
                   placeable={selectionPlaceable}
                   hidden={viewerCtxMenu.isOpen}
                   overlayOpen={activeModal !== null || drawerOpen}
-                  onSubmit={(_anchor, text) => {
+                  onSubmit={(_anchor, text, _before, _after, _hint, now) => {
                     // A selection on markdown that has changed since it was
                     // made: the anchor search would settle for other words,
                     // so it is refused the way an unplaceable one is.
@@ -9950,12 +9991,14 @@ export default function App() {
                     // the save lands, so a post the file refuses comes back
                     // as a draft. Made now when the form has not reported its
                     // text yet: a quick click can beat the form's effect.
-                    return draftSession.submitComposer(draftFormKey, {
+                    const id = draftSession.submitComposer(draftFormKey, {
                       selection: commentSelection,
                       text,
                       prefillPristine: false,
                       failed: false,
                     });
+                    if (id && now) sendCommentNow?.(id);
+                    return id !== false;
                   }}
                   onSetAside={handleComposerSetAside}
                   onCancel={() => {
@@ -10115,51 +10158,54 @@ export default function App() {
           />
 
           {/* Mermaid fullscreen modal */}
-          <MermaidFullscreenModal
-            open={mermaidFullscreen.isOpen}
-            source={activeMermaidBlock?.source ?? mermaidFullscreen.activeSource}
-            blockIndex={activeMermaidBlock?.index ?? mermaidFullscreen.activeBlockIndex}
-            svgHtml={activeMermaidSvg}
-            cleanMarkdown={cleanMarkdown}
-            comments={comments}
-            activeCommentId={activeCommentId}
-            onClose={mermaidFullscreen.close}
-            canPlace={canPlaceInMermaidFullscreen}
-            onAddComment={(anchor, text, ctxBefore, ctxAfter, hintOffset) => {
-              // The hint offset coming out of the modal is in canvas-text-content
-              // coordinates and isn't meaningful in markdown space, so we ignore
-              // it and instead point insertComment at the anchor's position
-              // INSIDE this diagram's source block.
-              //
-              // insertComment expects the hint in plain-text coordinates (the
-              // text produced by stripInlineFormatting, which strips fenced-code
-              // delimiters), not raw clean-markdown coordinates. If we pass a
-              // raw source position, pickBestOccurrence ranks it against
-              // plain-text positions and can prefer a nearby prose occurrence —
-              // the comment then ends up filed against the prose, and
-              // commentsForDiagram filters it out of the diagram panel.
-              const adjustedHint = activeMermaidBlock
-                ? mermaidPlainHint(cleanMarkdown, activeMermaidBlock, anchor)
-                : hintOffset;
-              // Not from the rendered view: the hint is a plain-text offset.
-              return handleAddComment(anchor, text, ctxBefore, ctxAfter, adjustedHint, false);
-            }}
-            onReply={handleReply}
-            onResolve={settings.enableResolve ? handleResolve : undefined}
-            onUnresolve={handleUnresolve}
-            onDelete={handleDelete}
-            onEdit={handleEdit}
-            onEditReply={handleEditReply}
-            onDeleteReply={handleDeleteReply}
-            onOpenFocus={(id) => {
-              mermaidFullscreen.close();
-              openFocusForMarker(id);
-            }}
-            onActivateComment={setActiveCommentId}
-            panelWidth={mermaidPanelWidth}
-            onPanelResizeStart={onResizeStart('mermaidPanel')}
-            isResizing={isDragging}
-          />
+          {/* Its row and toasts are out of sight there, so nothing is sent from it. */}
+          <SendNowContext.Provider value={null}>
+            <MermaidFullscreenModal
+              open={mermaidFullscreen.isOpen}
+              source={activeMermaidBlock?.source ?? mermaidFullscreen.activeSource}
+              blockIndex={activeMermaidBlock?.index ?? mermaidFullscreen.activeBlockIndex}
+              svgHtml={activeMermaidSvg}
+              cleanMarkdown={cleanMarkdown}
+              comments={comments}
+              activeCommentId={activeCommentId}
+              onClose={mermaidFullscreen.close}
+              canPlace={canPlaceInMermaidFullscreen}
+              onAddComment={(anchor, text, ctxBefore, ctxAfter, hintOffset) => {
+                // The hint offset coming out of the modal is in canvas-text-content
+                // coordinates and isn't meaningful in markdown space, so we ignore
+                // it and instead point insertComment at the anchor's position
+                // INSIDE this diagram's source block.
+                //
+                // insertComment expects the hint in plain-text coordinates (the
+                // text produced by stripInlineFormatting, which strips fenced-code
+                // delimiters), not raw clean-markdown coordinates. If we pass a
+                // raw source position, pickBestOccurrence ranks it against
+                // plain-text positions and can prefer a nearby prose occurrence —
+                // the comment then ends up filed against the prose, and
+                // commentsForDiagram filters it out of the diagram panel.
+                const adjustedHint = activeMermaidBlock
+                  ? mermaidPlainHint(cleanMarkdown, activeMermaidBlock, anchor)
+                  : hintOffset;
+                // Not from the rendered view: the hint is a plain-text offset.
+                return handleAddComment(anchor, text, ctxBefore, ctxAfter, adjustedHint, false);
+              }}
+              onReply={handleReply}
+              onResolve={settings.enableResolve ? handleResolve : undefined}
+              onUnresolve={handleUnresolve}
+              onDelete={handleDelete}
+              onEdit={handleEdit}
+              onEditReply={handleEditReply}
+              onDeleteReply={handleDeleteReply}
+              onOpenFocus={(id) => {
+                mermaidFullscreen.close();
+                openFocusForMarker(id);
+              }}
+              onActivateComment={setActiveCommentId}
+              panelWidth={mermaidPanelWidth}
+              onPanelResizeStart={onResizeStart('mermaidPanel')}
+              isResizing={isDragging}
+            />
+          </SendNowContext.Provider>
 
           {/* Context menus */}
           {viewerCtxMenu.isOpen && (
@@ -10297,7 +10343,9 @@ export default function App() {
       comments={comments}
       unposted={[...allDraftViews.map((v) => v.draft.author), author]}
     >
-      <CardDraftsContext.Provider value={cardDraftsApi}>{page}</CardDraftsContext.Provider>
+      <SendNowContext.Provider value={sendCommentNow}>
+        <CardDraftsContext.Provider value={cardDraftsApi}>{page}</CardDraftsContext.Provider>
+      </SendNowContext.Provider>
     </AuthorColorsProvider>
   );
 }

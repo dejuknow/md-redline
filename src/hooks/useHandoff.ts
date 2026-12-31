@@ -2,6 +2,7 @@ import { useCallback, type RefObject } from 'react';
 import { parseComments } from '../lib/comment-parser';
 import { getPathBasename } from '../lib/path-utils';
 import type { MdComment } from '../types';
+import type { DiffReference } from './useDiffSnapshot';
 import type { HandedOff } from './useHandedOff';
 import type { SaveState } from './useTabs';
 import type { ShowToast } from './useToast';
@@ -28,6 +29,8 @@ export interface UseHandoffParams {
     draftCount?: number,
   ) => Promise<boolean>;
   captureReferences: (entries: ReadonlyMap<string, string>, origin: 'handoff') => void;
+  /** Sets a file's reference where it has none (useDiffSnapshot). */
+  seedReference: (path: string, reference: DiffReference) => void;
   showToast: ShowToast;
   /** Unsent drafts in these files. A hand off never includes them. */
   draftCountFor?: (filePaths: string[]) => number;
@@ -46,9 +49,15 @@ export interface PreparedSend {
   /**
    * Run once comments went out: they are remembered as given, and the diff
    * reference moves to the text the agent has. Queued ones are not given yet:
-   * the session tells when they are (`useSentToHandedOff`).
+   * the session tells when they are (`useSentToHandedOff`). With
+   * `keepReferences` the reference is only set where there is none: the reader
+   * is still reading what the agent changed in its last round.
    */
-  commit: (sentIds: readonly string[], queued?: boolean) => void;
+  commit: (
+    sentIds: readonly string[],
+    queued?: boolean,
+    options?: { keepReferences?: boolean },
+  ) => void;
 }
 
 /** The toast for a file whose text could not be saved before it was needed. */
@@ -84,6 +93,7 @@ export function useHandoff({
   whenSaved,
   copyAgentPrompt,
   captureReferences,
+  seedReference,
   showToast,
   draftCountFor,
   giveHandedOff,
@@ -204,15 +214,27 @@ export function useHandoff({
     async (filePaths: string[], atMostMs?: number): Promise<PreparedSend> => {
       const atClick = contentsOf(filePaths);
       const failed = new Set(await settleSaves(filePaths, atMostMs));
-      const readable = filePaths.map((path) => ({
-        path,
-        comments: commentsIn(failed.has(path) ? diskTextOf?.(path) : atClick.get(path)),
-      }));
+      const readable = filePaths.map((path) => {
+        const onDisk = diskTextOf?.(path);
+        if (failed.has(path)) return { path, comments: commentsIn(onDisk) };
+        const comments = commentsIn(atClick.get(path));
+        // Without those deleted while the save was out.
+        const there = onDisk === undefined ? null : new Set(commentsIn(onDisk).map((c) => c.id));
+        return { path, comments: there ? comments.filter((c) => there.has(c.id)) : comments };
+      });
       return {
         unsaved: [...failed],
         onDisk: new Map(readable.map(({ path, comments }) => [path, comments])),
-        commit: (sentIds, queued = false) => {
-          captureReferences(new Map([...atClick].filter(([path]) => !failed.has(path))), 'handoff');
+        commit: (sentIds, queued = false, { keepReferences = false } = {}) => {
+          const saved = [...atClick].filter(([path]) => !failed.has(path));
+          if (keepReferences) {
+            const capturedAt = Date.now();
+            for (const [path, content] of saved) {
+              seedReference(path, { content, capturedAt, origin: 'handoff' });
+            }
+          } else {
+            captureReferences(new Map(saved), 'handoff');
+          }
           const sent = new Set(sentIds);
           const given = readable
             .map(({ path, comments }) => ({
@@ -226,7 +248,7 @@ export function useHandoff({
         },
       };
     },
-    [contentsOf, settleSaves, captureReferences, giveHandedOff, diskTextOf],
+    [contentsOf, settleSaves, captureReferences, seedReference, giveHandedOff, diskTextOf],
   );
 
   return { handOff, ensureSaved, prepareSend };

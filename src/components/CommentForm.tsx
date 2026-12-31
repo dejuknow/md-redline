@@ -10,6 +10,8 @@ import { isOnPendingSelection } from '../lib/selection-mark';
 import { clampToContainer } from '../lib/selection-resolver';
 import { isMeaningfulDraftText } from '../lib/comment-drafts';
 import { useAuthorColor } from '../contexts/AuthorColorsContext';
+import { useSendNow } from '../contexts/SendNowContext';
+import { SubmitOrSendNow } from './SplitButton';
 
 /** Where the margin slot puts the box, in viewport pixels. */
 export interface MarginSlotPosition {
@@ -59,6 +61,8 @@ interface Props {
     contextBefore: string,
     contextAfter: string,
     hintOffset: number,
+    /** To go to the review's agent right away (`SendNowContext`). */
+    now: boolean,
   ) => boolean | void;
   onCancel: () => void;
   onLock: () => void;
@@ -803,7 +807,8 @@ export function CommentForm({
         visibility: anchorOffscreen ? 'hidden' : undefined,
       };
 
-  const handleSubmit = () => {
+  const canSendNow = useSendNow() !== null;
+  const handleSubmit = (now = false) => {
     if (!text.trim() || text.length > COMMENT_MAX_LENGTH || anchorFailed) return;
     const placed = onSubmit(
       selection.text,
@@ -811,6 +816,7 @@ export function CommentForm({
       selection.contextBefore,
       selection.contextAfter,
       selection.offset,
+      now,
     );
     if (placed === false) {
       setAnchorFailed(true);
@@ -832,7 +838,7 @@ export function CommentForm({
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      handleSubmit();
+      handleSubmit(e.shiftKey && canSendNow);
     }
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -1180,6 +1186,7 @@ export function CommentForm({
     );
   }
 
+  const submitOff = !text.trim() || text.length > COMMENT_MAX_LENGTH || anchorFailed;
   const nearLimit = text.length > COMMENT_MAX_LENGTH * 0.8;
   const counterTone =
     text.length >= COMMENT_MAX_LENGTH ? 'text-danger font-medium' : 'text-content-muted';
@@ -1329,8 +1336,9 @@ export function CommentForm({
                 {text.length}/{COMMENT_MAX_LENGTH}
               </span>
             )}
-            {/* Comment is off until the selection changes, so its shortcut is too. */}
-            {!anchorFailed && !(inMargin && nearLimit) && (
+            {/* Comment is off until the selection changes, so its shortcut is too. With a
+                menu on the button, that is where it says so. */}
+            {!anchorFailed && !canSendNow && !(inMargin && nearLimit) && (
               <span className="text-xs text-content-muted">{modLabel}+Enter</span>
             )}
             {/* A template click replaces the text, so it would overwrite the draft. */}
@@ -1382,13 +1390,22 @@ export function CommentForm({
                 Cancel
               </button>
             )}
-            <button
-              onClick={handleSubmit}
-              disabled={!text.trim() || text.length > COMMENT_MAX_LENGTH || anchorFailed}
-              className="text-xs px-3 py-1.5 bg-primary text-on-primary rounded-md hover:bg-primary-hover transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              Comment
-            </button>
+            {canSendNow ? (
+              <SubmitOrSendNow
+                label="Comment"
+                menuLabel="More ways to comment"
+                onSubmit={handleSubmit}
+                disabled={submitOff}
+              />
+            ) : (
+              <button
+                onClick={() => handleSubmit()}
+                disabled={submitOff}
+                className="text-xs px-3 py-1.5 bg-primary text-on-primary rounded-md hover:bg-primary-hover transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Comment
+              </button>
+            )}
           </div>
         </div>
       </div>

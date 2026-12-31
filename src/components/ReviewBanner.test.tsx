@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react';
-import { ReviewBanner } from './ReviewBanner';
+import { ReviewBanner, type SendNow } from './ReviewBanner';
 import type { PreparedSend } from '../hooks/useHandoff';
 import { againKey, replyKey, standingKeys } from '../lib/answered-comments';
 import type { MdComment } from '../types';
@@ -508,9 +508,15 @@ describe('ReviewBanner: sending comments', () => {
   });
 
   it.each([
-    ['refuses', () => Promise.resolve(refused(409, 'Session is not open')), 'Session is not open'],
-    ['cannot be reached', () => Promise.reject(new Error('offline')), 'offline'],
-  ])('hands nothing over when the server %s', async (_how, answer, reason) => {
+    [
+      'refuses',
+      () => Promise.resolve(refused(409, 'Session is not open')),
+      'Session is not open',
+      0,
+    ],
+    // The batch can be there, with only its answer lost: the list says.
+    ['cannot be reached', () => Promise.reject(new Error('offline')), 'offline', 1],
+  ])('hands nothing over when the server %s', async (_how, answer, reason, refreshes) => {
     fetchMock.mockImplementation(answer);
     const props = { onHandoffSuccess: vi.fn(), onBatchSent: vi.fn(), showToast: vi.fn() };
     renderBanner(props);
@@ -519,8 +525,8 @@ describe('ReviewBanner: sending comments', () => {
       expect(props.showToast).toHaveBeenCalledWith(`Batch send failed: ${reason}`, 'error'),
     );
     expect(props.onHandoffSuccess).not.toHaveBeenCalled();
-    expect(props.onBatchSent).not.toHaveBeenCalled();
-    expect(sendButton()).toBeEnabled();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(props.onBatchSent).toHaveBeenCalledTimes(refreshes);
   });
 
   // The busy state used to be claimed after the save wait, so a second click
@@ -550,6 +556,142 @@ describe('ReviewBanner: sending comments', () => {
     fireEvent.click(openOthers().getByRole('button', { name: /^Send \d+ comment/ }));
     await waitFor(() => expect(urls()).toEqual(['/api/review-sessions/rev_2/batch']));
     expect(send).toBeDisabled();
+  });
+});
+
+describe('ReviewBanner: one comment sent now', () => {
+  const now = (id: string, path = A): SendNow => ({ sessionId: 'rev_1', path, id });
+  const onDisk = (...ids: string[]) => new Map([[A, ids.map((id) => comment(id))]]);
+  const ONE = { commentIds: ['c2'], replyIds: standingKeys([comment('c2')], A).get('c2') };
+
+  const app = {} as { list: readonly SendNow[]; want: (...ones: SendNow[]) => void };
+  /** As App has them: the list of those wanted, and what the server says it has. */
+  function Wanting({ wanted, ...props }: Partial<BannerProps> & { wanted: readonly SendNow[] }) {
+    const [left, setLeft] = useState(wanted);
+    useLayoutEffect(() => {
+      app.list = left;
+      app.want = (...ones) => act(() => setLeft(ones));
+    });
+    const { shown, refresh } = useRefreshed([asked]);
+    return (
+      <ReviewBanner
+        sessions={shown}
+        commentCounts={new Map([[A, 2]])}
+        commentIdsByFile={new Map([[A, ['c1', 'c2']]])}
+        prepareSend={async () => saved({ onDisk: onDisk('c1', 'c2') })}
+        onBatchSent={refresh}
+        onResolved={vi.fn()}
+        {...props}
+        sendNow={left}
+        changeSendNow={setLeft}
+      />
+    );
+  }
+
+  it('goes by itself, and the others stay on offer', async () => {
+    const commit = vi.fn();
+    const prepareSend = vi.fn<NonNullable<BannerProps['prepareSend']>>(async () =>
+      saved({ onDisk: onDisk('c1', 'c2'), commit }),
+    );
+    const showToast = vi.fn();
+    render(<Wanting wanted={[now('c2')]} prepareSend={prepareSend} showToast={showToast} />);
+    await waitFor(() => expect(button('Send 1 comment')).toBeEnabled());
+    expect(urls()).toEqual(['/api/review-sessions/rev_1/batch']);
+    expect(bodyOf(0)).toMatchObject(ONE);
+    expect(bodyOf(0).prompt).toContain('ONLY the comments with the following IDs: `c2`.');
+    expect(showToast.mock.calls).toEqual([['Sent 1 comment to the agent', 'success']]);
+    // Only its own file has to be saved, and the reader is not done with the diff.
+    expect(prepareSend.mock.calls).toEqual([[[A]]]);
+    expect(commit.mock.calls).toEqual([[['c2'], false, { keepReferences: true }]]);
+  });
+
+  it('two go one after the other', async () => {
+    render(<Wanting wanted={[now('c2'), now('c1')]} />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect([bodyOf(0).commentIds, bodyOf(1).commentIds]).toEqual([['c2'], ['c1']]);
+  });
+
+  it('waits for a send that is out, and goes no second time when that had it', async () => {
+    let answer!: (res: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
+    render(<Wanting wanted={[]} />);
+    fireEvent.click(button('Send 2 comments'));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    app.want(now('c2'));
+    expect(app.list).toHaveLength(1);
+
+    await act(async () => answer(response()));
+    await waitFor(() => expect(app.list).toEqual([]));
+    await waitFor(() => expect(endButton()).toBeEnabled());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays in the file when that did not save, and says so', async () => {
+    const showToast = vi.fn();
+    render(
+      <Wanting wanted={[now('c2')]} prepareSend={async () => unsaved(A)} showToast={showToast} />,
+    );
+    await waitFor(() =>
+      expect(showToast.mock.calls).toEqual([
+        ["spec-a.md didn't save, so an agent would miss your latest changes.", 'error'],
+      ]),
+    );
+    expect(button('Send 2 comments')).toBeEnabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('is left out when it is gone from the file', async () => {
+    const prepareSend = vi.fn(async () => saved({ onDisk: onDisk('c1') }));
+    render(<Wanting wanted={[now('c2')]} prepareSend={prepareSend} />);
+    await waitFor(() => expect(prepareSend).toHaveBeenCalled());
+    await waitFor(() => expect(button('Send 2 comments')).toBeEnabled());
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('goes with the end of its review, once', async () => {
+    let land!: (prepared: PreparedSend) => void;
+    const prepareSend = vi
+      .fn(async () => saved({ onDisk: onDisk('c1', 'c2') }))
+      .mockReturnValueOnce(new Promise<PreparedSend>((resolve) => (land = resolve)));
+    render(<Wanting wanted={[]} prepareSend={prepareSend} />);
+    // The big Send waits for a save; one more is wanted, and then the end.
+    fireEvent.click(button('Send 2 comments'));
+    app.want(now('c2'));
+    fireEvent.click(endButton());
+    fireEvent.click(button('Send and end'));
+    expect(app.list).toEqual([]);
+    await act(async () => land(saved()));
+    await waitFor(() => expect(urls()).toEqual(['/api/review-sessions/rev_1/finish']));
+    expect(bodyOf(0).commentIds).toEqual(['c1', 'c2']);
+  });
+
+  it.each([
+    [
+      'the server refuses the end',
+      () => fetchMock.mockResolvedValueOnce(refused(500, 'Out of order')),
+      async () => saved(),
+      ['/api/review-sessions/rev_1/finish', '/api/review-sessions/rev_1/batch'],
+    ],
+    [
+      'the end asks about a file that did not save',
+      () => {},
+      async () => unsaved(A),
+      ['/api/review-sessions/rev_1/batch'],
+    ],
+  ])('still goes when %s', async (_why, arrange, endPrepared, posts) => {
+    arrange();
+    const prepareSend = vi
+      .fn(async () => saved({ onDisk: onDisk('c1', 'c2') }))
+      // Its own save is out when the end takes over.
+      .mockReturnValueOnce(new Promise<PreparedSend>(() => {}))
+      .mockImplementationOnce(endPrepared);
+    render(<Wanting wanted={[now('c2')]} prepareSend={prepareSend} />);
+    expect(app.list).toEqual([]);
+    fireEvent.click(endButton());
+    fireEvent.click(button('Send and end'));
+    await waitFor(() => expect(urls()).toEqual(posts));
+    expect(bodyOf(posts.length - 1)).toMatchObject(ONE);
+    expect(app.list).toEqual([]);
   });
 });
 
@@ -1490,6 +1632,7 @@ describe('ReviewBanner: header layout', () => {
     const onShownChange = vi.fn();
     const { unmount } = renderHeaderBanner({ onShownChange });
     expect(onShownChange).toHaveBeenLastCalledWith({
+      id: userSession.id,
       filePaths: ['/tmp/user.md'],
       needsReader: true,
     });
@@ -1501,6 +1644,7 @@ describe('ReviewBanner: header layout', () => {
     const onShownChange = vi.fn();
     const { rerender } = renderHeaderBanner({ sessions: [agentSession], onShownChange });
     expect(onShownChange).toHaveBeenLastCalledWith({
+      id: agentSession.id,
       filePaths: ['/tmp/agent.md'],
       needsReader: false,
     });
@@ -1515,6 +1659,7 @@ describe('ReviewBanner: header layout', () => {
       />,
     );
     expect(onShownChange).toHaveBeenLastCalledWith({
+      id: agentSession.id,
       filePaths: ['/tmp/agent.md'],
       needsReader: true,
     });
@@ -1524,6 +1669,7 @@ describe('ReviewBanner: header layout', () => {
     const onShownChange = vi.fn();
     renderHeaderBanner({ sessions: [{ ...userSession, agentWaiting: false }], onShownChange });
     expect(onShownChange).toHaveBeenLastCalledWith({
+      id: userSession.id,
       filePaths: ['/tmp/user.md'],
       needsReader: false,
     });

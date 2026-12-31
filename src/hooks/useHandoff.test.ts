@@ -16,6 +16,7 @@ function setup(overrides: Partial<UseHandoffParams> = {}) {
     whenSaved: () => Promise.resolve(),
     copyAgentPrompt: vi.fn(() => Promise.resolve(true)),
     captureReferences: vi.fn(),
+    seedReference: vi.fn(),
     showToast: vi.fn(),
     ...overrides,
   };
@@ -173,6 +174,32 @@ describe('useHandoff', () => {
       act(() => prepared.commit(['c1'], true));
       expect(giveHandedOff).toHaveBeenCalledTimes(1);
       expect(params.captureReferences).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the references there are for one comment sent by itself', async () => {
+      const { params, result } = setup({
+        getSaveState: (path) => (path === '/b.md' ? 'failed' : 'saved'),
+      });
+      const prepared = await prepare(result, ['/a.md', '/b.md']);
+      act(() => prepared.commit(['c1'], false, { keepReferences: true }));
+      expect(params.captureReferences).not.toHaveBeenCalled();
+      expect(vi.mocked(params.seedReference).mock.calls).toEqual([
+        [
+          '/a.md',
+          { content: 'active at click', capturedAt: expect.any(Number), origin: 'handoff' },
+        ],
+      ]);
+    });
+
+    it('leaves out a comment deleted while the save was out', async () => {
+      const { result } = setup({
+        rawMarkdownRef: { current: `${comment('kept', 'at click')}\n\n${comment('gone')}` },
+        diskTextOf: (path) => (path === '/a.md' ? comment('kept', 'reworded since') : undefined),
+      });
+      const prepared = await prepare(result, ['/a.md']);
+      expect(prepared.onDisk.get('/a.md')).toEqual([
+        expect.objectContaining({ id: 'kept', text: 'at click' }),
+      ]);
     });
 
     it('names a session file that failed to save, and what of it the agent will find', async () => {

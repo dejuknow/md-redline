@@ -64,6 +64,8 @@ export default defineConfig({
         'draft-windows.spec.ts',
         // The comment box in the margin: placement, focus and the fallback.
         'margin-composer.spec.ts',
+        // Send now: its menu takes the focus from the words and gives it back.
+        'send-now.spec.ts',
         // The catch-up on focus: the desktop app keeps its watchers open
         // while hidden, so coming back to the window is when it checks.
         'file-watcher-catch-up.spec.ts',

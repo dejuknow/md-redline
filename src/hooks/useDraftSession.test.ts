@@ -1010,12 +1010,15 @@ describe('useDraftSession', () => {
       const sel = makeSelection('words');
       const h = setup({ selection: sel });
       expect(h.result.current.editingId).toBeNull();
-      let ok: boolean | null = null;
+      let posted: string | false = false;
       act(() => {
-        ok = h.result.current.submitComposer(h.result.current.formKey, report(sel, 'quick note'));
+        posted = h.result.current.submitComposer(
+          h.result.current.formKey,
+          report(sel, 'quick note'),
+        );
       });
-      expect(ok).toBe(true);
       const [rec] = [...h.fake.map.values()];
+      expect(posted).toBe(rec.commentId);
       expect(rec).toMatchObject({ text: 'quick note', file: '/a.md' });
       expect(h.addComment).toHaveBeenCalledWith(rec.selection, 'quick note', rec.commentId, {
         fromCard: false,
@@ -1043,7 +1046,7 @@ describe('useDraftSession', () => {
     it('a submit from a form no longer current posts nothing', () => {
       const sel = makeSelection('words');
       const h = setup({ selection: sel });
-      let ok = true;
+      let ok: string | false = 'none yet';
       act(() => {
         ok = h.result.current.submitComposer(h.result.current.formKey + 1, report(sel, 'x'));
       });
@@ -1388,16 +1391,16 @@ describe('useDraftSession', () => {
 
     it('submitted, the words on screen are posted all the same', () => {
       const h = openThen(gone);
-      let ok = false;
+      let posted: string | false = false;
       act(() => {
-        ok = h.result.current.submitComposer(
+        posted = h.result.current.submitComposer(
           h.result.current.formKey,
           report(h.sel, 'a kept thought'),
         );
       });
-      expect(ok).toBe(true);
       expect(h.addComment).toHaveBeenCalledTimes(1);
       const [, text, commentId] = h.addComment.mock.calls[0];
+      expect(posted).toBe(commentId);
       expect(text).toBe('a kept thought');
       expect(commentId).not.toBe('c-one');
     });

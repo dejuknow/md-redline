@@ -62,6 +62,24 @@ describe('useDismiss', () => {
     }
   });
 
+  it('has Escape before the dialog it is in', () => {
+    const close = vi.fn();
+    const behind = vi.fn();
+    render(
+      <div role="dialog">
+        <Menu open close={close} />
+      </div>,
+    );
+    document.addEventListener('keydown', behind);
+    try {
+      pressEscape();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(behind).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', behind);
+    }
+  });
+
   it('leaves Escape to a dialog open elsewhere', () => {
     const close = vi.fn();
     render(

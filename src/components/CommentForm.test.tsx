@@ -13,6 +13,7 @@ vi.mock('../lib/preferences-client', () => ({
 }));
 
 import { SettingsProvider, useSettings } from '../contexts/SettingsContext';
+import { SendNowContext } from '../contexts/SendNowContext';
 import { CommentForm } from './CommentForm';
 import type { SelectionInfo } from '../types';
 
@@ -1494,5 +1495,63 @@ describe('CommentForm in a margin slot', () => {
     await findMountedTextarea();
     // Placed first, then focused without scrolling anything to reach it.
     expect(focusCalls[0]).toEqual({ options: { preventScroll: true }, left: '700px' });
+  });
+});
+
+describe('CommentForm in a review with a Send of its own', () => {
+  const renderIn = (sendNow: ((id: string) => void) | null) => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const onSubmit = vi.fn();
+    const form = (key: number) => (
+      <SendNowContext.Provider value={sendNow}>
+        <SettingsProvider>
+          <HydratedForm
+            key={key}
+            selection={selection}
+            autoExpand
+            onSubmit={onSubmit}
+            onCancel={vi.fn()}
+            onLock={vi.fn()}
+          />
+        </SettingsProvider>
+      </SendNowContext.Provider>
+    );
+    const view = render(form(0));
+    let at = 0;
+    /** A box with words in it, a new one each time: submitting closes it. */
+    const write = async () => {
+      view.rerender(form(++at));
+      const field = await screen.findByPlaceholderText('Add your comment...');
+      fireEvent.change(field, { target: { value: 'Say who.' } });
+      return field;
+    };
+    return { write, now: () => onSubmit.mock.calls.map((c) => c.at(-1)) };
+  };
+  const arrow = () =>
+    screen.queryByRole<HTMLButtonElement>('button', { name: 'More ways to comment' });
+
+  it('has a second way to submit, by its menu and by its keys', async () => {
+    const { write, now } = renderIn(vi.fn());
+    const field = await write();
+    expect(screen.queryByText(/^(Cmd|Ctrl)\+Enter$/)).toBeNull();
+    fireEvent.keyDown(field, { key: 'Enter', metaKey: true, shiftKey: true });
+    fireEvent.keyDown(await write(), { key: 'Enter', metaKey: true });
+    await write();
+    fireEvent.click(arrow()!);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Send now', hidden: true }));
+    await write();
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }));
+    expect(now()).toEqual([true, false, true, false]);
+    fireEvent.change(await write(), { target: { value: ' ' } });
+    expect(arrow()!.disabled).toBe(true);
+  });
+
+  it('has the one button elsewhere, and Shift changes nothing', async () => {
+    const { write, now } = renderIn(null);
+    const field = await write();
+    expect(arrow()).toBeNull();
+    expect(screen.getByText(/^(Cmd|Ctrl)\+Enter$/)).toBeTruthy();
+    fireEvent.keyDown(field, { key: 'Enter', metaKey: true, shiftKey: true });
+    expect(now()).toEqual([false]);
   });
 });
