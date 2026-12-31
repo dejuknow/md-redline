@@ -272,6 +272,7 @@ highlighting, orphan detection, and agent handoff are unaffected.
 | YAML/TOML frontmatter (offset 0 only)                                                            | After the closing fence, own line                                                                   | It can't go before, and a comment body containing `: ` breaks the YAML parse                                                                                |
 | HTML comment                                                                                     | Before the block; own line only when the comment owns its line                                      | Nested comments don't exist: the first `-->` closes the outer one and the rest becomes visible text                                                         |
 | Inline code span                                                                                 | Before the opening backticks, inline                                                                | Inside, every other renderer shows the marker as literal code (#123)                                                                                        |
+| Web or email address (bare or `<...>`), or a link named by its label (`[label]`, `[label][]`)    | Before the whole of it, inline, unless it opens its line: then where the words start                | Inside, no other renderer has the link (#562). At a line's start a marker makes an HTML block of the line, and GitHub drops `<https://...>` as a tag        |
 
 Placement protects the union of detection's regex fences and every code block
 the parser finds (`getParsedCode`: nested in a blockquote or list item,
@@ -292,8 +293,8 @@ a `<!--` inside a fence or a code span is sample text). Code spans (#123) and
 the code blocks the fence regex misses (#136) come from the parse
 (`getParsedCode`: remark-parse with frontmatter and GFM, the renderer's parser,
 one cached parse per text, skipped for a text with nothing that could be code),
-and only ever for PLACEMENT, to decide where not to write. Detection keeps its
-regexes. That split is the point: #30 let the parse decide where detection
+links (#562) from that parse too, never skipped (`getParsedText`), and only ever
+for PLACEMENT, to decide where not to write. Detection keeps its regexes. That split is the point: #30 let the parse decide where detection
 looks, and it corrupted documents six ways, since block node boundaries do not
 match the source. Only placement learns from the parse, and a move it makes
 has to land outside detection's ranges too. Read [#30's review
@@ -301,11 +302,9 @@ map](https://github.com/dejuknow/md-redline/issues/30#issuecomment-5259649223)
 before changing this split; the rejected rewrite is archived as tag
 `archive/parse-derived-container-ranges`.
 
-Known limits of the code-block relocation: the same code text twice inside
-one list means a drag onto the second copy records the first copy's context;
-and a mermaid diagram inside a list item, or after a line that only looks like
-a fence, loses a comment from its diagram thread because the marker now sits
-before the whole list. Comment order uses the anchor's position within the
+Known limit of the code-block relocation: a mermaid diagram inside a list item,
+or after a line that only looks like a fence, loses a comment from its diagram
+thread because the marker now sits before the whole list. Comment order uses the anchor's position within the
 top-level block, not the marker's, so a comment on code in item 20 still sorts
 after items 1 to 19 (`orderCommentsByAnchor`). An own-line marker at the start
 of a top-level block holding code, or a line the fence regex takes for a
@@ -7013,17 +7012,23 @@ past it reads as unknown (not renamed, not trashed), so the tab resyncs. Holds
 and the read-only editor lift in `finally` either way.
 
 **Rename mechanics.** `fs.rename` replaces an existing name silently, so the
-route never uses it except for a spelling alias. It hard-links the source to the
+route uses it only for a spelling alias and over a name it has claimed itself. It
+hard-links the source to the
 destination (fails `EEXIST` atomically), checks the source is still the inode it
 linked, then unlinks the source; every rollback removes the destination only
 while it is still our inode. A case-only rename on a case-insensitive volume
 (`spec.md` to `Spec.md`) or a Unicode-normalization variant is a plain `rename`,
 allowed only when the two names are the same file, equal after NFC and
-lowercasing, and the listing holds exactly one spelling. On a volume with no hard
-links (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `EXDEV`, `EMLINK`, `ENOSYS`) it writes
-an exclusive copy (`open(dst, 'wx', mode)`, then `chmod` past the umask and
-`utimes` to the source's times, both best effort and only logged on failure),
-re-reads the source to confirm the bytes, then unlinks it.
+lowercasing, and the listing holds exactly one spelling. Windows ignores one on
+exFAT and FAT32, which the listing tells: 400 `BAD_NAME`, with what to do instead.
+
+On a volume with no hard links (`NO_HARD_LINKS`; exFAT and FAT32, so most USB
+sticks, and some network shares) `claimThenRename` puts an empty file under the new
+name (`open(dst, 'wx')`) and renames the source over it, again while a scanner has
+it open (`retryTransient`) (#557). A save to the old name moves along. The rollback
+removes the empty file, and only while the document is still under its old name. Do
+not tell a file by its inode there: on macOS it changes with the first text written
+into an empty file, which made the copy this replaces refuse every rename.
 
 Folders are compared with `sameFolder`: at the top of a Windows network share
 `dirname` ends in a backslash and `realpath` does not.
@@ -7105,11 +7110,11 @@ test, to have Windows ask about a file over the limit.
   `TRASH_FAILED` and the file stays.
 - No moves between folders and no folder actions (create, rename, delete), and
   only Markdown files.
-- Rename is not atomic: it is a link plus an unlink, with a copy fallback on
-  volumes without hard links, which keeps the permission bits and times but not
-  extended attributes or ownership. An outside writer
+- Rename is not atomic: it is a link plus an unlink. An outside writer
   replacing the file in the microseconds between the identity check and the unlink
   is not caught; Node has no atomic no-replace rename without a native module.
+  On a volume without hard links it is an outside write to the new name, between the
+  last look at the claimed file and the rename, that is lost.
 - The locks serialize md-redline's own writers only. An outside program writing
   the destination in place (not by an atomic replace) during the commit window,
   between the link and the source's unlink or a rollback, is not caught: a
