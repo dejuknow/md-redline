@@ -459,33 +459,30 @@ describe('an older copy saved over what the reader did since', () => {
     const copy = stale(SENT);
     const put = recordSending(saved(SENT, later), copy, stale(later));
     expect(keep(stale(later), copy, put)).toMatchObject({ restored: 1, undone: 0 });
-    // Not for ever: another browser may be putting its own right the other way round.
-    const twice = recordSending(put, copy, stale(later));
-    expect(keep(stale(later), copy, twice)).toMatchObject({ text: copy, restored: 0, undone: 1 });
   });
 
-  it('is not put right without end by two browsers, each with the other’s words for old', () => {
-    let disk = stale(later);
-    const sides = [
-      [SENT, later],
-      [later, SENT],
-    ].map(([was, now]) => ({
-      own: stale(now),
-      record: recordSending(saved(was, now), stale(was), stale(now)),
-    }));
-    let saves = 0;
-    for (let i = 0; i < 20; i++) {
-      const side = sides[(i + 1) % 2];
-      const kept = side.own === disk ? null : keep(side.own, disk, side.record);
-      if (kept && kept.text !== disk) {
-        side.record = recordSending(side.record, disk, kept.text);
-        disk = kept.text;
-        saves++;
-      }
-      side.own = disk;
-    }
-    expect(saves).toBeLessThan(3);
-    expect(sides.map((side) => side.own)).toEqual([disk, disk]);
+  it('is only told of once it was put right often enough, whatever else it did', () => {
+    const two = commented(SENT, 'Monday', 'b');
+    const [one, own] = [resolveComment(two, 'b'), resolveComment(two, 'a')].map((text) =>
+      text.replace('Invites go', 'Invites went'),
+    );
+    const mine = editComment(editComment(own, 'a', 'new a'), 'b', 'new b');
+    const record = saved(own, mine);
+    const texts = { base: mine, mine, disk: one };
+    expect(keepUnheardWords(texts, record)?.text).not.toBe(one);
+    expect(keepUnheardWords({ ...texts, isMeant: true }, record)).toEqual({
+      text: one,
+      opened: [],
+      lost: [],
+      restored: 0,
+      undone: 2,
+    });
+    // What the agent finished without having read it opens still, which it does once.
+    const finished = resolveComment(own, 'b');
+    const next = editComment(own, 'b', 'new b');
+    const after = recordSending(given(own), own, next);
+    const last = { base: next, mine: next, disk: finished, isMeant: true };
+    expect(ids(keepUnheardWords(last, after))).toEqual(['b']);
   });
 
   it('stays out of a file put back as it was before there was a comment', () => {
@@ -505,14 +502,23 @@ describe('an older copy saved over what the reader did since', () => {
   });
 
   it('leaves out a reply they deleted, whoever signed the answer below it', () => {
-    const replied = addReply(SENT, 'a', 'Or week two?', READER);
-    const record = saved(SENT, replied, SENT);
-    const signed = addReply(stale(replied), 'a', 'Week two it is.', READER);
-    const at = signed.lastIndexOf(',"agent":false');
-    const disk = signed.slice(0, at) + signed.slice(at + ',"agent":false'.length);
     const texts = (raw: string) => inFile(raw, 'a')?.replies?.map((r) => r.text);
-    expect(texts(disk)).toEqual(['Or week two?', 'Week two it is.']);
-    expect(texts(keep(SENT, disk, record)!.text)).toEqual(['Week two it is.']);
+    /** Without word of whose the last reply is, as in older files or by an agent. */
+    const plain = (raw: string) => {
+      const at = raw.lastIndexOf(',"agent":false');
+      return raw.slice(0, at) + raw.slice(at + ',"agent":false'.length);
+    };
+    for (const [older, newer] of [
+      [String, String],
+      [String, plain],
+      [plain, plain],
+    ]) {
+      const replied = older(addReply(SENT, 'a', 'Or week two?', READER));
+      const both = newer(addReply(stale(replied), 'a', 'Week two it is.', READER));
+      expect(texts(both)).toEqual(['Or week two?', 'Week two it is.']);
+      const kept = keep(SENT, both, saved(SENT, replied, SENT))!;
+      expect(texts(kept.text)).toEqual(['Week two it is.']);
+    }
   });
 
   it('is told apart from the one change another app of theirs made, which is only said', () => {
@@ -567,6 +573,7 @@ describe('an older copy saved over what the reader did since', () => {
       expect(keep(now, SENT, record)).toMatchObject({ text: SENT, undone: 1 });
       const back = recordUndone(record, now, SENT)!;
       expect(keep(SENT, now, back)).toBeNull();
+      expect(recordUndone(back, SENT, now)).toBe(back);
       for (const copy of [SENT, later]) {
         expect(keep(now, stale(copy), back)!.text).toBe(stale(now));
       }

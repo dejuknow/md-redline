@@ -101,6 +101,31 @@ describe('useHandedOff', () => {
     expect(result.current.read('/b.md')).toEqual(sent);
   });
 
+  it('counts how often it put the same older copy right', () => {
+    const [here, there] = [renderHook(() => useHandedOff()), renderHook(() => useHandedOff())];
+    const file = (text: string, words = 'A plan.') =>
+      serializeComment(comment('c1', { text })) + words;
+    const [copy, right] = [file('one', 'New.'), file('two', 'New.')];
+    const send = (before: string, after: string, { result } = here) => {
+      let takeBack = () => {};
+      act(() => void (takeBack = result.current.noteSending('/a.md', before, after)));
+      return () => act(() => takeBack());
+    };
+    const isTwice = ({ result } = here) => result.current.isPutRightTwice('/a.md', copy);
+    send(file('one'), file('two'));
+    // Another window does so too, once each time, and one save is refused.
+    send(copy, right, there);
+    send(copy, right);
+    send(copy, right)();
+    expect([isTwice(), isTwice(there)]).toEqual([false, false]);
+    send(copy, right);
+    expect([isTwice(), isTwice(there)]).toEqual([true, false]);
+    expect(here.result.current.isPutRightTwice('/b.md', copy)).toBe(false);
+    // Any other text a save goes over is no older copy.
+    for (let i = 0; i < 3; i++) send(file('two', 'More.'), file('three', 'More.'));
+    expect(here.result.current.isPutRightTwice('/a.md', file('two', 'More.'))).toBe(false);
+  });
+
   it('follows a renamed file and forgets a trashed one', () => {
     const { result } = renderHook(() => useHandedOff());
     act(() =>

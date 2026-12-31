@@ -4329,13 +4329,13 @@ A comment can also read as it once did because someone wants it to. That is only
   pop` refuses a file changed since). `HandedOffRecord.versions` has the versions the
   reader's saves went over. An older copy that one went over, to put it right or by *Keep
   my edits*, is on that list with a `!`, as none: saved the same way again, it is put right
-  again (`!!`), until a save of the reader's brings the file to the same. A third time it is
-  left, or two browsers that each put the other's save right would go on for ever. Comments
-  given to an agent and changed since go back even so when taking them out is all that
+  again, until a save of the reader's brings the file to the same. Comments given to an agent and changed since go back even so when taking them out is all that
   sets the file apart (`isOnlyWithout`): an agent that finished them leaves just that;
 - nothing else in the file is new (`isAlone`), as when the reader reopens the comment in
   another app, which has its own record. An agent working from an older copy has changed
-  something. This also ends what two browsers could otherwise keep undoing.
+  something;
+- this window put the very same version right twice already (`isPutRightTwice`), or two
+  browsers, each with a record that has the other's words for old, would go on for ever.
 
 Nothing in such a file is news, so no reply in it is marked unread or given its time. And
 from then on the comments are the reader's as they read there (`recordUndone`), so an even

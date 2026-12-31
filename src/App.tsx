@@ -5380,17 +5380,18 @@ export default function App() {
    * where it finished one before they sent that (#531) or came from a copy read
    * before it (#561).
    */
-  const { readStored: readHandedOff, noteUndone } = handedOff;
+  const { readStored: readHandedOff, noteUndone, isPutRightTwice } = handedOff;
   const reviewSessionsRef = useRef(reviewSessions);
   reviewSessionsRef.current = reviewSessions;
   const keepUnheard = useCallback(
     (path: string, texts: { base: string; mine: string; disk: string }) => {
       const record = readHandedOff(path);
-      return keepUnheardWords(texts, record, (c) =>
+      const isMeant = isPutRightTwice(path, texts.disk);
+      return keepUnheardWords({ ...texts, isMeant }, record, (c) =>
         waitsInReview(c, path, reviewSessionsRef.current, record),
       );
     },
-    [readHandedOff],
+    [readHandedOff, isPutRightTwice],
   );
   /**
    * What of `disk` there is to tell the reader who last had `base`: `seen`, without what

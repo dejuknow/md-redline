@@ -58,8 +58,7 @@ export interface HandedOffRecord {
    * The versions of the file with comments in them that the reader's saves went over
    * (`hashDocKey`), oldest first. One of these on disk again was put back by something
    * that knew it, such as git: an older copy an agent saves has its own changes in it.
-   * With a `!`, one of those older copies, so not one of these. With two, one that came
-   * back after that too: a third time, it is meant.
+   * With a `!`, one of those older copies, so not one of these.
    */
   versions?: string[];
 }
@@ -234,7 +233,7 @@ export function wentOn(record: HandedOffRecord, before: string, raw: string): bo
   return from !== -1 && to > from;
 }
 
-/** Whether `raw` was an older copy that a save of the reader's went over, once so far. */
+/** Whether `raw` was an older copy that a save of the reader's went over. */
 export const wasOlderCopy = (record: HandedOffRecord, raw: string): boolean =>
   record.versions?.includes(`!${hashDocKey(raw)}`) ?? false;
 
@@ -419,7 +418,7 @@ export function recordSending(
         isReplaced(settled[wordsKey(c)]) ||
         (isOpen(c) && finishedBy(next!, c, { stands: true }) !== undefined),
     );
-    next = withVersion(next, before, isOld);
+    next = withVersion(next, before, isOld ? '!' : '');
   }
   if (!next) return record;
   // The reader's own now, whoever saved the same before.
@@ -465,26 +464,20 @@ function newlyIn(was: readonly MdComment[], is: readonly MdComment[]) {
   };
 }
 
-/** The entry of `raw` in `versions`, marks and all. */
-const versionOf = ({ versions }: HandedOffRecord, raw: string): string | undefined =>
-  versions?.find((v) => v.replace(/^!+/, '') === hashDocKey(raw));
-
 /** `record` with the text `raw` as the last of its `versions`, or as the older copy it was. */
-function withVersion(record: HandedOffRecord, raw: string, isOlderCopy = false): HandedOffRecord {
-  const { versions = [] } = record;
+function withVersion(record: HandedOffRecord, raw: string, mark = ''): HandedOffRecord {
   const key = hashDocKey(raw);
-  const was = versionOf(record, raw);
-  let now = was ?? (isOlderCopy ? `!${key}` : key);
-  if (isOlderCopy && was !== undefined && was !== key) now = `!!${key}`;
-  if (was === now && (was !== key || versions.at(-1) === key)) return record;
-  const others = versions.filter((v) => v !== was);
-  return { ...record, versions: [...others, now].slice(-MAX_VERSIONS) };
+  const { versions = [] } = record;
+  if (versions.at(-1) === key || versions.includes(`!${key}`)) return record;
+  const isKnown = versions.includes(key);
+  const others = isKnown ? versions.filter((v) => v !== key) : versions;
+  return { ...record, versions: [...others, isKnown ? key : mark + key].slice(-MAX_VERSIONS) };
 }
 
 function withoutOlderCopy(record: HandedOffRecord, raw: string): HandedOffRecord {
-  const was = versionOf(record, raw);
-  if (!was?.startsWith('!')) return record;
-  return { ...record, versions: record.versions!.filter((v) => v !== was) };
+  if (!wasOlderCopy(record, raw)) return record;
+  const old = `!${hashDocKey(raw)}`;
+  return { ...record, versions: record.versions!.filter((v) => v !== old) };
 }
 
 /**
@@ -496,7 +489,8 @@ export function recordUndone(
   before: string,
   after: string,
 ): HandedOffRecord | undefined {
-  if (!record) return record;
+  // Gone back to and forward again, it is all noted, and can be gone back to once more.
+  if (!record || wentOn(record, before, after)) return record;
   const [was, is] = [before, after].map(commentsIn);
   const turn = newlyIn(was, is);
   // The words that were the newest, so they are known as such when they come back.

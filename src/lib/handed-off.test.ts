@@ -417,12 +417,9 @@ describe('what stays finished', () => {
     const put = recordSending(record, copy, right)!;
     expect(wasVersion(put, copy)).toBe(false);
     expect(wasOlderCopy(put, copy)).toBe(true);
-    // Back once more it still is one. After that, whoever saves it means it.
-    const twice = recordSending(put, copy, right)!;
-    for (const raw of [copy, right]) expect(wasVersion(twice, raw)).toBe(false);
-    expect(wasOlderCopy(twice, copy)).toBe(false);
-    expect(recordSending(twice, copy, right)).toBe(twice);
-    expect(wasVersion(recordUndone(twice, right, copy)!, copy)).toBe(true);
+    expect(recordSending(put, copy, right)).toBe(put);
+    // Until whoever saves it means it.
+    expect(wasVersion(recordUndone(put, right, copy)!, copy)).toBe(true);
     // One from before they deleted a comment.
     const gone = recordSending(record, file(reworded), file())!;
     expect(wasOlderCopy(recordSending(gone, right, file())!, right)).toBe(true);
@@ -469,6 +466,10 @@ describe('what stays finished', () => {
     expect(wentOn(back, file(), file(reworded))).toBe(false);
     expect(wentOn(back, file(comment('b')), file())).toBe(false);
     expect(recordUndone(undefined, file(), file(reworded))).toBeUndefined();
+    // Forward and back again.
+    const forward = recordUndone(back, file(reworded), file());
+    expect(forward).toBe(back);
+    expect(wentOn(forward!, file(), file(reworded))).toBe(false);
   });
 
   it('is not what they brought back', () => {

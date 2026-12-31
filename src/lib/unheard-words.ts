@@ -42,6 +42,14 @@ export interface KeptWords {
   undone: number;
 }
 
+export interface Texts {
+  base: string;
+  mine: string;
+  disk: string;
+  /** Someone keeps saving `disk` the same way, whatever is put right in it. */
+  isMeant?: boolean;
+}
+
 /**
  * Puts back, on a newer version of the file (`disk`), what the reader did on its
  * comments that whoever wrote it had not seen. Null when there is nothing to do.
@@ -57,13 +65,14 @@ export interface KeptWords {
  * copy of the file (#561), and is made to read as they left it, given to an agent or
  * not. Unless that was meant, which is only counted: the whole file is as it once was
  * (`HandedOffRecord.versions`), put back by git, say, or nothing else in it is new, as
- * when another app of the reader's reopened the comment.
+ * when another app of the reader's reopened the comment. Or because it has been put right
+ * often enough (`isMeant`).
  *
  * `mine` is the page's text and `base` the last version it knew to be on disk. `waits`
  * says a comment still waits to be told to the agent (`waitsInReview`).
  */
 export function keepUnheardWords(
-  { base, mine, disk }: { base: string; mine: string; disk: string },
+  { base, mine, disk, isMeant = false }: Texts,
   record: HandedOffRecord | undefined,
   waits: (c: MdComment) => boolean = () => false,
 ): KeptWords | null {
@@ -98,9 +107,10 @@ export function keepUnheardWords(
   if (isPutBack) {
     undone = opened.size + restored.size + gone.length;
     ({ text, opened, restored } = putRight(disk, known, undefined, false));
-  } else if (restored.size > 0 && isAlone(base, disk, known)) {
-    undone = restored.size;
+  } else if (isMeant || (restored.size > 0 && isAlone(base, disk, known))) {
+    undone = opened.size + restored.size;
     ({ text, opened, restored } = putRight(disk, known, unread, false));
+    undone -= opened.size + restored.size;
   }
   for (const c of isPutBack ? [] : gone) {
     const next = putBack(text, page, c);
@@ -235,26 +245,30 @@ function leftSince(c: MdComment, from: Known): MdComment | null | undefined {
 
 /**
  * `c` without the replies that read as the reader's and that no copy in `known` has: an
- * agent can sign its answer as a person's. Not the ones that are theirs for `isTheirs`.
+ * agent can sign its answer as a person's.
  */
-function asKnown(
-  c: MdComment,
-  known: readonly MdComment[],
-  isTheirs: (reply: CommentReply) => boolean = () => false,
-): MdComment {
+function asKnown(c: MdComment, known: readonly MdComment[]): MdComment {
   const ids = new Set(known.flatMap((x) => x.replies ?? []).map((r) => r.id));
-  const isKnown = (r: CommentReply) => ids.has(r.id) || isTheirs(r) || !isReaders(r, c);
-  return { ...c, replies: c.replies?.filter(isKnown) };
+  return { ...c, replies: c.replies?.filter((r) => ids.has(r.id) || !isReaders(r, c)) };
 }
 
-/** `c` as the record has it, without such an answer, when it does; else as `asKnown`. */
+/**
+ * `c` as the record has it, without such answers, when it does; else as `asKnown`. They
+ * are the last ones there: a reply before them is one the reader deleted since.
+ */
 function asRead(c: MdComment, { comments, before, record }: Known): MdComment {
-  const copies = [...comments, ...before].filter((x) => x.id === c.id);
-  const given = givenReplyIds(record);
-  // One they deleted since is in no copy.
-  const full = asKnown(c, copies, (r) => r.agent === false || given.has(r.id));
-  const onRecord = [c, full].find((x) => record.settled?.[wordsKey(x)] !== undefined);
-  return onRecord ?? asKnown(c, copies);
+  const known = asKnown(
+    c,
+    [...comments, ...before].filter((x) => x.id === c.id),
+  );
+  const ids = new Set(known.replies?.map((r) => r.id));
+  let read = c;
+  while (record.settled?.[wordsKey(read)] === undefined) {
+    const last = read.replies?.findLast((r) => !ids.has(r.id));
+    if (!last) return known;
+    read = { ...read, replies: read.replies!.filter((r) => r !== last) };
+  }
+  return read;
 }
 
 /**
