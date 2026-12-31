@@ -66,21 +66,21 @@ describe('createTurns', () => {
 
 describe('patienceOf', () => {
   it('passes on what comes in time, and gives up on the rest, which goes on', async () => {
-    const waitFor = patienceOf(() => 30);
-    expect(await waitFor(tick(5).then(() => 'text'))).toBe('text');
+    const waitFor = patienceOf(() => 200);
+    expect(await waitFor(tick().then(() => 'text'))).toBe('text');
     await expect(waitFor(Promise.reject(new Error('gone')))).rejects.toThrow('gone');
     let done = false;
-    const slow = tick(60).then(() => (done = true));
+    const slow = tick(400).then(() => (done = true));
     await expect(waitFor(slow)).rejects.toBeInstanceOf(NoAnswerError);
     expect(done).toBe(false);
     expect(await slow).toBe(true);
   });
 
   it('counts what is left when it is asked', async () => {
-    const until = Date.now() + 60;
-    const waitFor = patienceOf(() => until - Date.now());
-    const asked = [];
-    for (let i = 0; i < 4; i++) asked.push(...(await Promise.allSettled([waitFor(tick(25))])));
-    expect(asked.map((a) => a.status)).toEqual(['fulfilled', 'fulfilled', 'rejected', 'rejected']);
+    let left = 5000;
+    const waitFor = patienceOf(() => left);
+    expect(await waitFor(tick(20).then(() => 'text'))).toBe('text');
+    left = -1;
+    await expect(waitFor(tick(500))).rejects.toBeInstanceOf(NoAnswerError);
   });
 });

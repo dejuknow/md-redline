@@ -238,8 +238,9 @@ describe('while the saved reviews are still coming back', () => {
     expect(await read(other)).toContain('"expectsReply":true');
     wake();
     await back;
-    await settle();
-    expect(await readFile(other, 'utf8')).not.toContain('expectsReply');
+    await vi.waitFor(async () =>
+      expect(await readFile(other, 'utf8')).not.toContain('expectsReply'),
+    );
     expect(await readFile(awake, 'utf8')).toContain('"expectsReply":true');
   });
 
@@ -365,11 +366,12 @@ describe('while the saved reviews are still coming back', () => {
     expect(reviewSessions.getSettledAsk(sessionId, askId)).toBeFalsy();
     expect(await readFile(asleep, 'utf8')).toContain('Everyone.');
     wake();
-    await settle();
-    expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({
-      status: 'reply',
-      replies: [{ text: 'The first.' }, { text: 'Everyone.' }],
-    });
+    await vi.waitFor(() =>
+      expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({
+        status: 'reply',
+        replies: [{ text: 'The first.' }, { text: 'Everyone.' }],
+      }),
+    );
   });
 
   it('a save later on does not wait for that file, nor ask its drive again', async () => {
@@ -387,10 +389,11 @@ describe('while the saved reviews are still coming back', () => {
     expect((await save(awake, answered, reworded)).status).toBe(200);
     expect(drive.asked).toBe(1);
     wake();
-    await settle();
-    expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({
-      replies: [{ text: 'The second.' }, { text: 'Everyone.' }],
-    });
+    await vi.waitFor(() =>
+      expect(reviewSessions.getSettledAsk(sessionId, askId)).toMatchObject({
+        replies: [{ text: 'The second.' }, { text: 'Everyone.' }],
+      }),
+    );
   });
 
   it('a comment resolved and opened again is not asked about any more', async () => {
