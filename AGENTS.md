@@ -5755,10 +5755,12 @@ in Read mode too (a comment saved while an agent writes), not only to typing.
   few such tabs used to leave none for the file on screen, a save or anything
   else. `ReadTurns` (`src/lib/read-turns.ts`) has at most three reads of files
   out, a load or a read of a tab's file again. The file on screen is read at
-  once and never makes room; one behind it that has waited 5 seconds does, for
-  the next in line, and is sent again in its turn, ever less often. A read that
-  is sent again takes a new `FileSync.mark()`. The turns are per window: two
-  windows with many such tabs each can still use up the six.
+  once and its newest read never makes room; any other that has been out for 5
+  seconds does, for the next in line, and is sent again in its turn, ever less
+  often. So a read can go out long after it was asked for, and again: what its
+  answer is judged by (`FileSync.mark()`, its start, the writes then out) is
+  taken as it is sent (`onSend`). The turns are per window: two windows with
+  many such tabs each can still use up the six.
 - _One record per file, one writer._ The record holds the disk version the
   tab's text was built on (`base`), the tab's text, which edits are the
   reader's own (`userGen`) and which of those are on disk (`savedGen`), the

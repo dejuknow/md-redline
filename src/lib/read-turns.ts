@@ -20,7 +20,8 @@ interface Read {
  * Has the reads of files take turns, so that files on a drive that does not
  * answer (asleep, unplugged, off the network) leave room for the others (#573).
  * The file on screen is read at once. A read that takes long makes room for the
- * next one and is sent again in its turn, until its drive answers.
+ * next one and is sent again in its turn, until its drive answers. Only one read
+ * of the file on screen never does, or several could take all turns.
  */
 export class ReadTurns {
   private readonly waiting: Read[] = [];
@@ -32,7 +33,9 @@ export class ReadTurns {
     this.isShown = isShown;
   }
 
-  /** `read` is given the signal its request goes by, and may be called again. */
+  /** `read` sends the request, by the signal it is given. It is called when the turn
+   *  comes, and again when the request had to make room: whatever has to be known
+   *  as of the sending is to be noted there. */
   take<T>(
     path: string,
     read: (signal: AbortSignal) => Promise<T>,
@@ -71,16 +74,33 @@ export class ReadTurns {
   /** Sends what can go out now. Also to be called when another file is shown. */
   next(): void {
     clearTimeout(this.timer);
-    const rank = (read: Read) => (this.isShown(read.path) ? -1 : read.times);
-    this.waiting.sort((a, b) => rank(a) - rank(b));
-    while (this.waiting.length > 0 && this.out.size < AT_ONCE) this.send(this.waiting.shift()!);
-    const [first] = this.waiting;
-    const longest = [...this.out].find((read) => !this.isShown(read.path));
+    let first = this.first();
+    while (first && this.out.size < AT_ONCE) {
+      this.waiting.splice(this.waiting.indexOf(first), 1);
+      this.send(first);
+      first = this.first();
+    }
+    const stays = this.shownOut();
+    const longest = [...this.out].find((read) => read !== stays);
     if (!first || !longest) return;
-    const stays = this.isShown(first.path) ? 0 : GIVE_WAY_MS * 2 ** Math.min(first.times, 6);
-    const left = longest.sentAt + stays - performance.now();
+    const wait = this.isUrgent(first) ? 0 : GIVE_WAY_MS * 2 ** Math.min(first.times, 6);
+    const left = longest.sentAt + wait - performance.now();
     if (left <= 0) longest.giveWay();
     else this.timer = setTimeout(() => this.next(), left);
+  }
+
+  /** The newest read out of the file on screen. An older one may be stuck. */
+  private shownOut(): Read | undefined {
+    return [...this.out].findLast((read) => this.isShown(read.path));
+  }
+
+  private isUrgent(read: Read): boolean {
+    return this.isShown(read.path) && !this.shownOut();
+  }
+
+  private first(): Read | undefined {
+    const rank = (read: Read) => (this.isUrgent(read) ? -1 : read.times);
+    return this.waiting.sort((a, b) => rank(a) - rank(b))[0];
   }
 
   private send(read: Read): void {

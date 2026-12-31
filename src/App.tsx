@@ -5847,9 +5847,13 @@ export default function App() {
     (path: string, signal?: AbortSignal) => {
       // Its start goes with the answer: a read that began after a load error
       // and got the file clears that error (see useTabs.observeDisk).
-      const startedAt = performance.now();
-      const asked = fileSync.mark();
-      return readVersion(path, signal).then((version) => {
+      let startedAt = performance.now();
+      let asked = fileSync.mark();
+      const onSend = () => {
+        startedAt = performance.now();
+        asked = fileSync.mark();
+      };
+      return readVersion(path, onSend, signal).then((version) => {
         if (version && !signal?.aborted) observeDisk(path, version, asked, startedAt);
         return version;
       });

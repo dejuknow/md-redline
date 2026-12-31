@@ -407,7 +407,8 @@ describe('findAccessDeniedTabs', () => {
 
 /** A version stamp for test answers: rev names the text, seq orders answers. */
 let testSeq = 0;
-const stamp = (content: string) => ({ rev: `r:${content}`, seq: ++testSeq, boot: 'b' });
+let testBoot = 'b';
+const stamp = (content: string) => ({ rev: `r:${content}`, seq: ++testSeq, boot: testBoot });
 
 describe('useTabs: external content hooks', () => {
   afterEach(() => {
@@ -693,7 +694,8 @@ describe('useTabs: saves and the file on disk', () => {
   // applies. Every answer carries an order stamp. A PUT to `slowPath` waits
   // for `release`. After `holdGet(path)`, a GET of that path reads the file
   // at once but answers only after `releaseGet`, like a read that reaches the
-  // server before a write and comes back after it.
+  // server before a write and comes back after it. A GET under /asleep never
+  // answers.
   function stubDisk(slowPath: string, afterWrite?: (path: string) => void) {
     let slowGetPath: string | undefined;
     const disk = new Map<string, { content: string; mtime: number }>([
@@ -753,6 +755,13 @@ describe('useTabs: saves and the file on disk', () => {
         }
         const asked = decodeURIComponent(String(url).split('path=')[1] ?? '');
         gets.push(asked);
+        if (asked.startsWith('/asleep/')) {
+          return new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError')),
+            );
+          });
+        }
         const path = aliases.get(asked) ?? asked;
         const found = disk.get(path);
         // Read at once, answered (found or not) only after the gate.
@@ -1169,6 +1178,87 @@ describe('useTabs: saves and the file on disk', () => {
     });
     expect(disk.get(A)!.content).toBe('# A\nfirst\nsecond\n');
     expect(onSaveError).not.toHaveBeenCalled();
+  });
+
+  // Reads wait in line behind those of a drive that does not answer (#573), so
+  // what a read is judged by has to be as of its sending.
+  describe('a read that waited in line', () => {
+    afterEach(() => {
+      testBoot = 'b';
+    });
+
+    /** Three tabs whose reads never answer. The return value makes room. */
+    async function fillLine(result: { current: ReturnType<typeof useTabs> }) {
+      await act(async () => {
+        for (let i = 0; i < 3; i++) void result.current.openTabInBackground(`/asleep/${i}.md`);
+      });
+      return () => act(async () => result.current.closeTab('/asleep/0.md'));
+    }
+
+    it('waits for a save under another path that began meanwhile', async () => {
+      const { gets, aliases, release } = stubDisk(A);
+      const { result } = await openBoth();
+      const link = '/tmp/link-to-a.md';
+      aliases.set(link, A);
+      const makeRoom = await fillLine(result);
+      let opened!: Promise<string | null>;
+      act(() => {
+        opened = result.current.openTabInBackground(link);
+      });
+      act(() => {
+        result.current.updateTab(A, { rawMarkdown: '# A\nfirst\n', dirty: true });
+        result.current.saveFileAt(A, '# A\nfirst\n');
+      });
+      await waitFor(() => expect(result.current.fileSync.isBusy(A)).toBe(true));
+      act(() => result.current.closeTab(A));
+      expect(gets).not.toContain(link);
+      await makeRoom();
+      expect(gets).toContain(link);
+      await act(async () => {
+        release();
+        await opened;
+      });
+      expect(result.current.getTabSnapshot(A)!.rawMarkdown).toBe('# A\nfirst\n');
+    });
+
+    it('clears a failure from before it was sent', async () => {
+      const { gets } = stubDisk('');
+      const { result } = await openBoth();
+      const makeRoom = await fillLine(result);
+      gets.length = 0;
+      act(() => {
+        void result.current.recheckAccess();
+      });
+      act(() =>
+        result.current.updateTab(B, {
+          error: 'Failed to reload file',
+          errorKind: 'generic',
+          errorAt: performance.now(),
+        }),
+      );
+      expect(gets).not.toContain(B);
+      await makeRoom();
+      expect(gets).toContain(B);
+      expect(result.current.getTabSnapshot(B)!.error).toBeNull();
+    });
+
+    it('is not taken for an answer to something asked of an earlier server', async () => {
+      const { disk } = stubDisk('');
+      const { result } = await openBoth();
+      const makeRoom = await fillLine(result);
+      let taken!: Promise<unknown>;
+      act(() => {
+        taken = result.current.takeDisk(B);
+      });
+      // The server restarts, is heard from, and restarts again.
+      testBoot = 'c';
+      agentWrites(result, disk, '# A, later\n');
+      testBoot = 'd';
+      disk.set(B, { content: '# B, later\n', mtime: 3000 });
+      await makeRoom();
+      expect(await taken).toBe('installed');
+      expect(result.current.getTabSnapshot(B)!.rawMarkdown).toBe('# B, later\n');
+    });
   });
 
   it('reports a failed save, and whether the disk changed beside it, through getSaveFailure', async () => {
@@ -1596,7 +1686,7 @@ describe('useTabs: saves and the file on disk', () => {
     const { result } = await openBoth();
     tooLarge.add(A);
     await act(async () => {
-      expect(await result.current.readVersion(A)).toBeNull();
+      expect(await result.current.readVersion(A, () => {})).toBeNull();
     });
     expect(result.current.getTabSnapshot(A)).toMatchObject({
       error: TOO_LARGE,
@@ -1607,7 +1697,7 @@ describe('useTabs: saves and the file on disk', () => {
     const file = disk.get(A)!;
     holdGet(A);
     await act(async () => {
-      const old = result.current.readVersion(A);
+      const old = result.current.readVersion(A, () => {});
       await new Promise((resolve) => setTimeout(resolve, 5));
       result.current.observeDisk(
         A,
@@ -1623,7 +1713,7 @@ describe('useTabs: saves and the file on disk', () => {
 
     // The same with the watcher's word for it, which carries no read's start.
     await act(async () => {
-      const old = result.current.readVersion(A);
+      const old = result.current.readVersion(A, () => {});
       agentWrites(result, disk, '# A, small again\n');
       await old;
     });
@@ -1675,7 +1765,7 @@ describe('useTabs: saves and the file on disk', () => {
     tooLarge.add(A);
     holdGet(A);
     await act(async () => {
-      const old = result.current.readVersion(A);
+      const old = result.current.readVersion(A, () => {});
       result.current.updateTab(A, {
         error: 'Access denied',
         errorKind: 'access-denied',
@@ -2061,7 +2151,7 @@ describe('useTabs: saves and the file on disk', () => {
     refused.delete(A);
     disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
     const startedAt = performance.now();
-    const version = await result.current.readVersion(A);
+    const version = await result.current.readVersion(A, () => {});
     act(() => {
       result.current.observeDisk(A, version!, result.current.fileSync.mark(), startedAt);
     });

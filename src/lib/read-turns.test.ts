@@ -91,6 +91,22 @@ describe('ReadTurns', () => {
     expect(files.sent.filter((path) => path === 'a')).toHaveLength(1);
   });
 
+  it('has only one read of the file on screen keep its turn', async () => {
+    shown = 'a';
+    for (const path of ['a', 'a', 'a', 'b']) void take(path);
+    expect(files.sent).toEqual(['a', 'a', 'a']);
+    await pass(5000);
+    expect(files.sent).toEqual(['a', 'a', 'a', 'b']);
+  });
+
+  it('lets a newer read of a file overtake a stuck one', async () => {
+    shown = 'a';
+    void take('a');
+    const newer = take('a');
+    files.answer('a');
+    expect(await newer).toBe('text of a');
+  });
+
   it('has reads that take long make room for a file never read', async () => {
     for (const path of ['a', 'b', 'c']) void take(path);
     await pass(2000);
