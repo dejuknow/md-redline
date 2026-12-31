@@ -117,6 +117,7 @@ export function registerBaselineRoutes(
       c.json({ error: `File too large to baseline (max ${MAX_BASELINE_BYTES} bytes): ${p}` }, 413);
 
     const captured: Array<{ path: string; content: string }> = [];
+    const read: string[] = [];
     const kept: string[] = [];
     for (const p of filePaths as string[]) {
       const r = await resolveMarkdownPath(p);
@@ -146,6 +147,7 @@ export function registerBaselineRoutes(
         if (info.size > MAX_BASELINE_BYTES) return tooLarge(p);
         try {
           content = await readFile(r.path, 'utf8');
+          read.push(r.path);
         } catch (err) {
           const failure = readFailure(err, p);
           if (failure) return c.json({ error: failure.error }, failure.status);
@@ -156,6 +158,10 @@ export function registerBaselineRoutes(
       captured.push({ path: r.path, content });
     }
 
+    // A folder can be removed while the others are read. All or none, as above.
+    if (!read.every(isTrustedPath)) {
+      return c.json({ error: 'Access denied: path outside allowed directories' }, 403);
+    }
     const baselines = captured.map(({ path, content }) =>
       store.set({ path, content, ...(agentName !== undefined ? { agentName } : {}) }),
     );

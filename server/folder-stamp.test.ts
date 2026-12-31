@@ -14,17 +14,17 @@ const stats = (mtime: number, ctime = mtime) =>
 describe('listingStamp', () => {
   it('is the stamp of a folder at rest', () => {
     const at = stats(NOW - 5000);
-    expect(listingStamp(at, 1, NOW)).toBe(folderStamp(at, 1));
+    expect(listingStamp(at, 'a', NOW)).toBe(folderStamp(at, 'a'));
   });
 
   it('is null for a folder that changed just now, by either time', () => {
-    expect(listingStamp(stats(NOW - 50), 1, NOW)).toBeNull();
-    expect(listingStamp(stats(NOW - 5000, NOW - 50), 1, NOW)).toBeNull();
+    expect(listingStamp(stats(NOW - 50), 'a', NOW)).toBeNull();
+    expect(listingStamp(stats(NOW - 5000, NOW - 50), 'a', NOW)).toBeNull();
   });
 
-  it('is another one once the server may read more folders', () => {
+  it('is another one once the server may open other folders', () => {
     // A listing names the folders above it that may be read.
-    expect(folderStamp(stats(NOW), 2)).not.toBe(folderStamp(stats(NOW), 1));
+    expect(folderStamp(stats(NOW), 'b')).not.toBe(folderStamp(stats(NOW), 'a'));
   });
 });
 

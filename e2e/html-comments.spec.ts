@@ -4,7 +4,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { addComment } from './helpers/comments';
 import { resetTestAppState } from './helpers/test-state';
-import { toggleSetting } from './helpers/settings';
+import { openSettings, toggleSetting } from './helpers/settings';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMP_FIXTURE_DIR = resolve(__dirname, '..', 'node_modules', '.md-redline-e2e');
@@ -158,9 +158,7 @@ test.describe('HTML comments in the rendered view', () => {
 
     // Unticking the tool in Settings brings the directive back, which is what
     // makes a false positive on a short prefix (`more`, `toc`) fixable.
-    await page.locator('button[title*="Settings"]').click();
-    const panel = page.locator('.fixed.inset-0');
-    await expect(panel.getByText('Settings').first()).toBeVisible({ timeout: 5000 });
+    const panel = await openSettings(page, 'Reading');
     await panel.getByRole('button', { name: /keep hidden: instructions for tools/i }).click();
     await panel.getByRole('checkbox', { name: 'Keep Prettier comments hidden' }).click();
     await page.keyboard.press('Escape');

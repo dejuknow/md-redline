@@ -3,7 +3,7 @@ import type { RecentFile } from '../hooks/useRecentFiles';
 import type { FavoriteFile } from '../hooks/useFavoriteFiles';
 import { getApiErrorMessage, readJsonResponse, type ApiErrorPayload } from '../lib/http';
 import { FolderIcon, StarIcon } from './icons';
-import { classifyTypedPath } from '../lib/pick-folder';
+import { classifyTypedPath, FOLDER_NOT_SAVED } from '../lib/pick-folder';
 import { isMarkdownHostPath } from '../lib/markdown-path';
 import { isApplePlatform } from '../lib/platform';
 
@@ -28,6 +28,8 @@ interface Props {
   onToggleFavorite: (path: string) => void;
   onRemoveRecent: (path: string) => void;
   onClearRecent: () => void;
+  /** The system picker's pick was opened, and its folder allowed. */
+  onFolderAllowed?: () => void;
   /** Called after the opener closes when the system picker's pick is refused or fails. */
   onError?: (message: string) => void;
   /**
@@ -39,6 +41,8 @@ interface Props {
 
 type PickFileResponse = {
   path?: string;
+  /** False: its folder is trusted only until md-redline stops. */
+  saved?: boolean;
   cancelled?: boolean;
 } & ApiErrorPayload;
 
@@ -107,6 +111,7 @@ export function FileOpener({
   onToggleFavorite,
   onRemoveRecent,
   onClearRecent,
+  onFolderAllowed,
   onError,
   hostPlatform = null,
 }: Props) {
@@ -275,11 +280,13 @@ export function FileOpener({
       // A cancelled pick (the user closed the picker) is silent.
       if (data.path) {
         handleOpen(data.path);
+        onFolderAllowed?.();
+        if (data.saved === false) onError?.(FOLDER_NOT_SAVED);
       }
     } catch {
       fail(fallback);
     }
-  }, [cancelClassify, handleOpen, onClose, onError]);
+  }, [cancelClassify, handleOpen, onClose, onError, onFolderAllowed]);
 
   const handleSelect = useCallback(
     (index: number) => {

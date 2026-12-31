@@ -1853,7 +1853,7 @@ describe('useTabs: saves and the file on disk', () => {
     // retries the tab and takes in the file.
     refused.delete(A);
     disk.set(A, { content: '# A by the agent\n', mtime: 1100 });
-    await act(() => result.current.retryAllAccessDenied());
+    await act(() => result.current.retryAccessDenied());
 
     tab = result.current.getTabSnapshot(A)!;
     expect(tab.error).toBeNull();
@@ -1885,7 +1885,7 @@ describe('useTabs: saves and the file on disk', () => {
 
     let allowed!: Promise<void>;
     act(() => {
-      allowed = result.current.retryAllAccessDenied();
+      allowed = result.current.retryAccessDenied();
     });
     const waiting = result.current.getTabSnapshot(A)!;
     expect(waiting.errorKind).toBe('access-denied');
@@ -1899,6 +1899,90 @@ describe('useTabs: saves and the file on disk', () => {
     expect(tab.rawMarkdown).toBe('# A\nmine\n');
     expect(tab.errorKind).toBeNull();
     expect(result.current.fileSync.heldOf(A)).toMatchObject({ content: '# A by the agent\n' });
+  });
+
+  // A folder removed in Settings (#412).
+  it('recheckAccess marks only the open files whose folder is refused now, and keeps their text', async () => {
+    const { disk, refused } = stubDisk('');
+    const { result } = await openBoth();
+    refused.add(A);
+    disk.set(B, { content: '# B by the agent\n', mtime: 2100 });
+
+    await act(() => result.current.recheckAccess());
+
+    const lost = result.current.getTabSnapshot(A)!;
+    expect(lost.errorKind).toBe('access-denied');
+    expect(lost.rawMarkdown).toBe('# A\n');
+    expect(lost.isLoading).toBe(false);
+    const other = result.current.getTabSnapshot(B)!;
+    expect(other.error).toBeNull();
+    expect(other.rawMarkdown).toBe('# B by the agent\n');
+  });
+
+  it('noteRefused marks one file without reading it, until it is allowed again', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    const asked = vi.mocked(fetch).mock.calls.length;
+    act(() => result.current.noteRefused(B));
+    expect(result.current.getTabSnapshot(A)!.errorKind).toBeNull();
+    const lost = result.current.getTabSnapshot(B)!;
+    expect(lost).toMatchObject({ errorKind: 'access-denied', rawMarkdown: '# B\n' });
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(asked);
+
+    disk.set(B, { content: '# B by the agent\n', mtime: 2100 });
+    await act(() => result.current.retryAccessDenied(B));
+    expect(result.current.getTabSnapshot(B)!).toMatchObject({
+      errorKind: null,
+      rawMarkdown: '# B by the agent\n',
+    });
+  });
+
+  it('noteRefused holds against a read that began before it', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    act(() => result.current.noteRefused(B));
+    disk.set(B, { content: '# B by the agent\n', mtime: 2100 });
+    // Allowed again, and removed again while the tab reads the file.
+    await act(async () => {
+      const read = result.current.retryAccessDenied(B);
+      result.current.noteRefused(B);
+      await read;
+    });
+    expect(result.current.getTabSnapshot(B)!.errorKind).toBe('access-denied');
+  });
+
+  it('recheckAccess says nothing about a file it could not read for another reason', async () => {
+    const { disk } = stubDisk('');
+    const { result } = await openBoth();
+    disk.delete(A);
+    await act(() => result.current.recheckAccess());
+    expect(result.current.getTabSnapshot(A)!.errorKind).toBeNull();
+  });
+
+  it('Allow sends an edit that could not be saved meanwhile again', async () => {
+    const { disk, refused, failPuts, puts } = stubDisk('');
+    const onSaveError = vi.fn();
+    const { result } = await openBoth(onSaveError);
+    refused.add(A);
+    await act(() => result.current.recheckAccess());
+    failPuts(true);
+    act(() => {
+      result.current.updateTab(A, { rawMarkdown: '# A\nmine\n', dirty: true });
+      result.current.saveFileAt(A, '# A\nmine\n');
+    });
+    await waitFor(() => expect(result.current.getSaveFailure(A)).not.toBeNull());
+
+    failPuts(false);
+    // Still refused: nothing is sent.
+    const before = puts.length;
+    await act(() => result.current.retryAccessDenied());
+    expect(puts).toHaveLength(before);
+
+    refused.delete(A);
+    await act(() => result.current.retryAccessDenied());
+    await waitFor(() => expect(disk.get(A)!.content).toBe('# A\nmine\n'));
+    expect(result.current.getSaveFailure(A)).toBeNull();
+    expect(result.current.getTabSnapshot(A)!.errorKind).toBeNull();
   });
 
   it('Allow never replaces the text of a loaded tab FileSync does not track, or one under another path', async () => {
@@ -1916,7 +2000,7 @@ describe('useTabs: saves and the file on disk', () => {
     disk.set('/real/a.md', { content: '# A by the agent\n', mtime: 1100 });
     aliases.set(A, '/real/a.md');
 
-    await act(() => result.current.retryAllAccessDenied());
+    await act(() => result.current.retryAccessDenied());
 
     const tab = result.current.getTabSnapshot(A)!;
     expect(tab.rawMarkdown).toBe('# A\nmine\n');
@@ -1936,7 +2020,7 @@ describe('useTabs: saves and the file on disk', () => {
     );
     disk.delete(A);
 
-    await act(() => result.current.retryAllAccessDenied());
+    await act(() => result.current.retryAccessDenied());
 
     const tab = result.current.getTabSnapshot(A)!;
     expect(tab.error).toBe('Failed to reload file');

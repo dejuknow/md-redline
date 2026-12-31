@@ -3,6 +3,7 @@ import { writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_DOC_BASELINE } from './helpers/fixture-baselines';
+import { openSettings } from './helpers/settings';
 import { resetTestAppState } from './helpers/test-state';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -37,14 +38,14 @@ test.describe('Prose typeface setting', () => {
     expect(await proseFontFamily(page)).toContain('Inter');
 
     // Open settings and switch to Serif.
-    await page.locator('button[title*="Settings"]').click();
+    await openSettings(page, 'Reading');
     await page.getByRole('button', { name: 'Serif', exact: true }).click();
     await page.keyboard.press('Escape');
 
     expect(await proseFontFamily(page)).toContain('Source Serif 4');
 
     // Switch back to Sans.
-    await page.locator('button[title*="Settings"]').click();
+    await openSettings(page, 'Reading');
     await page.getByRole('button', { name: 'Sans', exact: true }).click();
     await page.keyboard.press('Escape');
 

@@ -211,7 +211,7 @@ import {
 import { getVisibleTextContent, rangeFromVisibleOffsets } from './lib/visible-text';
 import { resolveSelection } from './lib/selection-resolver';
 import { getParentDir, getPathBasename } from './lib/path-utils';
-import { requestFolderPick } from './lib/pick-folder';
+import { FOLDER_NOT_SAVED, requestFolderPick } from './lib/pick-folder';
 import { writeTextWhenReady } from './lib/clipboard';
 import { buildResumedDecisionsPrompt, buildTriagePrompt } from './lib/agent-prompts';
 
@@ -600,7 +600,9 @@ export default function App() {
     readVersion,
     observeDisk,
     fileSync,
-    retryAllAccessDenied,
+    retryAccessDenied,
+    recheckAccess,
+    noteRefused,
     retryLoad,
   } = useTabs({
     onPathResolved,
@@ -798,7 +800,8 @@ export default function App() {
           }
           return false;
         }
-        await retryAllAccessDenied();
+        if (!pick.saved) showToastRef.current?.(FOLDER_NOT_SAVED, 'error');
+        await retryAccessDenied();
         setGrantedDir(pick.path);
         setGrantNonce((n) => n + 1);
         setFolderPickNonce((n) => n + 1);
@@ -812,7 +815,7 @@ export default function App() {
         setTrustFolderPending(false);
       }
     },
-    [activeFilePath, retryAllAccessDenied],
+    [activeFilePath, retryAccessDenied],
   );
 
   // The folder the app points the explorer at, and a count of every time it
@@ -1236,6 +1239,19 @@ export default function App() {
   const { toast, showToast, dismissToast } = useToast();
 
   /**
+   * After a folder was allowed: tabs that were refused read their files again, and
+   * the watch stream takes them back. One that fails again stays on its card.
+   */
+  const resumeRefused = useCallback(async (): Promise<void> => {
+    try {
+      await retryAccessDenied();
+    } catch {
+      // Nothing to add: each tab reports its own load error.
+    }
+    setFolderPickNonce((n) => n + 1);
+  }, [retryAccessDenied]);
+
+  /**
    * Asks for a folder and shows it in the explorer. Shares the in-flight guard
    * with handleTrustFolder so only one native dialog is ever open. Does not
    * touch the grant state: this is a navigation, not an answer to a refusal.
@@ -1262,15 +1278,9 @@ export default function App() {
         showToast(pick.message ?? 'Could not open folder', 'error');
         return;
       }
+      if (!pick.saved) showToast(FOLDER_NOT_SAVED, 'error');
       revealDirInExplorer(pick.path);
-      // A newly trusted folder may unblock tabs that were refused. A retry that
-      // fails leaves those tabs on their card; the folder is already shown.
-      try {
-        await retryAllAccessDenied();
-      } catch {
-        // Nothing to add: each tab reports its own load error.
-      }
-      setFolderPickNonce((n) => n + 1);
+      await resumeRefused();
     } finally {
       trustFolderInFlightRef.current = false;
       setTrustFolderPending(false);
@@ -1280,7 +1290,7 @@ export default function App() {
     explorerPlace.n,
     explorerRevealNonce,
     activeFilePath,
-    retryAllAccessDenied,
+    resumeRefused,
     revealDirInExplorer,
     showToast,
   ]);
@@ -4223,6 +4233,11 @@ export default function App() {
   // a tab switch or the raw view set the typed text aside as a draft, and
   // resuming one opens the composer on it again.
   const draftStore = useDraftStore(useMemo(() => tabs.map((t) => t.filePath), [tabs]));
+  const { refresh: rereadDrafts } = draftStore;
+  useEffect(() => {
+    // A folder was allowed: the drafts of a file in it could not be read before.
+    if (folderPickNonce > 0) rereadDrafts();
+  }, [folderPickNonce, rereadDrafts]);
   // Not a draft already posted into its file's content (its post waiting on
   // a save): that comment is handed off, so the draft is not left out.
   draftCountForRef.current = (paths) =>
@@ -5757,9 +5772,14 @@ export default function App() {
   const onWatcherConnected = useCallback(
     (path: string) => {
       if (pendingFileActionsRef.current.has(path)) return;
+      // Its folder was allowed again, in another window.
+      if (getTabSnapshot(path)?.errorKind === 'access-denied') {
+        void retryAccessDenied(path).then(rereadDrafts, () => {});
+        return;
+      }
       readIntoSync(path).catch(() => {});
     },
-    [readIntoSync],
+    [getTabSnapshot, readIntoSync, rereadDrafts, retryAccessDenied],
   );
 
   // Keep my edits / Use the file on disk act on the version the notice
@@ -5827,6 +5847,7 @@ export default function App() {
     onConnected: onWatcherConnected,
     onGone: onWatchedGone,
     onTooLarge: noteTooLarge,
+    onRefused: noteRefused,
     keepWhileHidden: agentNotificationsOn,
     // The server leaves a file it refused out of the stream, and a grant
     // reloads that file under the same path, which leaves the set unchanged.
@@ -6483,6 +6504,11 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const refreshExplorerListing = useCallback(() => setExplorerListingNonce((n) => n + 1), []);
+  /** A folder was taken off the trusted ones in Settings (#412). */
+  const handleTrustedFolderRemoved = useCallback(() => {
+    refreshExplorerListing();
+    void recheckAccess();
+  }, [refreshExplorerListing, recheckAccess]);
 
   /** The copy for a file in an open review (rename and trash refuse it), or null. */
   const inReviewMessage = useCallback(
@@ -9714,6 +9740,7 @@ export default function App() {
               handleOpenFile(path);
               setActiveModal(null);
             }}
+            onFolderAllowed={() => void resumeRefused()}
             onOpenFolder={openFolder}
             onOpenFolderPath={(path) => {
               setActiveModal(null);
@@ -9820,6 +9847,8 @@ export default function App() {
             onAuthorChange={setAuthor}
             onOpenShortcuts={() => setActiveModal('shortcuts')}
             initialSection={settingsSection}
+            homeDir={homeDir}
+            onTrustedFolderRemoved={handleTrustedFolderRemoved}
             canNotify={canNotify}
             notificationPermission={agentNotificationPermission}
           />

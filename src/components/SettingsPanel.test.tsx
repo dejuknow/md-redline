@@ -52,7 +52,7 @@ afterEach(() => {
 
 describe('SettingsPanel', () => {
   it('has a Critique (beta) switch, off by default, with its help text', () => {
-    renderPanel({ open: true });
+    renderPanel({ initialSection: 'comments' });
     expect(screen.getByText('Critique (beta)')).not.toBeNull();
     expect(
       screen.getByText(
@@ -77,9 +77,37 @@ describe('SettingsPanel', () => {
     expect(screen.queryByText('Edit mode (beta)')).toBeNull();
   });
 
-  it('renders General settings when open=true', () => {
-    renderPanel({ open: true });
-    expect(screen.getByText(/general/i)).not.toBeNull();
+  it('opens on General, with every setting on one of three pages', () => {
+    renderPanel({ canNotify: true });
+    const nav = ['General', 'Reading', 'Comments', 'Templates', 'Theme', 'About'];
+    const buttons = screen.getAllByRole('button').map((b) => b.textContent);
+    expect(buttons.filter((name) => nav.includes(name ?? ''))).toEqual(nav);
+    const headings = () =>
+      screen
+        .getAllByRole('heading', { level: 3 })
+        .map((h) => h.textContent)
+        .filter((name) => name !== 'Settings');
+    expect(headings()).toEqual([
+      'Author Name',
+      'Editing (beta)',
+      'Agent notifications',
+      'Trusted folders',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Reading' }));
+    expect(headings()).toEqual([
+      'Prose typeface',
+      'Prose size',
+      'Document width',
+      'Keep line breaks',
+      'Render HTML comments',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Comments' }));
+    expect(headings()).toEqual([
+      'Enable resolve workflow',
+      'Quick comment',
+      'Critique (beta)',
+      'Comment Max Length',
+    ]);
   });
 
   it('does not render Agent reviews section (removed)', () => {
@@ -141,20 +169,18 @@ describe('SettingsPanel: hidden HTML comments', () => {
     screen.getByRole('button', { name: /keep hidden: instructions for tools/i });
   const expand = () => fireEvent.click(summary());
 
-  it('sits with the display settings, between Keep line breaks and Comment Max Length', () => {
-    renderPanel({ open: true });
+  it('sits with the display settings, after Keep line breaks', () => {
+    renderPanel({ initialSection: 'reading' });
     const before = screen.getByText('Keep line breaks');
     const renderHtml = screen.getByText('Render HTML comments');
-    const after = screen.getByText('Comment Max Length');
     // Node.compareDocumentPosition: order rather than an index, so settings
     // added elsewhere do not break this.
     const FOLLOWING = Node.DOCUMENT_POSITION_FOLLOWING;
     expect(before.compareDocumentPosition(renderHtml) & FOLLOWING).toBe(FOLLOWING);
-    expect(renderHtml.compareDocumentPosition(after) & FOLLOWING).toBe(FOLLOWING);
   });
 
   it('starts collapsed to one summary row and expands on click', () => {
-    renderPanel({ open: true });
+    renderPanel({ initialSection: 'reading' });
     expect(summary().getAttribute('aria-expanded')).toBe('false');
     expect(summary().textContent).toContain('16 tools');
     expect(screen.queryByRole('checkbox', { name: 'Keep Vale comments hidden' })).toBeNull();
@@ -169,7 +195,7 @@ describe('SettingsPanel: hidden HTML comments', () => {
   });
 
   it('hides the whole list when Render HTML comments is off', () => {
-    renderPanel({ open: true });
+    renderPanel({ initialSection: 'reading' });
     // Present to begin with, so the null below is the switch working.
     expect(summary()).not.toBeNull();
 
@@ -181,7 +207,7 @@ describe('SettingsPanel: hidden HTML comments', () => {
   });
 
   it('counts an unticked tool out of the summary', () => {
-    renderPanel({ open: true });
+    renderPanel({ initialSection: 'reading' });
     expand();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Keep Vale comments hidden' }));
 
@@ -193,7 +219,7 @@ describe('SettingsPanel: hidden HTML comments', () => {
   });
 
   it('adds, switches off, and removes your own words', () => {
-    renderPanel({ open: true });
+    renderPanel({ initialSection: 'reading' });
     expand();
     const own = () =>
       screen.getByRole('checkbox', { name: 'Keep your own words hidden' }) as HTMLInputElement;
@@ -217,7 +243,7 @@ describe('SettingsPanel: hidden HTML comments', () => {
   });
 
   it('turns your own words back on when you add one', () => {
-    renderPanel({ open: true });
+    renderPanel({ initialSection: 'reading' });
     expand();
     const input = screen.getByLabelText('Add a word to keep hidden');
     fireEvent.change(input, { target: { value: 'TODO' } });
@@ -234,7 +260,7 @@ describe('SettingsPanel: hidden HTML comments', () => {
   });
 
   it('turns your own words back on when you re-add one already in the list', () => {
-    renderPanel({ open: true });
+    renderPanel({ initialSection: 'reading' });
     expand();
     const input = screen.getByLabelText('Add a word to keep hidden');
     fireEvent.change(input, { target: { value: 'TODO' } });
@@ -252,7 +278,7 @@ describe('SettingsPanel: hidden HTML comments', () => {
   });
 
   it('keeps a half-typed word as a draft when you leave the field, until you add it', () => {
-    renderPanel({ open: true });
+    renderPanel({ initialSection: 'reading' });
     expand();
     const input = screen.getByLabelText('Add a word to keep hidden') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'TOD' } });
@@ -276,7 +302,7 @@ describe('SettingsPanel: hidden HTML comments', () => {
         ],
       },
     });
-    renderPanel({ open: true });
+    renderPanel({ initialSection: 'reading' });
 
     expect(
       await screen.findByRole('button', { name: /15 of 16 tools, 1 of your own/i }),
