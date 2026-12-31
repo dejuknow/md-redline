@@ -6961,17 +6961,23 @@ past it reads as unknown (not renamed, not trashed), so the tab resyncs. Holds
 and the read-only editor lift in `finally` either way.
 
 **Rename mechanics.** `fs.rename` replaces an existing name silently, so the
-route never uses it except for a spelling alias. It hard-links the source to the
+route uses it only for a spelling alias and over a name it has claimed itself. It
+hard-links the source to the
 destination (fails `EEXIST` atomically), checks the source is still the inode it
 linked, then unlinks the source; every rollback removes the destination only
 while it is still our inode. A case-only rename on a case-insensitive volume
 (`spec.md` to `Spec.md`) or a Unicode-normalization variant is a plain `rename`,
 allowed only when the two names are the same file, equal after NFC and
-lowercasing, and the listing holds exactly one spelling. On a volume with no hard
-links (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `EXDEV`, `EMLINK`, `ENOSYS`) it writes
-an exclusive copy (`open(dst, 'wx', mode)`, then `chmod` past the umask and
-`utimes` to the source's times, both best effort and only logged on failure),
-re-reads the source to confirm the bytes, then unlinks it.
+lowercasing, and the listing holds exactly one spelling. Windows ignores one on
+exFAT and FAT32, which the listing tells: 400 `BAD_NAME`, with what to do instead.
+
+On a volume with no hard links (`NO_HARD_LINKS`; exFAT and FAT32, so most USB
+sticks, and some network shares) `claimThenRename` puts an empty file under the new
+name (`open(dst, 'wx')`) and renames the source over it, again while a scanner has
+it open (`retryTransient`) (#557). A save to the old name moves along. The rollback
+removes the empty file, and only while the document is still under its old name. Do
+not tell a file by its inode there: on macOS it changes with the first text written
+into an empty file, which made the copy this replaces refuse every rename.
 
 Folders are compared with `sameFolder`: at the top of a Windows network share
 `dirname` ends in a backslash and `realpath` does not.
@@ -7053,11 +7059,11 @@ test, to have Windows ask about a file over the limit.
   `TRASH_FAILED` and the file stays.
 - No moves between folders and no folder actions (create, rename, delete), and
   only Markdown files.
-- Rename is not atomic: it is a link plus an unlink, with a copy fallback on
-  volumes without hard links, which keeps the permission bits and times but not
-  extended attributes or ownership. An outside writer
+- Rename is not atomic: it is a link plus an unlink. An outside writer
   replacing the file in the microseconds between the identity check and the unlink
   is not caught; Node has no atomic no-replace rename without a native module.
+  On a volume without hard links it is an outside write to the new name, between the
+  last look at the claimed file and the rename, that is lost.
 - The locks serialize md-redline's own writers only. An outside program writing
   the destination in place (not by an atomic replace) during the commit window,
   between the link and the source's unlink or a rollback, is not caught: a

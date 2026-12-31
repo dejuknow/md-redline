@@ -52,9 +52,20 @@ function errnoOf(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException | undefined)?.code;
 }
 
-// Errors from `link` that mean the volume has no hard links: claim with an
-// exclusive create instead.
-const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS']);
+/**
+ * Errors from `link` that mean the volume has no hard links: claim with an
+ * exclusive create instead. EISDIR is what Node makes of the answer Windows
+ * gives on exFAT and FAT32 (#557).
+ */
+export const NO_HARD_LINKS: ReadonlySet<string> = new Set([
+  'EPERM',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'EXDEV',
+  'EMLINK',
+  'ENOSYS',
+  'EISDIR',
+]);
 const MAX_TEST_TRASH_NAMES = 10000;
 
 /**

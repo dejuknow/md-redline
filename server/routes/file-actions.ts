@@ -1,15 +1,17 @@
 import type { Context, Hono } from 'hono';
 import { constants as fsConstants } from 'fs';
-import { copyFile, link, lstat, open, readFile, readdir, rename, stat, unlink } from 'fs/promises';
+import { copyFile, link, lstat, open, readdir, rename, stat, unlink } from 'fs/promises';
 import type { FileHandle } from 'fs/promises';
 import type { Stats } from 'fs';
 import { basename, dirname, extname, join, resolve } from 'path';
 import { isMarkdownExtension } from '../../src/lib/markdown-path';
 import type { BaselineStore } from '../baselines';
 import { dropDrafts, moveDrafts } from '../comment-drafts';
+import { retryTransient } from '../fs-retry';
 import { renameFavoriteFile, removeFavorite } from '../favorite-files';
 import { PathMissingError } from '../path-missing';
 import {
+  NO_HARD_LINKS,
   NoRecycleBinError,
   TrashChangedError,
   TrashStrayError,
@@ -136,14 +138,14 @@ const MARKDOWN_SUFFIX = /\.(md|markdown)$/i;
 const FORBIDDEN_NAME_CHARS = /[/\\<>:"|?*]/;
 // Finder's rule: "spec copy" and "spec copy 3" both duplicate as copies of "spec".
 const COPY_SUFFIX = / copy(?: \d+)?$/;
-// Errors from `link` that mean the volume has no hard links: fall back to a copy.
-const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS']);
 
 const COPY = {
   editingOff: 'Editing is off. Turn on "Editing (beta)" in md-redline settings.',
   exists: (name: string) => `A file named ${name} already exists.`,
   inReview: (name: string) => `${name} is in a review. End the review first.`,
   badName: "That name can't be used for a file.",
+  sameButSpelling:
+    "This drive can't change only the capitals or accents of a name. Rename the file to something else first.",
   notMarkdown: 'Only Markdown files (.md, .markdown) are supported.',
   symlink: (name: string) => `${name} is a link. Rename or delete it in your file manager.`,
   notAFile: (name: string) => `${name} is not a file.`,
@@ -477,9 +479,10 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     deps.assertAllowed(src);
     await rename(src, dst);
     const after = await readdir(folder);
-    if (!after.includes(dstName) || after.includes(srcName)) {
-      throw new Error(`renaming ${srcName} to ${dstName} did not change the listing`);
-    }
+    if (after.includes(dstName) && !after.includes(srcName)) return;
+    // Windows takes such a rename on exFAT and FAT32, and does nothing (#557).
+    if (after.includes(srcName)) fail(400, COPY.sameButSpelling, 'BAD_NAME');
+    throw new Error(`renaming ${srcName} to ${dstName} did not change the listing`);
   }
 
   /**
@@ -495,7 +498,7 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
     } catch (err) {
       const code = errnoOf(err);
       if (code === 'EEXIST') return renameAlias(src, dst);
-      if (code && NO_HARD_LINKS.has(code)) return copyThenUnlink(src, dst, srcStat);
+      if (code && NO_HARD_LINKS.has(code)) return claimThenRename(src, dst);
       if (isBadNameError(err)) fail(400, COPY.badName, 'BAD_NAME');
       throw err;
     }
@@ -516,78 +519,49 @@ export function registerFileActionRoutes(app: Hono, deps: FileActionDeps): void 
   }
 
   /**
-   * For a volume without hard links: an exclusive copy, checked, then the
-   * unlink. The copy is written through the handle that created `dst`, so the
-   * action knows exactly which inode is its own, and a rollback never removes
-   * a `dst` that someone else's save put there. The copy keeps the source's
-   * permission bits and times (best effort); extended attributes and
-   * ownership are not carried.
+   * For a volume without hard links (exFAT and FAT32, so most USB sticks, and
+   * some network shares): an empty file claims the new name, and the source is
+   * renamed over it. That moves whatever the old name holds at that moment, so
+   * a save that comes in meanwhile moves along. A copy would lose it, and could
+   * not be told from someone else's file either: on a Mac those volumes number
+   * a file anew once it has text (#557).
    */
-  async function copyThenUnlink(src: string, dst: string, srcStat: Stats): Promise<void> {
-    const srcName = basename(src);
-    const bytes = await readFile(src);
-    const mode = srcStat.mode & 0o7777;
+  async function claimThenRename(src: string, dst: string): Promise<void> {
+    const changed: () => never = () => fail(409, COPY.changed(basename(src), 'renamed'), 'CHANGED');
     deps.assertAllowed(src);
-    let fh: FileHandle;
+    let claim: FileHandle;
     try {
       // O_EXCL: fails on any existing name, a link included.
-      fh = await open(dst, 'wx', mode);
+      claim = await open(dst, 'wx');
     } catch (err) {
       if (errnoOf(err) === 'EEXIST') return renameAlias(src, dst);
       if (isBadNameError(err)) fail(400, COPY.badName, 'BAD_NAME');
       throw err;
     }
-    let ours: Stats;
+    // Text in it, or no file at all, is someone else's doing: it stays as it is.
+    const stillClaimed = async () => {
+      const now = await lstatOrNull(dst);
+      return now !== null && now.isFile() && now.size === 0;
+    };
     try {
-      ours = await fh.stat();
+      await claim.close();
+      // Again while a virus scanner holds the new file open, as on Windows.
+      await retryTransient(async () => {
+        if (!(await stillClaimed())) changed();
+        deps.assertAllowed(src);
+        await rename(src, dst);
+      });
     } catch (err) {
-      // Without the identity there is no safe rollback: leave the empty file.
-      await fh.close().catch(() => undefined);
-      throw err;
-    }
-    try {
-      await fh.writeFile(bytes);
-    } catch (err) {
-      await fh.close().catch(() => undefined);
-      await unlinkIfStill(dst, ours);
-      throw err;
-    }
-    // The umask may have stripped bits from the mode `open` was given, and
-    // the write set the times to now. Neither is worth failing the rename.
-    try {
-      await fh.chmod(mode);
-    } catch (err) {
-      console.warn(`[file-actions] could not keep the mode of ${src} on ${dst}:`, err);
-    }
-    try {
-      await fh.utimes(srcStat.atime, srcStat.mtime);
-    } catch (err) {
-      console.warn(`[file-actions] could not keep the times of ${src} on ${dst}:`, err);
-    }
-    try {
-      await fh.close();
-    } catch (err) {
-      await unlinkIfStill(dst, ours);
-      throw err;
-    }
-    // The source must still hold the bytes written, and `dst` must still be
-    // the file written; otherwise back out and keep the source.
-    let same = false;
-    try {
-      same = (await readFile(src)).equals(bytes);
-    } catch {
-      same = false;
-    }
-    const now = same ? await lstatOrNull(dst) : null;
-    if (!now || !sameInode(now, ours)) {
-      await unlinkIfStill(dst, ours);
-      fail(409, COPY.changed(srcName, 'renamed'), 'CHANGED');
-    }
-    try {
-      deps.assertAllowed(src);
-      await unlink(src);
-    } catch (err) {
-      await unlinkIfStill(dst, ours);
+      // Only while the document is under its old name: a rename that went
+      // through can still answer with an error, on a network share.
+      try {
+        if ((await lstatOrNull(src)) && (await stillClaimed())) {
+          await retryTransient(() => unlink(dst));
+        }
+      } catch (rollbackErr) {
+        console.warn(`[file-actions] could not roll back ${dst}:`, rollbackErr);
+      }
+      if (errnoOf(err) === 'ENOENT') changed();
       throw err;
     }
   }
