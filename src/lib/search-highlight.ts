@@ -144,26 +144,19 @@ export function highlightSearchMatches(
 
   const labels: { text: Element; match: number; pieces: SVGTSpanElement[] }[] = [];
 
-  // Process matches in reverse to preserve earlier text node positions
+  // From the last match and the last part of each, so that the text cut off
+  // behind a match is never one that is still to be marked.
+  let n = nodes.length - 1;
   for (let i = matches.length - 1; i >= 0; i--) {
     const match = matches[i];
     const isActive = i === activeIndex;
-
-    // Collect text node portions spanning this match
-    const wraps: { node: Text; start: number; end: number }[] = [];
-    for (const { node, start } of nodes) {
-      const localStart = Math.max(0, match.start - start);
-      const localEnd = Math.min(node.length, match.end - start);
-      if (localStart < localEnd) wraps.push({ node, start: localStart, end: localEnd });
-    }
-
-    // Wrap each portion in reverse order within this match
-    for (let w = wraps.length - 1; w >= 0; w--) {
-      const { node: wn, start, end } = wraps[w];
-      const range = document.createRange();
-      range.setStart(wn, start);
-      range.setEnd(wn, end);
-      const label = wn.parentElement?.closest('svg text');
+    while (n >= 0 && nodes[n].start >= match.end) n--;
+    for (let k = n; k >= 0 && nodes[k].start + nodes[k].node.length > match.start; k--) {
+      const { node, start } = nodes[k];
+      const from = Math.max(0, match.start - start);
+      const to = Math.min(node.length, match.end - start);
+      if (from >= to) continue;
+      const label = node.parentElement?.closest('svg text');
       const mark = label ? labelMark(isActive) : document.createElement('mark');
       mark.setAttribute(
         'class',
@@ -171,17 +164,12 @@ export function highlightSearchMatches(
       );
       mark.setAttribute(SEARCH_MARK, '');
       if (isActive) mark.dataset.searchActive = 'true';
-      try {
-        range.surroundContents(mark);
-      } catch {
-        try {
-          const fragment = range.extractContents();
-          mark.appendChild(fragment);
-          range.insertNode(mark);
-        } catch {
-          /* skip */
-        }
-      }
+      // Not with a Range: the browser keeps every one up to date with each change
+      // that follows, and thousands of matches in one text took half a minute.
+      const part = node.splitText(from);
+      part.splitText(to - from);
+      part.replaceWith(mark);
+      mark.append(part);
       if (label) {
         const last = labels[labels.length - 1];
         const piece = mark as SVGTSpanElement;
