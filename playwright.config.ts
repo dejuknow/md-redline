@@ -66,6 +66,7 @@ export default defineConfig({
         'margin-composer.spec.ts',
         // Send now: its menu takes the focus from the words and gives it back.
         'send-now.spec.ts',
+        'elsewhere-in-review.spec.ts',
         // The catch-up on focus: the desktop app keeps its watchers open
         // while hidden, so coming back to the window is when it checks.
         'file-watcher-catch-up.spec.ts',
