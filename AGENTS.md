@@ -539,7 +539,25 @@ already used, so a session whose tab or agent was already gone before the
 restart is not revived with a fresh timeout. The server listens before it
 knows its port, so every request is held until the restore finishes
 (`holdRequestsUntilOpen` in `server/session-persistence.ts`), or an early
-heartbeat or reconnecting poll would 404 on a session about to exist. Nothing
+heartbeat or reconnecting poll would 404 on a session about to exist.
+
+A saved review can have a file on a drive that is asleep or gone, and looking
+it up then takes as long as the system gives it (#559). So after a second the
+server opens anyway, with only what is about reviews still waiting
+(`holdReviewsUntil` in `server/index.ts`). Until the reviews are back, requests
+under `/api/review-sessions` are held, except the three the page repeats (the
+list, heartbeats and `/asks`), which get a 503 at once: held, they would use up
+the browser's six connections. A held request whose caller hung up is not
+carried out. Saves go through, and the reviews hear of them after
+(`noteReaderEdit`, `deliverRepliesIn`), a read leaves `expectsReply` flags for
+later, and the reviews' files cannot be renamed or trashed. The restore looks
+paths up two at a time, since a stuck lookup keeps one of the few threads all
+file reads share, and gives up on them after 30 seconds
+(`server/bounded-lookups.ts`): a drive that has not answered by then counts as
+one that is not there. A deck's file is read first, before the reader can change
+it, because it says whether a send the restart cut short had been written. The
+saved file is not written before the reviews are back, so a server stopped
+earlier leaves it for the next start. Nothing
 edits a markdown file at load, except clearing the flags of an ask the
 trusted-folder check below closes. `ReviewSessionStore.exportState`/`restoreState`
 hold the serialization; `setOnChange` fires on every saved-state change
@@ -555,7 +573,8 @@ counts; `originalFilePaths` stays whole, since it is only matched for dedupe and
 trimming it would let a smaller request join a session that started larger). A
 queued batch whose counted files were all taken out is dropped; its comment ids
 name no file, so one with a file left keeps them all. A path that cannot be
-resolved at boot (its folder missing, a volume not mounted yet) is kept only if
+resolved at boot (its folder missing, a volume not mounted yet, no answer in
+time) is kept only if
 it still sits under a trusted folder. An open session left with no file is not restored, the
 same as one past the window; an ended one is kept, emptied, for its late poll. A
 pending ask with a question outside the roots is settled as

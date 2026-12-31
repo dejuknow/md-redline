@@ -788,7 +788,9 @@ export function writePrivateFileSync(path: string, content: string): void {
  * server listens before it knows its port, and the saved sessions are per
  * port, so without this an agent reconnecting after a restart, or a tab's
  * first heartbeat, could land before the restore, get a 404 for a session
- * about to exist, and give it up for good.
+ * about to exist, and give it up for good. A restore that takes longer than a
+ * moment goes on after this opens, with only the requests about reviews still
+ * waiting (holdReviewsUntil in index.ts).
  */
 export function holdRequestsUntilOpen<A extends unknown[], R>(
   handler: (...args: A) => R | Promise<R>,

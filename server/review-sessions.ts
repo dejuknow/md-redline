@@ -2611,10 +2611,10 @@ export class ReviewSessionStore {
    * Rebuild this store's state from a snapshot exportState() produced
    * elsewhere, after a round trip through JSON (#116). Only meaningful on a
    * store that has never held a session: the server calls this once, after
-   * it starts listening but before any request is allowed to run (every
-   * request is held open until the restore finishes, via
-   * holdRequestsUntilOpen in session-persistence.ts), so nothing else can
-   * observe a half-restored store.
+   * it starts listening but before any request about a review is allowed to
+   * run (they are held until the restore finishes, via holdRequestsUntilOpen
+   * in session-persistence.ts and holdReviewsUntil in index.ts), so nothing
+   * else can observe a half-restored store.
    *
    * `now` stands in for the restart moment and `savedAt` for the file's own
    * saved-at timestamp (both parameters, not Date.now() and the file's value
