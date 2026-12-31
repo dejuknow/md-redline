@@ -97,9 +97,10 @@ export interface DraftSession {
    * the composer's draft record, made now if the composer has not reported
    * its text yet (or held only an untouched template), so a post the file
    * refuses still has a draft to come back as. The one way the composer
-   * posts: false when it cannot post now, a form already replaced included.
+   * posts: the comment's id, or false when it cannot post now, a form already
+   * replaced included.
    */
-  submitComposer(key: number, d: CommentDraft): boolean;
+  submitComposer(key: number, d: CommentDraft): string | false;
   discard(id: string): void;
   /**
    * Delete all: every draft on the open file goes, with no undo, and the
@@ -587,7 +588,11 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       return true;
     };
 
-    const submitComposer = (key: number, d: CommentDraft): boolean => {
+    const submitComposer = (key: number, d: CommentDraft): string | false => {
+      const posted = (id: string) => {
+        const commentId = pRef.current.store.get(id)?.commentId;
+        return commentId !== undefined && post(id) && commentId;
+      };
       // A form already replaced posts nothing: its text is the draft's, kept.
       if (key !== formKeyRef.current) return false;
       const editing = editingIdRef.current;
@@ -595,13 +600,13 @@ export function useDraftSession(p: DraftSessionParams): DraftSession {
       // written for the draft's own passage, and posts there, as it did
       // before the form reported submits itself.
       if (editing !== null && boundRef.current !== null && d.selection !== boundRef.current) {
-        return post(editing);
+        return posted(editing);
       }
       // Reported here rather than waiting for the form's effect, and never as
       // an untouched template: submitting it is the reader's choice of text.
       onComposerChange(key, { ...d, prefillPristine: false }, true);
       const id = editingIdRef.current;
-      return id === null ? false : post(id);
+      return id === null ? false : posted(id);
     };
 
     /**

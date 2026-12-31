@@ -87,7 +87,10 @@ export async function addComment(page: Page, anchorText: string, commentText: st
   await expect(commentBtn).toBeVisible({ timeout: 5000 });
   await commentBtn.click();
   await page.getByPlaceholder('Add your comment...').fill(commentText);
-  await page.locator('[data-comment-form]').getByRole('button', { name: 'Comment' }).click();
+  await page
+    .locator('[data-comment-form]')
+    .getByRole('button', { name: 'Comment', exact: true })
+    .click();
   // Wait for the comment form to close (confirms save completed)
   await expect(page.getByPlaceholder('Add your comment...')).not.toBeVisible({ timeout: 5000 });
 }

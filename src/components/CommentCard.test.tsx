@@ -17,6 +17,7 @@ vi.mock('next-themes', () => ({
 }));
 
 import { SettingsProvider } from '../contexts/SettingsContext';
+import { SendNowContext } from '../contexts/SendNowContext';
 import { CommentCard } from './CommentCard';
 import type { MdComment } from '../types';
 
@@ -1334,5 +1335,56 @@ describe('CommentCard sent Ask before deciding', () => {
     expect(screen.queryByText('Asked')).toBeNull();
     expect(screen.queryByText('Answered')).toBeNull();
     expect(document.querySelector('[data-decide-now]')).toBeNull();
+  });
+});
+
+describe('CommentCard - a reply in a review with a Send of its own', () => {
+  const thread: MdComment = { ...baseComment, agentInitiated: undefined, author: 'Dana' };
+  const composing = (comment: MdComment, sendNow: ((id: string) => void) | null) => {
+    fetchPreferences.mockResolvedValue({ settings: {} });
+    const onReply = vi.fn();
+    const editor = { mode: 'reply-compose', commentId: comment.id, token: 1 } as const;
+    render(
+      createElement(
+        SendNowContext.Provider,
+        { value: sendNow },
+        createElement(CommentCard, cardProps({ comment, isActive: true, editor, onReply })),
+      ),
+      { wrapper: AllProviders },
+    );
+    const field = screen.getByPlaceholderText('Write a reply...');
+    fireEvent.change(field, { target: { value: 'June.' } });
+    return { onReply, field };
+  };
+
+  it('can go right away, once it is written', () => {
+    const sendNow = vi.fn();
+    const { onReply, field } = composing(thread, sendNow);
+    fireEvent.click(screen.getByRole('button', { name: 'More ways to reply' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Send now', hidden: true }));
+    expect(onReply).toHaveBeenCalledWith('cmt_1', 'June.');
+    expect(sendNow.mock.calls).toEqual([['cmt_1']]);
+    expect(onReply.mock.invocationCallOrder[0]).toBeLessThan(sendNow.mock.invocationCallOrder[0]);
+
+    fireEvent.change(field, { target: { value: 'July.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    expect(onReply).toHaveBeenCalledTimes(2);
+    fireEvent.change(field, { target: { value: 'May.' } });
+    fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    expect(sendNow).toHaveBeenCalledTimes(2);
+  });
+
+  it('has the one button on an agent\u2019s question, and where there is no such review', () => {
+    for (const [comment, sendNow] of [
+      [baseComment, vi.fn()],
+      [thread, null],
+    ] as const) {
+      const { onReply, field } = composing(comment, sendNow);
+      expect(screen.queryByRole('button', { name: 'More ways to reply' })).toBeNull();
+      fireEvent.keyDown(field, { key: 'Enter', metaKey: true, shiftKey: true });
+      expect(onReply).toHaveBeenCalledTimes(1);
+      if (sendNow) expect(sendNow).not.toHaveBeenCalled();
+      cleanup();
+    }
   });
 });

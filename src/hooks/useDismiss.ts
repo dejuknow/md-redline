@@ -17,7 +17,8 @@ const OVERLAY_SELECTOR =
  * Escape is caught on the way down and stopped there, so App's own Escape
  * handling never sees it, unless another overlay is open (a dialog, or the
  * command palette, which marks itself `data-overlay`): that Escape is the
- * overlay's. `onEscape`, when given, runs on that Escape instead of `close`,
+ * overlay's. Not one the popup itself is in, like a comment's card in the
+ * drawer: there the popup goes first. `onEscape`, when given, runs on that Escape instead of `close`,
  * for a menu that closes and puts focus back on its button.
  */
 export function useDismiss(
@@ -39,8 +40,8 @@ export function useDismiss(
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      const otherOverlay = Array.from(document.querySelectorAll(OVERLAY_SELECTOR)).some((el) =>
-        outside(el),
+      const otherOverlay = Array.from(document.querySelectorAll(OVERLAY_SELECTOR)).some(
+        (el) => outside(el) && !el.contains(ref.current),
       );
       if (otherOverlay) return;
       e.preventDefault();

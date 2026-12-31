@@ -80,6 +80,7 @@ const sections: Section[] = [
     shortcuts: [
       { keys: `${mod}Enter`, label: 'Start commenting on selection' },
       { keys: `${mod}${shift}M`, label: 'Lock selection for commenting' },
+      { keys: `${mod}${shift}Enter`, label: 'Send just this comment (in a review)' },
       { keys: 'D', label: 'Delete active comment' },
       { keys: `${mod}Z`, label: 'Undo delete, draft discard or diff reset' },
       { keys: 'A / X', label: 'Resolve active comment', condition: 'resolve' },

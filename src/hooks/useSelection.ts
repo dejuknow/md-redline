@@ -455,10 +455,12 @@ export function useSelection(
       // The comment form's field and a card's reply or edit field own their
       // Escape: clearing the selection too would close the comment form and
       // its draft along with the card editor the key was meant for (#213).
-      const inCommentField =
-        target?.tagName === 'TEXTAREA' &&
-        target.closest?.('[data-comment-form], [data-card-editor]') != null;
-      escapeOwned = escapeOwned || inCommentField || (escapeOwnedElsewhere?.current?.() ?? false);
+      // So does the menu of their button, which gives the field its caret back.
+      const inCommentBox =
+        (target?.tagName === 'TEXTAREA' &&
+          target.closest?.('[data-comment-form], [data-card-editor]') != null) ||
+        target?.closest?.('[data-split-button] [role="menu"]') != null;
+      escapeOwned = escapeOwned || inCommentBox || (escapeOwnedElsewhere?.current?.() ?? false);
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {

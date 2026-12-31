@@ -45,6 +45,10 @@ interface ReviewBannerProps {
    * out is never on offer again.
    */
   onBatchSent?: () => void | Promise<void>;
+  /** Comments the reader wants sent without waiting for the others, the oldest first. */
+  sendNow?: readonly SendNow[];
+  /** Changes that list: one being seen to is off it, and back on it if its review does not end. */
+  changeSendNow?: (change: (list: readonly SendNow[]) => readonly SendNow[]) => void;
   /** Optional toast callback for brief confirmation and error messages. */
   showToast?: ShowToast;
   /** Comment IDs grouped by file path. */
@@ -85,8 +89,17 @@ interface ReviewBannerProps {
   onShownChange?: (shown: ShownReview | null) => void;
 }
 
+/** One comment to send right away, and the review whose agent it was written for. */
+export interface SendNow {
+  sessionId: string;
+  path: string;
+  id: string;
+}
+const NO_SEND_NOW: readonly SendNow[] = [];
+
 /** The review the header row shows (see `onShownChange`). */
 export interface ShownReview {
+  id: string;
   filePaths: string[];
   needsReader: boolean;
 }
@@ -155,6 +168,8 @@ interface UnsavedEnd {
 interface Claim {
   waitingForSaves: boolean;
   ends: boolean;
+  /** The one comment this is for. */
+  now?: SendNow;
 }
 
 /** Where a claimed session is: a send waiting for saves, one past them, or an end. */
@@ -216,6 +231,8 @@ export function ReviewBanner({
   prepareSend,
   onResolved,
   onBatchSent,
+  sendNow = NO_SEND_NOW,
+  changeSendNow,
   showToast,
   commentIdsByFile,
   commentStanding = NO_STANDING,
@@ -279,7 +296,7 @@ export function ReviewBanner({
   useLayoutEffect(() => {
     if (!onShownChange) return;
     const shown = shownReviewRef.current;
-    const key = shown ? `${shown.needsReader}|${shown.filePaths.join('\n')}` : '';
+    const key = shown ? [shown.needsReader, shown.id, ...shown.filePaths].join('\n') : '';
     if (key === reportedShownRef.current) return;
     reportedShownRef.current = key;
     onShownChange(shown);
@@ -321,19 +338,31 @@ export function ReviewBanner({
   );
   /** `prepareSend` for a claimed session: null when an end took over meanwhile. */
   const waitForSaves = useCallback(
-    async (s: ReviewSession, own: Claim, atMostMs?: number): Promise<PreparedSend | null> => {
+    async (
+      s: ReviewSession,
+      own: Claim,
+      { atMostMs, filePaths = s.filePaths }: { atMostMs?: number; filePaths?: string[] } = {},
+    ): Promise<PreparedSend | null> => {
       if (!prepareSend) return NOTHING_TO_PREPARE;
       own.waitingForSaves = true;
       if (!own.ends) showSend(s.id, 'saving');
       const prepared = await (atMostMs === undefined
-        ? prepareSend(s.filePaths)
-        : prepareSend(s.filePaths, atMostMs));
+        ? prepareSend(filePaths)
+        : prepareSend(filePaths, atMostMs));
       own.waitingForSaves = false;
       if (claimsRef.current.get(s.id) !== own) return null;
       if (!own.ends) showSend(s.id, 'posting');
       return prepared;
     },
     [prepareSend, showSend],
+  );
+  /** Whether nothing should go after all, saying why if that is not known yet. */
+  const isStopped = useCallback(
+    ({ stopped }: PreparedSend): boolean => {
+      if (stopped) showToast?.(stopped, 'error');
+      return stopped !== undefined;
+    },
+    [showToast],
   );
   // Ending a review whose file won't save is the reader's call: the review
   // would otherwise be stuck open behind a save that may never land.
@@ -354,9 +383,14 @@ export function ReviewBanner({
   // `stayingOpen` is false for a send that ends the review: the session closes
   // with it, so the prompt must not offer mdr_ask on it.
   const buildPromptForSession = useCallback(
-    (s: ReviewSession, ids: string[], stayingOpen: boolean): string => {
+    (
+      s: ReviewSession,
+      ids: string[],
+      stayingOpen: boolean,
+      filePaths: string[] = s.filePaths,
+    ): string => {
       return buildAddressCommentsPrompt({
-        filePaths: s.filePaths,
+        filePaths,
         commentCounts,
         enableResolve: s.enableResolve,
         commentIds: ids,
@@ -366,88 +400,154 @@ export function ReviewBanner({
     [commentCounts],
   );
 
+  /** Hands `unsent` to the agent of a claimed review, and says how that went. */
+  const postBatch = useCallback(
+    async (
+      s: ReviewSession,
+      unsent: readonly Unsent[],
+      commit: (sentIds: readonly string[], queued: boolean) => void,
+      filePaths?: string[],
+    ) => {
+      const unsentIds = unsent.map((c) => c.id);
+      const prompt = buildPromptForSession(s, unsentIds, true, filePaths);
+      // Pass per-file commentCounts so the server can rebuild an accurate
+      // prompt if this batch ends up merged into an existing queued one
+      // (waitingForAgent path).
+      const commentCountsForSession = commentCountsRecord(s, commentCounts);
+      let res: Response;
+      try {
+        res = await fetch(`/api/review-sessions/${s.id}/batch`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            commentIds: unsentIds,
+            replyIds: unsent.flatMap((c) => c.keys),
+            commentCounts: commentCountsForSession,
+            filePaths,
+          }),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'network error';
+        showToast?.(`Batch send failed: ${message}`, 'error');
+        // Only the answer may have been lost: what did go out is not on offer again.
+        await onBatchSent?.();
+        return;
+      }
+      if (!res.ok) {
+        const detail = await readErrorMessage(res);
+        showToast?.(`Batch send failed: ${detail}`, 'error');
+        return;
+      }
+      const data = (await res.json()) as { queued?: boolean };
+      commit(unsentIds, data.queued === true);
+      onHandoffSuccess?.(s);
+      const sent = countComments(unsentIds.length);
+      showToast?.(
+        data.queued
+          ? `Sent ${sent}. ${s.author ?? 'The agent'} gets ${unsentIds.length === 1 ? 'it' : 'them'} on coming back.`
+          : `Sent ${sent} to ${agentName(s)}`,
+        'success',
+      );
+      await onBatchSent?.();
+    },
+    [buildPromptForSession, commentCounts, onHandoffSuccess, onBatchSent, showToast],
+  );
+
   const handleSendBatch = useCallback(
     async (s: ReviewSession) => {
       const unsent = unsentComments(s, commentIdsByFile, commentStanding);
-      const unsentIds = unsent.map((c) => c.id);
-      if (unsentIds.length === 0) return;
+      if (unsent.length === 0) return;
       const own = claim(s.id, false);
       if (!own) return;
       try {
         const prepared = await waitForSaves(s, own);
-        if (!prepared) return;
+        if (!prepared || isStopped(prepared)) return;
         if (prepared.unsaved.length > 0) {
           showToast?.(didntSaveMessage(prepared.unsaved[0]), 'error');
           return;
         }
-        const prompt = buildPromptForSession(s, unsentIds, true);
-        // Pass per-file commentCounts so the server can rebuild an accurate
-        // prompt if this batch ends up merged into an existing queued one
-        // (waitingForAgent path).
-        const commentCountsForSession = commentCountsRecord(s, commentCounts);
-        let res: Response;
-        try {
-          res = await fetch(`/api/review-sessions/${s.id}/batch`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              prompt,
-              commentIds: unsentIds,
-              replyIds: unsent.flatMap((c) => c.keys),
-              commentCounts: commentCountsForSession,
-            }),
-          });
-        } catch (err) {
-          const message = err instanceof Error ? err.message : 'network error';
-          showToast?.(`Batch send failed: ${message}`, 'error');
-          return;
-        }
-        if (!res.ok) {
-          const detail = await readErrorMessage(res);
-          showToast?.(`Batch send failed: ${detail}`, 'error');
-          return;
-        }
-        const data = (await res.json()) as { queued?: boolean };
-        prepared.commit(unsentIds, data.queued === true);
-        onHandoffSuccess?.(s);
-        const sent = countComments(unsentIds.length);
-        showToast?.(
-          data.queued
-            ? `Sent ${sent}. ${s.author ?? 'The agent'} gets ${unsentIds.length === 1 ? 'it' : 'them'} on coming back.`
-            : `Sent ${sent} to ${agentName(s)}`,
-          'success',
-        );
-        await onBatchSent?.();
+        await postBatch(s, unsent, prepared.commit);
       } finally {
         release(s.id, own);
       }
     },
     [
-      buildPromptForSession,
       claim,
       release,
       waitForSaves,
+      isStopped,
       commentIdsByFile,
       commentStanding,
-      commentCounts,
-      onHandoffSuccess,
-      onBatchSent,
+      postBatch,
       showToast,
     ],
   );
+
+  const sendOneNow = useCallback(
+    async (s: ReviewSession, one: SendNow) => {
+      const own = claim(s.id, false);
+      // Another send has the review: this is asked again once that is done.
+      if (!own) return;
+      own.now = one;
+      changeSendNow?.((list) => list.filter((x) => x !== one));
+      try {
+        const prepared = await waitForSaves(s, own, { filePaths: [one.path] });
+        if (!prepared || isStopped(prepared)) return;
+        if (prepared.unsaved.length > 0) {
+          showToast?.(didntSaveMessage(one.path), 'error');
+          return;
+        }
+        // As the agent will find it. Gone, or out with the others meanwhile, is seen to.
+        const inFile = prepared.onDisk.get(one.path) ?? [];
+        const standing = standingKeys(inFile, one.path);
+        const unsent = unsentComments(
+          s,
+          new Map([[one.path, inFile.filter((c) => c.id === one.id).map((c) => c.id)]]),
+          new Map([[one.path, standing]]),
+        );
+        if (unsent.length === 0) return;
+        await postBatch(
+          s,
+          unsent,
+          (ids, queued) => prepared.commit(ids, queued, { keepReferences: true }),
+          // Named by itself: a copy of the file in the review has a comment of the same id.
+          [one.path],
+        );
+      } finally {
+        release(s.id, own);
+      }
+    },
+    [claim, release, waitForSaves, isStopped, postBatch, changeSendNow, showToast],
+  );
+  // Again after every send that ends (`sends`), for what had to wait for it.
+  useEffect(() => {
+    for (const one of sendNow) {
+      const s = sessions.find((x) => x.id === one.sessionId);
+      if (s && !sends.has(s.id)) void sendOneNow(s, one);
+    }
+  }, [sendNow, sessions, sends, sendOneNow]);
 
   // `send`: with the comments not sent yet, or leaving them in the file.
   // `endWithout`: the reader was told these files didn't save, and ends it all the same.
   const endOwnReview = useCallback(
     async (s: ReviewSession, send: boolean, endWithout: readonly string[]) => {
+      const overtaken = claimsRef.current.get(s.id)?.now;
       const own = claim(s.id, true);
       if (!own) return;
+      // What waited to go by itself goes with the end, or stays in the file with the rest.
+      const waiting = sendNow.filter((x) => x.sessionId === s.id);
+      changeSendNow?.((list) => list.filter((x) => !waiting.includes(x)));
+      if (overtaken) waiting.unshift(overtaken);
+      let isOver = false;
       let unsent = unsentComments(s, commentIdsByFile, commentStanding);
       try {
         // With nothing to send too: the reader may have edited the text, and
         // the agent goes back to work on these files either way.
-        const prepared = await waitForSaves(s, own, endSaveWait(endWithout));
+        const prepared = await waitForSaves(s, own, { atMostMs: endSaveWait(endWithout) });
         if (!prepared) return;
+        // Not what the reader asked to send: the review stays open for them to look.
+        if (send && unsent.length > 0 && isStopped(prepared)) return;
         if (prepared.unsaved.some((file) => !endWithout.includes(file))) {
           askAboutUnsaved({ sessionId: s.id, files: prepared.unsaved, send });
           return;
@@ -509,6 +609,7 @@ export function ReviewBanner({
           showToast?.(`Couldn't end review: ${detail}`, 'error');
           return;
         }
+        isOver = true;
         // An end with nothing new hands nothing off, so the diff keeps
         // showing the agent's last round instead of resetting to now.
         // A queued batch's files were recorded when it was sent.
@@ -531,6 +632,8 @@ export function ReviewBanner({
         );
         await onResolved(ended);
       } finally {
+        // It goes on, and so does what the reader wanted sent.
+        if (!isOver && waiting.length > 0) changeSendNow?.((list) => [...waiting, ...list]);
         release(s.id, own);
       }
     },
@@ -540,11 +643,14 @@ export function ReviewBanner({
       release,
       waitForSaves,
       askAboutUnsaved,
+      isStopped,
       commentIdsByFile,
       commentCounts,
       commentStanding,
       onHandoffSuccess,
       onResolved,
+      changeSendNow,
+      sendNow,
       showToast,
     ],
   );
@@ -556,7 +662,7 @@ export function ReviewBanner({
       if (!own) return;
       try {
         // Replies, verdicts and edits reach the agent through the file.
-        const prepared = await waitForSaves(s, own, endSaveWait(endWithout));
+        const prepared = await waitForSaves(s, own, { atMostMs: endSaveWait(endWithout) });
         if (!prepared) return;
         if (prepared.unsaved.some((file) => !endWithout.includes(file))) {
           askAboutUnsaved({ sessionId: s.id, files: prepared.unsaved, send: false });
@@ -753,6 +859,7 @@ export function ReviewBanner({
   const primaryId = primary?.id ?? null;
   shownReviewRef.current = primary
     ? {
+        id: primary.id,
         filePaths: primary.filePaths,
         needsReader: readersTurn(primary),
       }

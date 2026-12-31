@@ -12,6 +12,7 @@ import { getEffectiveStatus } from '../types';
 import { useAutoResize } from '../hooks/useAutoResize';
 import { useSettings } from '../contexts/SettingsContext';
 import { useCardDraftsApi } from '../contexts/CardDraftsContext';
+import { useSendNow } from '../contexts/SendNowContext';
 import type { CardEditorTarget } from '../hooks/useCardDrafts';
 import type { CommentCardEditorState } from '../lib/comment-editor-state';
 import { isTextClamped } from '../lib/text-clamp';
@@ -22,6 +23,7 @@ import type { GivenMark } from '../lib/handed-off';
 import { ActionButton } from './ActionButton';
 import { AuthorMark } from './AuthorMark';
 import { LinkifiedText } from './LinkifiedText';
+import { SubmitOrSendNow } from './SplitButton';
 
 interface Props {
   comment: MdComment;
@@ -402,16 +404,22 @@ export const CommentCard = memo(function CommentCard({
     onRequestReplyCompose(comment.id);
   };
 
-  const handleReplySubmit = () => {
+  // An answer to an agent's own question goes back through the ask it waits on.
+  const sendReplyNow = useSendNow();
+  const canSendNow = sendReplyNow !== null && !comment.agentInitiated;
+  const handleReplySubmit = (now = false) => {
     const trimmed = replyText.trim();
     if (trimmed.length > COMMENT_MAX_LENGTH) return;
     if (trimmed && trimmed.length <= COMMENT_MAX_LENGTH) {
       onReply(comment.id, trimmed);
+      if (now) sendReplyNow?.(comment.id);
       setReplyText('');
     }
     drafts?.discardDraft(replyComposeTarget);
     onCloseEditor();
   };
+
+  const replyOff = !replyText.trim() || replyText.length > COMMENT_MAX_LENGTH;
 
   const handleReplyCancel = () => {
     setReplyText('');
@@ -1057,7 +1065,7 @@ export const CommentCard = memo(function CommentCard({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
-                handleReplySubmit();
+                handleReplySubmit(e.shiftKey && canSendNow);
               }
               // Not an auto-repeat: a held Escape that closed something else
               // must not cancel an editor that took focus after it, as with
@@ -1084,13 +1092,19 @@ export const CommentCard = memo(function CommentCard({
           )}
           <div className="flex justify-end gap-1.5 mt-1">
             <ActionButton onClick={handleReplyCancel}>Cancel</ActionButton>
-            <ActionButton
-              intent="submit"
-              onClick={handleReplySubmit}
-              disabled={!replyText.trim() || replyText.length > COMMENT_MAX_LENGTH}
-            >
-              Reply
-            </ActionButton>
+            {canSendNow ? (
+              <SubmitOrSendNow
+                label="Reply"
+                menuLabel="More ways to reply"
+                onSubmit={handleReplySubmit}
+                size="card"
+                disabled={replyOff}
+              />
+            ) : (
+              <ActionButton intent="submit" onClick={() => handleReplySubmit()} disabled={replyOff}>
+                Reply
+              </ActionButton>
+            )}
           </div>
         </div>
       )}
