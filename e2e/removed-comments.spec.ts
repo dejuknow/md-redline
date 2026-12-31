@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -45,6 +45,27 @@ async function comment(page: Page, words: string, text: string) {
   await addComment(page, words, text);
   await expect.poll(() => comments().length).toBe(before + 1);
 }
+
+/** Saves wait until the answer is called. */
+async function holdSaves(page: Page | BrowserContext) {
+  let letGo!: () => void;
+  const held = new Promise<void>((done) => (letGo = done));
+  await page.route('**/api/file', async (route) => {
+    if (route.request().method() === 'PUT') await held;
+    await route.continue();
+  });
+  return letGo;
+}
+
+/** Replies on the card of the only comment, without waiting for the save. */
+async function reply(page: Page, on: string, text: string) {
+  const card = getCard(page, on);
+  await card.getByText(on).click();
+  await card.getByRole('button', { name: 'Write a reply...' }).click();
+  await card.getByPlaceholder('Write a reply...').fill(text);
+  await page.keyboard.press('ControlOrMeta+Enter');
+}
+const said = () => comments().map((c) => [c.text, c.replies?.map((r) => r.text)]);
 
 const menuEntry = (page: Page) => page.getByRole('menuitem', { name: /Removed comments/ });
 async function openMenu(page: Page) {
@@ -196,6 +217,18 @@ test('one added since the hand-off is told apart from those the agent addressed'
   await expect(page.getByText('Comment deleted. Diff reset.')).toBeVisible();
 });
 
+test('deleting the last one left ends the round with others in the notice', async ({ page }) => {
+  await open(page);
+  await comment(page, 'week one', 'Which week is that?');
+  await handOff(page);
+  const copy = onDisk();
+  await comment(page, 'Monday', 'Why Monday?');
+  writeFileSync(file, copy);
+  await expect(notice(page)).toBeVisible();
+  await clickCardAction(page, 'Which week is that?', 'Delete');
+  await expect(page.getByText('Comment deleted. Diff reset.')).toBeVisible();
+});
+
 test('one put back is the last one like any other before it has saved', async ({ page }) => {
   await open(page);
   await comment(page, 'week one', 'Which week is that?');
@@ -204,12 +237,7 @@ test('one put back is the last one like any other before it has saved', async ({
   await comment(page, 'Monday', 'Why Monday?');
   writeFileSync(file, removeComment(copy, comments()[0].id));
   await expect(page.getByText(/A comment you had not handed off was removed/)).toBeVisible();
-  let letGo!: () => void;
-  const held = new Promise<void>((done) => (letGo = done));
-  await page.route('**/api/file', async (route) => {
-    if (route.request().method() === 'PUT') await held;
-    await route.continue();
-  });
+  const letGo = await holdSaves(page);
   await putBack(page).click();
   await clickCardAction(page, 'Why Monday?', 'Delete');
   await expect(page.getByText('Comment deleted. Diff reset.')).toBeVisible();
@@ -310,6 +338,34 @@ test('two windows put it back once', async ({ page, context }) => {
   await other.close();
 });
 
+test('two windows that put it back at the same time do so once', async ({ page, context }) => {
+  await open(page);
+  const copy = onDisk();
+  await comment(page, 'week one', 'Which week is that?');
+  const [mine] = comments();
+  const other = await context.newPage();
+  await open(other);
+  writeFileSync(file, copy.replace('Monday', 'Tuesday'));
+  for (const window of [page, other]) await expect(notice(window)).toBeVisible();
+  const letGo = await holdSaves(context);
+  for (const window of [page, other]) {
+    await putBack(window).click();
+    await expect(getCard(window, 'Which week is that?')).toBeVisible();
+  }
+  expect(comments()).toEqual([]);
+  letGo();
+  await expect.poll(comments).toEqual([mine]);
+  // Both saves are through, and neither has it twice or offers it again.
+  for (const window of [page, other]) {
+    await expect(window.getByTestId('save-state')).toHaveCount(0);
+    await openMenu(window);
+    await expect(menuEntry(window)).toHaveCount(0);
+    await expect(getCard(window, 'Which week is that?')).toHaveCount(1);
+  }
+  expect(comments()).toEqual([mine]);
+  await other.close();
+});
+
 test('a put-back that never reached the file can be made again', async ({ page }) => {
   await open(page);
   const copy = onDisk();
@@ -340,26 +396,42 @@ test('a reply that had not saved yet comes back with its comment', async ({ page
   await open(page);
   const copy = onDisk();
   await comment(page, 'week one', 'Which week is that?');
-  let letGo!: () => void;
-  const held = new Promise<void>((done) => (letGo = done));
-  await page.route('**/api/file', async (route) => {
-    if (route.request().method() === 'PUT') await held;
-    await route.continue();
-  });
-  const card = getCard(page, 'Which week is that?');
-  await card.getByText('Which week is that?').click();
-  await card.getByRole('button', { name: 'Write a reply...' }).click();
-  await card.getByPlaceholder('Write a reply...').fill('Or the week after?');
-  await page.keyboard.press('ControlOrMeta+Enter');
+  const letGo = await holdSaves(page);
+  await reply(page, 'Which week is that?', 'Or the week after?');
   writeFileSync(file, copy.replace('Monday', 'Tuesday'));
   letGo();
   await expect(notice(page)).toBeVisible();
   await expect(page.locator('[data-card-draft-notice]')).toHaveCount(0);
   await putBack(page).click();
-  await expect
-    .poll(() => comments().map((c) => [c.text, c.replies?.map((r) => r.text)]))
-    .toEqual([['Which week is that?', ['Or the week after?']]]);
+  await expect.poll(said).toEqual([['Which week is that?', ['Or the week after?']]]);
   expect(onDisk()).toContain('Tuesday');
+});
+
+test('one that comes back without its last reply can still have it', async ({ page }) => {
+  await open(page);
+  const copy = onDisk();
+  await comment(page, 'week one', 'Which week is that?');
+  const saved = onDisk();
+  const letGo = await holdSaves(page);
+  await reply(page, 'Which week is that?', 'Or the week after?');
+  writeFileSync(file, copy.replace('Monday', 'Tuesday'));
+  letGo();
+  await expect(notice(page)).toBeVisible();
+
+  // The agent writes back the comment it knew.
+  writeFileSync(file, saved.replaceAll('Monday', 'Wednesday'));
+  await expect(page.getByText('Invites go out on Wednesday.')).toBeVisible();
+  await expect(getCard(page, 'Which week is that?')).toBeVisible();
+  await expect(page.getByText('Or the week after?')).toHaveCount(0);
+  await openMenu(page);
+  await menuEntry(page).click();
+  const list = page.getByRole('dialog', { name: 'Removed comments' });
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  await putBack(list).click();
+  await expect.poll(said).toEqual([['Which week is that?', ['Or the week after?']]]);
+  expect(onDisk()).toContain('Wednesday');
+  await openMenu(page);
+  await expect(menuEntry(page)).toHaveCount(0);
 });
 
 test.describe('in Edit mode', () => {

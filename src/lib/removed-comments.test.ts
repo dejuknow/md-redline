@@ -19,6 +19,7 @@ import {
   removedUnsent,
   stillKept,
   withRemoved,
+  type Loss,
   type Removed,
 } from './removed-comments';
 
@@ -33,6 +34,11 @@ const DECISION: DecisionSpec = {
   options: [{ label: 'May' }, { label: 'June' }],
 };
 const ids = (list: readonly MdComment[]) => list.map((c) => c.id);
+const loss = (comments: MdComment[], page = PAGE, ahead: string[] = []): Loss => ({
+  comments,
+  page,
+  ahead: new Set(ahead),
+});
 const gone = (base: string, now: string, record?: HandedOffRecord, mine = base) =>
   ids(removedUnsent(base, mine, now, record).comments);
 
@@ -94,8 +100,10 @@ describe('removedUnsent', () => {
 
   it('takes the words the reader has, saved or not', () => {
     const mine = addReply(ADDED, 'c1', 'Or June?', 'Sam');
-    const { comments } = removedUnsent(ADDED, mine, PAGE, undefined);
+    const { comments, ahead } = removedUnsent(ADDED, mine, PAGE, undefined);
     expect(comments[0].replies?.map((r) => r.text)).toEqual(['Or June?']);
+    expect([...ahead]).toEqual(['c1']);
+    expect([...removedUnsent(mine, mine, PAGE, undefined).ahead]).toEqual([]);
   });
 
   it('counts an agent’s thread only once the reader had the last word, and no decision', () => {
@@ -155,12 +163,8 @@ it('tells of one given before its last change apart', () => {
 describe('putRemovedBack', () => {
   const removed = (raw: string, id = 'c1'): Removed => {
     const { comments, cleanMarkdown } = parseComments(raw);
-    return withRemoved(
-      [],
-      comments.filter((c) => c.id === id),
-      cleanMarkdown,
-      1,
-    )[0];
+    const found = comments.filter((c) => c.id === id);
+    return withRemoved([], loss(found, cleanMarkdown), 1)[0];
   };
   const REPEATED = ['One', 'Two', 'Three']
     .map((n) => `## ${n}\n\nOwner: to be decided.\n`)
@@ -214,37 +218,62 @@ describe('putRemovedBack', () => {
   it('leaves a file alone that has it already', () => {
     expect(putRemovedBack(ADDED, removed(ADDED), PAGE)).toBe(ADDED);
   });
+
+  it('gives the one that is there the words it is without', () => {
+    const full = addReply(editComment(ADDED, 'c1', 'Make it June.'), 'c1', 'Or May?', 'Sam');
+    expect(putRemovedBack(ADDED, removed(full), PAGE)).toBe(full);
+    // And leaves it the others.
+    const asked = addReply(ADDED, 'c1', 'Why June?', 'Agent');
+    const [back] = parseComments(putRemovedBack(asked, removed(full), PAGE)!).comments;
+    expect(back).toMatchObject({ text: 'Make it June.', anchor: 'week one' });
+    expect(back.replies?.map((r) => r.text)).toEqual(['Why June?', 'Or May?']);
+  });
 });
 
 describe('what is kept', () => {
   const list = (n: number, at: number) =>
-    withRemoved(
-      [],
-      Array.from({ length: n }, (_, i) => ({ ...C1, id: `c${i}` })),
-      PAGE,
-      at,
-    );
+    withRemoved([], loss(Array.from({ length: n }, (_, i) => ({ ...C1, id: `c${i}` }))), at);
 
   it('has the text around the words, and one entry for each comment', () => {
-    const [first] = withRemoved([], [C1], PAGE, 1);
+    const [first] = withRemoved([], loss([C1]), 1);
     expect(first).toMatchObject({ before: 'Plan\n\nThe beta opens in ', at: 1 });
     expect(first.after).toBe('.\n\nInvites go out on Monday.\n');
-    const again = withRemoved([first, ...list(1, 2)], [C1], PAGE, 3);
+    const again = withRemoved([first, ...list(1, 2)], loss([C1]), 3);
     expect(again.map((r) => [r.comment.id, r.at])).toEqual([
       ['c0', 2],
       ['c1', 3],
     ]);
   });
 
+  it('has the words of both when it is told of one twice', () => {
+    const texts = (raw: string) => {
+      const [c] = parseComments(raw).comments;
+      return [c.text, ...(c.replies ?? []).map((r) => r.text)];
+    };
+    const told = (first: string, then: string, ahead: string[] = []) => {
+      const once = withRemoved([], loss(parseComments(first).comments), 1);
+      const [{ comment }] = withRemoved(once, loss(parseComments(then).comments, PAGE, ahead), 2);
+      return [comment.text, ...(comment.replies ?? []).map((r) => r.text)];
+    };
+    const reworded = editComment(ADDED, 'c1', 'Make it June.');
+    const said = addReply(ADDED, 'c1', 'Or June?', 'Sam');
+    // A window that was behind leaves the newer words, and one ahead of the file brings them.
+    expect(told(reworded, ADDED)).toEqual(texts(reworded));
+    expect(told(ADDED, reworded, ['c1'])).toEqual(texts(reworded));
+    expect(told(said, ADDED)).toEqual(texts(said));
+    expect(told(said, reworded, ['c1'])).toEqual(['Make it June.', 'Or June?']);
+    expect(told(said, addReply(said, 'c1', 'Yes.', 'Sam'))).toEqual([...texts(said), 'Yes.']);
+  });
+
   it('is the newest 200 of a file, and all of the latest removal', () => {
-    const kept = withRemoved(list(200, 1), [C1, { ...C1, id: 'new' }], PAGE, 2);
+    const kept = withRemoved(list(200, 1), loss([C1, { ...C1, id: 'new' }]), 2);
     expect(kept).toHaveLength(200);
     expect(kept.at(-1)!.comment.id).toBe('new');
     const left = ids(kept.map((r) => r.comment));
     expect([left.includes('c0'), left.includes('c2')]).toEqual([false, true]);
 
     const many = list(201, 2).map((r) => ({ ...r.comment, id: `many-${r.comment.id}` }));
-    expect(ids(withRemoved(kept, many, PAGE, 3).map((r) => r.comment))).toEqual(ids(many));
+    expect(ids(withRemoved(kept, loss(many), 3).map((r) => r.comment))).toEqual(ids(many));
   });
 
   it('is not shown past a week in a page left open', () => {
@@ -257,7 +286,7 @@ describe('what is kept', () => {
 
   it('comes back from storage as it was, for a week', () => {
     const now = Date.now();
-    const kept = withRemoved([], [C1], PAGE, now);
+    const kept = withRemoved([], loss([C1]), now);
     const stored: unknown = JSON.parse(JSON.stringify(kept));
     expect(parseRemoved(stored)).toEqual(kept);
     vi.useFakeTimers({ now: now + 7 * 24 * 60 * 60 * 1000 - 1000 });
@@ -267,7 +296,7 @@ describe('what is kept', () => {
   });
 
   it('is only what reads as a comment', () => {
-    const [good] = withRemoved([], [C1], PAGE, Date.now());
+    const [good] = withRemoved([], loss([C1]), Date.now());
     const bad = [
       null,
       'text',
@@ -275,6 +304,7 @@ describe('what is kept', () => {
       { ...good, before: undefined },
       { ...good, comment: null },
       { ...good, comment: { text: 'No id' } },
+      { ...good, comment: { ...C1, timestamp: 5 } },
     ];
     expect(parseRemoved([...bad, good])).toEqual([good]);
     expect(parseRemoved(bad)).toBeUndefined();

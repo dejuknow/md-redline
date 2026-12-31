@@ -1,7 +1,14 @@
 import { useMemo, useRef } from 'react';
-import { commentsIn } from '../lib/handed-off';
-import { parseRemoved, putRemovedBack, withRemoved, type Removed } from '../lib/removed-comments';
 import type { MdComment } from '../types';
+import { commentsIn, isOpen } from '../lib/handed-off';
+import {
+  hasWords,
+  parseRemoved,
+  putRemovedBack,
+  withRemoved,
+  type Loss,
+  type Removed,
+} from '../lib/removed-comments';
 import { changeRecord, renameRecord, useStoredRecords, type Records } from './useStoredRecords';
 
 export const REMOVED_COMMENTS_STORAGE_KEY = 'md-redline-removed-comments';
@@ -10,10 +17,14 @@ export interface RemovedComments {
   /** The comments taken out, by file path, oldest first. Some can be back in the tab's text. */
   records: Records<readonly Removed[]>;
   read: (path: string) => readonly Removed[];
-  /** `comments` of `page`, the text without comments they were on, were taken out of the file. */
-  note: (path: string, comments: readonly MdComment[], page: string) => void;
-  /** `raw` is on disk: what is in it is no longer removed. */
+  note: (path: string, loss: Loss) => void;
+  /** `raw` is on disk: a comment that is in it with all its words is no longer removed. */
   noteOnDisk: (path: string, raw: string) => void;
+  /**
+   * The reader's text replaced `before` on disk. Nor is one removed that this put in the
+   * file, however it reads by now, or that the reader reworded or finished there.
+   */
+  noteSaved: (path: string, before: string, after: string) => void;
   /** `raw` with the one with this id in it again, or null when there is no place or no such one. */
   putBack: (path: string, id: string, raw: string) => string | null;
   rename: (from: string, to: string) => void;
@@ -31,31 +42,43 @@ export function useRemovedComments(): RemovedComments {
   // The texts they were on, by file path and comment id. For this window only: too large to store.
   const pagesRef = useRef(new Map<string, Map<string, string>>());
 
-  const actions = useMemo(
-    () => ({
+  const actions = useMemo(() => {
+    const byId = (raw: string) => new Map(commentsIn(raw).map((c) => [c.id, c]));
+    /** Drops those that are back. */
+    const drop = (path: string, isBack: (removed: MdComment) => boolean) => {
+      update((map) =>
+        changeRecord(map, path, (list) => {
+          const left = list?.filter((r) => !isBack(r.comment));
+          if (left?.length === list?.length) return list;
+          return left?.length ? left : undefined;
+        }),
+      );
+    };
+    return {
       read: (path: string) => read(path) ?? [],
-      note: (path: string, comments: readonly MdComment[], page: string) => {
+      note: (path: string, loss: Loss) => {
+        const { comments, page } = loss;
         if (comments.length === 0) return;
         const pages = pagesRef.current.get(path) ?? new Map<string, string>();
         for (const c of comments) pages.set(c.id, page);
         pagesRef.current.set(path, pages);
         const at = Date.now();
-        update((map) =>
-          changeRecord(map, path, (list) => withRemoved(list ?? [], comments, page, at)),
-        );
+        update((map) => changeRecord(map, path, (list) => withRemoved(list ?? [], loss, at)));
       },
       noteOnDisk: (path: string, raw: string) => {
-        // Read as it stands here first: this is asked at every save.
+        // Read as it stands here first: this is asked at every version.
         if (!read(path)) return;
-        const there = new Set(commentsIn(raw).map((c) => c.id));
-        for (const id of there) pagesRef.current.get(path)?.delete(id);
-        update((map) =>
-          changeRecord(map, path, (list) => {
-            const left = list?.filter((r) => !there.has(r.comment.id));
-            if (left?.length === list?.length) return list;
-            return left?.length ? left : undefined;
-          }),
-        );
+        const there = byId(raw);
+        drop(path, (c) => hasWords(there.get(c.id), c));
+      },
+      noteSaved: (path: string, before: string, after: string) => {
+        if (!read(path)) return;
+        const [was, is] = [byId(before), byId(after)];
+        drop(path, (c) => {
+          const [then, now] = [was.get(c.id), is.get(c.id)];
+          if (!then || hasWords(now, c)) return now !== undefined;
+          return !now || now.text !== then.text || !isOpen(now);
+        });
       },
       putBack: (path: string, id: string, raw: string) => {
         const removed = read(path)?.find((r) => r.comment.id === id);
@@ -69,8 +92,7 @@ export function useRemovedComments(): RemovedComments {
         pagesRef.current.delete(path);
         update((map) => map.delete(path));
       },
-    }),
-    [read, update],
-  );
+    };
+  }, [read, update]);
   return useMemo(() => ({ records, ...actions }), [records, actions]);
 }

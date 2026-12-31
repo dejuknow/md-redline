@@ -1,13 +1,22 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { insertComment, parseComments } from '../lib/comment-parser';
+import {
+  addReply,
+  editComment,
+  insertComment,
+  parseComments,
+  removeComment,
+  resolveComment,
+} from '../lib/comment-parser';
+import type { Loss } from '../lib/removed-comments';
 import { REMOVED_COMMENTS_STORAGE_KEY, useRemovedComments } from './useRemovedComments';
 
 const PATH = '/docs/plan.md';
 const PAGE = '# Plan\n\nThe beta opens in week one.\n';
 const RAW = insertComment(PAGE, 'week one', 'Which week?', 'Sam', '', '', undefined, 'c1');
 const { comments } = parseComments(RAW);
+const LOSS: Loss = { comments, page: PAGE, ahead: new Set() };
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
@@ -27,7 +36,7 @@ const hear = () =>
 describe('useRemovedComments', () => {
   it('keeps what was taken out over a reload, without the page it was on', () => {
     const hook = open();
-    act(() => hook.current.note(PATH, comments, PAGE));
+    act(() => hook.current.note(PATH, LOSS));
     expect(idsIn(hook)).toEqual(['c1']);
     expect(localStorage.getItem(REMOVED_COMMENTS_STORAGE_KEY)).not.toContain('# Plan');
     const reloaded = open();
@@ -37,7 +46,7 @@ describe('useRemovedComments', () => {
 
   it('goes by the page it was on while it knows it', () => {
     const hook = open();
-    act(() => hook.current.note(PATH, comments, PAGE));
+    act(() => hook.current.note(PATH, LOSS));
     const now = PAGE.replace('The beta opens in week one', 'It opens in June') + '\nMore.\n';
     expect(hook.current.putBack(PATH, 'c1', now)).toMatch(/-->It opens in June/);
     expect(hook.current.putBack(PATH, 'other', now)).toBeNull();
@@ -45,7 +54,7 @@ describe('useRemovedComments', () => {
 
   it('drops one once it is on disk, and not before', () => {
     const hook = open();
-    act(() => hook.current.note(PATH, comments, PAGE));
+    act(() => hook.current.note(PATH, LOSS));
     hook.current.putBack(PATH, 'c1', PAGE);
     act(() => hook.current.noteOnDisk(PATH, PAGE));
     expect(idsIn(hook)).toEqual(['c1']);
@@ -56,30 +65,76 @@ describe('useRemovedComments', () => {
     expect(localStorage.getItem(REMOVED_COMMENTS_STORAGE_KEY)).toBe('{}');
   });
 
+  it('keeps one that came back without all of its words', () => {
+    const hook = open();
+    const said = addReply(RAW, 'c1', 'Or June?', 'Sam');
+    act(() => hook.current.note(PATH, { ...LOSS, comments: parseComments(said).comments }));
+    act(() => hook.current.noteOnDisk(PATH, RAW));
+    expect(idsIn(hook)).toEqual(['c1']);
+    // Its words go to the one that is there.
+    expect(hook.current.putBack(PATH, 'c1', RAW)).toBe(said);
+    act(() => hook.current.noteOnDisk(PATH, addReply(said, 'c1', 'June.', 'Agent')));
+    expect(idsIn(hook)).toEqual([]);
+  });
+
+  it('goes by what the reader did to the one in the file', () => {
+    const reworded = editComment(RAW, 'c1', 'June?');
+    const older = editComment(RAW, 'c1', 'Which?');
+    const left = (before: string, after: string) => {
+      localStorage.clear();
+      const hook = open();
+      act(() => hook.current.note(PATH, LOSS));
+      act(() => hook.current.noteSaved(PATH, before, after));
+      return idsIn(hook).length;
+    };
+    // Other work of theirs, with or without an older one there.
+    expect(left(PAGE, `${PAGE}More.\n`)).toBe(1);
+    expect(left(older, `${older}More.\n`)).toBe(1);
+    expect(left(older, addReply(older, 'c1', 'Hm.', 'Sam'))).toBe(1);
+    // Put back, and reworded before that was saved.
+    expect(left(PAGE, RAW)).toBe(0);
+    expect(left(PAGE, reworded)).toBe(0);
+    // Reworded or finished as it came back.
+    expect(left(older, reworded)).toBe(0);
+    expect(left(older, resolveComment(older, 'c1'))).toBe(0);
+    expect(left(older, removeComment(older, 'c1'))).toBe(0);
+  });
+
   it('writes nothing when there is nothing to change', () => {
     const hook = open();
     const set = vi.spyOn(Storage.prototype, 'setItem');
     act(() => {
-      hook.current.note(PATH, [], PAGE);
+      hook.current.note(PATH, { ...LOSS, comments: [] });
       hook.current.noteOnDisk(PATH, RAW);
+      hook.current.noteSaved(PATH, PAGE, RAW);
     });
     expect(set).not.toHaveBeenCalled();
   });
 
   it('is the same in another window', () => {
     const [here, other] = [open(), open()];
-    act(() => here.current.note(PATH, comments, PAGE));
+    act(() => here.current.note(PATH, LOSS));
     // It finds the same one gone before word of it comes.
-    act(() => other.current.note(PATH, comments, PAGE));
+    act(() => other.current.note(PATH, LOSS));
     expect(idsIn(other)).toEqual(['c1']);
     act(() => here.current.noteOnDisk(PATH, RAW));
     hear();
     expect(idsIn(other)).toEqual([]);
   });
 
+  it('has the newest words of two windows, whichever is told last', () => {
+    const newest = addReply(RAW, 'c1', 'Or June?', 'Sam');
+    const [here, other] = [open(), open()];
+    act(() => here.current.note(PATH, { ...LOSS, comments: parseComments(newest).comments }));
+    // This one was still behind when it heard.
+    act(() => other.current.note(PATH, LOSS));
+    hear();
+    for (const hook of [here, other]) expect(hook.current.putBack(PATH, 'c1', PAGE)).toBe(newest);
+  });
+
   it('goes with the file when it is renamed or trashed', () => {
     const hook = open();
-    act(() => hook.current.note(PATH, comments, PAGE));
+    act(() => hook.current.note(PATH, LOSS));
     act(() => hook.current.rename(PATH, '/docs/new.md'));
     expect([idsIn(hook), idsIn(hook, '/docs/new.md')]).toEqual([[], ['c1']]);
     // With the page it was on.
@@ -94,8 +149,20 @@ describe('useRemovedComments', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('full');
     });
-    act(() => hook.current.note(PATH, comments, PAGE));
-    act(() => hook.current.note(PATH, [{ ...comments[0], id: 'c2' }], PAGE));
+    act(() => hook.current.note(PATH, LOSS));
+    act(() => hook.current.note(PATH, { ...LOSS, comments: [{ ...comments[0], id: 'c2' }] }));
     expect(idsIn(hook)).toEqual(['c1', 'c2']);
+    // Also once another window wrote of a file of its own.
+    vi.restoreAllMocks();
+    const other = open();
+    act(() => other.current.note('/docs/other.md', LOSS));
+    hear();
+    expect(idsIn(hook)).toEqual(['c1', 'c2']);
+    expect(idsIn(hook, '/docs/other.md')).toEqual(['c1']);
+    // The next write that goes through has them all.
+    act(() => hook.current.note('/docs/third.md', LOSS));
+    const reloaded = open();
+    expect(idsIn(reloaded)).toEqual(['c1', 'c2']);
+    expect(idsIn(reloaded, '/docs/other.md')).toEqual(['c1']);
   });
 });

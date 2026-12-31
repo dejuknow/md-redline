@@ -182,6 +182,7 @@ import { useHandedOff, useSentToHandedOff } from './hooks/useHandedOff';
 import { canHandOff, commentsIn, givenMarks, wasVersion } from './lib/handed-off';
 import { useRemovedComments } from './hooks/useRemovedComments';
 import {
+  hasWords,
   isNewLoss,
   isStillUnsent,
   removedMessage,
@@ -640,7 +641,7 @@ export default function App() {
     onSending: handedOff.noteSending,
     onWrote: (path, before, after) => {
       handedOff.noteWrite(path, before, after);
-      removedComments.noteOnDisk(path, after);
+      removedComments.noteSaved(path, before ?? '', after);
     },
   });
   // A save of comment work refused over an agent's write is not over: the app
@@ -1377,14 +1378,8 @@ export default function App() {
   const accRepliesRef = useRef(0);
   /** The removed comments the toast offers to put back, by file and id. */
   const accRemovedRef = useRef(new Map<string, { path: string; comment: MdComment }>());
-  /** Those of them that did not get back into their file. */
-  const removedOnOffer = useCallback(
-    () =>
-      [...accRemovedRef.current.values()].filter(({ path, comment }) =>
-        readRemoved(path).some((r) => r.comment.id === comment.id),
-      ),
-    [readRemoved],
-  );
+  /** The text a version of a file left here that took out comments nobody was given. */
+  const unreadLossRef = useRef<{ path: string; text: string } | null>(null);
 
   useEffect(() => {
     if (!toast.visible) {
@@ -2541,8 +2536,10 @@ export default function App() {
 
     // A new open comment starts a fresh episode.
     if (commentCount > 0) advancedForEpisodeRef.current = false;
-    // Nor is the round over when some of them were taken out unread, as the notice says.
-    const isUnread = removedOnOffer().some((r) => r.path === activeFilePath);
+    // Nor is the round over when the last of them were taken out unread, as the notice says.
+    const loss = unreadLossRef.current;
+    const isUnread = loss?.path === activeFilePath && loss.text === rawMarkdownRef.current;
+    if (isUnread) unreadLossRef.current = null;
 
     if (
       !isUnread &&
@@ -2576,7 +2573,6 @@ export default function App() {
     settings.enableResolve,
     resetDiffWithUndo,
     peekUndo,
-    removedOnOffer,
   ]);
 
   // A rail can exist in this view at all: rendered mode, not showing a diff
@@ -5478,12 +5474,12 @@ export default function App() {
   const findRemoved = useCallback(
     (path: string, texts: { base: string; mine: string; now: string }, { keep = true } = {}) => {
       const record = readHandedOff(path);
-      const { comments, page } = removedUnsent(texts.base, texts.mine, texts.now, record);
+      const loss = removedUnsent(texts.base, texts.mine, texts.now, record);
       // One a review has queued is kept as well, for when the review is cancelled.
-      const back = comments.filter((c) => isRemovedUnsent(path, c));
+      const back = loss.comments.filter((c) => isRemovedUnsent(path, c));
       const told = back.filter((c) => isNewLoss(c, record));
       if (!keep) return { back, told };
-      noteRemovedComments(path, comments, page);
+      noteRemovedComments(path, loss);
       for (const comment of told) {
         accRemovedRef.current.set(`${path}\n${comment.id}`, { path, comment });
       }
@@ -5503,11 +5499,13 @@ export default function App() {
       const active = activeFilePathRef.current;
       const name = path === active ? '' : `${path.split(/[\\/]/).pop()}: `;
       const said = change && name + change;
-      const removed = removedOnOffer().filter(
-        ({ path: from, comment }) =>
-          isRemovedUnsent(from, comment) &&
-          !commentsIn(fileSync.textOf(from) ?? '').some((c) => c.id === comment.id),
-      );
+      const removed = [...accRemovedRef.current.values()].filter(({ path: from, comment }) => {
+        if (!isRemovedUnsent(from, comment)) return false;
+        // Not one that got back into the file since, or into its tab.
+        if (!readRemoved(from).some((r) => r.comment.id === comment.id)) return false;
+        const there = commentsIn(fileSync.textOf(from) ?? '').find((c) => c.id === comment.id);
+        return !hasWords(there, comment);
+      });
       if (removed.length === 0) {
         if (said) showToast(said, 'info', action);
         return;
@@ -5520,7 +5518,7 @@ export default function App() {
         waitsForView: true,
       });
     },
-    [fileSync, isRemovedUnsent, removedOnOffer, showToast],
+    [fileSync, isRemovedUnsent, readRemoved, showToast],
   );
   /** Per file whose comment work is being put back: the version it was built on. */
   const yieldBaseRef = useRef(new Map<string, string>());
@@ -5637,6 +5635,7 @@ export default function App() {
         arrivingReplyIds,
         seen,
       });
+      if (removed.length > 0) unreadLossRef.current = { path, text: nextContent };
       const message = [...keptWordsMessages(kept), counted].filter(Boolean).join(' ');
       if (message || (base !== undefined && removed.length > 0)) {
         const diffAction =
@@ -5842,6 +5841,7 @@ export default function App() {
     kept: KeptWords | null,
     removed: ReturnType<typeof findRemoved>,
   ): boolean {
+    if (removed.told.length > 0) unreadLossRef.current = { path, text: carried.text };
     const told = keptWordsMessages(kept);
     // As for what a plain install puts back: not between two writes of the agent's.
     const delay = hasPutBack(kept) ? BACKFILL_WRITE_DELAY_MS : undefined;
@@ -5891,15 +5891,19 @@ export default function App() {
     updateTab(path, { rawMarkdown: text });
     saveFileAt(path, text, { delay });
   }
-  putRemovedBackRef.current = (removed) => {
+  putRemovedBackRef.current = (asked) => {
     // Read: what became of them takes the notice's place.
     accRemovedRef.current.clear();
+    // A review can say late that its agent was given one.
+    const removed = asked.filter((r) => isRemovedUnsent(r.path, r.comment));
+    if (removed.length === 0) {
+      showToast('The agent has it already, so it stays out.', 'info');
+      return;
+    }
     const back: { path: string; comment: MdComment }[] = [];
     let left = 0;
     const closed = new Set<string>();
     for (const path of new Set(removed.map((r) => r.path))) {
-      // What is typed and not sent yet goes first.
-      if (path === activeFilePathRef.current) flushEditorSave();
       const raw = getTabSnapshot(path) && fileSync.textOf(path);
       if (raw === undefined) {
         closed.add(path);
@@ -6907,6 +6911,7 @@ export default function App() {
           removed.path = to;
           accRemovedRef.current.set(`${to}\n${removed.comment.id}`, removed);
         }
+        if (unreadLossRef.current?.path === from) unreadLossRef.current.path = to;
         moveCritiqueNotes(from, to);
         moveBaselinePath(from, to);
         return tabMoved ? 'moved' : keepTab ? 'kept' : 'closed';
@@ -8717,12 +8722,13 @@ export default function App() {
   );
   const removedShown = useMemo(() => {
     if (!activeFilePath || activeRemoved.length === 0) return NO_COMMENTS;
-    const there = new Set(comments.map((c) => c.id));
+    const there = new Map(comments.map((c) => [c.id, c]));
     return activeRemoved
       .map((r) => r.comment)
       .filter(
         (c) =>
-          !there.has(c.id) && isStillUnsent(c, activeFilePath, activeHandedOff, reviewSessions),
+          !hasWords(there.get(c.id), c) &&
+          isStillUnsent(c, activeFilePath, activeHandedOff, reviewSessions),
       )
       .reverse();
   }, [activeFilePath, activeRemoved, activeHandedOff, comments, reviewSessions]);

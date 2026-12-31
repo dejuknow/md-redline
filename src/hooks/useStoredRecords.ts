@@ -76,41 +76,55 @@ export function useStoredRecords<T>(
   const [records, setRecords] = useState<Records<T>>(() => load(key, parse) ?? new Map());
   // The newest records, for reads and writes between renders.
   const latestRef = useRef(records);
-  // The last write did not reach storage, so what is there is behind.
-  const unstoredRef = useRef(false);
+  // Files whose record here did not reach storage (it is full, say): there it is behind.
+  const unstoredRef = useRef(new Set<string>());
+
+  /** Storage, where another window may have written since, with what did not reach it. */
+  const current = useCallback((): Records<T> => {
+    const stored = load(key, parse);
+    if (!stored || unstoredRef.current.size === 0) return stored ?? latestRef.current;
+    const records = new Map(stored);
+    for (const path of unstoredRef.current) {
+      records.delete(path);
+      const record = latestRef.current.get(path);
+      if (record !== undefined) records.set(path, record);
+    }
+    return records;
+  }, [key, parse]);
 
   const update = useCallback(
     (change: (records: Map<string, T>) => boolean) => {
-      // From storage, where another window may have written since this one did.
-      const next = new Map((unstoredRef.current ? null : load(key, parse)) ?? latestRef.current);
+      const before = current();
+      const next = new Map(before);
       if (!change(next)) return;
       while (next.size > MAX_FILES) next.delete(next.keys().next().value!);
-      unstoredRef.current = !store(key, next);
+      if (store(key, next)) {
+        unstoredRef.current.clear();
+      } else {
+        for (const path of [...before.keys(), ...next.keys()]) {
+          if (before.get(path) !== next.get(path)) unstoredRef.current.add(path);
+        }
+      }
       latestRef.current = next;
       setRecords(next);
     },
-    [key, parse],
+    [key, current],
   );
 
   useEffect(() => {
     // Fires only for other windows' writes (a null key is a clear).
     const onStorage = (e: StorageEvent) => {
       if (e.key !== null && e.key !== key) return;
-      const stored = load(key, parse);
-      if (!stored) return;
-      latestRef.current = stored;
-      setRecords(stored);
+      const next = current();
+      latestRef.current = next;
+      setRecords(next);
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [key, parse]);
+  }, [key, current]);
 
   const read = useCallback((path: string) => latestRef.current.get(path), []);
-  const readStored = useCallback(
-    (path: string) =>
-      ((unstoredRef.current ? null : load(key, parse)) ?? latestRef.current).get(path),
-    [key, parse],
-  );
+  const readStored = useCallback((path: string) => current().get(path), [current]);
   return useMemo(
     () => ({ records, read, readStored, update }),
     [records, read, readStored, update],

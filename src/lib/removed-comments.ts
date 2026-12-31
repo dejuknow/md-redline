@@ -2,6 +2,7 @@ import type { MdComment } from '../types';
 import { handoffComments } from './agent-prompts';
 import {
   isCommentSent,
+  replyKey,
   sentInSession,
   standingKeys,
   wentOut,
@@ -64,24 +65,50 @@ function isDealtWith(record: HandedOffRecord | undefined, c: MdComment): boolean
   );
 }
 
+/** What a newer version of a file took out of it. */
+export interface Loss {
+  comments: readonly MdComment[];
+  /** The text they were on, without comments. */
+  page: string;
+  /** The ids of those with words that had not reached the file. */
+  ahead: ReadonlySet<string>;
+}
+const NO_LOSS: Loss = { comments: [], page: '', ahead: new Set() };
+
+type Replies = NonNullable<MdComment['replies']>;
+
+/** Whether `c` as it is somewhere has all of `words`, a copy of it: its text and every reply. */
+export function hasWords(c: MdComment | undefined, words: MdComment): boolean {
+  if (!c || c.text !== words.text) return false;
+  const there = new Set(c.replies?.map(replyKey));
+  return (words.replies ?? []).every((r) => there.has(replyKey(r)));
+}
+
+/** The replies of both, in the order of `replies`, as `words` has them where it does. */
+function withReplies(replies: Replies = [], words: Replies = []): Replies | undefined {
+  const own = new Map(words.map((r) => [r.id, r]));
+  const ids = new Set(replies.map((r) => r.id));
+  const all = [...replies.map((r) => own.get(r.id) ?? r), ...words.filter((r) => !ids.has(r.id))];
+  return all.length > 0 ? all : undefined;
+}
+
 /**
  * The open comments no agent was given that were in the file as it was on disk (`base`) and
- * as the reader has it (`mine`, whose words count), and are not in `now`; with the text of
- * `mine` without comments, which they were on.
+ * as the reader has it (`mine`, whose words count), and are not in `now`.
  */
 export function removedUnsent(
   base: string,
   mine: string,
   now: string,
   record: HandedOffRecord | undefined,
-): { comments: MdComment[]; page: string } {
+): Loss {
   const there = new Set(commentsIn(now).map((c) => c.id));
-  const wasOpen = new Set(
+  const wasOpen = new Map(
     commentsIn(base)
       .filter(isOpen)
-      .map((c) => c.id),
+      .map((c) => [c.id, c]),
   );
-  if ([...wasOpen].every((id) => there.has(id))) return { comments: [], page: '' };
+  if ([...wasOpen.keys()].every((id) => there.has(id))) return NO_LOSS;
   const { comments, cleanMarkdown: page } = parseComments(mine);
   // By id: words pasted with their marker are the same comment there twice.
   const gone = new Map<string, MdComment>();
@@ -89,7 +116,8 @@ export function removedUnsent(
     if (wasOpen.has(c.id) && !there.has(c.id) && !gone.has(c.id)) gone.set(c.id, c);
   }
   const unsent = handoffComments([...gone.values()]).filter((c) => !isDealtWith(record, c));
-  return { comments: unsent, page };
+  const ahead = unsent.filter((c) => !hasWords(wasOpen.get(c.id), c)).map((c) => c.id);
+  return { comments: unsent, page, ahead: new Set(ahead) };
 }
 
 /**
@@ -129,15 +157,19 @@ function isOut(
 export const isNewLoss = (c: MdComment, record: HandedOffRecord | undefined): boolean =>
   !record || !changedSinceGiven(record, c);
 
-/** `list` with `comments` of `page` (a text without comments) taken out at `at`. */
-export function withRemoved(
-  list: readonly Removed[],
-  comments: readonly MdComment[],
-  page: string,
-  at: number,
-): Removed[] {
+/**
+ * `list` with what was taken out at `at`. One that is in it already has words that never got
+ * back into the file, perhaps another window's: they stay, unless this window has newer ones.
+ */
+export function withRemoved(list: readonly Removed[], loss: Loss, at: number): Removed[] {
+  const { comments, page, ahead } = loss;
   const { plain, toPlainOffset } = stripInlineFormatting(page);
-  const added = comments.map((comment): Removed => {
+  const kept = new Map(list.map((r) => [r.comment.id, r.comment]));
+  const added = comments.map((c): Removed => {
+    const before = kept.get(c.id);
+    const [words, other] = before && !ahead.has(c.id) ? [before, c] : [c, before];
+    const replies = withReplies(other?.replies, words.replies);
+    const comment = { ...c, text: words.text, ...(replies ? { replies } : {}) };
     const from = toPlainOffset(comment.cleanOffset ?? 0);
     const to = from + (plain.startsWith(comment.anchor, from) ? comment.anchor.length : 0);
     return {
@@ -159,14 +191,20 @@ export function stillKept(list: readonly Removed[]): readonly Removed[] {
 }
 
 /**
- * `raw` with a removed comment in it again, or null when it has no place for it. With the
+ * `raw` with a removed comment in it again, or null when it has no place for it. One that is
+ * there from an older copy gets the words it is without. Otherwise, with the
  * text it was on (`page`), it goes where that text is now, or what it became. Without it,
  * to its words with the text that was around them, else to where it was.
  */
 export function putRemovedBack(raw: string, removed: Removed, page?: string): string | null {
   const { comment: c, before, after } = removed;
   const { comments, cleanMarkdown } = parseComments(raw);
-  if (comments.some((x) => x.id === c.id)) return raw;
+  const there = comments.find((x) => x.id === c.id);
+  if (there) {
+    if (hasWords(there, c)) return raw;
+    const replies = withReplies(there.replies, c.replies);
+    return holding(raw, { ...there, text: c.text, status: c.status, replies });
+  }
   if (page !== undefined) return putBack(raw, page, c);
   const near = stripInlineFormatting(cleanMarkdown).toPlainOffset(c.cleanOffset ?? 0);
   const onWords = insertComment(raw, c.anchor, c.text, c.author, before, after, near, c.id);
@@ -184,7 +222,7 @@ export function parseRemoved(value: unknown): readonly Removed[] | undefined {
     if (typeof comment !== 'object' || comment === null) return [];
     // Read as a marker in a file is, so nothing else gets into one.
     const [read] = commentsIn(serializeComment(comment as MdComment));
-    if (!read) return [];
+    if (!read || typeof read.timestamp !== 'string') return [];
     const { cleanOffset, wordsAt } = comment as MdComment;
     return [
       {
