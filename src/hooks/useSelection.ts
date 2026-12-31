@@ -372,9 +372,11 @@ export function useSelection(
       if (replacing && !replaceLockedRef?.current) return;
       if ((e.target as Element)?.closest?.('[data-comment-form]')) {
         // A selection dragged in the editor and let go over the form is still
-        // one: the read that waited for the release takes it.
-        if (mousePendingRef.current && !pointerInPreserved) handleSelectionChange();
-        return;
+        // one. Over an open form the read that waited for the release takes it.
+        // Over the pill it is taken at once, or a quick click there would still
+        // comment on the selection before.
+        if (!mousePendingRef.current || pointerInPreserved) return;
+        if (lockedRef.current) return handleSelectionChange();
       }
       if ((e.target as Element)?.closest?.('[data-drag-handle]')) return;
       if ((e.target as Element)?.closest?.('[data-preserve-selection]')) return;
