@@ -8,7 +8,9 @@ import {
   checkServer,
   gracefulShutdown,
   killPort,
+  serverMayBeUp,
   serverProbeOrder,
+  stopServerOnPort,
 } from './server-control.js';
 
 describe('buildKillCommand', () => {
@@ -286,6 +288,113 @@ describe('gracefulShutdown', () => {
     expect(result).toBe(false);
     // Shouldn't have polled — we bailed early on explicit failure.
     expect(checkServerFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('serverMayBeUp', () => {
+  const answer = (body: unknown, ok = true) =>
+    vi.fn(async () => ({ ok, json: async () => body }) as Response);
+  const failure = (error: unknown) =>
+    vi.fn(async () => {
+      throw error;
+    });
+
+  it('says yes while mdr answers, and no once nothing does', async () => {
+    expect(await serverMayBeUp(3001, { fetchFn: answer({ homeDir: '/home/me' }) })).toBe(true);
+    expect(await serverMayBeUp(3001, { fetchFn: failure(new TypeError('fetch failed')) })).toBe(
+      false,
+    );
+  });
+
+  it('says yes to a server that takes the request and never answers', async () => {
+    // A frozen process: checkServer calls this "not running".
+    const fetchFn = vi.fn(
+      (_url: unknown, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        }),
+    ) as unknown as typeof fetch;
+    const keepAlive = setTimeout(() => {}, 5_000);
+    try {
+      expect(await serverMayBeUp(3001, { fetchFn, timeoutMs: 20 })).toBe(true);
+      expect(await checkServer(3001, { fetchFn, timeoutMs: 20 })).toBe(false);
+    } finally {
+      clearTimeout(keepAlive);
+    }
+  });
+
+  it('says no when another app answers on the port mdr has left', async () => {
+    expect(await serverMayBeUp(3001, { fetchFn: answer({ hello: 'nest' }) })).toBe(false);
+    expect(await serverMayBeUp(3001, { fetchFn: answer({}, false) })).toBe(false);
+    const html = vi.fn(
+      async () =>
+        ({
+          ok: true,
+          json: async () => {
+            throw new SyntaxError('Unexpected token <');
+          },
+        }) as unknown as Response,
+    );
+    expect(await serverMayBeUp(3001, { fetchFn: html })).toBe(false);
+  });
+});
+
+describe('stopServerOnPort', () => {
+  /** A clock that only moves while the code under test waits. */
+  function fakeClock() {
+    let clock = 0;
+    return {
+      now: () => clock,
+      delay: async (ms: number) => {
+        clock += ms;
+      },
+    };
+  }
+
+  it('asks the server to exit, and kills nothing once it is gone', async () => {
+    const mayBeUpFn = vi.fn(async () => false);
+    const shutdownFn = vi.fn(async () => true);
+    const killFn = vi.fn();
+    expect(await stopServerOnPort(3001, { mayBeUpFn, shutdownFn, killFn, ...fakeClock() })).toBe(
+      true,
+    );
+    expect(shutdownFn).toHaveBeenCalledWith(
+      3001,
+      expect.objectContaining({ checkServerFn: mayBeUpFn }),
+    );
+    expect(killFn).not.toHaveBeenCalled();
+  });
+
+  it('kills a server that would not exit, and waits until it is gone', async () => {
+    const order: string[] = [];
+    let probes = 0;
+    const result = await stopServerOnPort(3001, {
+      shutdownFn: async () => {
+        order.push('ask');
+        return false;
+      },
+      killFn: () => order.push('kill'),
+      mayBeUpFn: async () => {
+        probes += 1;
+        return probes < 3;
+      },
+      ...fakeClock(),
+    });
+    expect(result).toBe(true);
+    expect(order).toEqual(['ask', 'kill']);
+    expect(probes).toBe(3);
+  });
+
+  it('says so when the server is still there after the kill, whatever the kill reported', async () => {
+    // Without lsof, `lsof ... | xargs kill` finds nothing to kill and killPort
+    // can still answer true.
+    const result = await stopServerOnPort(3001, {
+      shutdownFn: async () => false,
+      killFn: () => true,
+      mayBeUpFn: async () => true,
+      ...fakeClock(),
+    });
+    expect(result).toBe(false);
   });
 });
 

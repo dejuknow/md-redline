@@ -84,6 +84,31 @@ export function killPort(
 }
 
 /**
+ * The home that the mdr on `port` serves, or null when what answers there is
+ * not mdr. Rejects when nothing answers.
+ *
+ * @param {number} port
+ * @param {typeof fetch} fetchFn
+ * @param {number} timeoutMs
+ * @returns {Promise<string | null>}
+ */
+async function readServerHome(port, fetchFn, timeoutMs) {
+  // 127.0.0.1, never `localhost`: the server binds IPv4 loopback only,
+  // while `localhost` resolves to ::1 first. If another app holds the
+  // same port on IPv6, a localhost probe reaches that app and the CLI
+  // concludes its own healthy server is not running.
+  const response = await fetchFn(`http://127.0.0.1:${port}/api/config`, {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) return null;
+  // Validate this is actually mdr's /api/config — other dev servers
+  // (e.g. Next.js) return 200 with their SPA shell for unknown paths,
+  // which would otherwise fool the port scan and hijack the browser open.
+  const data = /** @type {Record<string, unknown> | null} */ (await response.json());
+  return data && typeof data === 'object' && typeof data.homeDir === 'string' ? data.homeDir : null;
+}
+
+/**
  * @param {number} port
  * @param {object} [options]
  * @param {typeof fetch} [options.fetchFn]
@@ -94,26 +119,38 @@ export function killPort(
  */
 export async function checkServer(port, { fetchFn = fetch, timeoutMs = 1_000, homeDir } = {}) {
   try {
-    // 127.0.0.1, never `localhost`: the server binds IPv4 loopback only,
-    // while `localhost` resolves to ::1 first. If another app holds the
-    // same port on IPv6, a localhost probe reaches that app and the CLI
-    // concludes its own healthy server is not running.
-    const response = await fetchFn(`http://127.0.0.1:${port}/api/config`, {
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response.ok) return false;
-    // Validate this is actually mdr's /api/config — other dev servers
-    // (e.g. Next.js) return 200 with their SPA shell for unknown paths,
-    // which would otherwise fool the port scan and hijack the browser open.
-    const data = /** @type {Record<string, unknown> | null} */ (await response.json());
-    if (!data || typeof data !== 'object' || typeof data.homeDir !== 'string') return false;
+    const serverHome = await readServerHome(port, fetchFn, timeoutMs);
+    if (serverHome === null) return false;
     // A server with another home is someone else's instance, most often the
     // e2e suite's on 3101. It still writes the shared port file, so without
     // this check a plain `mdr` opened the user's file in the test server,
     // which refused it with a 403 and then shut down under the open tab.
-    return homeDir === undefined || sameDir(data.homeDir, homeDir);
+    return homeDir === undefined || sameDir(serverHome, homeDir);
   } catch {
     return false;
+  }
+}
+
+/**
+ * Whether the mdr that was running on `port` may still be there. Unlike
+ * `checkServer`, silence counts as yes: a server that is frozen or busy takes
+ * the connection and doesn't answer, and it has not stopped.
+ *
+ * An answer that isn't mdr's counts as no. macOS lets another app hold the same
+ * port number on all interfaces, and that app answers on 127.0.0.1 as soon as
+ * mdr has let go of it.
+ *
+ * @param {number} port
+ * @param {object} [options]
+ * @param {typeof fetch} [options.fetchFn]
+ * @param {number} [options.timeoutMs]
+ * @returns {Promise<boolean>}
+ */
+export async function serverMayBeUp(port, { fetchFn = fetch, timeoutMs = 1_000 } = {}) {
+  try {
+    return (await readServerHome(port, fetchFn, timeoutMs)) !== null;
+  } catch (error) {
+    return error instanceof Error && error.name === 'TimeoutError';
   }
 }
 
@@ -192,6 +229,46 @@ export async function gracefulShutdown(
     await delay(pollMs);
   }
   return false;
+}
+
+/**
+ * Stop the server on `port`: ask it to exit, and kill it only when that fails.
+ * Asking comes first because it needs nothing but the server itself. The kill
+ * finds the process through lsof, which many Linux installs and containers
+ * don't have, and its pipe into xargs hides that it was missing (#590).
+ *
+ * @param {number} port
+ * @param {object} [options]
+ * @param {(port: number) => Promise<boolean>} [options.mayBeUpFn]
+ * @param {typeof gracefulShutdown} [options.shutdownFn]
+ * @param {(port: number) => unknown} [options.killFn]
+ * @param {number} [options.deadlineMs]
+ * @param {number} [options.pollMs]
+ * @param {() => number} [options.now]
+ * @param {(ms: number) => Promise<unknown>} [options.delay]
+ * @returns {Promise<boolean>} true only when the server is gone
+ */
+export async function stopServerOnPort(
+  port,
+  {
+    mayBeUpFn = serverMayBeUp,
+    shutdownFn = gracefulShutdown,
+    killFn = killPort,
+    deadlineMs = 3_000,
+    pollMs = 100,
+    now = () => Date.now(),
+    delay = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)),
+  } = {},
+) {
+  if (await shutdownFn(port, { checkServerFn: mayBeUpFn, pollMs })) return true;
+  // The kill's own answer says nothing: see above. Only the server does.
+  killFn(port);
+  const deadline = now() + deadlineMs;
+  while (await mayBeUpFn(port)) {
+    if (now() >= deadline) return false;
+    await delay(pollMs);
+  }
+  return true;
 }
 
 /**

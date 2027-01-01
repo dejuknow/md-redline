@@ -1011,7 +1011,7 @@ out of. `unreadable` says so in its own words rather than welcoming them.
 `GET /api/version` and compares it to the CLI's own version (read from the
 `package.json` next to the installed bin). On any mismatch it prints
 `Upgrading mdr <old> → <new>...`, gracefully shuts the old server down
-(`POST /api/shutdown` via `gracefulShutdown`, falling back to a port kill),
+(`POST /api/shutdown`, falling back to a port kill, see **Stopping a server**),
 and respawns from the code on disk. Nothing is downloaded here:
 `npm install -g md-redline@latest` (or a version bump in a linked dev repo)
 is what puts new code on disk; this path only stops the long-lived background
@@ -1023,6 +1023,20 @@ upgraded under it accepts the upgraded server instead of restarting it on
 every call (#134). When `package.json` can't be read (an install mid-write),
 it keeps the running server. Under `mdr mcp`, `console.log` goes to stderr,
 since stdout is the MCP protocol channel.
+
+**Stopping a server**: `mdr --stop` and an upgrade both ask the server to exit
+(`POST /api/shutdown`) and kill its process only when that fails
+(`stopServerOnPort` in `bin/server-control.js`). The kill finds the process with
+`lsof`, or `netstat` on Windows, and its own result is not trusted: `lsof ... |
+xargs kill` hides that `lsof` is missing, which made `--stop` report success over
+a server that kept running (#590). `serverMayBeUp` decides instead. Once a server
+was found, one that stops answering still counts as running (`checkServer`, which
+finds it in the first place, says the opposite), and an answer that isn't mdr's
+means it is gone, since macOS lets another app hold the same port number on all
+interfaces. While the server is there, `--stop` says it could not stop it, exits
+with 1, and leaves the port file and the dev client alone; an upgrade says so and
+keeps using the old server. `bin/stop-cli.test.ts` runs both with nothing on
+`PATH`.
 
 **Update checks**: `server/update-check.ts` checks
 `<registry>/-/package/md-redline/dist-tags` once a day, from the server, never
