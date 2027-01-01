@@ -66,6 +66,16 @@ describe('PageNotice', () => {
     );
   });
 
+  it('outlines a notice that reports a problem, and not the rest', () => {
+    const bar = () => document.querySelector('[data-page-notices]')!.classList;
+    renderNotice({ editConflict: 'deleted' });
+    expect(bar().contains('border-danger')).toBe(true);
+    cleanup();
+    renderNotice({ error: 'Access denied', errorKind: 'access-denied' });
+    expect(bar().contains('border-danger')).toBe(false);
+    expect(bar().contains('border-border')).toBe(true);
+  });
+
   it('says the unsaved edits are still there when the page shows them', () => {
     renderNotice({ error: 'Failed to reload file', errorKind: 'generic', unsavedEdits: true });
     expect(screen.getByText('Your unsaved edits are still here.')).toBeTruthy();

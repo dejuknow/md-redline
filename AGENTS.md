@@ -1619,7 +1619,10 @@ layout) counts as wide.
 There is no status bar. What the page cannot say for itself goes in
 `PageNotice.tsx`'s `PageNotice` (`[data-page-notices]`), a bar (raised
 surface, border, shadow) floating centered at the top of the page's scroller,
-rendered only when it has something to say. It has no dismiss: it stays until
+rendered only when it has something to say. A bar that reports a problem (an
+error, a clash with the file on disk, a deleted file) is outlined in the danger
+color, as the raised surface alone blends into the page; the lost-access one
+keeps the plain border. It has no dismiss: it stays until
 its cause clears. Headline and detail read as sentences ("Failed to reload
 file. Showing the last version loaded.").
 
@@ -3581,7 +3584,9 @@ accent:
 
 - **List**: a pinned instance of `CommentListSurface`, a column inside the page
   that runs to the page's right edge behind a single left divider (no card of
-  its own) and covers the scroller's visible height, with full search, status
+  its own) and covers the scroller's visible height (pulled up over the
+  scroller's top padding, which is why the page's `.doc-sheet` clips sideways
+  only: `overflow: clip visible` in index.css), with full search, status
   filter (All / Open / Resolved; with the resolve workflow off, only while the
   file has a resolved comment), sort, and bulk actions. Filters and search
   share a single header row (search input placeholder is "Search"). The same

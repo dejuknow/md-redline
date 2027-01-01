@@ -1582,6 +1582,10 @@ body {
 [data-doc-panel] .doc-sheet {
   border: 0;
   border-radius: 0;
+  /* Sideways only: with no corners to crop to, clipping the top would cut off
+     the List column, which is pulled up over the scroller's padding to start
+     at the page's edge (CommentsRail), and its focused search box with it. */
+  overflow: clip visible;
 }
 
 /* ========== Overlay Enter Motion ========== */
