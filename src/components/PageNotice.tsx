@@ -473,7 +473,11 @@ function Bar({
     <div
       data-page-notices
       data-testid={testId}
-      className="max-w-[800px] min-w-0 flex items-start gap-2 pl-3 pr-1.5 py-1 rounded-lg border border-border bg-surface-raised shadow-lg text-[13px]"
+      // The notice floats over the page in nearly its own color, so one that
+      // reports a problem takes an outline to stand out from the text behind it.
+      className={`max-w-[800px] min-w-0 flex items-start gap-2 pl-3 pr-1.5 py-1 rounded-lg border ${
+        danger ? 'border-danger' : 'border-border'
+      } bg-surface-raised shadow-lg text-[13px]`}
     >
       <svg
         className={`w-4 h-4 mt-1 shrink-0 ${danger ? 'text-danger' : 'text-content-muted'}`}

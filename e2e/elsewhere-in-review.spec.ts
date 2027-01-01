@@ -260,3 +260,24 @@ test('a file in no review says nothing about the others open', async ({ page }) 
   await expect(getCard(page, 'Can people turn these off?')).toBeVisible();
   await expect(elsewhere(page)).toHaveCount(0);
 });
+
+test('the list column shows up to the top of the page, search box and all', async ({ page }) => {
+  await review(page, [files.spec]);
+  await switchToListDensity(page);
+  const search = page.locator('[data-comments-rail]').getByPlaceholder('Search');
+  await search.click();
+  await expect(search).toBeFocused();
+  // The column starts at the page's edge, over the scroller's padding. What is
+  // clipped there takes no press either, so the point just inside its top edge
+  // finds the column only when it is drawn.
+  const found = () =>
+    search.evaluate((el) => {
+      const column = el.closest('[data-comments-rail] > .sticky')!;
+      const { left, top } = column.getBoundingClientRect();
+      const x = left + 20;
+      const hits = (y: number) => column.contains(document.elementFromPoint(x, y));
+      // And the focus ring, drawn just outside the box, has room above it.
+      return { top: hits(top + 2), aboveBox: el.getBoundingClientRect().top - top >= 2 };
+    });
+  await expect.poll(found).toEqual({ top: true, aboveBox: true });
+});
