@@ -5,7 +5,7 @@ An optional macOS app around the same local `mdr` server. Instead of every
 in one app window that comes forward on demand.
 
 Download the signed, notarized app from the
-[md-redline for macOS release](https://github.com/dejuknow/md-redline/releases/tag/app-v1.0.0): open the dmg
+[md-redline for macOS release](https://github.com/dejuknow/md-redline/releases/tag/app-v1.1.0): open the dmg
 and drag md-redline to Applications. The npm package stays the way to install
 md-redline, and the app needs it: it does not bundle a server, and it is not
 part of the npm package. To build the app yourself, see "Build and run" below.
