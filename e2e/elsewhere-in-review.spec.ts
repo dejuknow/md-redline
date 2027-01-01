@@ -281,3 +281,109 @@ test('the list column shows up to the top of the page, search box and all', asyn
     });
   await expect.poll(found).toEqual({ top: true, aboveBox: true });
 });
+
+test.describe("the review row's files", () => {
+  const band = (page: Page) => page.locator('[data-review-band]');
+  const list = (page: Page) => band(page).getByRole('group', { name: 'Files in this review' });
+  const menuButton = (page: Page) => band(page).getByRole('button', { name: /^Review files/ });
+  const send = (page: Page) => band(page).getByRole('button', { name: /^Send \d+ comment/ });
+  /** Everything in the row that can be seen is inside it. */
+  const contained = (page: Page) =>
+    band(page).evaluate((el) => {
+      const { left, right } = el.getBoundingClientRect();
+      return [...el.querySelectorAll('button')]
+        .filter((b) => b.checkVisibility({ visibilityProperty: true }))
+        .every((b) => {
+          const r = b.getBoundingClientRect();
+          return r.left >= left && r.right <= right;
+        });
+    });
+
+  test('are named with their open comments, and a click goes to one', async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 800 });
+    await review(page, [files.spec, files.plan, files.design]);
+    const buttons = list(page).getByRole('button');
+    await expect(buttons).toHaveText(['spec.md1', 'plan.md2', 'design.md1']);
+    await expect(buttons.nth(0)).toHaveAttribute('aria-current', 'true');
+    await expect(menuButton(page)).toHaveCount(0);
+
+    await buttons.nth(1).click();
+    await expect(heading(page, 'The plan')).toBeVisible();
+    await expect(buttons.nth(1)).toHaveAttribute('aria-current', 'true');
+    await expect(buttons.nth(0)).not.toHaveAttribute('aria-current');
+
+    // One whose tab was closed says so, and a click opens it again.
+    await tab(page, files.design).hover();
+    await page.getByRole('button', { name: 'Close design.md', exact: true }).click();
+    const closed = list(page).getByRole('button', { name: 'design.md, tab closed' });
+    await closed.click();
+    await expect(heading(page, 'The design')).toBeVisible();
+    await expect(buttons.nth(2)).toHaveAccessibleName('design.md, 1 open comment');
+    // Opening it was a jump, so Back returns to where the reader was.
+    await page.goBack();
+    await expect(heading(page, 'The plan')).toBeVisible();
+  });
+
+  test('leave nothing behind when there is no room even for their menu', async ({ page }) => {
+    await page.setViewportSize({ width: 560, height: 700 });
+    await review(page, [files.spec, files.plan, files.design]);
+    await expect(menuButton(page)).toBeVisible();
+    /** How much wider the row is than its actions and the gap before them need,
+        and how far the actions end from the band's edge, which has 8px of padding. */
+    const measure = () =>
+      band(page).evaluate((el) => {
+        const end = el.querySelector('[data-row-end]')!;
+        const { width, right } = end.getBoundingClientRect();
+        return {
+          spare: end.parentElement!.getBoundingClientRect().width - 8 - width,
+          margin: el.getBoundingClientRect().right - right,
+        };
+      });
+    // Down to the last width that holds the actions, Send keeps its margin.
+    const cut: number[] = [];
+    let hidden = 0;
+    for (let width = 556; width > 320; width -= 4) {
+      await page.setViewportSize({ width, height: 700 });
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
+      const { spare, margin } = await measure();
+      if (spare < 0) break;
+      if (!(await menuButton(page).isVisible())) hidden++;
+      if (margin < 7.5) cut.push(width);
+    }
+    expect(hidden).toBeGreaterThan(0);
+    expect(cut).toEqual([]);
+  });
+
+  test('become one menu when they do not fit, and never push Send off the page', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 760, height: 700 });
+    const long = join(dir, 'a-long-name-for-the-quarterly-planning-document.md');
+    writeFileSync(long, '# Long\n\nNothing here.\n');
+    await review(page, [files.spec, files.plan, files.design, files.notes, long]);
+    await expect(menuButton(page)).toBeVisible();
+    await expect(list(page)).toBeHidden();
+    await menuButton(page).click();
+    const menu = page.getByRole('menu', { name: 'Files in this review' });
+    await expect(menu.getByRole('menuitem')).toHaveCount(5);
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await menu.getByRole('menuitem', { name: 'notes.md, no open comments' }).click();
+    await expect(heading(page, 'The notes')).toBeVisible();
+    await expect(menu).toBeHidden();
+
+    for (const width of [700, 600, 540]) {
+      await page.setViewportSize({ width, height: 700 });
+      await expect(menuButton(page)).toBeVisible();
+      await expect(send(page)).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => contained(page)).toBe(true);
+    }
+    // However narrow, the menu opens inside the window, long names and all.
+    await menuButton(page).click();
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    // And back to the list once there is room again.
+    await page.setViewportSize({ width: 1500, height: 700 });
+    await expect(list(page)).toBeVisible();
+    await expect(menuButton(page)).toHaveCount(0);
+  });
+});

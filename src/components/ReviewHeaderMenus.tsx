@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDismiss } from '../hooks/useDismiss';
+import { useKeepInWindow } from '../hooks/useKeepInWindow';
 
 /** One action of a review row, as a button or a More menu item. */
 export interface RowAction {
@@ -12,9 +13,6 @@ export interface RowAction {
 
 const MENU_ITEM =
   'w-full flex items-center px-3 py-1.5 text-left text-[13px] text-content whitespace-nowrap transition-colors hover:bg-tint disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
-
-/** Keeps a popup this far from the window's edges. */
-const VIEWPORT_MARGIN = 8;
 
 /** The compact row's overflow: its quiet and secondary actions, in that order. */
 export function MoreReviewActions({
@@ -125,35 +123,7 @@ export function OtherReviews({
   const close = useCallback(() => setOpen(false), [setOpen]);
   useDismiss(open, ref, close);
 
-  useLayoutEffect(() => {
-    const el = popoverRef.current;
-    if (!open || !el) return;
-    const place = () => {
-      el.style.transform = '';
-      const r = el.getBoundingClientRect();
-      const maxRight = window.innerWidth - VIEWPORT_MARGIN;
-      const dx =
-        r.left < VIEWPORT_MARGIN
-          ? VIEWPORT_MARGIN - r.left
-          : r.right > maxRight
-            ? maxRight - r.right
-            : 0;
-      if (dx !== 0) el.style.transform = `translateX(${dx}px)`;
-    };
-    place();
-    window.addEventListener('resize', place);
-    // The banner moves under an open popover when the header's other items
-    // change width (a notice appearing, say), with no window resize.
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
-    if (observer) {
-      if (el.offsetParent) observer.observe(el.offsetParent);
-      if (ref.current) observer.observe(ref.current);
-    }
-    return () => {
-      window.removeEventListener('resize', place);
-      observer?.disconnect();
-    };
-  }, [open]);
+  useKeepInWindow(open, popoverRef, ref);
 
   const othersLabel = `${count} other review${count === 1 ? '' : 's'}`;
   const questionsLabel = withQuestions > 0 ? `${withQuestions} with questions` : null;

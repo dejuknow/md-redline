@@ -69,7 +69,8 @@ const px = (v: string) => parseFloat(v) || 0;
 /**
  * Measures the header for `nextHeaderFit`, or null when it shows no review
  * row. Reads `[data-header-banner]` (the review row's slot), the row's
- * `[data-row-status]` text and `[data-row-end]` group; any other item counts
+ * `[data-row-status]` text, its list of files (`[data-row-files]`, at the least
+ * that list takes, see ReviewFiles) and `[data-row-end]` group; any other item counts
  * at its width when it cannot shrink, else at its CSS min-width.
  */
 export function measureHeader(root: HTMLElement): HeaderMeasure | null {
@@ -88,7 +89,14 @@ export function measureHeader(root: HTMLElement): HeaderMeasure | null {
     statusGroup.getBoundingClientRect().width -
     text.getBoundingClientRect().width +
     Math.min(text.scrollWidth, MIN_STATUS_WIDTH);
-  const rowNeed = statusMin + px(getComputedStyle(rowEl).columnGap) + actions;
+  const gap = px(getComputedStyle(rowEl).columnGap);
+  const files = slot.querySelector<HTMLElement>('[data-row-files]');
+  let filesMin = 0;
+  if (files) {
+    const { flexBasis, marginLeft } = getComputedStyle(files);
+    filesMin = px(flexBasis) + px(marginLeft) + gap;
+  }
+  const rowNeed = statusMin + gap + filesMin + actions;
 
   const kids = Array.from(root.children) as HTMLElement[];
   let minContent = px(cs.columnGap) * Math.max(0, kids.length - 1) + rowNeed;

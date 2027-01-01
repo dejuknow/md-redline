@@ -385,3 +385,34 @@ describe('code colors', () => {
     },
   );
 });
+
+/**
+ * The review row on the reader's turn: its text sits on a mix of the accent and
+ * the page. Its turn dot is a mix of the warning amber and the text on the light
+ * themes, where the plain amber measured 1.3 to 2.
+ */
+describe("the review row's fill", () => {
+  const mixes = {
+    fill: /--color-review-band: color-mix\(in srgb, var\(--theme-([a-z-]+)\) (\d+)%, var\(--theme-([a-z-]+)\)\)/,
+    dot: /--review-band-dot: color-mix\(in srgb, var\(--theme-([a-z-]+)\) (\d+)%, var\(--theme-([a-z-]+)\)\)/,
+    text: /\[data-review-band-emphasis\] \{[^}]*--color-content-secondary: var\(--theme-([a-z-]+)\)/,
+  };
+  const mixed = (which: 'fill' | 'dot', { vars }: Theme) => {
+    const [, a, share, b] = mixes[which].exec(CSS)!;
+    const at = (hex: string, i: number) => parseInt(hex.slice(i, i + 2), 16);
+    return `#${[1, 3, 5]
+      .map((i) => at(vars[a], i) * (+share / 100) + at(vars[b], i) * (1 - +share / 100))
+      .map((c) => Math.round(c).toString(16).padStart(2, '0'))
+      .join('')}`;
+  };
+
+  it.each(themeBlocks().map((t) => [t.name, t] as const))('reads on %s', (_name, theme) => {
+    const fill = mixed('fill', theme);
+    expect(contrast(theme.vars.text, fill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(theme.vars[mixes.text.exec(CSS)![1]], fill)).toBeGreaterThanOrEqual(4.5);
+    // Mixed on light pages; the dark themes' rule leaves it plain amber.
+    const dark = luminance(theme.vars.bg) < 0.2;
+    const dot = dark ? theme.vars.warning : mixed('dot', theme);
+    expect(contrast(dot, fill)).toBeGreaterThanOrEqual(3);
+  });
+});

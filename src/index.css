@@ -38,6 +38,9 @@
   --color-primary-border: var(--theme-accent-border);
   --color-primary-ring: var(--theme-accent-ring);
   --color-on-primary: var(--theme-on-accent);
+  /* The review row while it is the reader's turn: strong enough not to be
+     missed at the bottom of the page, where a tint reads as a status footer. */
+  --color-review-band: color-mix(in srgb, var(--theme-accent) 30%, var(--theme-bg));
 
   /* Danger */
   --color-danger: var(--theme-danger);
@@ -730,6 +733,19 @@ body {
   --theme-scrollbar-thumb: #45475a;
   --theme-scrollbar-thumb-hover: #585b70;
   --theme-scrollbar-track: #1e1e2e;
+}
+
+/* ========== Review row ========== */
+/* The turn dot on the row's fill. Plain amber all but vanishes on it in the
+   light themes. A new dark theme joins the second rule. */
+:root {
+  --review-band-dot: color-mix(in srgb, var(--theme-warning) 50%, var(--theme-text));
+}
+[data-theme="dark"],
+[data-theme="nord"],
+[data-theme="rose-pine"],
+[data-theme="catppuccin"] {
+  --review-band-dot: var(--theme-warning);
 }
 
 /* ========== Author colors ========== */
@@ -1586,6 +1602,18 @@ body {
      the List column, which is pulled up over the scroller's padding to start
      at the page's edge (CommentsRail), and its focused search box with it. */
   overflow: clip visible;
+}
+
+/* Secondary text drops under 4.5:1 on the review row's fill in some themes, so
+   there it takes the full text color. */
+[data-review-band-emphasis] {
+  --color-content-secondary: var(--theme-text);
+  --color-warning: var(--review-band-dot);
+}
+/* Its menus sit on the plain surface. */
+[data-review-band-emphasis] :is([role='menu'], [role='dialog']) {
+  --color-content-secondary: var(--theme-text-secondary);
+  --color-warning: var(--theme-warning);
 }
 
 /* ========== Overlay Enter Motion ========== */

@@ -47,14 +47,14 @@ describe('ReviewBand', () => {
     expect(band().className).toContain('border-t');
   });
 
-  it('is tinted crimson under a crimson line only while the review needs the reader', () => {
+  it('is filled crimson under a crimson line only while the review needs the reader', () => {
     const { rerender } = render(<ReviewBand renderBanner={() => <div />} />);
     expect(band().hasAttribute('data-review-band-emphasis')).toBe(false);
     expect(band().className).toContain('bg-surface');
-    expect(band().className).not.toContain('bg-primary-bg');
+    expect(band().className).not.toContain('bg-review-band');
     rerender(<ReviewBand emphasis renderBanner={() => <div />} />);
     expect(band().hasAttribute('data-review-band-emphasis')).toBe(true);
-    expect(band().className).toContain('bg-primary-bg');
+    expect(band().className).toContain('bg-review-band');
     expect(band().className).toContain('border-primary');
   });
 

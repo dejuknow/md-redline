@@ -231,9 +231,10 @@ test.describe('Agent asks', () => {
     await expect(card).toContainText('Why ten?');
     // Only the selected card offers the reply field.
     await expect(card.getByRole('button', { name: 'Write a reply...' })).toBeVisible();
-    // Its file is the one on screen now, so the row no longer names it.
-    await expect(banner).toContainText('Your turn. The agent asked you a question');
-    await expect(banner).not.toContainText('rollout.md');
+    // Its file is the one on screen now, so the row's words no longer name it.
+    const status = banner.locator('[data-row-status]');
+    await expect(status).toContainText('Your turn. The agent asked you a question');
+    await expect(status).not.toContainText('rollout.md');
   });
 
   test('Go to question waits for a file whose tab is still loading', async ({

@@ -11,7 +11,7 @@ export interface ReviewBandProps {
   renderBanner: (compact: boolean) => React.ReactNode;
   /**
    * True while the shown review needs the reader (see ReviewBanner's
-   * `onShownChange`): the row is tinted crimson under a crimson line. False
+   * `onShownChange`): the row is filled crimson under a crimson line. False
    * while it waits on the agent: a plain row under a hairline.
    */
   emphasis?: boolean;
@@ -27,7 +27,7 @@ export interface ReviewBandProps {
  * `--review-dock-offset` on the root, which their bottom offsets add.
  *
  * While the review it shows needs the reader (a question, or comments to
- * review and send) it is tinted crimson under a crimson top line, so it reads
+ * review and send) it is filled crimson under a crimson top line, so it reads
  * as work waiting on them rather than a status footer; while it waits on the
  * agent it goes plain, so a long read is not spent beside a crimson stripe.
  * The shown review's tabs carry a crimson line too (TabBar), so the cue and
@@ -93,7 +93,7 @@ export function ReviewBand({ renderBanner, emphasis = false }: ReviewBandProps) 
       data-review-band
       data-review-band-emphasis={emphasis ? '' : undefined}
       className={`h-11 shrink-0 min-w-0 flex items-center gap-2 pl-4 pr-2 rounded-b-[9px] text-content transition-colors motion-safe:animate-[review-dock-in_180ms_ease-out] ${
-        emphasis ? 'border-t-2 border-primary bg-primary-bg' : 'border-t border-border bg-surface'
+        emphasis ? 'border-t-2 border-primary bg-review-band' : 'border-t border-border bg-surface'
       }`}
     >
       {/* Its min-width is set from measurements (see measure above). */}

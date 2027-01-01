@@ -3,7 +3,9 @@ import { getPathBasename } from '../lib/path-utils';
 import { agentName, type ReviewTurn } from '../lib/review-turn';
 import { timeAgoInWords } from '../lib/time-ago';
 import type { ReviewSession } from '../hooks/useReviewSession';
+import type { ReviewFile } from '../lib/elsewhere-in-review';
 import { MoreReviewActions, type RowAction } from './ReviewHeaderMenus';
+import { ReviewFiles } from './ReviewFiles';
 
 const actionBase =
   'h-7 shrink-0 whitespace-nowrap rounded-md text-[13px] font-medium transition-colors disabled:opacity-40';
@@ -87,12 +89,17 @@ const agentNameFirst = (s: ReviewSession) => s.author ?? 'The agent';
 /** The reasons that say which files they are about. */
 const NAMES_FILES: ReadonlySet<ReviewTurn['why']> = new Set(['review', 'posted', 'starting']);
 
-/** What follows "Your turn." or "Claude's turn.": why, and since when. */
+/**
+ * What follows "Your turn." or "Claude's turn.": why, and since when. With the
+ * files listed beside it (`filesListed`), a reason that is only their names
+ * leaves them to the list.
+ */
 function TurnReason({
   session,
   turn,
   askFiles,
-}: Pick<ReviewRowProps, 'session' | 'turn' | 'askFiles'>) {
+  filesListed,
+}: Pick<ReviewRowProps, 'session' | 'turn' | 'askFiles'> & { filesListed: boolean }) {
   const agent = agentNameFirst(session);
   const { filePaths } = session;
   switch (turn.why) {
@@ -115,6 +122,7 @@ function TurnReason({
         </>
       );
     case 'review':
+      if (filesListed) return null;
       return (
         <>
           Review <Files paths={filePaths} />
@@ -156,6 +164,7 @@ function TurnReason({
       );
     }
     case 'starting':
+      if (filesListed) return <>Reviewing</>;
       return (
         <>
           Reviewing <Files paths={filePaths} />
@@ -167,6 +176,13 @@ function TurnReason({
 interface ReviewRowProps {
   session: ReviewSession;
   turn: ReviewTurn;
+  /**
+   * The review's files, to list in the header's row when there are several;
+   * the other rows name them in words.
+   */
+  files?: readonly ReviewFile[];
+  activeFilePath?: string | null;
+  onOpenFile?: (path: string) => void;
   /** The files the agent's questions are in, when none is in the file on screen. */
   askFiles?: readonly string[];
   /** The reader's comments this review has not sent; null while one of its files is opening. */
@@ -201,7 +217,7 @@ interface ReviewRowProps {
    * review took over while the pointer still rests where the last one was.
    */
   actionsInert?: boolean;
-  /** Told when the compact row's More review actions menu opens or closes. */
+  /** Told when the row's More review actions or files menu opens or closes. */
   onMenuOpenChange?: (open: boolean) => void;
 }
 
@@ -214,6 +230,9 @@ interface ReviewRowProps {
 export function ReviewRow({
   session,
   turn,
+  files = [],
+  activeFilePath = null,
+  onOpenFile,
   askFiles,
   unsent,
   busy,
@@ -233,6 +252,7 @@ export function ReviewRow({
 }: ReviewRowProps) {
   const name = agentName(session);
   const yours = turn.whose === 'reader';
+  const filesListed = inline && files.length > 1 && !!onOpenFile;
 
   const send: RowAction | undefined =
     unsent === null
@@ -279,7 +299,12 @@ export function ReviewRow({
           : 'flex flex-wrap items-center justify-between gap-2 py-1'
       }
     >
-      <div className="min-w-0 flex items-center gap-2 text-[13px]">
+      <div
+        className={`min-w-0 flex items-center gap-2 text-[13px] ${
+          // Its words give way before the files button beside it does.
+          filesListed ? 'shrink-[1000]' : ''
+        }`}
+      >
         <span className="shrink-0 flex items-center">
           <span
             data-turn={turn.whose}
@@ -297,7 +322,7 @@ export function ReviewRow({
           <strong role="status">
             {yours ? 'Your turn.' : `${agentNameFirst(session)}'s turn.`}
           </strong>{' '}
-          <TurnReason session={session} turn={turn} askFiles={askFiles} />
+          <TurnReason session={session} turn={turn} askFiles={askFiles} filesListed={filesListed} />
           {/* The header's row is about the open file, but in a list of reviews
               only the file, and whose critique it is, tell one from another. */}
           {!inline && turn.why === 'critique' && session.author && ` \u00b7 ${session.author}`}
@@ -309,6 +334,15 @@ export function ReviewRow({
           )}
         </span>
       </div>
+      {filesListed && (
+        <ReviewFiles
+          files={files}
+          activeFilePath={activeFilePath}
+          onOpen={onOpenFile}
+          inert={actionsInert}
+          onMenuOpenChange={onMenuOpenChange}
+        />
+      )}
       <div data-row-end className="ml-auto shrink-0 flex items-center gap-2">
         {leading}
         <div
