@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, it, expect } from 'vitest';
-import { execFileSync, spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { connect, createServer, type AddressInfo } from 'net';
 import {
   chmodSync,
@@ -71,9 +71,10 @@ async function closeSandbox(): Promise<void> {
       socket.once('error', () => resolve(false));
     });
   try {
-    // The port is named, so this stops the server on it or none. `--stop` says
-    // nothing about a server it could not stop, so ask the port.
-    execFileSync('node', [BIN, '--stop'], { env, stdio: 'ignore' });
+    // The port is named, so this stops the server on it or none. On a loaded
+    // machine the server can take longer to exit than `--stop` waits, so the
+    // port decides, not the exit code.
+    spawnSync('node', [BIN, '--stop'], { env, stdio: 'ignore' });
     const stopped = await until(async () => ((await answers()) ? null : true), 10_000);
     expect(stopped, `an mdr server is still running on port ${port}`).toBe(true);
   } finally {

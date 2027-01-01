@@ -35,7 +35,7 @@ import {
   resolveVitePort,
 } from './ports.js';
 
-import { checkServer, gracefulShutdown, killPort, serverProbeOrder } from './server-control.js';
+import { checkServer, killPort, serverProbeOrder, stopServerOnPort } from './server-control.js';
 import { formatSessions } from './sessions.js';
 import { buildWindowsCommand } from './spawn-command.js';
 import { isNewerVersion, readInstalledVersion } from './version-compare.js';
@@ -469,24 +469,34 @@ async function devPortEnv() {
   );
 }
 
-async function stopServer(quiet = false) {
+/**
+ * `mdr --stop`.
+ *
+ * @returns {Promise<boolean>} false when the server it found is still running
+ */
+async function stopServer() {
   const serverPort = await findServerPort();
   if (!serverPort) {
-    if (!quiet) {
-      console.log(
-        STRICT_SERVER_PORT !== null
-          ? `mdr is not running on port ${STRICT_SERVER_PORT}.`
-          : 'mdr is not running.',
-      );
-    }
-    return;
+    console.log(
+      STRICT_SERVER_PORT !== null
+        ? `mdr is not running on port ${STRICT_SERVER_PORT}.`
+        : 'mdr is not running.',
+    );
+    return true;
   }
 
-  if (!quiet) console.log(`Stopping mdr on port ${serverPort}...`);
+  console.log(`Stopping mdr on port ${serverPort}...`);
   // Found before the kill, while it can still say which server it proxies to,
   // so the sweep only ever takes this server's own dev client (#58).
   const clientPort = await findClientPort(serverPort);
-  killPort(serverPort);
+  const stopped = await stopServerOnPort(serverPort);
+  if (!stopped) {
+    // Its port file and its dev client stay: the server still needs both.
+    console.error(
+      `Could not stop mdr on port ${serverPort}. It is still running, so end its process yourself.`,
+    );
+    return false;
+  }
   if (clientPort) {
     killPort(clientPort);
   }
@@ -505,7 +515,8 @@ async function stopServer(quiet = false) {
     }
   }
 
-  if (!quiet) console.log(`mdr stopped (port ${serverPort}).`);
+  console.log(`mdr stopped (port ${serverPort}).`);
+  return true;
 }
 
 async function enableRestrictedMode() {
@@ -660,8 +671,14 @@ async function ensureServerRunning(initialTarget = '') {
     const installed = readInstalledVersion(APP_DIR);
     if (info && installed !== null && info.version !== installed) {
       console.log(`Upgrading mdr ${info.version} → ${installed}...`);
-      const stopped = await gracefulShutdown(existing);
-      if (!stopped) await stopServer(true);
+      if (!(await stopServerOnPort(existing))) {
+        // Starting another one would only look like an upgrade: every lookup
+        // still finds the old server first.
+        console.error(
+          `Could not stop mdr ${info.version} on port ${existing}, so it is still the one in use.`,
+        );
+        return info;
+      }
     } else {
       return info;
     }
@@ -1472,7 +1489,7 @@ async function main() {
   }
 
   if (process.argv[2] === '--stop') {
-    await stopServer();
+    if (!(await stopServer())) process.exitCode = 1;
     return;
   }
 
