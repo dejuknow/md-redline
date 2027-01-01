@@ -166,6 +166,7 @@ failure.
 - `src/components/CommentsButton.tsx`: the comments split button in the tab strip: the rail toggle plus a menu with Anchored/List, prev/next and the bulk actions
 - `src/components/ReviewBanner.tsx`: the review rows' state and what Send and End review do, in the review band's one row
 - `src/components/ReviewRow.tsx`: one review's row: whose turn it is and why, and its actions
+- `src/components/ReviewFiles.tsx`: the review's files in that row, as buttons or, when they do not fit, one menu
 - `src/components/SplitButton.tsx`: a comment box's submit button with Send now behind an arrow (see "Sending one comment right away"); `src/contexts/SendNowContext.tsx` says where there is one
 - `src/lib/review-turn.ts`: `reviewTurn`, whose turn a review is on, and `reviewLeftover`, what ending it now would leave behind
 - `src/components/EndReviewDialog.tsx`: what End review asks when something is left over
@@ -1585,8 +1586,10 @@ While a review is shown, `ReviewBand.tsx` (`[data-review-band]`) is docked
 along the bottom edge of the page card: a 44px row across the full page width
 (document and comments column) with the card's bottom radius. Its emphasis
 follows the review the row shows (`ReviewBanner`'s `onShownChange`, held in
-App's `shownReview`): while it is the reader's turn (see Review banner) it is tinted crimson (`bg-primary-bg`)
-under a 2px crimson top line (`data-review-band-emphasis`), so it reads as work
+App's `shownReview`): while it is the reader's turn (see Review banner) it is filled crimson
+(`bg-review-band`, 30% of the accent over the page; secondary text takes the full text color on it,
+since it would drop under 4.5:1 in some themes, and in light ones the turn dot a mix of
+amber and text, since plain amber vanishes there; `server/theme-contrast.test.ts`) under a 2px crimson top line (`data-review-band-emphasis`), so it reads as work
 waiting on them rather than a status footer; on the agent's turn it is
 a plain row under a hairline. The tabs of that review's files (only the shown
 review's, so they match what its Send covers) carry a short crimson line inset
@@ -1606,8 +1609,9 @@ file in none of them it stays in the strip.
 Whether the review row renders compact (see Review banner) is measured, not a
 breakpoint (`src/lib/header-fit.ts`). After every render, on a resize and on any
 change inside the band, `measureHeader` adds up what the wide row needs: the
-row's trailing group (`[data-row-end]`: +N and the actions) in full, and its
-status (`[data-row-status]`) at 160px or its own width if shorter.
+row's trailing group (`[data-row-end]`: +N and the actions) in full, its
+status (`[data-row-status]`) at 160px or its own width if shorter, and its files
+(`[data-row-files]`, see Review banner) at the width of their menu button.
 `nextHeaderFit` folds the row when that is wider than the band, remembers how
 much folding saved, and unfolds only once the wide row would fit with 24px to
 spare, so it never flip-flops; another review taking a folded row is tried wide
@@ -1996,7 +2000,26 @@ opened or closed.
 has loaded (`jumpOnceLoaded` in App, given up after 10 s; a click on a desktop
 notification uses it too).
 
-An agent that has not named itself is "the agent". Several files read "`a.md` and 2 more",
+**The review's files.** A review of several files lists them in the row, after the status
+(`ReviewFiles`): a button each, with its open comments as its tab badge counts them (an
+agent's included, so they need not add up to Send's count), the one on screen marked
+(`aria-current`). A click goes to the file as its tab would, or opens it again if no tab has
+it, which is a jump for Back. Its name and tooltip say what the number is, and "tab closed",
+"could not be read" or "opening" where this page cannot count. The tabs themselves keep their order and only carry the
+crimson line, so no open file is hidden or moved by a review. The list stays one row: when
+it is wider than what the status and actions leave, one **Review files (3)** button takes
+its place and opens the files as a menu, upward and kept inside the window
+(`useKeepInWindow`, as for the Other reviews popover). Opened from the keyboard it takes the
+focus, with the arrows, Home and End moving in it, and gives it back to the button
+(`useButtonMenu`). The order things give way in is the list,
+the status text, the actions (compact, below), then the button's own words ("Files (3)",
+then nothing); Send never does. The choice is measured against a slot whose width does not depend on it, so it does
+not flip-flop. The files work on the agent's turn too, and the row holds while the menu is
+open. With the files listed, a status that would only name them leaves it out ("Your
+turn.", "Claude's turn. Reviewing").
+
+An agent that has not named itself is "the agent". Where the files are not listed (one file, or
+the Other reviews list) several read "`a.md` and 2 more",
 or "in 3 files" after a count; the row's tooltip lists them all. In the Other reviews list,
 a row whose reason does not name its file ends with it, and a critique's with its agent
 too. "Your turn." is a live region (`role="status"`) of its own, so a changed turn is

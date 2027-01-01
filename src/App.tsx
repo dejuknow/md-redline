@@ -282,7 +282,7 @@ import { loadActiveTab, pickActiveTab, saveActiveTab } from './lib/active-tab';
 import { selectAgentAsks } from './lib/agent-asks';
 import { CommentsRail } from './components/CommentsRail';
 import { ElsewhereInReview } from './components/ElsewhereInReview';
-import { elsewhereInReview } from './lib/elsewhere-in-review';
+import { elsewhereInReview, filesInReview } from './lib/elsewhere-in-review';
 import { IconButton } from './components/IconButton';
 import { getPrimaryModifierLabel, isLocalPage } from './lib/platform';
 import { CommentsDrawer } from './components/CommentsDrawer';
@@ -9986,6 +9986,13 @@ export default function App() {
                           commentCounts={readCommentCounts}
                           loadingFiles={loadingFiles}
                           activeFilePath={activeFilePath}
+                          filesOf={(s) => filesInReview(s.filePaths, tabs, tabCommentCounts)}
+                          // As its tab would, or as any file the reader opens.
+                          onOpenFile={(path) =>
+                            tabs.some((t) => t.filePath === path)
+                              ? switchTab(path)
+                              : handleOpenFile(path)
+                          }
                           prepareSend={prepareBannerSend}
                           onResolved={handleReviewResolved}
                           onBatchSent={refreshReviewSessions}

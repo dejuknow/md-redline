@@ -17,6 +17,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { EndReviewDialog } from './EndReviewDialog';
 import { OtherReviews } from './ReviewHeaderMenus';
 import { ReviewRow } from './ReviewRow';
+import type { ReviewFile } from '../lib/elsewhere-in-review';
 
 interface ReviewBannerProps {
   sessions: ReviewSession[];
@@ -71,6 +72,10 @@ interface ReviewBannerProps {
   onOpenFocus?: (sessionId: string) => void;
   /** Open Focus on the session's deck, on its summary: the one place a deck is sent from. */
   onGoToSummary?: (sessionId: string) => void;
+  /** A review's files with their open comments, which the header's row lists. */
+  filesOf?: (session: ReviewSession) => readonly ReviewFile[];
+  /** Go to a file of the review, opening it if no tab has it. */
+  onOpenFile?: (path: string) => void;
   /** The file the reader has open: its review takes the header's row. */
   activeFilePath?: string | null;
   /** The session whose deck is open in Focus right now, if any. */
@@ -261,6 +266,8 @@ export function ReviewBanner({
   decisionCountsBySession,
   onOpenFocus,
   onGoToSummary,
+  filesOf,
+  onOpenFile,
   activeFilePath = null,
   openDeckSessionId,
   summarySessionId,
@@ -279,8 +286,8 @@ export function ReviewBanner({
   // The held review ended under the pointer, so the row now shows another
   // review whose actions take no clicks until the pointer leaves.
   const [rowInert, setRowInert] = useState(false);
-  // The row also holds while the Other reviews popover or the More review
-  // actions menu is open, or keyboard focus is inside it: a re-rank would
+  // The row also holds while the Other reviews popover, or its More review
+  // actions or files menu, is open, or keyboard focus is inside it: a re-rank would
   // unmount the open menu or the focused button.
   const [othersOpen, setOthersOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -856,6 +863,9 @@ export function ReviewBanner({
         key={s.id}
         session={s}
         turn={turnOf(s)}
+        files={opts.inline ? filesOf?.(s) : undefined}
+        activeFilePath={activeFilePath}
+        onOpenFile={onOpenFile}
         askFiles={askFilesBySession?.get(s.id)}
         unsent={s.origin === 'agent' || sessionIsReady(s, loadingFiles) ? unsentIn(s) : null}
         busy={phase !== undefined}

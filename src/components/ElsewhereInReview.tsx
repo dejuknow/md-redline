@@ -1,4 +1,4 @@
-import type { ElsewhereFile } from '../lib/elsewhere-in-review';
+import type { ReviewFile } from '../lib/elsewhere-in-review';
 
 /**
  * After a file's comment list: which other files of its review still have open
@@ -8,7 +8,7 @@ export function ElsewhereInReview({
   files,
   onOpen,
 }: {
-  files: readonly ElsewhereFile[];
+  files: readonly ReviewFile[];
   onOpen: (path: string) => void;
 }) {
   if (files.length === 0) return null;

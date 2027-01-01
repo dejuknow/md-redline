@@ -3,11 +3,11 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ElsewhereInReview } from './ElsewhereInReview';
-import type { ElsewhereFile } from '../lib/elsewhere-in-review';
+import type { ReviewFile } from '../lib/elsewhere-in-review';
 
 afterEach(cleanup);
 
-const file = (name: string, open: ElsewhereFile['open'], folder?: string): ElsewhereFile => ({
+const file = (name: string, open: ReviewFile['open'], folder?: string): ReviewFile => ({
   path: `/r/${name}`,
   name,
   open,

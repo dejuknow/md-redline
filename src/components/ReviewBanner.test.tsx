@@ -2237,3 +2237,41 @@ describe('ReviewBanner: header layout', () => {
     }
   });
 });
+
+describe("the review's files in the row", () => {
+  const filesOf: BannerProps['filesOf'] = (s) =>
+    s.filePaths.map((path, i) => ({ path, name: path.slice('/tmp/'.length), open: i }));
+  const fileButtons = () =>
+    [...row().querySelectorAll('[data-row-files] button')].map((b) => b.getAttribute('aria-label'));
+
+  it('lists them in place of their names in words, whoever has the turn', () => {
+    const onOpenFile = vi.fn();
+    const { update } = renderBanner({ filesOf, onOpenFile, activeFilePath: A });
+    expect(status()!.trim()).toBe('Your turn.');
+    expect(fileButtons()).toEqual(['spec-a.md, no open comments', 'spec-b.md, 1 open comment']);
+    fireEvent.click(button('spec-b.md, 1 open comment'));
+    expect(onOpenFile).toHaveBeenCalledWith(B);
+
+    const started = { ...agentReview, filePaths: [A, B], agentPosted: NOTHING_POSTED };
+    update({ sessions: [{ ...started, agentWaiting: false }] });
+    expect(status()).toBe("Claude's turn. Reviewing");
+    expect(fileButtons()).toHaveLength(2);
+  });
+
+  it('leaves a single file in words, and the other reviews too', () => {
+    renderBanner({
+      filesOf,
+      onOpenFile: vi.fn(),
+      sessions: [
+        { ...asked, filePaths: [A] },
+        { ...asked, id: 'rev_2' },
+      ],
+      activeFilePath: A,
+    });
+    expect(fileButtons()).toEqual([]);
+    openOthers();
+    const list = screen.getByRole('dialog', { name: 'Other reviews' });
+    expect(list.querySelector('[data-row-files]')).toBeNull();
+    expect(list.textContent).toContain('Review spec-a.md and 1 more');
+  });
+});
