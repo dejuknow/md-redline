@@ -6,12 +6,14 @@ const VIEWPORT_MARGIN = 8;
 /**
  * Nudges an open popup sideways back inside the window when where it hangs puts
  * it past an edge, and again whenever the window, the popup or what it hangs
- * from changes size while it is open.
+ * from changes size while it is open. With `fitBelow`, for one that hangs down
+ * from a place that can move, it is also no taller than the room under it.
  */
 export function useKeepInWindow(
   open: boolean,
   popupRef: RefObject<HTMLElement | null>,
   anchorRef: RefObject<HTMLElement | null>,
+  { fitBelow = false }: { fitBelow?: boolean } = {},
 ): void {
   useLayoutEffect(() => {
     const el = popupRef.current;
@@ -27,6 +29,7 @@ export function useKeepInWindow(
             ? maxRight - r.right
             : 0;
       if (dx !== 0) el.style.transform = `translateX(${dx}px)`;
+      if (fitBelow) el.style.maxHeight = `${window.innerHeight - VIEWPORT_MARGIN - r.top}px`;
     };
     place();
     window.addEventListener('resize', place);
@@ -41,5 +44,5 @@ export function useKeepInWindow(
       window.removeEventListener('resize', place);
       observer?.disconnect();
     };
-  }, [open, popupRef, anchorRef]);
+  }, [open, popupRef, anchorRef, fitBelow]);
 }

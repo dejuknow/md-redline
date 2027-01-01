@@ -1442,15 +1442,20 @@ groups; keep its tests (`path-utils.test.ts`) when changing it. The "Show all
 open tabs" list shows the same labels. The strip is
 not inside an `overflow-clip` ancestor (only the page card below it clips),
 which is what lets the "Show all open tabs" menu (`tab-list-menu`) hang below it
-unclipped. It closes like the strip's other menus (`useDismiss`): on a press or
+unclipped. It stays inside the window and no taller than the room under it
+(`useKeepInWindow`). It closes like the strip's other menus (`useDismiss`): on a press or
 focus outside it, and on Escape, which it keeps to itself, so that Escape does
-not also close the find bar.
+not also close the find bar. From the keyboard it works as the review's files
+menu does (`useButtonMenu`).
 
 Tabs shrink before they scroll. The tabs' scrollport is sized to their natural
 widths (flex-basis auto, no `flex-1`) and may shrink; inactive tabs shrink down
 to 112px and the active tab to 120px (both capped at 200px), with the file name
-truncating. Only past those floors does the scrollport overflow, which brings up
-the scroll arrows and the tab list. The open-file button sits right after the
+truncating. Only past those floors does the scrollport overflow (it scrolls
+sideways, and keeps the active tab in view), which brings up one button after the
+open-file button: how many tabs are open and a chevron (`tab-list-button`), which
+opens the tab list. Whether the tabs overflow is judged as if that button were not
+there, so it goes at the width it came at. The open-file button sits right after the
 scrollport, not inside it, so a tab can never scroll under it.
 
 Tabs can be dragged into a new order (mouse and pen; a finger on the strip
@@ -1563,9 +1568,10 @@ focus moving outside it (the command palette or find bar taking focus) and on
 Escape, which it leaves to the palette while that is open (`useDismiss`).
 
 The strip has no left inset of its own, so the first tab sits flush with the
-page's left edge; while that tab is active (and the tabs do not overflow) it
-carries `data-tab-flush` and the page squares its top-left corner (`index.css`),
-so the tab's side runs straight down into the page's. Its left padding is
+page's left edge. Whenever the active tab stands over the page's top-left corner
+(the first tab, or any tab scrolled there) it carries `data-tab-flush` and the
+page squares that corner (`index.css`), so the tab's side runs straight down into
+the page's. Its left padding is
 `var(--window-inset-left, 0px)`: a desktop
 shell sets `--window-inset-left` to clear its window controls when no sidebar
 covers them (focus mode). The browser build never sets it.

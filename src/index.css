@@ -2891,9 +2891,9 @@ body {
   background-color: color-mix(in srgb, var(--color-primary) 18%, transparent);
 }
 
-/* The active first tab stands flush on the page's left edge (TabBar's
-   data-tab-flush), so the page squares that corner and the tab's left side
-   runs straight down into the page's. */
+/* The active tab stands over the page's top-left corner (TabBar's
+   data-tab-flush): the first tab, or one scrolled there. The page squares that
+   corner, so the tab runs straight down into it. */
 [data-doc-panel]:has([data-tab-flush]) [data-doc-page-surface] {
   border-top-left-radius: 0;
 }
