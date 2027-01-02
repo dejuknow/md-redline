@@ -956,7 +956,7 @@ test.describe('Settings, empty rail and desktop shell hooks', () => {
       timeout: 10_000,
     });
     // Five tabs fit beside the controls at this width, so nothing scrolls.
-    await expect(page.locator('button[title="Scroll tabs right"]')).toHaveCount(0);
+    await expect(page.getByTestId('tab-list-button')).toHaveCount(0);
     const widths = await strip(page)
       .locator('.overflow-x-auto button.group')
       .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));

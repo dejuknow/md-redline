@@ -155,6 +155,65 @@ describe('TabBar: keeping the active tab in view', () => {
   });
 });
 
+describe('TabBar: an active tab that grows', () => {
+  it('is brought back whole though a tab opens in the background with it', async () => {
+    // The open rebuilds both observers, and the strip's hears first.
+    let right = 600;
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      const isTab = this.getAttribute('title') === '/docs/two.md';
+      return new DOMRect(0, 0, isTab ? right : 600, 30);
+    });
+    const { setTabs } = renderTabBar('/docs/two.md');
+    await settle();
+    vi.mocked(Element.prototype.scrollIntoView).mockClear();
+
+    right = 630;
+    setTabs([...TABS, { filePath: '/docs/four.md', error: null }]);
+
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+  });
+});
+
+describe('TabBar: the tab list from the keyboard', () => {
+  it('takes the focus to the active tab, moves with the arrows, and gives it back', () => {
+    vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(900);
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(200);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 44, 30));
+    const onSwitchTab = vi.fn();
+    const { getByTestId, getAllByRole, queryByRole } = render(
+      <TabBar
+        tabs={TABS}
+        activeFilePath="/docs/two.md"
+        commentCounts={new Map()}
+        onSwitchTab={onSwitchTab}
+        onCloseTab={() => {}}
+        onOpenFile={() => {}}
+      />,
+    );
+    const button = getByTestId('tab-list-button');
+    const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+
+    fireEvent.click(button, { detail: 0 });
+    const items = getAllByRole('menuitem');
+    expect(document.activeElement).toBe(items[1]);
+    expect(items[1].getAttribute('aria-current')).toBe('true');
+    press('ArrowDown');
+    expect(document.activeElement).toBe(items[2]);
+    press('Escape');
+    expect(queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(button);
+
+    fireEvent.click(button, { detail: 0 });
+    press('Home');
+    fireEvent.click(document.activeElement!, { detail: 0 });
+    expect(onSwitchTab).toHaveBeenCalledWith('/docs/one.md');
+    expect(queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+});
+
 describe('TabBar: comment count badges', () => {
   // one.md has open comments, two.md has only resolved ones, three.md has both,
   // and four.md has neither.
@@ -242,6 +301,21 @@ describe('TabBar: comment count badges', () => {
     expectBadges(getByTestId('tab-list-menu'));
   });
 
+  it('says how many tabs are open on the button that lists them, and only past the strip', () => {
+    const fits = renderBadges(resolvedCounts);
+    expect(fits.queryByTestId('tab-list-button')).toBeNull();
+    fits.unmount();
+
+    vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(1000);
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(200);
+    const { container, getByTestId } = renderBadges(resolvedCounts);
+    const count = container.querySelectorAll('[title$=".md"]').length;
+    expect(count).toBeGreaterThan(1);
+    const button = getByTestId('tab-list-button');
+    expect(button.textContent).toBe(String(count));
+    expect(button.getAttribute('aria-label')).toBe(`Show all ${count} open tabs`);
+  });
+
   it('draws no resolved check when the resolved counts are empty or omitted', () => {
     // The prop is optional, so a missing map has to read the same as one with
     // no resolved comments in it.
@@ -308,13 +382,24 @@ describe('TabBar: the strip look', () => {
   });
 });
 
-describe('TabBar: the flush first tab', () => {
-  function renderInStrip(paddingLeft: string, wrapped = false) {
+describe('TabBar: the tab on the page corner', () => {
+  // Tabs 100px wide, 2px apart, which jsdom does not lay out itself.
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100);
+    vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return [...(this.parentElement?.children ?? [])].indexOf(this) * 102;
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  function renderInStrip(paddingLeft: string, wrapped = false, active = '/docs/one.md') {
     return render(
       <div data-doc-strip data-wrapped={wrapped || undefined} style={{ paddingLeft }}>
         <TabBar
           tabs={TABS}
-          activeFilePath="/docs/one.md"
+          activeFilePath={active}
           commentCounts={new Map()}
           onSwitchTab={() => {}}
           onCloseTab={() => {}}
@@ -327,6 +412,22 @@ describe('TabBar: the flush first tab', () => {
   it('marks the active first tab flush when it sits on the page edge', () => {
     const { getByTitle } = renderInStrip('0px');
     expect(getByTitle('/docs/one.md').hasAttribute('data-tab-flush')).toBe(true);
+  });
+
+  it('marks whichever active tab is scrolled over the corner, and only then', () => {
+    const { container, getByTitle } = renderInStrip('0px', false, '/docs/two.md');
+    const flush = () => getByTitle('/docs/two.md').hasAttribute('data-tab-flush');
+    const port = container.querySelector('.overflow-x-auto')!;
+    const scrollTo = (left: number) => {
+      port.scrollLeft = left;
+      fireEvent.scroll(port);
+      return flush();
+    };
+    expect(flush()).toBe(false);
+    expect(scrollTo(90)).toBe(false); // starts 12px in, clear of the corner
+    expect(scrollTo(98)).toBe(true); // starts on the curve
+    expect(scrollTo(150)).toBe(true); // cut by the edge
+    expect(scrollTo(202)).toBe(false); // scrolled out
   });
 
   it('does not mark it flush when a window inset pushes the strip off the page edge', () => {

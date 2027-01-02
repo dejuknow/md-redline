@@ -8,8 +8,8 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import type { TabState } from '../hooks/useTabs';
-import { useDismiss } from '../hooks/useDismiss';
-import { useElementNarrowerThan } from '../hooks/useElementNarrowerThan';
+import { useButtonMenu } from '../hooks/useButtonMenu';
+import { useKeepInWindow } from '../hooks/useKeepInWindow';
 import { getPathBasename, tabDisambiguators } from '../lib/path-utils';
 
 interface Tab {
@@ -163,17 +163,15 @@ interface Props {
 
 /**
  * The narrowest the tab row gets before the strip moves its controls to a row
- * of their own: one tab at its 112px floor beside the row's own buttons
- * (scroll left and right, open file, show all tabs: 114px). The active tab,
+ * of their own: one tab at its 112px floor beside the row's own buttons (open
+ * file, 36px, and the tab list with a two-digit count, 44px). The active tab,
  * which is up to 200px and does not shrink with the others, caps itself at
- * the scrollport instead (--tabs-port). Below this width, which only a strip
- * narrower than it can force, the scroll arrows step aside and the tab list
- * does their job.
+ * the scrollport instead (--tabs-port).
  */
-export const TAB_ROW_MIN_WIDTH = 226;
+export const TAB_ROW_MIN_WIDTH = 192;
 
-const tabControlButtonClassStrip =
-  'self-center flex h-[26px] w-[26px] items-center justify-center shrink-0 rounded-md text-content-muted transition-colors hover:bg-tint hover:text-content-secondary disabled:pointer-events-none disabled:opacity-35';
+/** The page's corner radius (App's data-doc-page-surface). */
+const PAGE_CORNER = 10;
 
 // Drawn inside the document panel's top row; the row background and its
 // bottom rule belong to the strip, not to this component. It sits after the
@@ -207,7 +205,6 @@ export function TabBar({
   onOpenFile,
   onTabContextMenu,
 }: Props) {
-  const tabControlButtonClass = tabControlButtonClassStrip;
   const badgeTextClass = 'text-[12px] px-1.5';
   // Unseen, it sits over the badge or the name's end. With a mouse the
   // pointer hovers it into view on the way; on a touch screen there is no
@@ -237,7 +234,6 @@ export function TabBar({
   );
   const tabsViewportRef = useRef<HTMLDivElement>(null);
   const tabsContentRef = useRef<HTMLDivElement>(null);
-  const tabListRef = useRef<HTMLDivElement>(null);
   const tabButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const viewportWidthRef = useRef(-1);
   // Read inside scrollActiveTabIntoView so that callback keeps a stable
@@ -247,18 +243,27 @@ export function TabBar({
   // Two open files with the same name each show the folder that tells them
   // apart; the full path stays in the tooltip.
   const folderLabels = useMemo(() => tabDisambiguators(tabs.map((t) => t.filePath)), [tabs]);
-  const [tabListOpen, setTabListOpen] = useState(false);
+  const {
+    open: tabListOpen,
+    close: closeTabList,
+    closeToButton: closeTabListToButton,
+    ref: tabListRef,
+    buttonRef: tabListButtonRef,
+    menuRef: tabListMenuRef,
+    onButtonClick: onTabListClick,
+    onMenuKeyDown: onTabListKeyDown,
+  } = useButtonMenu();
+  useKeepInWindow(tabListOpen, tabListMenuRef, tabListRef, { fitBelow: true });
   const [isOverflowing, setIsOverflowing] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const cramped = useElementNarrowerThan(rootRef, TAB_ROW_MIN_WIDTH);
-  const showScrollArrows = isOverflowing && !cramped;
   // Whether the strip starts on the page's left edge. A desktop shell pads it
   // (--window-inset-left) to clear its window controls in focus mode and on
-  // the collapsed rail, and then the first tab no longer stands on the page's
-  // corner, so the page keeps that corner rounded (#251).
+  // the collapsed rail, and then no tab stands on the page's corner, so the
+  // page keeps that corner rounded (#251).
   const [atPageEdge, setAtPageEdge] = useState(true);
-  const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const [canScrollRight, setCanScrollRight] = useState(false);
+  // Whether the active tab reaches over the row's left end, where the page's
+  // corner is: the first tab at rest, or whichever one is scrolled there.
+  const [activeAtRowStart, setActiveAtRowStart] = useState(false);
 
   const updateTabOverflow = useCallback(() => {
     const viewport = tabsViewportRef.current;
@@ -278,14 +283,26 @@ export function TabBar({
       if (room > 0) tabsContentRef.current?.style.setProperty('--tabs-port', `${room}px`);
     }
 
-    const maxScrollLeft = Math.max(viewport.scrollWidth - viewport.clientWidth, 0);
-    setIsOverflowing(maxScrollLeft > 1);
-    setCanScrollLeft(viewport.scrollLeft > 1);
-    setCanScrollRight(viewport.scrollLeft < maxScrollLeft - 1);
+    // Judged as if the tab list's button were not there: the room it takes must
+    // not be what keeps it up once the window widens enough for the tabs.
+    // The smaller margin while it is up keeps rounding from flipping the two.
+    const listButton = tabListRef.current?.getBoundingClientRect().width ?? 0;
+    const over = viewport.scrollWidth - viewport.clientWidth - listButton;
+    setIsOverflowing(over > (listButton > 0 ? 0.5 : 1));
+  }, [tabListRef]);
+
+  // The tab's place in the row, not its rect, which a drag moves with the
+  // pointer.
+  const updateActiveAtRowStart = useCallback(() => {
+    const viewport = tabsViewportRef.current;
+    const activePath = activeFilePathRef.current;
+    const tab = activePath ? tabButtonRefs.current.get(activePath) : null;
+    const left = tab && viewport ? tab.offsetLeft - viewport.scrollLeft : 0;
+    setActiveAtRowStart(!!tab && left < PAGE_CORNER && left + tab.offsetWidth > 0);
   }, []);
 
-  // The inset only changes with a resize, which the observer below reports,
-  // so this stays off the scroll path. A value that does not parse (no strip
+  // The inset only changes with a resize, which the observer below reports, so
+  // this stays off the scroll path. A value that does not parse (no strip
   // around the bar) counts as no inset. A wrapped strip (data-wrapped) has its
   // controls on the row above, and the tab bar reaches back over the inset to
   // the page's edge, so the inset no longer counts.
@@ -309,16 +326,22 @@ export function TabBar({
     return true;
   }, []);
 
-  const scrollTabsBy = useCallback((direction: 'left' | 'right') => {
-    const viewport = tabsViewportRef.current;
-    if (!viewport) return;
-
-    const distance = Math.max(Math.round(viewport.clientWidth * 0.6), 160);
-    viewport.scrollBy({
-      left: direction === 'left' ? -distance : distance,
-      behavior: 'smooth',
-    });
+  // Whether the whole active tab showed when last looked at, so that one that
+  // then grows past the edge (its comment count arrives after the file opens)
+  // can be told from one the reader scrolled away from.
+  const activeTabShownRef = useRef(false);
+  const isActiveTabShown = useCallback(() => {
+    const activePath = activeFilePathRef.current;
+    const tab = activePath && tabButtonRefs.current.get(activePath)?.getBoundingClientRect();
+    const port = tabsViewportRef.current?.getBoundingClientRect();
+    return !!tab && !!port && tab.left >= port.left - 1 && tab.right <= port.right + 1;
   }, []);
+  // Both observers below go through this, as either can be the first to hear
+  // of a tab that grew.
+  const keepActiveTabShown = useCallback(() => {
+    if (activeTabShownRef.current && !isActiveTabShown()) scrollActiveTabIntoView();
+    activeTabShownRef.current = isActiveTabShown();
+  }, [isActiveTabShown, scrollActiveTabIntoView]);
 
   useEffect(() => {
     const viewport = tabsViewportRef.current;
@@ -327,14 +350,17 @@ export function TabBar({
     updateTabOverflow();
     updatePageEdge();
 
-    const handleScroll = () => updateTabOverflow();
+    const handleScroll = () => {
+      activeTabShownRef.current = isActiveTabShown();
+      updateActiveAtRowStart();
+    };
     viewport.addEventListener('scroll', handleScroll, { passive: true });
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => {
             // The scrollport keeps narrowing after the active tab was scrolled
-            // into view (the overflow arrows mount, the explorer opens, the
+            // into view (the tab list's button mounts, the explorer opens, the
             // window resizes), and a scroll position computed against the old
             // width leaves the active tab clipped. Re-align on width changes
             // only, so content growth such as a new comment badge doesn't yank
@@ -348,6 +374,8 @@ export function TabBar({
             if (width !== viewportWidthRef.current && scrollActiveTabIntoView()) {
               viewportWidthRef.current = width;
             }
+            keepActiveTabShown();
+            updateActiveAtRowStart();
             updateTabOverflow();
             updatePageEdge();
           })
@@ -376,28 +404,54 @@ export function TabBar({
     // effect aligns unconditionally, so every background tab open would pull
     // the strip off whatever the user is reading. Both halves are pinned by
     // TabBar.test.tsx.
-  }, [tabs.length, scrollActiveTabIntoView, updateTabOverflow, updatePageEdge]);
+  }, [
+    tabs.length,
+    scrollActiveTabIntoView,
+    isActiveTabShown,
+    keepActiveTabShown,
+    updateActiveAtRowStart,
+    updateTabOverflow,
+    updatePageEdge,
+  ]);
+
+  // The active tab's own growth, which the observer above never hears of: the
+  // row it is in keeps the scrollport's width whatever overflows it. A tab that
+  // showed whole until then is brought back whole; one the reader scrolled away
+  // from stays where it is.
+  useEffect(() => {
+    const tabButton = activeFilePath ? tabButtonRefs.current.get(activeFilePath) : null;
+    if (!tabButton || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      keepActiveTabShown();
+      // Its growth can also be what makes the tabs overflow.
+      updateTabOverflow();
+    });
+    observer.observe(tabButton);
+    return () => observer.disconnect();
+  }, [activeFilePath, tabs.length, keepActiveTabShown, updateTabOverflow]);
 
   useEffect(() => {
     if (!activeFilePath) return;
 
     const frame = window.requestAnimationFrame(() => {
       scrollActiveTabIntoView();
+      activeTabShownRef.current = isActiveTabShown();
+      updateActiveAtRowStart();
       updateTabOverflow();
     });
 
     return () => window.cancelAnimationFrame(frame);
-  }, [activeFilePath, scrollActiveTabIntoView, updateTabOverflow]);
-
-  // Closes on a press or focus outside, and on Escape, which it keeps to
-  // itself like the strip's other menus: an Escape that closes the list does
-  // not also close the find bar or clear a selection.
-  const closeTabList = useCallback(() => setTabListOpen(false), []);
-  useDismiss(tabListOpen, tabListRef, closeTabList);
+  }, [
+    activeFilePath,
+    scrollActiveTabIntoView,
+    isActiveTabShown,
+    updateActiveAtRowStart,
+    updateTabOverflow,
+  ]);
 
   useEffect(() => {
-    if (!isOverflowing) setTabListOpen(false);
-  }, [isOverflowing]);
+    if (!isOverflowing) closeTabList();
+  }, [isOverflowing, closeTabList]);
 
   // Dragging a tab. Pointer events rather than HTML5 drag and drop: the
   // desktop shell takes native drops for opening files, and a drag image would
@@ -424,6 +478,10 @@ export function TabBar({
     const byPath = new Map(tabs.map((t) => [t.filePath, t]));
     return previewOrder.map((p) => byPath.get(p)).filter((t): t is Tab => !!t);
   }, [tabs, previewOrder]);
+
+  // Before the paint, so switching or reordering tabs never shows one frame of
+  // the page's rounded corner under a tab.
+  useLayoutEffect(updateActiveAtRowStart, [activeFilePath, shownTabs, updateActiveAtRowStart]);
 
   // Lays the dragged tab under the pointer, held inside the strip, and moves
   // it to the slot its middle now sits in. Positions are the content row's
@@ -628,27 +686,6 @@ export function TabBar({
       className="flex-1 self-stretch -mb-px flex items-stretch min-w-0"
     >
       <div className="min-w-0 flex-1 flex items-stretch">
-        {showScrollArrows && (
-          <button
-            type="button"
-            onClick={() => scrollTabsBy('left')}
-            disabled={!canScrollLeft}
-            className={tabControlButtonClass}
-            title="Scroll tabs left"
-            aria-label="Scroll tabs left"
-          >
-            <svg
-              className="w-3.5 h-3.5"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2}
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" d="m15.75 19.5-7.5-7.5 7.5-7.5" />
-            </svg>
-          </button>
-        )}
-
         {/* Sized to the tabs' natural widths (flex-basis auto) and allowed to
             shrink: the tabs then shrink toward their floors before anything
             scrolls, and overflow past the floors is what scrolls. */}
@@ -711,11 +748,9 @@ export function TabBar({
                   title={tabTitle(tab)}
                   data-tab-in-review={inReview ? '' : undefined}
                   data-tab-dragging={isDragged ? '' : undefined}
-                  // The active first tab stands on the page's left edge, so the
-                  // page squares that corner (index.css) and the two read as one.
-                  data-tab-flush={
-                    isActive && index === 0 && !isOverflowing && atPageEdge ? '' : undefined
-                  }
+                  // The active tab stands on the page's corner, so the page
+                  // squares it (index.css) and the two read as one.
+                  data-tab-flush={isActive && activeAtRowStart && atPageEdge ? '' : undefined}
                 >
                   {/* The name always takes its medium-weight width (an invisible
                       copy drawn by ::after), so a tab is the same size active
@@ -812,122 +847,100 @@ export function TabBar({
         </button>
 
         {isOverflowing && (
-          <>
-            {showScrollArrows && (
-              <button
-                type="button"
-                onClick={() => scrollTabsBy('right')}
-                disabled={!canScrollRight}
-                className={tabControlButtonClass}
-                title="Scroll tabs right"
-                aria-label="Scroll tabs right"
+          <div ref={tabListRef} className="relative flex items-stretch shrink-0">
+            <button
+              ref={tabListButtonRef}
+              type="button"
+              onClick={onTabListClick}
+              className={`self-center h-[26px] px-1.5 flex items-center gap-1 shrink-0 rounded-md text-[12px] tabular-nums transition-colors hover:bg-tint hover:text-content-secondary ${
+                tabListOpen ? 'bg-surface-inset text-content-secondary' : 'text-content-muted'
+              }`}
+              title={`Show all ${tabs.length} open tabs`}
+              aria-label={`Show all ${tabs.length} open tabs`}
+              aria-haspopup="menu"
+              aria-expanded={tabListOpen}
+              data-testid="tab-list-button"
+            >
+              {tabs.length}
+              <svg
+                className="w-3 h-3"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+                aria-hidden="true"
               >
-                <svg
-                  className="w-3.5 h-3.5"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="m8.25 4.5 7.5 7.5-7.5 7.5"
-                  />
-                </svg>
-              </button>
-            )}
+                <path strokeLinecap="round" strokeLinejoin="round" d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
 
-            <div ref={tabListRef} className="relative flex items-stretch shrink-0">
-              <button
-                type="button"
-                onClick={() => setTabListOpen((open) => !open)}
-                className={`${tabControlButtonClass} ${
-                  tabListOpen ? 'bg-surface-inset text-content-secondary' : ''
-                }`}
-                title="Show all open tabs"
-                aria-label="Show all open tabs"
-                aria-haspopup="menu"
-                aria-expanded={tabListOpen}
-                data-testid="tab-list-button"
+            {tabListOpen && (
+              <div
+                ref={tabListMenuRef}
+                role="menu"
+                aria-label="Open tabs"
+                onKeyDown={onTabListKeyDown}
+                className="absolute right-0 top-full z-50 mt-1 w-72 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-surface shadow-lg py-1.5"
+                data-testid="tab-list-menu"
               >
-                <svg
-                  className="w-3.5 h-3.5"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M5.25 6.75h13.5M5.25 12h13.5M5.25 17.25h13.5"
-                  />
-                </svg>
-              </button>
-
-              {tabListOpen && (
-                <div
-                  className="absolute right-0 top-full z-50 mt-1 w-72 rounded-lg border border-border bg-surface shadow-lg py-1.5"
-                  data-testid="tab-list-menu"
-                >
-                  {tabs.map((tab) => {
-                    const isActive = tab.filePath === activeFilePath;
-                    const fileName = getPathBasename(tab.filePath) || tab.filePath;
-                    const count = commentCounts.get(tab.filePath) ?? 0;
-                    const resolvedCount = resolvedCommentCounts?.get(tab.filePath) ?? 0;
-                    return (
-                      <button
-                        key={tab.filePath}
-                        type="button"
-                        onClick={() => {
-                          onSwitchTab(tab.filePath);
-                          setTabListOpen(false);
-                        }}
-                        className={`w-full px-3 py-2 flex items-center gap-2 text-left transition-colors ${
-                          isActive ? 'bg-surface-inset' : 'hover:bg-tint'
-                        }`}
-                        title={tabTitle(tab)}
+                {tabs.map((tab) => {
+                  const isActive = tab.filePath === activeFilePath;
+                  const fileName = getPathBasename(tab.filePath) || tab.filePath;
+                  const count = commentCounts.get(tab.filePath) ?? 0;
+                  const resolvedCount = resolvedCommentCounts?.get(tab.filePath) ?? 0;
+                  return (
+                    <button
+                      key={tab.filePath}
+                      type="button"
+                      role="menuitem"
+                      aria-current={isActive ? 'true' : undefined}
+                      onClick={() => {
+                        closeTabListToButton();
+                        onSwitchTab(tab.filePath);
+                      }}
+                      className={`w-full px-3 py-2 flex items-center gap-2 text-left transition-colors ${
+                        isActive ? 'bg-surface-inset' : 'hover:bg-tint'
+                      }`}
+                      title={tabTitle(tab)}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-primary' : 'bg-transparent'}`}
+                      />
+                      {tab.editMode && <EditingMark />}
+                      <span
+                        className={`text-xs truncate flex-1 ${isActive ? 'text-content font-medium' : 'text-content'}`}
                       >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-primary' : 'bg-transparent'}`}
-                        />
-                        {tab.editMode && <EditingMark />}
-                        <span
-                          className={`text-xs truncate flex-1 ${isActive ? 'text-content font-medium' : 'text-content'}`}
-                        >
-                          {fileName}
-                          {tab.editMode && <EditModeText />}
-                          {folderLabels.has(tab.filePath) && (
-                            <span className="ml-1.5 font-normal text-content-muted">
-                              {folderLabels.get(tab.filePath)}
-                            </span>
-                          )}
-                        </span>
-                        {count > 0 && (
-                          <span
-                            className={`${badgeTextClass} font-medium min-w-[16px] text-center rounded-full shrink-0 ${
-                              isActive
-                                ? 'bg-primary-bg-strong text-content'
-                                : 'bg-surface-inset text-content-secondary'
-                            }`}
-                          >
-                            {count}
+                        {fileName}
+                        {tab.editMode && <EditModeText />}
+                        {folderLabels.has(tab.filePath) && (
+                          <span className="ml-1.5 font-normal text-content-muted">
+                            {folderLabels.get(tab.filePath)}
                           </span>
                         )}
-                        {resolvedCount > 0 && <ResolvedMark count={resolvedCount} />}
-                        {tab.error && (
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${errorDotClass(tab)}`}
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </>
+                      </span>
+                      {count > 0 && (
+                        <span
+                          className={`${badgeTextClass} font-medium min-w-[16px] text-center rounded-full shrink-0 ${
+                            isActive
+                              ? 'bg-primary-bg-strong text-content'
+                              : 'bg-surface-inset text-content-secondary'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      )}
+                      {resolvedCount > 0 && <ResolvedMark count={resolvedCount} />}
+                      {tab.error && (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${errorDotClass(tab)}`}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
       </div>
     </div>

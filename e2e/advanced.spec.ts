@@ -327,8 +327,10 @@ test.describe('Multi-tab support', () => {
     }
 
     await expect(page.locator('button[title="Open file"]')).toBeVisible();
-    await expect(page.locator('button[title="Scroll tabs left"]')).toBeVisible();
-    await expect(page.locator('button[title="Scroll tabs right"]')).toBeVisible();
+    // One button for the tabs past the strip, with how many are open in all.
+    await expect(page.getByTestId('tab-list-button')).toHaveText(
+      String(OVERFLOW_FIXTURES.length + 1),
+    );
 
     await page.getByTestId('tab-list-button').click();
     const tabListMenu = page.getByTestId('tab-list-menu');
@@ -339,9 +341,146 @@ test.describe('Multi-tab support', () => {
     await expect(page.locator('button[title="Open file"]')).toBeVisible();
   });
 
+  test('the tab list stays inside the window, on a wrapped strip too', async ({ page }) => {
+    const dir = resolve(dirname(FIXTURE_1), `.tab-list-${process.pid}`);
+    mkdirSync(dir, { recursive: true });
+    try {
+      const many = Array.from({ length: 24 }, (_, i) => resolve(dir, `file-${i}.md`));
+      for (const path of many) writeFileSync(path, '# A file\n');
+      await setSavedTabs(page, many, many[0]);
+      await page.goto('/');
+      const button = page.getByTestId('tab-list-button');
+      const menu = page.getByTestId('tab-list-menu');
+      for (const width of [1100, 620, 480]) {
+        await page.setViewportSize({ width, height: 500 });
+        await button.click();
+        await expect(menu).toBeInViewport({ ratio: 1 });
+        // Every tab can be reached in it.
+        await menu.getByRole('menuitem').last().scrollIntoViewIfNeeded();
+        await expect(menu.getByRole('menuitem').last()).toBeInViewport({ ratio: 1 });
+        await page.keyboard.press('Escape');
+        await expect(menu).toBeHidden();
+      }
+      await expect(page.locator('[data-doc-strip]')).toHaveAttribute('data-wrapped', 'true');
+    } finally {
+      await page.goto('about:blank');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the page squares its corner under whichever active tab stands on it', async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 900 });
+    await setSavedTabs(page, [FIXTURE_1, ...OVERFLOW_FIXTURES], FIXTURE_1);
+    await page.goto('/');
+    await expect(page.getByTestId('tab-list-button')).toBeVisible();
+
+    const corner = () =>
+      page
+        .locator('[data-doc-page-surface]')
+        .evaluate((el) => getComputedStyle(el).borderTopLeftRadius);
+    const port = page.locator('[data-doc-strip] .overflow-x-auto');
+    const tab = (path: string) => page.locator(`[data-doc-strip] button[title="${path}"]`);
+    /** Scrolls the row until `path` starts `x` from its left end. */
+    const placeAt = async (path: string, x: number) => {
+      const left = await tab(path).evaluate((el) => (el as HTMLElement).offsetLeft);
+      await port.evaluate((el, to) => el.scrollTo({ left: to }), left - x);
+    };
+
+    // The first tab, with the others running past the row's far end.
+    await expect.poll(corner).toBe('0px');
+
+    // Another one, cut by the row's near end, then clear of the corner.
+    await tab(OVERFLOW_FIXTURES[0]).click();
+    await expect(page.getByRole('heading', { name: 'Overflow Tab 1' })).toBeVisible();
+    await placeAt(OVERFLOW_FIXTURES[0], -30);
+    await expect.poll(corner).toBe('0px');
+    await placeAt(OVERFLOW_FIXTURES[0], 40);
+    await expect.poll(corner).toBe('10px');
+  });
+
+  test.describe('a comment count that arrives after its tab is in place', () => {
+    // The count comes with the file. It used to grow the tab under the
+    // open-file button, with nothing to scroll it back.
+    let dir: string;
+    let file: string;
+    test.beforeEach(() => {
+      dir = resolve(dirname(FIXTURE_1), `.tab-count-${process.pid}`);
+      file = resolve(dir, 'rollout-plan.md');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        file,
+        '# Rollout\n\nStart with <!-- @comment{"id":"c1","anchor":"our own team","text":"Who?","author":"Dana","timestamp":"2026-01-01T00:00:00.000Z"} -->our own team.\n',
+      );
+    });
+    test.afterEach(async ({ page }) => {
+      await page.goto('about:blank');
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const port = (page: Page) => page.locator('[data-doc-strip] .overflow-x-auto');
+    const active = (page: Page) => page.locator(`[data-doc-strip] button[title="${file}"]`);
+    /** How far the active tab reaches past either end of the strip. */
+    const cutOff = async (page: Page) => {
+      const tab = (await active(page).boundingBox())!;
+      const strip = (await port(page).boundingBox())!;
+      const right = tab.x + tab.width - strip.x - strip.width;
+      return Math.max(0, Math.round(strip.x - tab.x), Math.round(right));
+    };
+    /** Opens the tabs with the file held back, and returns what lets it through. */
+    const openHeld = async (page: Page, tabs: string[]) => {
+      let letGo!: () => void;
+      const held = new Promise<void>((done) => (letGo = done));
+      await page.route(
+        (url) => url.pathname === '/api/file' && url.href.includes('rollout-plan.md'),
+        async (route) => {
+          await held;
+          await route.continue();
+        },
+      );
+      await setSavedTabs(page, tabs, file);
+      await page.goto('/');
+      await expect(active(page)).toBeVisible();
+      await expect.poll(() => cutOff(page)).toBe(0);
+      return letGo;
+    };
+    const count = (page: Page) => active(page).locator('span.rounded-full', { hasText: '1' });
+
+    test('leaves the active tab whole', async ({ page }) => {
+      await page.setViewportSize({ width: 900, height: 900 });
+      const letGo = await openHeld(page, [...OVERFLOW_FIXTURES, file]);
+      await expect(count(page)).toHaveCount(0);
+      letGo();
+      await expect(count(page)).toBeVisible();
+      await expect.poll(() => cutOff(page)).toBe(0);
+    });
+
+    test('brings up the tab list when it is what no longer fits', async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const letGo = await openHeld(page, [...OVERFLOW_FIXTURES.slice(0, 3), file]);
+      // Narrowed to where the tabs, at their least, only just fit.
+      const spare = () => port(page).evaluate((el) => el.scrollWidth - el.clientWidth);
+      let width = 1280;
+      while ((await spare()) <= 1 && width > 600) {
+        width -= 8;
+        await page.setViewportSize({ width, height: 900 });
+        await page.waitForTimeout(30);
+      }
+      // The button is up now. Back at the width before it, it goes again: the
+      // room it takes does not count against the tabs.
+      await expect(page.getByTestId('tab-list-button')).toBeVisible();
+      await page.setViewportSize({ width: width + 8, height: 900 });
+      await expect.poll(spare).toBeLessThanOrEqual(1);
+      await expect(page.getByTestId('tab-list-button')).toHaveCount(0);
+      letGo();
+      await expect(count(page)).toBeVisible();
+      await expect(page.getByTestId('tab-list-button')).toBeVisible();
+      await expect.poll(() => cutOff(page)).toBe(0);
+    });
+  });
+
   test('a file opened on top of a full tab strip lands fully in view', async ({ page }) => {
-    // Regression: the new tab was scrolled into view before the overflow
-    // arrows mounted and narrowed the strip, and scrollIntoView knows nothing
+    // Regression: the new tab was scrolled into view before the tab list's
+    // button mounted and narrowed the strip, and scrollIntoView knows nothing
     // about the open-file button pinned to the right edge. Both left the tab
     // clipped in half.
     await page.setViewportSize({ width: 900, height: 900 });
@@ -351,7 +490,7 @@ test.describe('Multi-tab support', () => {
     await expect(page.getByRole('heading', { name: 'Test Document' })).toBeVisible({
       timeout: 10_000,
     });
-    await expect(page.locator('button[title="Scroll tabs right"]')).toBeVisible();
+    await expect(page.getByTestId('tab-list-button')).toBeVisible();
 
     const activeTab = page.locator(`[data-doc-strip] button[title="${FIXTURE_1}"]`);
     const openFileButton = page.locator('button[title="Open file"]');
